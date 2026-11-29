@@ -44,3 +44,31 @@ describe('background runs', () => {
     expect(RJ.mondayOf('2026-11-29')).toBe('2026-11-23'); // Sunday belongs to the week before
   });
 });
+
+describe('live drafts follow the calendar', () => {
+  const fakePool = (changes) => {
+    const calls = [];
+    return { calls, query: async (sql, params) => {
+      calls.push({ sql, params });
+      if (/FROM billing_settings/.test(sql)) return { rows: [{ organisation_id: 'org-live', tz: 'Australia/Perth' }] };
+      if (/FROM events e/.test(sql)) return { rows: changes };
+      return { rows: [] };
+    } };
+  };
+  test('re-runs only the practitioners and dates that changed; nothing changed → no run', async () => {
+    const runs = [];
+    const run = async (o) => { runs.push(o); return {}; };
+    const now = new Date('2026-11-29T04:00:00Z');
+    const pool = fakePool([{ user_id: 'u1', from_date: '2026-11-24', to_date: '2026-11-26' }]);
+    const out = await RJ.liveDraftsTick({ pool, now, run });
+    expect(out).toEqual([{ orgId: 'org-live', userId: 'u1', from: '2026-11-24', to: '2026-11-26', ok: true }]);
+    expect(runs[0]).toMatchObject({ orgId: 'org-live', from: '2026-11-24', to: '2026-11-26', practitionerIds: ['u1'], userId: null });
+    // The next look starts where this one ended.
+    const later = new Date(now.getTime() + 180000);
+    const pool2 = fakePool([]);
+    expect(await RJ.liveDraftsTick({ pool: pool2, now: later, run })).toEqual([]);
+    const evq = pool2.calls.find(c => /FROM events e/.test(c.sql));
+    expect(evq.params[1]).toEqual(now);
+    expect(runs).toHaveLength(1);
+  });
+});

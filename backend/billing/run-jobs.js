@@ -141,6 +141,58 @@ async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
   return done;
 }
 
+// ── Live drafts: follow the calendar (29 Nov 2026) ─────────────────────────
+// Every few minutes, find what changed on the calendar since the last look —
+// an event moved, cancelled, deleted, its travel changed, or a session that has
+// just finished (now billable) — and re-run invoicing for only those
+// practitioners and only the dates touched. Same idempotent run as the button,
+// so drafts are always current and nobody waits for "Create drafts".
+// Every calendar write (portal, Outlook sync, Splose sync) bumps events.updated_at.
+const LIVE_EVERY_MS = Number(process.env.INVOICING_LIVE_EVERY_MS || 3 * 60 * 1000);
+const LIVE_LOOKBACK_DAYS = 60;          // older changes are left to the owner
+const liveMarks = new Map();            // orgId → Date of the last look
+
+/** What changed for one organisation since `since`: [{userId, from, to}]. Exposed for tests. */
+async function changedSince(q, orgId, since, now, tz) {
+  const { rows } = await q.query(
+    `SELECT e.user_id,
+            to_char(MIN(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date), 'YYYY-MM-DD') AS from_date,
+            to_char(MAX(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date), 'YYYY-MM-DD') AS to_date
+       FROM events e JOIN users u ON u.id = e.user_id
+      WHERE u.organisation_id = $1
+        AND (e.updated_at > $2 OR (e.end_time > $2 AND e.end_time <= $3))
+        AND e.start_time <= $3 AND e.start_time >= $3::timestamptz - make_interval(days => $5)
+      GROUP BY e.user_id`,
+    [orgId, since, now, tz, LIVE_LOOKBACK_DAYS]);
+  return rows.map(r => ({ userId: r.user_id, from: r.from_date, to: r.to_date }));
+}
+
+/** One pass over every organisation with auto drafts on. Exposed for tests. */
+async function liveDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.runInvoicing } = {}) {
+  const { rows } = await pool.query(
+    `SELECT organisation_id, COALESCE(timezone, 'Australia/Perth') AS tz FROM billing_settings WHERE auto_drafts_enabled = TRUE`);
+  const done = [];
+  for (const r of rows) {
+    const orgId = r.organisation_id;
+    // First look after a start: the last LIVE_EVERY_MS*2 (a restart misses nothing recent).
+    const since = liveMarks.get(orgId) || new Date(now.getTime() - LIVE_EVERY_MS * 2);
+    // An owner's run in progress already covers it; look again next time.
+    if ([...jobs.values()].some(j => j.orgId === orgId && j.state === 'RUNNING')) continue;
+    const changes = await changedSince(pool, orgId, since, now, r.tz);
+    liveMarks.set(orgId, now);
+    for (const c of changes) {
+      try {
+        await run({ pool, orgId, userId: null, from: c.from, to: c.to, practitionerIds: [c.userId], kind: 'NORMAL', now });
+        done.push({ orgId, ...c, ok: true });
+      } catch (e) {
+        console.error('invoicing live drafts failed:', e && e.message);
+        done.push({ orgId, ...c, ok: false });
+      }
+    }
+  }
+  return done;
+}
+
 // ── Payments from Xero ──────────────────────────────────────────────────────
 // Xero is where the CommBank feed is reconciled against each invoice. Opal reads
 // every copied invoice's paid amount from Xero (billing/xero-invoice-push.js
@@ -179,7 +231,22 @@ function startAutoDrafts({ pool = defaultPool } = {}) {
   };
   timer = setInterval(tick, CHECK_EVERY_MS);
   timer.unref();
+  // Live drafts: one instance at a time (advisory lock), never overlapping itself.
+  let liveBusy = false;
+  setInterval(async () => {
+    if (liveBusy) return;
+    liveBusy = true;
+    const c = await pool.connect().catch(() => null);
+    try {
+      if (!c) return;
+      const { rows: [l] } = await c.query(`SELECT pg_try_advisory_lock(hashtext('opal-invoicing-live')) AS ok`);
+      if (!l.ok) return;
+      try { await liveDraftsTick({ pool }); }
+      finally { await c.query(`SELECT pg_advisory_unlock(hashtext('opal-invoicing-live'))`).catch(() => {}); }
+    } catch (e) { console.error('invoicing live drafts tick:', e && e.message); }
+    finally { if (c) c.release(); liveBusy = false; }
+  }, LIVE_EVERY_MS).unref();
   return true;
 }
 
-module.exports = { syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };
+module.exports = { liveDraftsTick, changedSince, _liveMarks: liveMarks, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };

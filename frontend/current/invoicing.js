@@ -818,8 +818,8 @@
       var a = ov.autoDrafts || {}, box = document.getElementById('inv-run-auto');
       if (box && a.enabled && a.lastAt && a.lastPeriod) {
         box.innerHTML = 'Drafts were prepared automatically ' + dt(a.lastAt) + ' for ' + dmy(a.lastPeriod.from) + ' – ' + dmy(a.lastPeriod.to) +
-          '. Create drafts now only adds what changed since.';
-      } else if (box && a.enabled) box.textContent = 'Drafts for the current week are prepared automatically each night.';
+          '. Since then drafts update by themselves within a few minutes of any calendar change — you do not need Create drafts.';
+      } else if (box && a.enabled) box.textContent = 'Drafts update by themselves within a few minutes of any calendar change (moved, cancelled, travel changed), and the whole week is checked each night.';
       if (box && a.lastError) box.innerHTML += ' <span class="inv-save-bad">' + esc(a.lastError) + '</span>';
       var j = ov.job;
       if (j && j.state === 'RUNNING') {
@@ -1216,7 +1216,7 @@
       '<label>Default trip allocation<select name="defaultTripAllocationMethod">' + opt('EQUAL_PER_CLIENT', 'Equal per unique client', s.defaultTripAllocationMethod) + opt('PER_SESSION', 'Per billable session', s.defaultTripAllocationMethod) + opt('MANUAL_WEIGHTED', 'Manual weighted', s.defaultTripAllocationMethod) + '</select></label>' +
       '<label>Completion rule<select name="completionRule">' + opt('PAST_CONFIRMED', 'Past confirmed sessions are delivered', s.completionRule) + opt('EXPLICIT_ONLY', 'Only sessions marked Completed', s.completionRule) + '</select></label>' +
       '<label>Timezone<input name="timezone" value="' + esc(s.timezone) + '"></label>' +
-      '<label class="wide inv-check"><input type="checkbox" name="autoDraftsEnabled"' + (s.autoDraftsEnabled !== false ? ' checked' : '') + '> Prepare drafts every night for the current week (so Create drafts is quick)</label>' +
+      '<label class="wide inv-check"><input type="checkbox" name="autoDraftsEnabled"' + (s.autoDraftsEnabled !== false ? ' checked' : '') + '> Keep drafts up to date automatically — within minutes of calendar changes, plus a full check each night</label>' +
       '<label>Xero sales account code<input name="xeroSalesAccountCode" value="' + esc(s.xeroSalesAccountCode || '') + '" placeholder="e.g. 200" title="The revenue account in Xero these invoices post to. Blank = nothing is copied to Xero."></label>' +
       '<label>Xero tax type — GST-free<input name="xeroTaxTypeGstFree" value="' + esc(s.xeroTaxTypeGstFree || 'EXEMPTOUTPUT') + '"></label>' +
       '<label>Xero tax type — GST 10%<input name="xeroTaxTypeGst" value="' + esc(s.xeroTaxTypeGst || 'OUTPUT') + '"></label>' +
