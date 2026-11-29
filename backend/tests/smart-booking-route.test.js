@@ -2220,7 +2220,7 @@ describe('legs settle in place; estimates look provisional', () => {
   });
   test('the CSS eases top/height (never while dragging) and styles the estimate; the panel never calls an estimate calculated', () => {
     expect(SHELL).toMatch(/\.travel-overlay:not\(\.drag-preview\):not\(\.dragging\):not\(\.preview\) \{ transition: top 140ms var\(--ease-out\), height 140ms var\(--ease-out\); \}/);
-    expect(SHELL).toMatch(/\.travel-overlay\.estimate \{ border-left-style: dashed; \}/);   // solid fill, dashed bar (22 Nov 2026)
+    expect(SHELL).not.toMatch(/\.travel-overlay\.estimate \{ border-left-style: dashed; \}/);   // one solid bar for every leg (29 Nov 2026)
     expect(TRAVEL).toContain("seg.routeReal === false ? 'Estimate — route unavailable' : 'Calculated route'");
     expect(TRAVEL).not.toMatch(/function refreshDayOverlays\(day\) \{[^}]*clearDayOverlays\(day\)/);
   });
