@@ -504,8 +504,8 @@
     return '<div class="calc"><div class="kv">' + rows.join('') + '</div>' + legs + ovr + '</div>';
   }
 
-  async function renderInvoiceDetail(el, id) {
-    el.innerHTML = skel(10);
+  async function renderInvoiceDetail(el, id, opts) {
+    if (!(opts && opts.quiet)) el.innerHTML = skel(10);
     var d = await get('/invoices/' + encodeURIComponent(id));
     var inv = d.invoice, biz = d.business || {};
     var editable = inv.status === 'DRAFT' || inv.status === 'NEEDS_ATTENTION';
@@ -548,8 +548,11 @@
     var lines = d.lines.filter(function (l) { return l.line_status !== 'VOIDED'; });
     var lineRows = lines.map(function (l) {
       var removed = l.line_status === 'REMOVED';
-      var src = l.calendar_event_id ? '<div class="src">Source: calendar event · ' + esc(l.event_title || '') + (l.event_start ? ' · ' + dt(l.event_start) : '') + (l.event_deleted ? ' (deleted)' : '') + '</div>' : '';
-      var acts = editing ? '' : '<button class="mini" type="button" data-inv="calc" data-line="' + esc(l.id) + '" aria-expanded="false">How calculated</button>';
+      var srcText = 'Source: calendar event · ' + esc(l.event_title || '') + (l.event_start ? ' · ' + dt(l.event_start) : '');
+      // Click → the calendar, on that event's week, with its side panel open.
+      var src = !l.calendar_event_id ? '' : (l.event_deleted ? '<div class="src">' + srcText + ' (deleted)</div>'
+        : '<div class="src"><button type="button" class="inv-link" data-inv="open-event" data-event="' + esc(l.calendar_event_id) + '" title="Open this event in the calendar">' + srcText + '</button></div>');
+      var acts = '';
       if (editing) {
         acts += removed
           ? '<button class="mini" type="button" data-inv="restore-line" data-line="' + esc(l.id) + '">Restore</button>'
@@ -560,7 +563,7 @@
       var ed = function (field, text, numeric) {
         return ce ? '<span class="inv-ce' + (numeric ? ' num' : '') + '" contenteditable="true" spellcheck="' + !numeric + '" data-line="' + esc(l.id) + '" data-field="' + field + '"' + (numeric ? ' inputmode="decimal"' : '') + '>' + esc(text) + '</span>' : esc(text);
       };
-      var qty = Number(l.quantity).toFixed(Number(l.quantity) % 0.01 ? 4 : 2);
+      var qty = Number(l.quantity).toFixed(2);
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td><div class="code">' + esc(l.item_code || '') + '</div><div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
         '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') + '</td>' +
         '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + '</td>' +
@@ -579,7 +582,7 @@
         : '<b>Invoice to</b>' + (inv.payer_name ? esc(inv.payer_name) : '<span style="color:#c2412e">Recipient not set</span>') + (inv.payer_reference ? '<br>Ref: ' + esc(inv.payer_reference) : '') + (inv.payer_email ? '<br>' + esc(inv.payer_email) : '') + '</div>') +
       '<div><b>From</b>' + esc(biz.name || 'Opal Therapy') + '<b>ABN</b>' + (biz.abn ? esc(biz.abn) : '<span style="color:#c2412e">Not set — Billing settings</span>') + '<b>Provider</b>' + esc(inv.practitioner_names || '—') + '</div>' +
       '<div><b>Invoice #</b>' + esc(inv.invoice_number) + '<b>Issue date</b>' + (editing ? '<input type="date" class="inv-ce-date" data-hdr="issueDate" value="' + esc(inv.issue_date || '') + '">' : dmy(inv.issue_date)) +
-      '<b>Due date</b>' + (editing ? '<input type="date" class="inv-ce-date" data-hdr="dueDate" value="' + esc(inv.due_date || '') + '">' : dmy(inv.due_date)) + '<b>Service period</b>' + dmy(inv.period_start) + ' – ' + dmy(inv.period_end) + '</div></div>' +
+      '<b>Due date</b>' + (editing ? '<input type="date" class="inv-ce-date" data-hdr="dueDate" value="' + esc(inv.due_date || '') + '">' : dmy(inv.due_date)) + '</div></div>' +
       '<table><thead><tr><th>Item code</th><th>Description</th><th class="num">Unit price</th><th class="num">Quantity</th><th class="num">GST</th><th class="num">Amount AUD</th><th></th></tr></thead><tbody id="inv-line-body">' + (lineRows || '<tr><td colspan="7" class="inv-empty">No lines.</td></tr>') + '</tbody></table>' +
       (editing ? '<div style="margin-top:8px"><button class="mini" type="button" data-inv="add-line-inline">+ Add line</button> <span id="inv-save-state" class="inv-dim" aria-live="polite"></span></div>' : '') +
       '<div class="totals"><div><span>Subtotal</span><span>' + money(inv.subtotal) + '</span></div><div><span>' + (inv.tax_treatment === 'GST_10_EXCLUSIVE' ? 'GST 10%' : 'GST (GST-free)') + '</span><span>' + money(inv.gst_total) + '</span></div>' +
@@ -752,8 +755,20 @@
       toast('Fixed', out && out.job ? 'The client\'s drafts are being updated in the background' : (out && out.stillMissing && out.stillMissing.length ? 'Something else is still missing for this client' : 'Saved for next time too'));
       if (out && out.job) watchJob(out.job.jobId, null);
       loadOverview();
-      if (state.invoiceId) refreshDetail(); else if (state.section === 'attention') go('attention');
+      // Stay where the click was: no skeleton, no jump to the top.
+      if (state.invoiceId) {
+        var y = window.scrollY, del0 = section();
+        if (del0) renderInvoiceDetail(del0, state.invoiceId, { quiet: true }).then(function () { window.scrollTo(0, y); }).catch(function () {});
+      } else if (state.section === 'attention') removeIssueRow(i.id);
     } catch (e) { btn.disabled = false; if (msg) msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+  }
+
+  /** Drop a fixed/dismissed item's row in place; the empty message only when none are left. */
+  function removeIssueRow(issueId) {
+    var b = document.querySelector('#view-invoicing [data-inv="dismiss"][data-id="' + String(issueId).replace(/"/g, '') + '"]');
+    var tr = b && b.closest('tr'); if (!tr) return;
+    var body = tr.parentNode; tr.remove();
+    if (body && !body.children.length) { var el = section(); if (el) el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>'; }
   }
 
   // Every attention item has one "Fix": a pop-up asking only for the missing
@@ -1567,7 +1582,7 @@
         case 'dismiss': {
           var dr = await ask('Why dismiss this item? (recorded)');
           if (!dr) return;
-          await post('/issues/' + id + '/dismiss', { reason: dr }); loadOverview(); go('attention'); break;
+          await post('/issues/' + id + '/dismiss', { reason: dr }); loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
         case 'manual-route': {
           modal('Enter route manually', '<div class="inv-note">Google could not route this leg. Enter the drive time and distance you verified; it is stored for future runs and audited.</div><div class="inv-kv"><div class="k">From</div><div>' + esc(btn.dataset.o) + '</div><div class="k">To</div><div>' + esc(btn.dataset.d) + '</div></div>' +
@@ -1579,6 +1594,14 @@
           var rf = document.getElementById('inv-route-form');
           try { await post('/routes/manual', { origin: btn.dataset.o, destination: btn.dataset.d, minutes: rf.elements.minutes.value, km: rf.elements.km.value, reason: rf.elements.reason.value }); closeModal(); toast('Route saved', 'Reprocess the item to apply it'); }
           catch (e) { document.getElementById('inv-route-msg').innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+          break;
+        }
+        case 'open-event': {
+          var evKey = 'E-' + btn.dataset.event;
+          if (typeof window.switchTab === 'function') window.switchTab('calendar');
+          window.__pendingEventDetailId = evKey;
+          // The calendar opens it once its events are loaded (or right away if they are).
+          setTimeout(function () { if (typeof window.__openPendingEventDetail === 'function') window.__openPendingEventDetail(); }, 60);
           break;
         }
         case 'to-calendar': {

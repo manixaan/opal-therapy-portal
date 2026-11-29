@@ -160,7 +160,7 @@
 <script src="/docpreview.js?v=6" defer></script>
 <script src="/opa.js?v=4" defer></script>
 <script src="/finance.js?v=1" defer></script>
-<script src="/invoicing.js?v=19" defer></script>
+<script src="/invoicing.js?v=20" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
 <script src="/supportpop.js?v=1" defer></script>
 <script src="/casenotes.js?v=6" defer></script>
@@ -204,7 +204,7 @@
      store and computeDayTravelSegments(), the calendar leg overlays and the
      travel details panel. Deferred and loaded ahead of profile.js and
      reports.js, both of which reach into it. -->
-<script src="/travel.js?v=83" defer></script>
+<script src="/travel.js?v=84" defer></script>
 <!-- Traffic alerts: a re-priced drive that now runs into a client session —
      point at it, offer Make room, Acknowledge or Ignore (today and tomorrow). -->
 <script src="/travel-alerts.js?v=1" defer></script>
@@ -15864,6 +15864,12 @@ function openBlockDetail(id) {
   const parts = [];
   if (s.patientId && !s.cancelled) {
     parts.push(`<button class="btn" onclick="closeBlockDetail(); quickBook('${s.patientId}')">＋ Book follow-up</button>`);
+  }
+  // Online session (29 Nov 2026): travel can still be drawn (a café for a video
+  // call) but is never billed. One button flips it; the invoice run reads it.
+  if (s.patientId && s.dbId && !s.cancelled && !(typeof isTravelBlock === 'function' && isTravelBlock(s))) {
+    const _online = !!(s.travel && s.travel.online);
+    parts.push(`<button type="button" class="btn${_online ? ' primary' : ''}" aria-pressed="${_online}" title="${_online ? 'Online session — travel is not billed. Click for face to face.' : 'Mark as an online session — travel is not billed.'}" onclick="setSessionOnline('${id}', ${!_online})">${_online ? 'Online ✓' : 'Make online'}</button>`);
   }
   // Reschedule = the time editor above (U-02): only where that editor exists.
   if (_movableTime) {

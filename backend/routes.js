@@ -2599,6 +2599,10 @@ router.patch('/api/events/:dbId/travel', requireAuth, async (req, res) => {
     const flag = (k) => (k in body ? (body[k] === null ? null : (body[k] === true ? true : undefined)) : null);
     const noDriveBefore = flag('noDriveBefore'), noDriveAfter = flag('noDriveAfter');
     if (noDriveBefore === undefined || noDriveAfter === undefined) return res.status(400).json({ error: 'noDriveBefore/noDriveAfter must be true or null' });
+    // Online session (29 Nov 2026): the drive may still happen (a café for a video
+    // call), but its travel is never billed. true, or null for face to face.
+    const online = flag('online');
+    if (online === undefined) return res.status(400).json({ error: 'online must be true or null' });
     const travel = {}, replaced = [];
     if ('before' in body) { replaced.push('before'); if (before) travel.before = before; }
     if ('after'  in body) { replaced.push('after');  if (after)  travel.after  = after; }
@@ -2608,6 +2612,7 @@ router.patch('/api/events/:dbId/travel', requireAuth, async (req, res) => {
     if ('desk' in body) { replaced.push('desk'); if (desk) travel.desk = desk; }
     if ('noDriveBefore' in body) { replaced.push('noDriveBefore'); if (noDriveBefore) travel.noDriveBefore = true; }
     if ('noDriveAfter'  in body) { replaced.push('noDriveAfter');  if (noDriveAfter)  travel.noDriveAfter  = true; }
+    if ('online' in body) { replaced.push('online'); if (online) travel.online = true; }
     const r = await db.pool.query(
       `UPDATE events
           SET custom_metadata = COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('travel',

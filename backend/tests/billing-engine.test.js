@@ -432,3 +432,11 @@ describe('invoice numbering + display status', () => {
     expect(S.displayStatus({ status: 'DRAFT', total: '100.00', amount_paid: '0.00', due_date: '2026-09-01' }, '2026-09-29')).toBe('DRAFT');
   });
 });
+
+describe('online sessions never bill travel (29 Nov 2026)', () => {
+  test('a session marked Online in the side panel is telehealth', () => {
+    expect(S.isTelehealth({ custom_metadata: { travel: { online: true } } })).toBe(true);
+    expect(S.isTelehealth({ custom_metadata: { travel: {} } })).toBe(false);
+    expect(S.isTelehealth({ custom_metadata: { booking: { kind: 'telehealth_ot' } } })).toBe(true);
+  });
+});

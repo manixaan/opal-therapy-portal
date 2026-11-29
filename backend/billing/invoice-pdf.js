@@ -40,9 +40,8 @@ function money(v) {
 function qty(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return String(v);
-  // Show 2 dp unless more precision is needed to reproduce the amount.
-  const s4 = n.toFixed(4);
-  return s4.endsWith('00') ? n.toFixed(2) : s4.replace(/0+$/, '');
+  // Always 2 dp (owner, 29 Nov 2026).
+  return n.toFixed(2);
 }
 
 function wrap(text, font, size, maxWidth) {

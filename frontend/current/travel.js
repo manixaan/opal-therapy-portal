@@ -936,6 +936,7 @@ function registerTravelUndo(s, prev, label) {
         desk: was.desk || null,
         noDriveBefore: was.noDriveBefore === true ? true : null,
         noDriveAfter:  was.noDriveAfter  === true ? true : null,
+        online: was.online === true ? true : null,
       }),
     });
     if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).error) || ('HTTP ' + r.status));
@@ -2458,6 +2459,33 @@ function betweenTravelPlan(curr, next, base) {
   Object.assign(out, { mode: 'home', home: Object.assign({}, base, { baseId: base.baseId || null }), toBase, fromBase });
   return out;
 }
+/* Online session (29 Nov 2026): travel stays on the calendar, but invoicing
+   never bills it. on: true = online, false = face to face. */
+async function setSessionOnline(sessionId, on) {
+  const s = window.SESSIONS && window.SESSIONS[sessionId];
+  if (!s || !s.dbId) { showToast('Not saved', 'This block has no saved appointment behind it yet.', 'warn'); return false; }
+  const prev = Object.assign({}, s.travel || {});
+  const next = Object.assign({}, prev);
+  if (on) next.online = true; else delete next.online;
+  s.travel = next;
+  try {
+    const r = await fetch('/api/events/' + encodeURIComponent(s.dbId) + '/travel', {
+      method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ online: on ? true : null }),
+    });
+    if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).error) || ('HTTP ' + r.status));
+    registerTravelUndo(s, prev, on ? 'Make online' : 'Face to face');
+    showToast(on ? 'Online session' : 'Face to face', on ? 'Travel for this session will not be billed.' : 'Travel for this session can be billed.');
+    if (typeof openBlockDetail === 'function') openBlockDetail(sessionId);
+    return true;
+  } catch (e) {
+    s.travel = prev;
+    showToast('Could not change the session', e.message, 'warn');
+    return false;
+  }
+}
+window.setSessionOnline = setSessionOnline;
+
 /* Save the choice for the gap after this session. mode: 'direct' | 'home' | null (automatic). */
 async function setBetweenTravel(sessionId, mode) {
   const s = window.SESSIONS && window.SESSIONS[sessionId];

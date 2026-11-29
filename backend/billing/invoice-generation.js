@@ -712,6 +712,11 @@ async function prepare(q, orgId, opts) {
         continue;
       }
       if (opts.clientIds && opts.clientIds.length && !opts.clientIds.includes(clientId)) continue;
+      // Travel is billable only beside a face-to-face session with this client that
+      // day; travel for an online session (or no session) is never offered for billing.
+      const faceToFace = sessions.some(s => String(s.ev.client_id) === clientId && String(s.ev.user_id) === String(t.user_id)
+        && s.ev.local_date === t.local_date && !s.res.telehealth);
+      if (!faceToFace) continue;
       issues.raise('TRAVEL_BLOCK_NOT_INVOICED', { eventId: t.id, clientId, practitionerId: t.user_id, serviceDate: t.local_date,
         message: `Travel block "${t.title || 'Travel'}" on ${S.displayDate(t.local_date)} (${t.practitioner_name}, ${mins} min) for ${b.clientName || 'the client'} is not billed yet.`,
         fixTarget: { kind: 'travel_block', eventId: t.id, clientId, clientName: b.clientName || null, date: t.local_date, minutes: mins } });
@@ -1126,7 +1131,8 @@ async function runInvoicing(opts) {
       clientRecipient.set(ev.client_id, { profile: s.profile, payer: s.payer, recipientIssues: s.recipientIssues });
       const planned = [S.buildSessionLine({ serviceDate: ev.local_date, minutes: s.res.minutes, rate: s.rate, mmm: s.mmm,
         sessionLabel: settings.sessionDescription, telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot })];
-      if (s.travel && s.travel.allocation) {
+      // Travel is billed only with a face-to-face session — never an online one.
+      if (s.travel && s.travel.allocation && !s.res.telehealth) {
         planned.push(...S.buildTravelLines({ serviceDate: ev.local_date, allocation: s.travel.allocation, rate: s.rate,
           practitionerName: ev.practitioner_name, legs: s.travel.legs }));
       }

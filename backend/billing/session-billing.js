@@ -23,7 +23,9 @@ const MAX_SESSION_MINUTES = 8 * 60;
 function isTelehealth(ev) {
   const kind = ev.custom_metadata && ev.custom_metadata.booking && ev.custom_metadata.booking.kind;
   // A Smart Booking telehealth kind is telehealth even when no Teams link was made.
-  return !!ev.is_teams_meeting || ev.event_type === 'teams_meeting' || /^telehealth/.test(String(kind || ''));
+  // Marked Online in the side panel: travel may be drawn, but it is never billed.
+  const online = !!(ev.custom_metadata && ev.custom_metadata.travel && ev.custom_metadata.travel.online === true);
+  return online || !!ev.is_teams_meeting || ev.event_type === 'teams_meeting' || /^telehealth/.test(String(kind || ''));
 }
 
 function durationMinutes(ev) {
