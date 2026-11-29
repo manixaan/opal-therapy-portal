@@ -210,7 +210,7 @@ describe('quick fix: recipient', () => {
 });
 
 describe('every billable calendar item is accounted for', () => {
-  test('a report-writing block is asked about once; "Bill it" bills its minutes in the background; "Billed in Splose" is remembered', async () => {
+  test('a report-writing block is asked about once; "Bill it" bills its minutes in the background; "Not billable" is remembered; nothing is left to Splose', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
@@ -232,7 +232,14 @@ describe('every billable calendar item is accounted for', () => {
     expect(lines[0]).toMatchObject({ component: 'NF2F', calendar_event_id: fca });
     expect(Number(lines[0].quantity)).toBeCloseTo(1.5, 4);
     const a2 = asks.find(a => a.calendar_event_id === pr2);
-    expect((await agent.post(`/api/invoicing/issues/${a2.id}/quick-fix`).send({ decision: 'SPLOSE' })).status).toBe(200);
+    // "Billed in Splose" is no longer an answer: the portal invoices everything.
+    expect((await agent.post(`/api/invoicing/issues/${a2.id}/quick-fix`).send({ decision: 'SPLOSE' })).status).toBe(400);
+    // An answer saved before the change does not settle the block: it is asked about again.
+    await db.pool.query(`INSERT INTO billing_event_decisions (event_id, organisation_id, decision) VALUES ($1,$2,'SPLOSE')`, [pr2, org.id]);
+    await run(agent, day(0), day(4));
+    expect((await openIssues(agent, 'REPORT_NOT_BILLED')).map(a => a.calendar_event_id)).toEqual([pr2]);
+    const a3 = (await openIssues(agent, 'REPORT_NOT_BILLED'))[0];
+    expect((await agent.post(`/api/invoicing/issues/${a3.id}/quick-fix`).send({ decision: 'NOT_BILLABLE' })).status).toBe(200);
     await run(agent, day(0), day(4));
     expect(await openIssues(agent, 'REPORT_NOT_BILLED')).toHaveLength(0);
     expect((await invoices(agent)).find(i => i.client_id === 'r2')).toBeUndefined();

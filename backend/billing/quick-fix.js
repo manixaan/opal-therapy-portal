@@ -115,7 +115,7 @@ async function addCaseNoteLine(tx, { orgId, userId, eventId, minutes }) {
 
 /** Remember the owner's answer for a calendar block (migration 096) and close its items. */
 async function decideEvent(tx, { orgId, userId, eventId, decision }) {
-  if (!['BILL', 'NOT_BILLABLE', 'SPLOSE'].includes(decision)) throw err(400, 'Choose an answer');
+  if (!['BILL', 'NOT_BILLABLE'].includes(decision)) throw err(400, 'Choose an answer');
   const { rows: [ev] } = await tx.query(
     `SELECT e.id FROM events e JOIN users u ON u.id = e.user_id WHERE e.id = $1 AND u.organisation_id = $2`, [eventId, orgId]);
   if (!ev) throw err(404, 'Calendar block not found');

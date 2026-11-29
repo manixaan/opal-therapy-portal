@@ -703,7 +703,7 @@
       case 'REPORT_NOT_BILLED':
         title = 'Bill ' + (t.minutes || '?') + ' min ' + (t.label || 'report writing') + (t.clientName ? ' — ' + t.clientName : '') + ', ' + dmy(t.date) + '?';
         html = '';
-        foot = qfButtons([['NOT_BILLABLE', 'Not billable'], ['SPLOSE', 'Billed in Splose'], ['BILL', 'Bill it']]); break;
+        foot = qfButtons([['NOT_BILLABLE', 'Not billable'], ['BILL', 'Bill it']]); break;
       case 'TRAVEL_BLOCK_NOT_INVOICED':
         title = 'Bill ' + (t.minutes || '?') + ' min travel' + (t.clientName ? ' — ' + t.clientName : '') + ', ' + dmy(t.date) + '?';
         html = '';

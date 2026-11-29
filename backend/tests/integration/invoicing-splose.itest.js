@@ -326,12 +326,14 @@ describe('sessions synced from Splose that Splose has already invoiced', () => {
     expect(dbl[0].invoice_id).toBe(inv.id);
     expect((await detail(agent, inv.id)).invoice.status).toBe('READY');
 
-    // Splose unreadable: a new Splose-synced session is held back with an attention item.
+    // Splose unreadable: the portal still drafts a new Splose-synced session, with a warning (not blocking).
     await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(1), start: '13:00', sploseId: 'A3' });
     fake.failInvoices = true;
     s = await run(agent, day(1), day(1));
-    expect(s.sessionsIncluded).toBe(0);
-    expect(await openIssues(org.id, 'SPLOSE_UNAVAILABLE')).toHaveLength(1);
+    expect(s.sessionsIncluded).toBe(1);
+    const un = await openIssues(org.id, 'SPLOSE_UNAVAILABLE');
+    expect(un).toHaveLength(1);
+    expect(un[0].severity).toBe('WARNING');
   });
 });
 

@@ -191,9 +191,7 @@ async function prepare(q, orgId, opts) {
     if (sploseIssueRaised) return;
     sploseIssueRaised = true;
     issues.raise('SPLOSE_UNAVAILABLE', { serviceDate: opts.from, extraKey: 'splose',
-      message: splose.status === 'NOT_CONNECTED'
-        ? 'Splose is not connected, so Opal cannot check what Splose has already invoiced. Sessions synced from Splose are held back. Connect Splose in Settings, then reprocess.'
-        : 'Splose could not be read completely, so Opal cannot check what Splose has already invoiced. Sessions synced from Splose and Splose support activities are held back. Reprocess shortly.',
+      message: 'Splose could not be read, so this run could not check for older sessions Splose already invoiced, or read Splose support activities. Sessions were drafted anyway; any found invoiced in both will be flagged on the next run.',
       fixTarget: { kind: 'settings' } });
   };
   if (splose.status === 'UNAVAILABLE' && !eventScoped) raiseSploseUnavailable();
@@ -247,15 +245,13 @@ async function prepare(q, orgId, opts) {
   // 1. Event-level eligibility
   const evaluated = events.map(ev => ({ ev, res: S.evaluateEvent(ev, { now, completionRule: settings.completionRule, hasLocation: !!DR.eventAddress(ev) }) }));
   // 1a. A session synced from Splose that Splose has already invoiced (or marked
-  //     do-not-invoice) is Splose's; Opal skips it. Unknown → held, not billed.
+  //     do-not-invoice) is Splose's; Opal skips it. Unknown → drafted (warning).
   for (const item of evaluated) {
     const { ev, res } = item;
     if (res.state === 'SKIP' || !ev.splose_id || !ev.client_id) continue;
-    if (sploseHeld) {
-      raiseSploseUnavailable();
-      item.res = { ...res, state: 'ISSUE', issues: res.state === 'ISSUE' ? res.issues : [], heldForSplose: true };
-      continue;
-    }
+    // Splose unreadable: the portal still drafts the session (it is the invoicer);
+    // a double claim with an old Splose invoice is flagged once Splose is readable.
+    if (sploseHeld) { if (splose.status === 'UNAVAILABLE') raiseSploseUnavailable(); continue; }
     const pt = splose.apptPatients.get(`${ev.splose_id}|${ev.client_id}`);
     if (pt && pt.invoiceId) { item.res = { state: 'SKIP', reason: 'invoiced_in_splose' }; sploseInvoicedEventIds.push(ev.id); summary.invoicedInSplose++; }
     else if (pt && pt.doNotInvoice) item.res = { state: 'SKIP', reason: 'splose_do_not_invoice' };
@@ -980,7 +976,6 @@ async function refreshDraft(tx, invoiceId, { profile, payer, recipientIssues }) 
 }
 
 const REPORT_KINDS = { fca: 'FCA report', 'at-report': 'AT report', 'progress-report': 'Progress report', 'support-letter': 'Support letter' };
-const REPORT_MATCH_DAYS = 7;
 
 async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf2fParts, eventScoped }) {
   const params = [orgId, opts.from, opts.to, tz];
@@ -1008,16 +1003,11 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
     if (opts.clientIds && opts.clientIds.length && !opts.clientIds.includes(clientId)) continue;
     if (String(b.status || '').toLowerCase() === 'cancelled' || ['CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND'].includes(b.attendance)) continue;
     if (new Date(b.end_time) > now) continue;
-    if (b.decision === 'NOT_BILLABLE' || b.decision === 'SPLOSE') continue;
+    // The portal bills every report block (nothing is left to Splose): it is billed
+    // or asked about. An old "Billed in Splose" answer no longer settles it.
+    if (b.decision === 'NOT_BILLABLE') continue;
     const label = REPORT_KINDS[bk.kind] || 'Report writing';
     const secs = NF.blockSeconds(b);
-    // Splose has (or will bill) a matching support activity → it is Splose's, even after "Bill it".
-    if (splose.status === 'OK' && Array.isArray(splose.activities)) {
-      const lo = plusDays(b.local_date, -REPORT_MATCH_DAYS); const hi = plusDays(b.local_date, REPORT_MATCH_DAYS);
-      const match = splose.activities.some(a => a && !a.archived && !a.deletedAt && String(a.patientId) === clientId && a.start
-        && (() => { const d = SB.localDate(a.start, tz); return d >= lo && d <= hi; })());
-      if (match) continue;
-    }
     if (b.decision === 'BILL') {
       // Billed like non-face-to-face work: the block's length, the client's zone and session rate.
       nf2fParts.push({ ev: { ...b, client_id: clientId, client_name: bk.clientName || null }, block: b,
