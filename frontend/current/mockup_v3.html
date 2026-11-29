@@ -223,6 +223,7 @@
      tiles, tab-leave prompt, and "changed inside Splose" alerts. Wraps
      switchTab and commitMove once the shell has defined them. -->
 <script src="/splose-sync.js?v=16" defer></script>
+<script src="/session-cancel.js?v=1" defer></script>
 <!-- Settings → Calendar sync: Off / Sync manually / Automatic for Outlook both
      ways, and the three-tab Sync now review (migration 081, 19 Nov 2026). -->
 <script src="/sync-settings.js?v=6" defer></script>
@@ -2930,10 +2931,14 @@ window.opIcon = function (name, size) {
   .session[data-type="outlook"]    { background: var(--c-outlook-bg);    border-left-color: var(--c-admin); }
   /* Keep legacy .support class working */
   .session.cancelled {
-    opacity: 0.6;
+    opacity: 0.55;
+    filter: grayscale(1);
     text-decoration: line-through;
     border-left-style: dashed;
+    cursor: default;
   }
+  .session.cancelled .resize-handle { display: none; }
+  .session.cancelled:hover { opacity: 0.7; }
   .session.cancelled::before {
     content: "Cancelled"; position: absolute; top: 3px; right: 4px;
     font-size: 8px; background: var(--danger); color: white;
@@ -11925,8 +11930,8 @@ function _calColPointerDown(e) {
   if (e.button !== 0) return;
   if (document.getElementById('event-popup-backdrop')) return;
   if (dragState.isCreating) return;
-  if (e.target.closest('.session') ||
-      e.target.closest('.resize-handle') ||
+  if (e.target.closest('.session:not(.cancelled)') ||
+      e.target.closest('.session:not(.cancelled) .resize-handle') ||
       e.target.closest('.slot-card') ||
       e.target.classList.contains('drag-block') ||
       e.target.closest('.cal-preview-block') ||
@@ -15167,6 +15172,10 @@ function filterAlerts(cat) {
 /* ---------- Attach click + drag to each session ---------- */
 function attachBlockInteractivity(el, id) {
   el.addEventListener('pointerdown', (e) => {
+    // A cancelled session (29 Nov 2026) cannot be clicked: an ordinary click
+    // falls through to the time slot beneath, so a new booking can go in the
+    // same place. Only a two-finger click (its menu) reaches it.
+    if (SESSIONS[id] && SESSIONS[id].cancelled) return;
     e.stopPropagation();
     const handle = e.target && e.target.closest && e.target.closest('.resize-handle');
     if (handle) { onBlockResizeStart(e, id, handle.dataset.resize); return; }
@@ -15174,7 +15183,11 @@ function attachBlockInteractivity(el, id) {
   });
   el.tabIndex = 0;
   el.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openBlockDetail(id); }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (SESSIONS[id] && SESSIONS[id].cancelled) { const r = el.getBoundingClientRect(); showCalContextMenu(r.left + 8, r.top + 8, id); return; }
+      openBlockDetail(id);
+    }
   });
   // Right-click → context menu with Delete option
   el.addEventListener('contextmenu', (e) => {
@@ -15204,10 +15217,16 @@ function showCalContextMenu(x, y, id) {
       <span class="ctx-icon">${opIcon('clock', 13)}</span> Precision move${CAL_SELECTION.has(id) && CAL_SELECTION.size > 1 ? ` (${CAL_SELECTION.size} sessions)` : ''}
     </div>` : ''}
     ${window.Nf2f && Nf2f.menuItems ? Nf2f.menuItems(s) : ''}
+    ${s.cancelled && s.dbId ? `<div class="cal-ctx-menu-item" onclick="closeCalContextMenu(); SessionCancel.reinstate('${id}')">
+      <span class="ctx-icon">${opIcon('refresh', 13)}</span> Reinstate session
+    </div>` : ''}
+    ${!s.cancelled && window.SessionCancel && SessionCancel.canCancel(s) ? `<div class="cal-ctx-menu-item" onclick="closeCalContextMenu(); SessionCancel.open('${id}')">
+      <span class="ctx-icon">${opIcon('x', 13)}</span> Cancel session…
+    </div>` : ''}
     <div class="cal-ctx-menu-sep"></div>
     <div class="cal-ctx-menu-item" style="color:var(--danger,#c2412e);"
          onclick="ctxDeleteEvent('${id}')">
-      <span class="ctx-icon">${opIcon('trash', 13)}</span> Delete event
+      <span class="ctx-icon">${opIcon('trash', 13)}</span> Delete event${s.cancelled ? '' : ' (booked by mistake)'}
     </div>
   `;
   document.body.appendChild(menu);
@@ -15886,13 +15905,21 @@ function openBlockDetail(id) {
   }
   // Delete — only shown for events that have a DB record. Opens the shared
   // styled confirmation (travel-block cascade stated) — no browser dialogs.
+  // Cancel (29 Nov 2026): the session was called off — it stays, greyed, and
+  // is recorded as a cancellation. Delete is for a booking made by mistake.
+  if (!s.cancelled && window.SessionCancel && SessionCancel.canCancel(s)) {
+    parts.push(`<button class="btn" title="The session was called off: it stays on the calendar, greyed, and is recorded as a cancellation" onclick="SessionCancel.open('${id}')">Cancel session</button>`);
+  }
   if (s.dbId) {
     parts.push(`<button class="btn"
       style="color:var(--danger,#c2412e);border-color:var(--danger,#c2412e);background:transparent;"
+      title="Booked by mistake: removes it from the calendar, Outlook and Splose"
       onclick="bdDeleteEvent('${id}')">${opIcon('trash', 13)} Delete</button>`);
   }
 
-  if (s.cancelled) {
+  if (s.cancelled && s.dbId) {
+    parts.push(`<button class="btn primary" onclick="SessionCancel.reinstate('${id}')">Reinstate session</button>`);
+  } else if (s.cancelled) {
     parts.push(`<button class="btn primary" onclick="closeBlockDetail(); switchTab('reschedule')">Open reschedule inbox</button>`);
   } else {
     // Close dismisses — no fill: the footer's emphasis is for an action (U-10).
@@ -20405,6 +20432,9 @@ function groupEventsByDay(events) {
           clientId: event.client_id != null ? String(event.client_id) : null,
           // A repeating appointment's series (recurrence.js, migration 075).
           seriesId: event.series_id || null, seriesIndex: event.series_index != null ? event.series_index : null,
+          // Cancelled (not deleted) in the portal — greyed, beside new bookings (29 Nov 2026).
+          cancelled: String(event.status || '').toLowerCase() === 'cancelled',
+          cancellation: (event.custom_metadata && event.custom_metadata.cancellation) || null,
         });
       } else {
         // dayOfWeek didn't match any known key — should never happen with 7-day grid,
@@ -20749,6 +20779,8 @@ function mergeEventsIntoDayData(eventsByDay, onlyDays) {
             seriesId: session.seriesId || null,
             seriesIndex: session.seriesIndex,
             notesHtml: session.notesHtml || '',
+            cancelled: !!session.cancelled,
+            cancellation: session.cancellation || null,
           });
           session.sessionId = id;   // the Today agenda's Open button opens this tile
           if (SESSIONS[id]) {

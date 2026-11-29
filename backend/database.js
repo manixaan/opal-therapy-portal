@@ -1055,7 +1055,9 @@ async function upsertOutlookEvent(userId, eventData) {
           -- survive untouched. A non-NULL parameter (including '' and '{}') is
           -- authoritative and overwrites. Graph never reports a legitimately
           -- NULL subject/start/end for a live event, so nothing real is lost.
-          title                    = COALESCE($1, title),
+          -- A session cancelled in the portal keeps its real title here; Outlook
+          -- shows "Cancelled: …" and that echo must not overwrite it (29 Nov 2026).
+          title                    = CASE WHEN LOWER(COALESCE(status, '')) = 'cancelled' THEN title ELSE COALESCE($1, title) END,
           -- An app-side move whose Outlook write failed (or was never sent:
           -- write-back off) is still waiting to be pushed (last_modified_by =
           -- 'app', sync_status = 'pending'). The delta feed then carries

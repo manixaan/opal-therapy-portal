@@ -368,6 +368,7 @@ async function updateOutlookEvent(accessToken, outlookEventId, eventData) {
     if (eventData.location   !== undefined) outlookEvent.location   = { displayName: eventData.location || '' };
     if (eventData.categories !== undefined) outlookEvent.categories = eventData.categories;
     if (eventData.body       !== undefined) outlookEvent.body       = { contentType: 'text', content: eventData.body };
+    if (eventData.showAs     !== undefined) outlookEvent.showAs     = eventData.showAs;   // 'free' for a cancelled session
 
     const response = await axios.patch(
       `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/calendar/events/${outlookEventId}`,
