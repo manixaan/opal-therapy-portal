@@ -2,8 +2,12 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **tab-unproven**
-Addressed since last audit (2026-11-26, commit `f5fc28d`): no — zero new commits
+Addressed since last audit (2026-11-28, commit `d8c861c`): no — the 15 commits landed since
+then are all calendar/invoicing/Xero work; none touch WHODAS/assessment files
 Created (any located code): yes
+
+*Reconfirmed 2026-11-29 (weekly full-suite run, Sunday UTC):* `whodas-*`/`assessment-*` suites
+still pass clean inside tonight's full `npm test` and `npm run test:integration` runs.
 
 *Reconfirmed 2026-11-28:* independently re-ran all 6 unit suites (484/484
 passed) and `whodas.itest.js` + `assessments.itest.js` (2 suites / 81 passed)
@@ -40,7 +44,7 @@ Both files apply `router.use('/api/<x>', requireAuth)` then per-route
   pending/to-remove, and source originals for keepers. This doesn't gate whether WHODAS 2.0
   itself works — it's a separate catalogue-curation job.
 
-## Commits since last audit (2026-11-26)
+## Commits since last audit (2026-11-28)
 
 None touch `whodas-routes.js` or `assessments-routes.js`.
 

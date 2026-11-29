@@ -2,8 +2,15 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **built-untested**
-Addressed since last audit (2026-11-26, commit `f5fc28d` — unchanged, zero new commits tonight): no
+Addressed since last audit (2026-11-28, commit `d8c861c`): no — the 15 commits landed since
+then are all calendar/invoicing/Xero work; none touch `resource-hub-r2-routes.js` or
+`profile-routes.js`
 Created (any located code): yes
+
+*Reconfirmed 2026-11-29 (weekly full-suite run, Sunday UTC):* same gap, same evidence — no
+integration test anywhere calls `/api/profile/cpd/:id/approve` or `/reject` (re-grepped the
+full test tree tonight), and the self-tracked RH2 CPD/PD log still passes clean in the full
+suite runs.
 
 ## Located files — two different code paths, easy to conflate
 
@@ -47,9 +54,9 @@ None recorded directly on this card, but the tracker's own `next_action` is stil
 "Decide whether this card merges into Employee Personal Page, then add an integration test for
 the CPD approval round trip."
 
-## Commits since last audit (2026-11-26)
+## Commits since last audit (2026-11-28)
 
-None — `origin/develop` is unchanged at `f5fc28d`.
+None touch `resource-hub-r2-routes.js` or `profile-routes.js`.
 
 ## Note on the evidence label
 

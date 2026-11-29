@@ -59,18 +59,24 @@ from xero and then upload that to claude and ask the limiations and features we 
 ## Where it lives today
 
 `backend/finance-routes.js` (Finance tab, owner-only), `backend/accounting-routes.js` (Xero
-sync/reconciliation), `backend/onboarding-payroll-routes.js`, `backend/invoicing-routes.js`.
-All owner-gated. 128 unit tests and 96 integration tests pass tonight, all against a mocked
-Xero client.
+sync/reconciliation), `backend/onboarding-payroll-routes.js`, `backend/invoicing-routes.js`,
+`backend/xero-api.js`. All owner-gated. 128+ unit tests and 96+ integration tests pass tonight,
+all against a mocked Xero client. 2026-11-29: `xero-api.js`'s OAuth scopes were corrected
+(`accounting.transactions`/`accounting.reports.read` → granular `accounting.invoices`/
+`accounting.payments.read`/`accounting.reports.profitandloss.read`) because new Xero apps
+reject the old broad scopes — a real prerequisite fix, pinned by the new
+`tests/xero-scopes.test.js`, but still unverified against a live Xero app.
 
 ## Start here
 
 This is CRITICAL-level work (accounting/Xero, owner-only financial data). Before writing any
 more code, confirm a real Xero sandbox connection live: open the Accounting tab as the owner in
 a real browser against staging, and attempt the OAuth connect flow with a genuine Xero
-developer sandbox account. Record whatever happens — success, or the specific error — in
-`docs/qa/BROWSER_QA_RESULTS.md`. Every test so far mocks Xero, so this is the one thing no
-amount of further unit/integration testing can substitute for.
+developer sandbox account — the granular scopes fixed tonight should now be accepted by a
+newly-created Xero app, so this is the first time the connect flow is actually likely to work.
+Record whatever happens — success, or the specific error — in `docs/qa/BROWSER_QA_RESULTS.md`.
+Every test so far mocks Xero, so this is the one thing no amount of further unit/integration
+testing can substitute for.
 
 ## Done means
 

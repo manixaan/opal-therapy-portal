@@ -2,8 +2,12 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **needs-refinement**
-Addressed since last audit (2026-11-26, commit `f5fc28d`): no — zero new commits
+Addressed since last audit (2026-11-28, commit `d8c861c`): no — the 15 commits landed since
+then are all calendar/invoicing/Xero work; none touch mobile/case-note files
 Created (any located code): yes
+
+*Reconfirmed 2026-11-29 (weekly full-suite run, Sunday UTC):* `mobile-*`/`case-note-*` suites
+still pass clean inside tonight's full `npm test` and `npm run test:integration` runs.
 
 *Reconfirmed 2026-11-28:* independently re-ran `mobile-calendar.test.js`,
 `mobile-event-edit.test.js`, `mobile-move.test.js`, `mobile-routes.test.js`,
@@ -55,12 +59,11 @@ read another user's drafts"). Self-scoped by design, not broken.
   is unchecked.
 - Calendar View — todo, no detail recorded.
 
-## Commits since last audit (2026-11-26)
+## Commits since last audit (2026-11-28)
 
-None — `origin/develop` is unchanged at `f5fc28d`. (The mobile/case-note commits this audit
-first noticed — `2ae079b`, `c6d599a`, `9874238`, `e4fa521`, `e222a77` — all predate
-2026-11-26 and are already reflected in the passing test counts above; they are not new
-tonight.)
+None touch any mobile-*/case-note-*.js file. The 15 commits since `d8c861c` are all
+calendar/invoicing/Xero work — see Portal - Splose - Outlook Integration Works and Xero
+Integration Works.
 
 ## Note on the evidence label
 

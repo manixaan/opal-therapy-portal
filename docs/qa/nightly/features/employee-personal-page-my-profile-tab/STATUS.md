@@ -2,8 +2,16 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **built-untested**
-Addressed since last audit (2026-11-26, commit `f5fc28d`): no — zero new commits tonight
+Addressed since last audit (2026-11-28, commit `d8c861c`): no — the 15 commits landed since
+then are all calendar/invoicing/Xero work; none touch `profile-routes.js`
 Created (any located code): yes
+
+*Reconfirmed 2026-11-29 (weekly full-suite run, Sunday UTC):* the guard-only unit suites and
+`credential-scans`/`documents`/`audit`/`stage2-pilot-readiness` integration files still pass
+clean inside tonight's full suite runs; `readonly-and-hardening.itest.js` still shows the same
+1 failure (root/chmod sandbox artifact, not a code defect). The leave/CPD approval round trip
+still has zero automated coverage anywhere in the full suite — grepped again tonight across
+every test file with the same result.
 
 ## Located files
 `backend/profile-routes.js` (leave, CPD, documents, credentials, work-schedule,
@@ -66,5 +74,5 @@ confirmed by grep) — it does not exercise the leave/CPD approval round trip.
 None on stage. Shares its core gap with "Professional Development" — see that
 card's note about merging or re-scoping.
 
-## Commits since last audit (2026-11-26, commit f5fc28d)
+## Commits since last audit (2026-11-28, commit d8c861c)
 None touch `profile-routes.js`.

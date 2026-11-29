@@ -2,8 +2,13 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **needs-refinement**
-Addressed since last audit (2026-11-26, commit `f5fc28d`): no — zero new commits
+Addressed since last audit (2026-11-28, commit `d8c861c`): no — the 15 commits landed since
+then are all calendar/invoicing/Xero work; none touch any `onboarding-*.js` file
 Created (any located code): yes
+
+*Reconfirmed 2026-11-29 (weekly full-suite run, Sunday UTC):* `onboarding-*` suites still pass
+clean inside tonight's full `npm test` (same single OCR-package artifact,
+`onboarding-document-reader.test.js`) and full `npm run test:integration` runs.
 
 *Reconfirmed 2026-11-28:* independently re-ran all 27 `onboarding-*.test.js`
 unit files (653/654 passed, same OCR-package artifact) and a 9-file
@@ -65,7 +70,7 @@ in addition to `requireAuth`. No unguarded route found.
   dynamic contract split, and make the employee contract dynamic like the Letter of Offer.
 - **Stage 3** — todo, no detail recorded.
 
-## Commits since last audit (2026-11-26)
+## Commits since last audit (2026-11-28)
 
 None touch any `onboarding-*.js` file.
 

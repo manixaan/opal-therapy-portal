@@ -7,7 +7,7 @@ prompt, replaced with a two-line "proven" note once a card reaches that label. S
 | Folder | Tracker stage | Evidence label | Addressed since last audit | START.md |
 |---|---|---|---|---|
 | [opa-mobile-companion](opa-mobile-companion/START.md) | idea | needs-refinement | no | [open](opa-mobile-companion/START.md) |
-| [portal-splose-outlook-integration-works](portal-splose-outlook-integration-works/START.md) | idea | needs-refinement | no | [open](portal-splose-outlook-integration-works/START.md) |
+| [portal-splose-outlook-integration-works](portal-splose-outlook-integration-works/START.md) | idea | needs-refinement | **yes** | [open](portal-splose-outlook-integration-works/START.md) |
 | [automated-reminders](automated-reminders/START.md) | idea | built-untested | no | [open](automated-reminders/START.md) |
 | [portal-onboarding-workflow](portal-onboarding-workflow/START.md) | idea | needs-refinement | no | [open](portal-onboarding-workflow/START.md) |
 | [clinical-resources](clinical-resources/START.md) | idea | **proven** | no | [open](clinical-resources/START.md) |
@@ -20,8 +20,12 @@ prompt, replaced with a two-line "proven" note once a card reaches that label. S
 | [update-opal-docs-register](update-opal-docs-register/START.md) | idea | untouched | no | [open](update-opal-docs-register/START.md) |
 | [xero-integration-works](xero-integration-works/START.md) | idea | tab-unproven | **yes** | [open](xero-integration-works/START.md) |
 
-Last updated: 2026-11-28, commit `d8c861c`. 14 commits landed since the last audit
-(2026-11-26, commit `f5fc28d`): 4 `feat(invoicing)` (touch Xero Integration Works — see
-that card), 5 `fix/feat(calendar)` and 5 `feat(assist)` (neither has a tracker card — see
-tonight's brief, §6). Every label above was independently re-verified against the current
-code and tests tonight, not carried forward from last night's write-up.
+Last updated: 2026-11-29, commit `400eee8`. 15 commits landed since the last audit
+(2026-11-28, commit `d8c861c`): 8 touch Portal - Splose - Outlook Integration Works (a new
+Cancel-vs-Delete session feature plus calendar styling/fixes) and 7 touch Xero Integration
+Works (an OAuth-scope fix, a deploy-checklist correction, plus invoicing UI work). No commits
+touched the other 11 cards. Today is Sunday UTC, so this is the weekly deep run: the full
+`npm test` and `npm run test:integration` suites both ran (see the morning brief's Technical
+detail for totals) in addition to each card's targeted tests. Every label above was
+independently re-verified against the current code and tests tonight, not carried forward
+from last night's write-up.

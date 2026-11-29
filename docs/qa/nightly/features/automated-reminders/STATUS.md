@@ -2,9 +2,15 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **built-untested**
-Addressed since last audit (2026-11-26, commit `f5fc28d`): no — zero new commits tonight
+Addressed since last audit (2026-11-28, commit `d8c861c`): no — the 15 commits landed since
+then are all calendar/invoicing/Xero work; none touch the Snapshot or a client-reminder system
 Created (any located code): partially — Therapist Snapshot exists, the client-facing
 reminder system does not.
+
+*Reconfirmed 2026-11-29 (weekly full-suite run, Sunday UTC):* `snapshot.itest.js` +
+`snapshot-billable-hours.itest.js` (9 tests) passed clean inside tonight's full
+`npm run test:integration` run; no `snapshot-routes.js`/`reports.js` test exists in the full
+unit run either, same gap as every prior night.
 
 This card bundles two unrelated things: a client-facing appointment reminder
 system (not built), and the Therapist Snapshot panel (built, lightly tested).
@@ -62,7 +68,7 @@ Outlook, which this audit's hard limits forbid touching).
 None — the tracker's checklist for the minimise function is accurate, not a
 disagreement.
 
-## Commits since last audit (2026-11-26, commit f5fc28d)
+## Commits since last audit (2026-11-28, commit d8c861c)
 None touch the Snapshot half, and none exist for the (non-existent)
 client-reminder half.
 

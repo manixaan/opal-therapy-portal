@@ -76,9 +76,11 @@ simplify this to high-level concepts"
 `backend/travel-outlook-sync.js`, `backend/travel-feasibility.js`, `backend/travel-cascade.js`,
 `backend/splose-sync-routes.js`, `backend/splose-link-routes.js`, `backend/splose-poller.js`,
 `backend/splose-api.js`, `backend/splose-match.js`, `backend/splose-credentials.js`,
-`backend/outlook-oauth.js`, `backend/outlook-embed.js`. Calendar tab at
-`mockup_v3.html:5231`. All guarded. Reconfirmed 2026-11-28: a narrower slice (480 unit,
-101 integration) still passes clean.
+`backend/outlook-oauth.js`, `backend/outlook-embed.js`, and — new 2026-11-29 —
+`backend/event-cancel-routes.js` + `backend/event-cancel.js` (Cancel vs Delete) +
+`frontend/current/session-cancel.js`. Calendar tab at `mockup_v3.html:5231`. All guarded,
+including the new Cancel/Reinstate endpoints. Reconfirmed 2026-11-29 (weekly full-suite run):
+53 unit suites + 11 integration files for this card all pass clean.
 
 ## Start here
 
@@ -90,7 +92,9 @@ and add a single integration test that: creates a booking, edits it (asserts a "
 synced" state), syncs it, and confirms the Portal and Splose records match — this is the
 smallest piece of the checklist a Claude Code session can actually prove. Then a human still
 needs to open the live Calendar tab and stress-test real-world scheduling scenarios by hand —
-that part has no automated substitute.
+that part has no automated substitute. The new Cancel vs Delete feature (2026-11-29) is
+well-tested at the API level but its own commit message says it was never checked in a
+browser — add it to the human walkthrough alongside the existing checklist items.
 
 ## Done means
 

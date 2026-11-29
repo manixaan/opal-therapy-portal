@@ -2,7 +2,8 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **proven**
-Addressed since last audit (2026-11-26, commit `f5fc28d`): no — zero new commits
+Addressed since last audit (2026-11-28, commit `d8c861c`): no — the 15 commits landed since
+then are all calendar/invoicing/Xero work; none touch any `resource-*.js` file
 Created (any located code): yes
 
 *Reconfirmed 2026-11-28:* independently re-ran all 12 unit suites (398 passed,
@@ -14,6 +15,10 @@ FK violation + deadlock, but all tests still passed — looks like an
 exercised failure path, not a defect). Verified `e2e/tests/portal.spec.js`
 directly: its "Resource Hub shows approved starter content" test really does
 check `/api/resources` and the folder-create 403. `node --check`: OK.
+
+*Reconfirmed again 2026-11-29 (weekly full-suite run, Sunday UTC):* resource-* suites still
+pass clean inside tonight's full `npm test` (6177/6190, same OCR sandbox artifact elsewhere)
+and full `npm run test:integration` runs — no regression.
 
 ## Located files
 
@@ -48,7 +53,7 @@ functionally equivalent, not a defect. No unguarded route found.
 
 None recorded.
 
-## Commits since last audit (2026-11-26)
+## Commits since last audit (2026-11-28)
 
 None touch any resource-*.js file.
 

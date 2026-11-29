@@ -2,8 +2,13 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **tab-unproven**
-Addressed since last audit (2026-11-26, commit `f5fc28d`): no — zero new commits
+Addressed since last audit (2026-11-28, commit `d8c861c`): no — the 15 commits landed since
+then are all calendar/invoicing/Xero work; none touch `fca-routes.js`, `letter-routes.js` or
+`templates-routes.js`
 Created (any located code): yes
+
+*Reconfirmed 2026-11-29 (weekly full-suite run, Sunday UTC):* fca/letter/template suites still
+pass clean inside tonight's full `npm test` and `npm run test:integration` runs.
 
 *Reconfirmed 2026-11-28:* independently re-ran all 15 unit files (626/626
 passed) plus `fca-reports.itest.js`, `progress-note-letters.itest.js` and
@@ -44,7 +49,7 @@ correctly.
 - FCA, Progress Letter, Client Agreement Form — all todo, each with no recorded detail beyond
   the shared `next_action`: run all three document flows by hand through to a downloaded file.
 
-## Commits since last audit (2026-11-26)
+## Commits since last audit (2026-11-28)
 
 None touch `fca-routes.js`, `letter-routes.js` or `templates-routes.js`.
 
