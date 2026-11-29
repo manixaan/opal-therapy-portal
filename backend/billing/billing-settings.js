@@ -97,6 +97,7 @@ async function businessProfile(q, orgId) {
     paymentDetails: st.paymentDetails || DEFAULT_PAYMENT_DETAILS,
     footer: st.invoiceFooter || null,
     paymentTermsDays: st.paymentTermsDays,
+    timezone: st.timezone,
   };
 }
 

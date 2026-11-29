@@ -181,9 +181,11 @@ router.get('/api/invoicing/invoices', safe(async (req, res) => {
 }));
 
 router.get('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res) => {
-  const d = await Life.getInvoiceDetail(pool, orgId(req), req.params.id, { tz: await tz(req) });
-  if (!d) return res.status(404).json({ error: 'Invoice not found' });
+  // Settings are read once (business profile + timezone together), then the invoice.
   const business = await Settings.businessProfile(pool, orgId(req));
+  const d = await Life.getInvoiceDetail(pool, orgId(req), req.params.id, { tz: business.timezone || 'Australia/Perth' });
+  if (!d) return res.status(404).json({ error: 'Invoice not found' });
+  delete business.timezone;
   res.json({ ...d, business });
 }));
 

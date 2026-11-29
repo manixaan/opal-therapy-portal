@@ -149,7 +149,8 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
        LEFT JOIN invoices ri ON ri.id = i.reissue_of_invoice_id
       WHERE i.id = $1 AND i.organisation_id = $2`, [invoiceId, orgId]);
   if (!inv) return null;
-  const { rows: lines } = await q.query(
+  // The four reads are independent: run them side by side, not one after another.
+  const [{ rows: lines }, { rows: payments }, { rows: documents }, { rows: issues }] = await Promise.all([q.query(
     `SELECT l.*, to_char(l.service_date,'YYYY-MM-DD') AS service_date, u.name AS practitioner_name,
             e.title AS event_title, e.start_time AS event_start, e.end_time AS event_end, e.is_deleted AS event_deleted,
             tba.day_total_minutes, tba.day_total_km, tba.sessions_in_day, tba.allocated_minutes_before_cap,
@@ -159,18 +160,18 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
        LEFT JOIN users u ON u.id = l.practitioner_user_id
        LEFT JOIN events e ON e.id = l.calendar_event_id
        LEFT JOIN travel_billing_allocations tba ON tba.id = l.travel_allocation_id
-      WHERE l.invoice_id = $1 ORDER BY l.sort_order, l.created_at`, [invoiceId]);
-  const { rows: payments } = await q.query(
+      WHERE l.invoice_id = $1 ORDER BY l.sort_order, l.created_at`, [invoiceId]),
+  q.query(
     `SELECT p.id, p.amount, to_char(p.paid_on,'YYYY-MM-DD') AS paid_on, p.method, p.reference, p.created_at, u.name AS recorded_by
        FROM invoice_payments p LEFT JOIN users u ON u.id = p.recorded_by_user_id
-      WHERE p.invoice_id = $1 ORDER BY p.paid_on, p.created_at`, [invoiceId]);
-  const { rows: documents } = await q.query(
+      WHERE p.invoice_id = $1 ORDER BY p.paid_on, p.created_at`, [invoiceId]),
+  q.query(
     `SELECT id, version, is_final, file_name, byte_size, sha256, generated_at FROM invoice_documents
-      WHERE invoice_id = $1 ORDER BY version DESC`, [invoiceId]);
-  const { rows: issues } = await q.query(
+      WHERE invoice_id = $1 ORDER BY version DESC`, [invoiceId]),
+  q.query(
     `SELECT id, issue_type, severity, message, fix_target, created_at, client_id, calendar_event_id FROM billing_issues
       WHERE status = 'OPEN' AND (invoice_id = $1 OR (organisation_id = $2 AND client_id = $3 AND issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')))
-      ORDER BY created_at DESC`, [invoiceId, orgId, inv.client_id]);
+      ORDER BY created_at DESC`, [invoiceId, orgId, inv.client_id])]);
   const today = S.todayInTz(tz);
   return { invoice: { ...inv, display_status: S.displayStatus(inv, today) }, lines, payments, documents, issues };
 }

@@ -505,8 +505,16 @@
   }
 
   async function renderInvoiceDetail(el, id, opts) {
-    if (!(opts && opts.quiet)) el.innerHTML = skel(10);
-    var d = await get('/invoices/' + encodeURIComponent(id));
+    // A draft seen before (or prefetched on hover) draws at once from memory;
+    // the fresh copy then replaces it without blanking the page.
+    var cached = !(opts && (opts.fresh || opts.data)) && detailCache[id];
+    var d;
+    if (opts && opts.data) d = opts.data;
+    else if (cached) d = cached;
+    else {
+      if (!(opts && opts.quiet)) el.innerHTML = skel(10);
+      d = await fetchDetail(id);
+    }
     var inv = d.invoice, biz = d.business || {};
     var editable = inv.status === 'DRAFT' || inv.status === 'NEEDS_ATTENTION';
     var finalised = ['READY', 'SENT', 'PART_PAID', 'PAID'].indexOf(inv.status) >= 0;
@@ -593,7 +601,24 @@
       (biz.paymentDetails ? '<div class="inv-paydetails">' + esc(biz.paymentDetails).replace(/\n/g, '<br>') + '</div>' : '') +
       '</div></div></div>';
     state.detail = d;
+    if (cached) {
+      // Revalidate quietly; redraw only if this invoice is still the one on screen.
+      fetchDetail(id).then(function (fresh) {
+        if (state.invoiceId === id && document.body.contains(el) && JSON.stringify(fresh) !== JSON.stringify(cached)) renderInvoiceDetail(el, id, { quiet: true, data: fresh });
+      }).catch(function () {});
+    }
   }
+
+  var detailCache = {}, detailInflight = {};
+  function fetchDetail(id) {
+    if (detailInflight[id]) return detailInflight[id];
+    var p = get('/invoices/' + encodeURIComponent(id)).then(function (d) { detailCache[id] = d; return d; });
+    detailInflight[id] = p;
+    p.then(function () { delete detailInflight[id]; }, function () { delete detailInflight[id]; });
+    return p;
+  }
+  /** Warm the cache when the pointer rests on an invoice link, before the click lands. */
+  function prefetchDetail(id) { if (id && !detailCache[id] && !detailInflight[id]) fetchDetail(id).catch(function () {}); }
 
   /** One line above the invoice: has it been sent, and where is it in Xero. */
   function xeroStrip(inv) {
@@ -1346,12 +1371,12 @@
   }
 
   // ── Actions (delegated) ──────────────────────────────────────────────────
-  function openInvoice(id) {
+  function openInvoice(id, opts) {
     state.invoiceId = id;
     if (state.section !== 'invoices') { state.section = 'invoices'; }
     document.querySelectorAll('#inv-subnav button').forEach(function (b) { b.classList.toggle('active', b.dataset.sec === 'invoices'); });
     var el = section();
-    if (el) renderInvoiceDetail(el, id).catch(function (e) { denied(el, e); });
+    if (el) renderInvoiceDetail(el, id, opts).catch(function (e) { denied(el, e); });
     window.scrollTo(0, 0);
   }
   function openTrip(id, tab) {
@@ -1360,7 +1385,16 @@
     var el = section();
     if (el) renderTripDetail(el, id).catch(function (e) { denied(el, e); });
   }
-  function refreshDetail() { if (state.invoiceId) openInvoice(state.invoiceId); loadOverview(); }
+  // After a change: fetch the invoice again but keep it on screen while it loads
+  // (no skeleton flash), and update the summary cards after the invoice.
+  function refreshDetail() {
+    if (state.invoiceId) {
+      delete detailCache[state.invoiceId];
+      var el = section();
+      if (el && state.section === 'invoices') renderInvoiceDetail(el, state.invoiceId, { quiet: true, fresh: true }).catch(function (e) { denied(el, e); }).then(function () { loadOverview(); });
+      else { openInvoice(state.invoiceId, { fresh: true }); loadOverview(); }
+    } else loadOverview();
+  }
   function lineById(id) { return ((state.detail && state.detail.lines) || []).find(function (l) { return l.id === id; }); }
   function switchToInvoicing(then) {
     if (typeof window.switchTab === 'function') window.switchTab('invoicing');
@@ -1696,6 +1730,10 @@
     }
   }
 
+  document.addEventListener('mouseover', function (e) {
+    var t = e.target && e.target.closest && e.target.closest('#inv-root [data-inv="open"][data-id]');
+    if (t) prefetchDetail(t.dataset.id);
+  });
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-inv]');
     if (t && (t.closest('#view-invoicing') || t.closest('#inv-backdrop') || t.closest('#inv-cal-billing'))) {
