@@ -3510,9 +3510,9 @@ window.opIcon = function (name, size) {
   .travel-overlay:not(.drag-preview):not(.dragging):not(.preview) { transition: top 140ms var(--ease-out), height 140ms var(--ease-out); }
   /* Pinch zoom: legs move with the hours, not 140 ms behind them. */
   #cal-grid.cal-zooming .travel-overlay { transition: none !important; }
-  /* Priced from the suburb table, not a real route (yet): a dashed bar marks
-     it provisional (T-19); the fill stays solid (22 Nov 2026). */
-  .travel-overlay.estimate { border-left-style: dashed; }
+  /* Every leg carries the same solid 3 px bar (29 Nov 2026): the dashed
+     estimate bar and the double start/end-of-day bar are gone. Provisional
+     pricing still says so in the leg panel ("Estimate — route unavailable"). */
   .travel-overlay .t-ico { font-size: 11px; }
   .travel-overlay .t-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* Size tiers (travel.js _legTier, 21 Nov 2026 audit T-15/T-20): a leg under
@@ -3532,9 +3532,6 @@ window.opIcon = function (name, size) {
   .travel-overlay.t-no-dest .t-dest { display: none; }
   /* Idle-gap overlay CSS REMOVED (2026-08-09): the free-time/gap overlay no
      longer renders on the calendar — travel-leg indicators below remain. */
-  /* Start-of-day / end-of-day travel (base → first session, last session → base).
-     Same visual family as between-session travel but with a subtle left bar tag. */
-  .travel-overlay.start:not(.estimate), .travel-overlay.end:not(.estimate) { border-left-style: double; border-left-width: 4px; }
   /* Movable travel (travel.js attachTravelLegDrag): the leg's time is the
      therapist's; dragging stores it on the owning appointment. */
   .travel-overlay.movable { cursor: grab; touch-action: none; }
@@ -4483,8 +4480,6 @@ window.opIcon = function (name, size) {
 .travel-overlay.preview { outline: 1.5px dashed color-mix(in srgb, var(--c-travel) 70%, transparent); pointer-events: none; z-index: 4; }
 .travel-overlay.preview.placeholder { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c-travel) 12%, transparent) 0 6px, transparent 6px 12px); color: var(--c-travel-ink); }
 .travel-overlay.suppressed { display: none !important; }
-/* The day's drive home, moved after a proposed last stop (travel.js _bspPreviewHomeAfter). */
-.travel-overlay.preview.home-after { border-left-style: double; border-left-width: 4px; }
 </style>
 </head>
 <body>
