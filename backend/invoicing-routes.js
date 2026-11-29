@@ -432,8 +432,8 @@ router.get('/api/invoicing/issues', safe(async (req, res) => {
 }));
 
 router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (req, res) => {
-  const reason = String((req.body || {}).reason || '').trim();
-  if (reason.length < 3) return res.status(400).json({ error: 'A reason is required to dismiss an attention item' });
+  // One click, no note (owner, 29 Nov 2026); a dismissed item is never raised again.
+  const reason = String((req.body || {}).reason || '').trim() || 'Dismissed';
   const r = await Life.withTx(pool, async tx => {
     const { rows: [it] } = await tx.query(
       `UPDATE billing_issues SET status = 'DISMISSED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = $4

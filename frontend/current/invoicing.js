@@ -1580,9 +1580,7 @@
           loadOverview(); go('attention'); break;
         }
         case 'dismiss': {
-          var dr = await ask('Why dismiss this item? (recorded)');
-          if (!dr) return;
-          await post('/issues/' + id + '/dismiss', { reason: dr }); loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
+          await post('/issues/' + id + '/dismiss', {}); loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
         case 'manual-route': {
           modal('Enter route manually', '<div class="inv-note">Google could not route this leg. Enter the drive time and distance you verified; it is stored for future runs and audited.</div><div class="inv-kv"><div class="k">From</div><div>' + esc(btn.dataset.o) + '</div><div class="k">To</div><div>' + esc(btn.dataset.d) + '</div></div>' +
