@@ -95,7 +95,10 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.getElementById('inv-backdrop')) closeModal(); });
 
   // ── Shell ────────────────────────────────────────────────────────────────
-  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention'], ['trips', 'Trips'], ['clients', 'Client billing'], ['payers', 'Payers'], ['runs', 'Runs'], ['settings', 'Billing settings']];
+  // Only Invoices and Needs attention are shown (29 Nov 2026). The Trips, Client
+  // billing, Payers, Runs and Billing settings renderers stay below, unlinked,
+  // so a tab can be brought back by adding it here.
+  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention']];
 
   function renderShell() {
     var el = root();
