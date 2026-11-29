@@ -117,6 +117,8 @@ function detectExternalChanges({ localEvents, sploseAppointments, pendingEventId
     // appointment is known (so it is never re-imported as "created") and
     // nothing about it is a Splose-side change.
     if (ev.is_deleted) continue;
+    // Cancelled in the portal (Cancel, not Delete): the cancel is the portal's own.
+    if (String(ev.status || '').toLowerCase() === 'cancelled') continue;
     const appt = bySplose.get(String(ev.splose_id));
     const base = { eventId: ev.id, userId: ev.user_id, sploseAppointmentId: String(ev.splose_id) };
     if (!appt) {
@@ -532,7 +534,7 @@ function createWatcher(deps) {
         return { skipped: true, reason: 'incomplete' };
       }
       const { rows: local } = await db.pool.query(
-        `SELECT id, user_id, splose_id, start_time, end_time, title, last_synced_to_splose, is_deleted FROM events
+        `SELECT id, user_id, splose_id, start_time, end_time, title, last_synced_to_splose, is_deleted, status FROM events
           WHERE splose_id IS NOT NULL
             AND start_time >= $1::timestamptz AND start_time <= $2::timestamptz`,
         [new Date(t0.getTime() - 1 * 86400000).toISOString(), new Date(t0.getTime() + windowDays * 86400000).toISOString()]
@@ -551,6 +553,7 @@ function createWatcher(deps) {
         `SELECT id, user_id, title, start_time, end_time, client_id, created_by_source, is_deleted, splose_id, splose_sync_ignored_at FROM events
           WHERE splose_id IS NULL AND client_id IS NOT NULL AND created_by_source = 'app'
             AND (is_deleted IS NULL OR is_deleted = FALSE)
+            AND LOWER(COALESCE(status, '')) <> 'cancelled'
             AND splose_sync_ignored_at IS NULL
             AND start_time >= $1::timestamptz AND start_time <= $2::timestamptz`,
         [new Date(t0.getTime() - 1 * 86400000).toISOString(), new Date(t0.getTime() + windowDays * 86400000).toISOString()]

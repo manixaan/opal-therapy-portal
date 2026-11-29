@@ -40,7 +40,12 @@ function durationMinutes(ev) {
  */
 function evaluateEvent(ev, { now = new Date(), completionRule = 'PAST_CONFIRMED', hasLocation } = {}) {
   if (ev.is_deleted) return { state: 'SKIP', reason: 'deleted' };
-  if (String(ev.status || '').toLowerCase() === 'cancelled') return { state: 'SKIP', reason: 'cancelled' };
+  // Cancelled in the portal (29 Nov 2026): billed only when the cancellation
+  // says to charge it (Cancellation Policy: under 48 hours' notice CAN be
+  // charged, session time at the normal rate — the therapist confirms it).
+  const cancellation = String(ev.status || '').toLowerCase() === 'cancelled';
+  const charged = cancellation && !!(ev.custom_metadata && ev.custom_metadata.cancellation && ev.custom_metadata.cancellation.charge === true);
+  if (cancellation && !charged) return { state: 'SKIP', reason: 'cancelled' };
   const mark = ev.attendance || null;
   if (mark === 'DID_NOT_ATTEND') return { state: 'SKIP', reason: 'did_not_attend' };
   if (mark === 'CANCELLED') return { state: 'SKIP', reason: 'cancelled' };
@@ -56,8 +61,8 @@ function evaluateEvent(ev, { now = new Date(), completionRule = 'PAST_CONFIRMED'
   const telehealth = isTelehealth(ev);
   const located = hasLocation != null ? hasLocation : !!(ev.location || (ev.manual_location && ev.manual_location.address));
   if (!telehealth && !located) issues.push('EVENT_NO_LOCATION');
-  if (issues.length) return { state: 'ISSUE', issues, minutes, telehealth };
-  return { state: 'BILLABLE', minutes, telehealth };
+  if (issues.length) return { state: 'ISSUE', issues, minutes, telehealth, ...(charged ? { cancellation: true } : {}) };
+  return { state: 'BILLABLE', minutes, telehealth, ...(charged ? { cancellation: true } : {}) };
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -80,14 +85,16 @@ function gstFor(amountCents, taxTreatment) {
  * @param {number} p.mmm
  * @param {string} p.sessionLabel  e.g. 'Therapy Session'
  */
-function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'Therapy Session', telehealth = false, mmmSnapshot = null }) {
+function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'Therapy Session', telehealth = false, mmmSnapshot = null, cancellation = false }) {
   const qtyE4 = M.minutesToHoursQty(minutes, 1);
   const unitCents = rate.sessionRateCents;
   const amountCents = M.lineAmount(qtyE4, unitCents);
   return {
     component: 'SESSION',
     itemCode: rate.rule.sessionItemCode || null,
-    description: `${displayDate(serviceDate)}, ${minutes} minutes, ${sessionLabel}${telehealth ? ' (telehealth)' : ''}`,
+    description: cancellation
+      ? `${displayDate(serviceDate)}, ${minutes} minutes, Short-notice cancellation, ${sessionLabel}`
+      : `${displayDate(serviceDate)}, ${minutes} minutes, ${sessionLabel}${telehealth ? ' (telehealth)' : ''}`,
     serviceDate,
     durationMinutes: minutes,
     quantityE4: qtyE4,
@@ -108,6 +115,7 @@ function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'The
       sessionHourlyRate: M.fromCents(unitCents),
       amount: M.fromCents(amountCents),
       telehealth,
+      ...(cancellation ? { cancellation: true } : {}),
     },
   };
 }

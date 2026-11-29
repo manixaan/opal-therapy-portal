@@ -481,7 +481,8 @@ async function prepare(q, orgId, opts) {
   const tripPools = new Map();
   const days = new Map();
   for (const s of sessions) {
-    if (s.res.telehealth || !s.ev.client_id) continue;
+    // A charged cancellation is not a stop the therapist drove to: it never joins the day's route.
+    if (s.res.telehealth || s.res.cancellation || !s.ev.client_id) continue;
     const trip = s.mmm != null && T.zoneGroup(s.mmm) === 'R' ? tripOf(s) : null;
     if (trip) {
       // Billed by its trip (Generate Trip Invoices). A weekly run leaves its travel alone.
@@ -1130,9 +1131,10 @@ async function runInvoicing(opts) {
       const ev = s.ev;
       clientRecipient.set(ev.client_id, { profile: s.profile, payer: s.payer, recipientIssues: s.recipientIssues });
       const planned = [S.buildSessionLine({ serviceDate: ev.local_date, minutes: s.res.minutes, rate: s.rate, mmm: s.mmm,
-        sessionLabel: settings.sessionDescription, telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot })];
-      // Travel is billed only with a face-to-face session — never an online one.
-      if (s.travel && s.travel.allocation && !s.res.telehealth) {
+        sessionLabel: settings.sessionDescription, telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot, cancellation: !!s.res.cancellation })];
+      // Travel is billed only with a face-to-face session — never an online one,
+      // and never with a charged cancellation (travel there is the owner's call).
+      if (s.travel && s.travel.allocation && !s.res.telehealth && !s.res.cancellation) {
         planned.push(...S.buildTravelLines({ serviceDate: ev.local_date, allocation: s.travel.allocation, rate: s.rate,
           practitionerName: ev.practitioner_name, legs: s.travel.legs }));
       }
