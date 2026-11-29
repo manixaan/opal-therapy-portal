@@ -3410,9 +3410,11 @@ window.opIcon = function (name, size) {
   }
   .detail-footer {
     padding: 12px 20px; border-top: 1px solid var(--border);
-    display: flex; gap: 8px; background: var(--panel-soft);
+    display: flex; flex-wrap: wrap; gap: 8px; background: var(--panel-soft);
   }
-  .detail-footer button { flex: 1; }
+  /* Up to six actions (Make online · Reschedule · Navigate · Cancel · Delete ·
+     Close): wrap onto a second row rather than run off the panel (29 Nov 2026). */
+  .detail-footer button, .detail-footer a.btn { flex: 1 1 auto; }
   /* Sheet footers (drawer + booking panel): one 36 px button (§7.2 lg). */
   .detail-footer .btn, .bsp-footer .btn {
     height: 36px; box-sizing: border-box; padding: 0 14px; justify-content: center;
