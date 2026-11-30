@@ -42,7 +42,7 @@ const NED_COMPLETE = {
     p4_superannuation_fund_name: 'AustralianSuper', p4_super_member_number_usi: 'TEST0000001 / USI STA0100AU',
     p4_licence_number: '0000001', p4_state_territory_of_issue: 'WA', p4_licence_class: 'C', p4_expiry_date: '14/03/2031',
     p4_passport_number: 'PA0000001', p4_country_of_issue: 'Australia', p4_passport_expiry_date: '01/07/2033', p4_other_identity_document_e_g_birth_cer: 'Medicare card',
-    p5_ahpra_registration_number: 'OCC0000000001', p5_profession_division: 'Occupational Therapist', p5_registration_type: 'General', p5_registration_expiry_date: '30/11/2026',
+    p5_ahpra_registration_number: 'OCC0000000001', p5_profession_division: 'Occupational Therapist', p5_registration_type: 'General', p5_registration_expiry_date: '30/11/2030',
     p5_first_aid_certificate_number: 'TEST-FA-000001', p5_training_provider: 'St John WA', p5_first_aid_expiry_date: '01/08/2029', p5_cpr_expiry_date: '01/08/2027',
     p5_ndis_worker_screening_check_number: 'WSC-TEST-000001', p5_state_territory_of_issue: 'WA', p5_date_of_issue: '01/07/2026', p5_expiry_date: '01/07/2031',
     p6_i: 'Jane Marie Doe', p6_wwcc_number: 'WWC0000001', p6_state_territory_of_issue: 'WA', p6_expiry_date: '01/07/2029',
