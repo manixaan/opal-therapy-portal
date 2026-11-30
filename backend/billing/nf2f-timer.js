@@ -189,7 +189,16 @@ function needsResolution(row, clients, endTime, now = new Date(), blockSecs = nu
   if (new Date(endTime) > now) return false;
   if (row && row.status === 'RUNNING') return false;
   if (row && row.resolution) return perClientStale(row, clients, blockSecs);
+  // A split saved in "Allocate billing" before the timer ran is the answer:
+  // the block's length, shared as allocated (non-billable share left out).
+  if (allocatedUntimed(row)) return false;
   return !(row && Number(row.accumulated_seconds) >= MIN_TIMED_SECONDS);
+}
+
+/** Never timed, but the clinician allocated the block's time by hand. */
+function allocatedUntimed(row) {
+  return !!(row && !row.resolution && row.status !== 'RUNNING' && Array.isArray(row.allocation) && row.allocation.length
+    && !(Number(row.accumulated_seconds) >= MIN_TIMED_SECONDS));
 }
 
 /** The clients a block names (custom_metadata.booking.clients), or []. */
@@ -219,5 +228,5 @@ async function settleRow(q, row, now = new Date()) {
 
 module.exports = {
   elapsedSeconds, settled, allocationFor, equalSplit, validateAllocation, splitSeconds,
-  blockClients, blockSeconds, settleRow, validateResolution, clientParts, needsResolution, perClientStale, MIN_TIMED_SECONDS,
+  blockClients, blockSeconds, settleRow, validateResolution, clientParts, needsResolution, perClientStale, allocatedUntimed, MIN_TIMED_SECONDS,
 };

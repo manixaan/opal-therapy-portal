@@ -270,7 +270,7 @@ describe('answers are remembered', () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0), day(7)]);
-    await profile(agent, 'z1', planManaged('Zed One', 1));
+    await profile(agent, 'z1', planManaged('Zed One', 7));   // a metro client would simply be MM1, never asked
     const where = '1 Unknown Track, Nowhereville WA';
     await session_(pr, { clientId: 'z1', clientName: 'Zed One', date: day(0), location: where });
     await run(agent, day(0), day(0));

@@ -752,7 +752,7 @@ describe('changed assets are cache-busted', () => {
       // 7 (js) / 2 (css): the MMM zone under the session address, sent with Create appointment.
       // 8 (js): the typed start snaps to 15 min on blur, not per keystroke.
       // 9 (js): no Return Home when a no-address booking leaves you at home already.
-      ['booking-route.js', 16], ['booking-route.css', 7],
+      ['booking-route.js', 17], ['booking-route.css', 7],
       // 1: recurrence.js/.css are new — Repeat in Smart Booking, the event panel and delete scope.
       ['recurrence.js', 1], ['recurrence.css', 2],
       // 1: nf2f.js/.css are new — several clients on a non-face-to-face block, its billing timer and allocation.
@@ -805,7 +805,7 @@ describe('changed assets are cache-busted', () => {
       // 1: Invoicing — calendar-driven NDIS invoices, travel and rural trip billing.
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
-      ['invoicing.js', 24], ['invoicing.css', 10],
+      ['invoicing.js', 25], ['invoicing.css', 11],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],
       // js 5: two-step editor panel, contents-mirroring outline with
       // drag-to-reorder, multi-article A4 pagination fix. css 5: the

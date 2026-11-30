@@ -94,22 +94,31 @@ async function upsertIssue(q, orgId, runId, it) {
  * Scope: service_date within [from, to] (and practitioner when filtered), the
  * trip for a trip run, and client-level issues of the clients the run examined. SOURCE_CHANGED_AFTER_FINALISE is never auto-resolved.
  */
-async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId, raisedKeys, clientIds = [] }) {
+async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId, raisedKeys, clientIds = [], onlyClientIds = null }) {
   const params = [orgId, raisedKeys, runId || null, clientIds];
   // Client-level issues (no service date) are in scope for the clients this run looked at.
   let scope;
   if (tripId) { params.push(tripId, from, to); scope = `(trip_id = $5 OR service_date BETWEEN $6 AND $7 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[])))`; }
   else { params.push(from, to); scope = `(service_date BETWEEN $5 AND $6 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[])))`; }
+  // A run limited to some clients (quick fix, stale-draft catch-up, reprocess) can
+  // only vouch for those clients' items: other clients' items stay as they are.
+  let only = '';
+  if (onlyClientIds && onlyClientIds.length) {
+    params.push(onlyClientIds.map(String));
+    only = ` AND client_id = ANY($${params.length}::text[])`;
+  }
+  // A run limited to some practitioners can only vouch for their items; a dated
+  // item with no practitioner (e.g. an unlinked Splose practitioner) stays open.
   let prac = '';
   if (practitionerIds && practitionerIds.length) {
     params.push(practitionerIds);
-    prac = ` AND (practitioner_user_id IS NULL OR practitioner_user_id = ANY($${params.length}::uuid[]))`;
+    prac = ` AND (practitioner_user_id = ANY($${params.length}::uuid[]) OR (service_date IS NULL AND practitioner_user_id IS NULL))`;
   }
   const { rowCount } = await q.query(
     `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(),
             resolution_note = 'Not raised again by run ' || COALESCE($3::text, '')
-      WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type <> 'SOURCE_CHANGED_AFTER_FINALISE'
-        AND NOT (dedupe_key = ANY($2::text[])) AND ${scope}${prac}`, params);
+      WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type NOT IN ('SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED')
+        AND NOT (dedupe_key = ANY($2::text[])) AND ${scope}${only}${prac}`, params);
   return rowCount;
 }
 

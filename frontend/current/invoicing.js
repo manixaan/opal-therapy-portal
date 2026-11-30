@@ -106,7 +106,8 @@
     el.dataset.ready = '1';
     el.innerHTML =
       '<div class="inv-head"><div><h1>Invoicing</h1><div class="inv-sub" id="inv-sub">Calendar sessions and travel become NDIS invoice drafts.</div></div>' +
-      '<div class="inv-head-actions"><button class="btn" data-inv="xero-payments" title="Read payments recorded in Xero onto invoices copied there">Update payments from Xero</button><button class="btn" data-inv="complete">Complete invoicing…</button><button class="btn primary" data-inv="complete-last" title="Draft every client\'s invoice for last Monday to Friday, all practitioners">Invoice last week</button></div></div>' +
+      '<div class="inv-head-actions"><button class="btn" data-inv="sync-now" id="inv-sync-btn" title="Read the latest from Splose and the calendar and bring every draft from last week to today up to date">Sync now</button><button class="btn" data-inv="xero-payments" title="Read payments recorded in Xero onto invoices copied there">Update payments from Xero</button><button class="btn" data-inv="complete">Complete invoicing…</button><button class="btn primary" data-inv="complete-last" title="Draft every client\'s invoice for last Monday to Friday, all practitioners">Invoice last week</button></div></div>' +
+      '<div id="inv-sync" class="inv-sync inv-dim" aria-live="polite"></div>' +
       '<div id="inv-cards" class="inv-cards">' + skel(1) + '</div>' +
       '<nav class="inv-subnav" id="inv-subnav" aria-label="Invoicing sections">' + SECTIONS.map(function (s) {
         return '<button type="button" data-sec="' + s[0] + '"' + (s[0] === state.section ? ' class="active"' : '') + '>' + esc(s[1]) + (s[0] === 'attention' ? ' <span class="cnt" id="inv-attn-cnt"></span>' : '') + '</button>';
@@ -132,12 +133,56 @@
       if (el) el.innerHTML = cards.map(function (k) {
         return '<button type="button" class="inv-card ' + (k[4] || '') + '" data-inv="card" data-status="' + k[2] + '"><div class="lbl">' + esc(k[0]) + '</div><div class="val">' + esc(k[1] == null ? 0 : k[1]) + '</div>' + (k[3] ? '<div class="inv-dim">' + esc(k[3]) + '</div>' : '') + '</button>';
       }).join('');
+      renderSyncLine(o);
       var cnt = document.getElementById('inv-attn-cnt');
       if (cnt) { cnt.textContent = c.open_issues ? String(c.open_issues) : ''; if (!c.open_issues) cnt.setAttribute('data-zero', '1'); else cnt.removeAttribute('data-zero'); }
     } catch (e) {
       var el2 = document.getElementById('inv-cards');
       if (el2) denied(el2, e);
     }
+  }
+
+  /* How do we know drafts are in sync? One line: when they last caught up by
+     themselves, how often that happens, and how many drafts are still waiting. */
+  function ago(iso) {
+    var m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+    return m < 1 ? 'just now' : m === 1 ? '1 min ago' : m < 60 ? m + ' min ago' : dt(iso);
+  }
+  function renderSyncLine(o) {
+    var el = document.getElementById('inv-sync'); if (!el) return;
+    var a = o.autoDrafts || {}, live = o.live || {}, c = o.counts || {};
+    if (state.syncJob) { el.innerHTML = '<span class="inv-spin" aria-hidden="true"></span> Syncing… ' + esc(state.syncStage || ''); return; }
+    if (!a.enabled) { el.innerHTML = '<span class="inv-save-bad">Automatic updates are off</span> (Billing settings). Use Sync now.'; return; }
+    var bits = [];
+    bits.push(live.lastAt ? (live.lastOk === false ? '<span class="inv-save-bad">Last automatic update had an error ' + ago(live.lastAt) + '</span>' : '✓ Drafts checked ' + ago(live.lastAt))
+      : 'Automatic updates run every ' + (live.everyMinutes || 3) + ' min');
+    bits.push('updates every ' + (live.everyMinutes || 3) + ' min after calendar or billing changes');
+    if (c.stale) bits.push('<b>' + c.stale + '</b> draft' + (c.stale === 1 ? '' : 's') + ' waiting to update');
+    if (a.lastAt) bits.push('full check ' + dt(a.lastAt));
+    if (a.lastError) bits.push('<span class="inv-save-bad">' + esc(a.lastError) + '</span>');
+    el.innerHTML = bits.join(' · ');
+  }
+  async function syncNow(btn) {
+    if (state.syncJob) return;
+    btn.disabled = true; btn.textContent = 'Syncing…';
+    try {
+      var r = await post('/sync-now', {});
+      state.syncJob = r.job.jobId; state.syncStage = r.job.stage || '';
+      renderSyncLine(state.overview || {});
+      (function poll() {
+        get('/runs/jobs/' + encodeURIComponent(state.syncJob)).then(function (j) {
+          state.syncStage = j.stage || '';
+          if (j.state === 'RUNNING') { renderSyncLine(state.overview || {}); setTimeout(poll, 1500); return; }
+          state.syncJob = null; btn.disabled = false; btn.textContent = 'Sync now';
+          if (j.state === 'FAILED') toast('Sync did not finish', j.error);
+          else { var s = (j.result && j.result.summary) || {}; toast('In sync', (s.invoicesCreated || 0) + ' new, ' + (s.invoicesUpdated || 0) + ' updated' + (s.itemsNeedAttention ? ' · ' + s.itemsNeedAttention + ' need attention' : '')); }
+          for (var k in detailCache) delete detailCache[k];
+          loadOverview();
+          if (state.section === 'attention') go('attention');
+          else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
+        }).catch(function () { setTimeout(poll, 3000); });
+      })();
+    } catch (e) { btn.disabled = false; btn.textContent = 'Sync now'; toast('Could not sync', e.message); }
   }
 
   function go(sec, opts) {
@@ -807,7 +852,7 @@
     if (i && i.issue_type === 'NF2F_UNTIMED') return b('data-inv="nf2f-resolve" data-id="' + esc(t.eventId) + '"');
     if (t.kind === 'client') return b('data-inv="open-client" data-client="' + esc(t.clientId) + '"');
     if (t.kind === 'invoice') return b('data-inv="open" data-id="' + esc(t.invoiceId) + '"');
-    if (t.kind === 'rate_cards') return b('data-inv="goto" data-sec="settings"');
+    if (t.kind === 'rate_cards' || t.kind === 'settings') return b('data-inv="goto" data-sec="settings"');
     if (t.kind === 'trip') return b('data-inv="open-trip" data-id="' + esc(t.tripId) + '" data-tab="' + esc(t.tab || 'costs') + '"');
     if (t.kind === 'route') return b('data-inv="manual-route" data-o="' + esc(t.origin) + '" data-d="' + esc(t.destination) + '"');
     if (t.kind === 'nf2f') return b('data-inv="nf2f-resolve" data-id="' + esc(t.eventId) + '"');
@@ -1335,10 +1380,7 @@
   /* The MMM zone this session is billed at: where it is delivered (its address
      through the built-in MMM 2023 table), unless a zone was set by hand. */
   function mmmAutoLabel(m) {
-    if (m.telehealth) return 'Automatic — client\'s zone (telehealth)';
-    var lk = m.lookup || {};
-    if (lk.confident) return 'Automatic — MM' + lk.zone + (lk.locality ? ' (' + lk.locality + ')' : lk.postcode ? ' (' + lk.postcode + ')' : '');
-    return 'Automatic — no zone, set one';
+    return m.telehealth ? 'Automatic — online rules' : 'Automatic — by the rules';
   }
   function mmmRow(eventId, m) {
     if (!m) return '';
@@ -1346,10 +1388,9 @@
     var lk = m.lookup || {};
     var help = m.setZone != null
       ? (m.setSource === 'BOOKING' ? 'Set at booking' : 'Set by owner') + (m.setReason ? ' — ' + m.setReason : '') + '.'
-      : (m.telehealth ? 'Telehealth uses the client\'s billing-profile zone.'
-        : lk.confident ? 'From the session address.'
-        : 'Not billed until a zone is set: ' + (lk.reason || 'address not recognised') + (lk.zones && lk.zones.length ? ' (MM' + lk.zones.join(' or MM') + ')' : '') + '.');
-    return '<div class="row2"><label class="inv-dim" for="inv-mmm-sel">MMM zone</label><select id="inv-mmm-sel" data-event="' + esc(eventId) + '">' +
+      : (m.telehealth ? 'Online: MM1 unless you are working in the client\'s region that day (then the client\'s zone). No travel.'
+        : (lk.confident ? 'Address is MM' + lk.zone + '. ' : 'Address zone unknown — a metro client is MM1 anyway. ') + 'Never above the client\'s own zone.');
+    return '<div class="row2"><label class="inv-dim" for="inv-mmm-sel">Charge at</label><select id="inv-mmm-sel" data-event="' + esc(eventId) + '">' +
       opt('', mmmAutoLabel(m), sel) + [1, 2, 3, 4, 5, 6, 7].map(function (z) { return opt(String(z), 'MM' + z, sel); }).join('') + '</select></div>' +
       '<div class="inv-dim inv-att-help" id="inv-mmm-help">' + esc(help) + '</div>';
   }
@@ -1409,6 +1450,7 @@
         case 'complete': openCompleteInvoicing(); break;
         case 'complete-last': openCompleteInvoicing({ autorun: true }); break;
         case 'run-go': await runInvoicing(btn); break;
+        case 'sync-now': await syncNow(btn); break;
         case 'card': state.filters.status = btn.dataset.status; go('invoices'); break;
         case 'chip': state.filters.status = btn.dataset.status; go('invoices'); break;
         case 'sort': {
@@ -1614,6 +1656,13 @@
           loadOverview(); go('attention'); break;
         }
         case 'dismiss': {
+          // Say what Dismiss really does before it does it.
+          var di = state.issueCache[id] || {};
+          if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING'].indexOf(di.issue_type) >= 0) {
+            if (!(await confirmIt('This hides the item for now, but it comes back on the next update until the client’s details are filled in. Dismiss it?'))) break;
+          } else if (di.severity === 'BLOCKING') {
+            if (!(await confirmIt('Dismissing this means what it holds back will NOT be billed, and you will not be asked again. Use Fix to bill it. Dismiss anyway?'))) break;
+          }
           await post('/issues/' + id + '/dismiss', {}); loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
         case 'manual-route': {
@@ -1815,6 +1864,11 @@
     loadOverview();
     if (!view.dataset.booted) { view.dataset.booted = '1'; go(state.section, { keepIds: true }); }
   }
+  // While the tab is open, keep the cards and the sync line current (drafts update by themselves).
+  setInterval(function () {
+    var view = document.getElementById('view-invoicing');
+    if (view && view.classList.contains('active') && !document.hidden && root() && root().dataset.ready) loadOverview();
+  }, 60000);
   window.invoicingOpen = function (sec) { switchToInvoicing(function () { go(sec || 'invoices'); }); };
   window.invoicingCompleteInvoicing = openCompleteInvoicing;
 

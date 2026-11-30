@@ -50,10 +50,19 @@ router.use('/api/invoicing', ...guard);
  * built-in public MMM 2023 table, touches no database row and returns no
  * client data. POST so the address never sits in a URL or access log.
  */
-router.post('/api/mmm-zone/lookup', requireAuth, (req, res) => {
+router.post('/api/mmm-zone/lookup', requireAuth, async (req, res) => {
   const address = typeof (req.body || {}).address === 'string' ? req.body.address.slice(0, 500) : '';
-  const d = SessionMmm.describe({ address, telehealth: false });
-  res.json({ zone: d.effectiveZone, ...d.lookup });
+  const d = address ? SessionMmm.describe({ address, telehealth: false }) : { effectiveZone: null, lookup: { confident: false, zones: [] } };
+  // Today's hourly session rate per zone, so the booking's "Charge at" shows dollars.
+  const rates = {};
+  try {
+    if (req.user && req.user.organisation_id) {
+      const cards = await RC.loadRateCards(pool, req.user.organisation_id);
+      const today = new Date().toISOString().slice(0, 10);
+      for (let z = 1; z <= 7; z++) { const r = RC.resolveRule(cards, { serviceDate: today, mmm: z }); if (r) rates[z] = r.rule.sessionHourlyRate; }
+    }
+  } catch (_) { /* rates are a label only */ }
+  res.json({ zone: d.effectiveZone, ...d.lookup, rates });
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -107,7 +116,8 @@ router.get('/api/invoicing/overview', safe(async (req, res) => {
   // …and warms the shared Splose copy, so the next draft run needs no Splose calls.
   { const d = new Date().toISOString().slice(0, 10); SB.loadForRun({ from: d, to: d }).catch(() => {}); }
   res.json({ counts, runs: runs.rows, practitioners, timezone: t, job: RJ.latestJob(orgId(req)),
-    autoDrafts: { enabled: st.autoDraftsEnabled !== false, lastAt: st.autoDraftsLastAt, lastPeriod: st.autoDraftsLastPeriod, lastError: st.autoDraftsLastError } });
+    autoDrafts: { enabled: st.autoDraftsEnabled !== false, lastAt: st.autoDraftsLastAt, lastPeriod: st.autoDraftsLastPeriod, lastError: st.autoDraftsLastError },
+    live: RJ.liveStatusFor(orgId(req)) });
 }));
 
 async function practitionersFor(org) {
@@ -128,6 +138,17 @@ router.get('/api/invoicing/practitioners', safe(async (req, res) => {
 router.get('/api/invoicing/logo', safe(async (req, res) => {
   res.setHeader('Cache-Control', 'private, max-age=86400');
   res.sendFile(require('path').join(__dirname, 'assets', 'opal-therapy-logo.png'));
+}));
+
+// ── Sync now ──────────────────────────────────────────────────────────────
+// Pull the latest from Splose (fresh, not the shared copy) and bring every draft
+// from the start of last week to today up to date, in the background.
+router.post('/api/invoicing/sync-now', safe(async (req, res) => {
+  const t = await tz(req);
+  const today = RJ.localParts(new Date(), t).date;
+  const from = RJ.mondayOf(new Date(Date.parse(today + 'T00:00:00Z') - 7 * 86400000).toISOString().slice(0, 10));
+  try { require('./splose-api').invalidateCache(); } catch (_) { /* Splose not configured */ }
+  res.status(202).json({ job: RJ.startRun({ pool, orgId: orgId(req), userId: req.user.id, from, to: today }) });
 }));
 
 // ── Complete invoicing ────────────────────────────────────────────────────
@@ -520,7 +541,10 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     if (!ev) return res.status(404).json({ error: 'Session not found' });
     const address = DR.eventAddress(ev);
     await Life.withTx(pool, async tx => {
-      await SessionMmm.setOwnerZone(tx, { orgId: o, eventId: ev.id, zone, reason: 'Needs attention fix', userId: u });
+      // The answer is where the address is, not a rate exception: remembered for the
+      // address and still capped at the client's own zone. Only a session with no
+      // address keeps it as the session's zone.
+      if (!address) await SessionMmm.setOwnerZone(tx, { orgId: o, eventId: ev.id, zone, reason: 'Needs attention fix', userId: u });
       if (address) {
         await tx.query(
           `INSERT INTO billing_address_zones (organisation_id, address_key, address, mmm_zone, set_by_user_id) VALUES ($1,$2,$3,$4,$5)

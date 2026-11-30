@@ -125,6 +125,7 @@ async function invoiceCounts(q, orgId, { tz = 'Australia/Perth' } = {}) {
             COUNT(*) FILTER (WHERE status = 'PART_PAID')::int AS part_paid,
             COUNT(*) FILTER (WHERE status = 'PAID')::int AS paid,
             COUNT(*) FILTER (WHERE status = 'VOID')::int AS void,
+            COUNT(*) FILTER (WHERE is_stale AND status IN ('DRAFT','NEEDS_ATTENTION'))::int AS stale,
             COUNT(*) FILTER (WHERE status IN ('SENT','PART_PAID') AND due_date < $2 AND total > amount_paid)::int AS overdue,
             COALESCE(SUM(total - amount_paid) FILTER (WHERE status IN ('READY','SENT','PART_PAID')), 0) AS outstanding,
             COALESCE(SUM(total) FILTER (WHERE status IN ('DRAFT','NEEDS_ATTENTION')), 0) AS draft_value,

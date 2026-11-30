@@ -151,6 +151,27 @@ async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
 const LIVE_EVERY_MS = Number(process.env.INVOICING_LIVE_EVERY_MS || 3 * 60 * 1000);
 const LIVE_LOOKBACK_DAYS = 60;          // older changes are left to the owner
 const liveMarks = new Map();            // orgId → Date of the last look
+const liveStatus = new Map();           // orgId → { at, ok, updated } — shown on the Invoicing tab
+
+/** When drafts last caught up by themselves, for "how do I know it is in sync". */
+function liveStatusFor(orgId) {
+  const s = liveStatus.get(orgId);
+  return { everyMinutes: Math.round(LIVE_EVERY_MS / 60000), lastAt: s ? s.at.toISOString() : null, lastOk: s ? s.ok : null,
+    lastUpdated: s ? s.updated : 0 };
+}
+
+/**
+ * Drafts flagged stale by something that is not a calendar edit (a timer, an
+ * allocation, a quick fix, a client change): their client and period. Exposed for tests.
+ */
+async function staleDrafts(q, orgId) {
+  const { rows } = await q.query(
+    `SELECT id, updated_at::text AS v, client_id, to_char(period_start,'YYYY-MM-DD') AS from_date, to_char(period_end,'YYYY-MM-DD') AS to_date
+       FROM invoices WHERE organisation_id = $1 AND is_stale AND trip_id IS NULL AND client_id IS NOT NULL
+        AND status IN ('DRAFT','NEEDS_ATTENTION') AND period_start IS NOT NULL AND period_end IS NOT NULL`, [orgId]);
+  return rows.map(r => ({ invoiceId: r.id, version: r.v, clientId: String(r.client_id), from: r.from_date, to: r.to_date }));
+}
+const staleTried = new Map();           // invoiceId → updated_at already retried (a draft a run cannot clear is not retried every pass)
 
 /** What changed for one organisation since `since`: [{userId, from, to}]. Exposed for tests. */
 async function changedSince(q, orgId, since, now, tz) {
@@ -180,15 +201,31 @@ async function liveDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
     if ([...jobs.values()].some(j => j.orgId === orgId && j.state === 'RUNNING')) continue;
     const changes = await changedSince(pool, orgId, since, now, r.tz);
     liveMarks.set(orgId, now);
+    let ok = true, updated = 0;
     for (const c of changes) {
       try {
         await run({ pool, orgId, userId: null, from: c.from, to: c.to, practitionerIds: [c.userId], kind: 'NORMAL', now });
-        done.push({ orgId, ...c, ok: true });
+        done.push({ orgId, ...c, ok: true }); updated++;
       } catch (e) {
+        ok = false;
         console.error('invoicing live drafts failed:', e && e.message);
         done.push({ orgId, ...c, ok: false });
       }
     }
+    // Then anything still marked stale (timer, allocation, quick fix, client change).
+    for (const d of await staleDrafts(pool, orgId)) {
+      if (staleTried.get(d.invoiceId) === d.version) continue;
+      staleTried.set(d.invoiceId, d.version);
+      try {
+        await run({ pool, orgId, userId: null, from: d.from, to: d.to, clientIds: [d.clientId], kind: 'NORMAL', now });
+        done.push({ orgId, ...d, ok: true }); updated++;
+      } catch (e) {
+        ok = false;
+        console.error('invoicing live drafts (stale) failed:', e && e.message);
+        done.push({ orgId, ...d, ok: false });
+      }
+    }
+    liveStatus.set(orgId, { at: now, ok, updated });
   }
   return done;
 }
@@ -249,4 +286,4 @@ function startAutoDrafts({ pool = defaultPool } = {}) {
   return true;
 }
 
-module.exports = { liveDraftsTick, changedSince, _liveMarks: liveMarks, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };
+module.exports = { liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };

@@ -30,11 +30,13 @@ async function eventOrg(q, eventId) {
 }
 
 /** Store the panel's zone for a new booking if it is a real choice. Returns the stored zone or null. */
-async function recordBookingZone(q, { eventId, zone, address, userId }) {
+async function recordBookingZone(q, { eventId, zone, address, userId, explicit = false }) {
   const z = validZone(zone);
   if (!z) return null;
   const lookup = Loc.lookupAddress(address);
-  if (lookup.confident && lookup.zone === z) return null; // the address already says so
+  // A rate chosen on purpose ("Charge at") is kept even when the address agrees:
+  // the pricing rules would otherwise cap it at the client's zone.
+  if (!explicit && lookup.confident && lookup.zone === z) return null; // the address already says so
   const orgId = await eventOrg(q, eventId);
   if (!orgId) return null;
   // An owner's zone is never overwritten by a booking.
@@ -44,7 +46,7 @@ async function recordBookingZone(q, { eventId, zone, address, userId }) {
      ON CONFLICT (event_id) DO UPDATE SET mmm_zone = EXCLUDED.mmm_zone, source = 'BOOKING', reason = EXCLUDED.reason,
        set_by_user_id = EXCLUDED.set_by_user_id, set_at = NOW()
      WHERE calendar_event_mmm.source = 'BOOKING'`,
-    [eventId, orgId, z, lookup.confident ? `Changed at booking from MM${lookup.zone}` : `Set at booking (${Loc.reasonText(lookup.reason)})`, userId || null]);
+    [eventId, orgId, z, explicit ? `Charge at MM${z}, chosen at booking` : lookup.confident ? `Changed at booking from MM${lookup.zone}` : `Set at booking (${Loc.reasonText(lookup.reason)})`, userId || null]);
   if (!rowCount) return null;
   await recordAudit(q, { orgId, actorUserId: userId, action: 'event.mmm_set', entityType: 'calendar_event', entityId: eventId,
     before: lookup.confident ? { lookupZone: lookup.zone } : null, after: { mmmZone: z, source: 'BOOKING' } });

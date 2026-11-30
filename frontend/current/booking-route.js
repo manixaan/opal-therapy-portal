@@ -933,50 +933,61 @@
      goes with Create appointment and the server keeps it only when it differs
      from what the address says. Watched by polling the address value, because
      the selector, Places and the draft restore all set it programmatically. */
-  var MMM = { addr: null, seq: 0, picked: false, lookup: null };
+  /* "Charge at" (30 Nov 2026): Automatic follows the pricing rules; choosing a
+     zone is the exception for this session and always stands. Rules shown so a
+     new grad learns them: non-face-to-face work is always MM1; a direct service
+     in person is priced where it happens, never above the client's own zone;
+     online is MM1 unless you are working in the client's region that day. */
+  var MMM = { addr: null, seq: 0, picked: false, lookup: null, rates: null };
   function mmmVisible() {
-    var input = $('bsp-location'), unsure = $('bsp-location-unsure');
-    return !!(input && panelOpen() && selectedPatient() && input.value.trim() && !(unsure && unsure.checked));
+    return !!(panelOpen() && selectedPatient());
+  }
+  function rateLabel(z) {
+    var r = MMM.rates && MMM.rates[z];
+    return 'MM' + z + (r ? ' — $' + Number(r).toFixed(2) + '/h' : '') + (z === 1 ? ' (metro)' : z >= 6 ? (z === 7 ? ' (very remote)' : ' (remote)') : '');
   }
   function renderMmm() {
     var box = $('bsp-mmm'), sel = $('bsp-mmm-zone'), note = $('bsp-mmm-note');
     if (!box || !sel || !note) return;
-    var lk = MMM.lookup;
-    if (!mmmVisible() || !lk) { box.hidden = true; return; }
-    var cur = MMM.picked ? sel.value : (lk.confident ? String(lk.zone) : '');
-    sel.innerHTML = (lk.confident ? '' : '<option value="">Choose zone…</option>') +
-      [1, 2, 3, 4, 5, 6, 7].map(function (z) { return '<option value="' + z + '"' + (String(z) === cur ? ' selected' : '') + '>MM' + z + '</option>'; }).join('');
+    if (!mmmVisible()) { box.hidden = true; return; }
+    var lk = MMM.lookup || { confident: false, zones: [] };
+    var cur = MMM.picked ? sel.value : '';
+    sel.innerHTML = '<option value=""' + (cur ? '' : ' selected') + '>Automatic — by the rules</option>' +
+      [1, 2, 3, 4, 5, 6, 7].map(function (z) { return '<option value="' + z + '"' + (String(z) === cur ? ' selected' : '') + '>' + rateLabel(z) + '</option>'; }).join('');
     var where = lk.locality ? lk.locality + (lk.postcode ? ' ' + lk.postcode : '') : (lk.postcode || '');
-    var text, warn = false;
-    if (MMM.picked && cur && (!lk.confident || cur !== String(lk.zone))) {
-      text = 'Changed by you' + (lk.confident ? ' — the address says MM' + lk.zone : '') + '.';
-    } else if (lk.confident) {
-      text = 'From ' + (where || 'the address') + ' · NDIS MMM 2023';
-    } else {
-      warn = true;
-      text = (lk.reason ? lk.reason.charAt(0).toUpperCase() + lk.reason.slice(1) : 'Address not recognised') +
-        (lk.zones && lk.zones.length ? ' (MM' + lk.zones.join(' or MM') + ')' : '') + '. Choose a zone, or invoicing will ask for one.';
-    }
+    var text;
+    if (cur) text = 'Exception: this session is charged at MM' + cur + ' whatever the rules say.';
+    else text = (lk.confident ? 'Address is MM' + lk.zone + (where ? ' (' + where + ')' : '') + '. ' : '') +
+      'Automatic: in person is priced where it happens but never above the client\u2019s own zone; online is MM1 unless you are working in the client\u2019s region that day.';
     note.textContent = text;
-    note.classList.toggle('warn', warn);
+    note.classList.remove('warn');
     box.hidden = false;
+  }
+  function loadRates() {
+    if (MMM.rates) return;
+    MMM.rates = {};
+    postJson('/api/mmm-zone/lookup', { address: '' }).then(function (r) { MMM.rates = r.rates || {}; renderMmm(); }).catch(function () {});
   }
   function checkMmm() {
     var input = $('bsp-location');
-    var addr = mmmVisible() ? input.value.trim() : '';
-    if (addr === MMM.addr) return;
-    MMM.addr = addr; MMM.picked = false; MMM.lookup = null;
+    if (mmmVisible()) loadRates();
+    var addr = mmmVisible() && input ? input.value.trim() : '';
+    var vis = mmmVisible();
+    if (addr === MMM.addr && vis === MMM.vis) return;
+    MMM.vis = vis;
+    if (!vis) MMM.picked = false;   // a closed panel starts the next booking on Automatic
+    if (addr !== MMM.addr) { MMM.addr = addr; MMM.lookup = null; }
     if (!addr) { renderMmm(); return; }
     var seq = ++MMM.seq;
     postJson('/api/mmm-zone/lookup', { address: addr }).then(function (r) {
       if (seq !== MMM.seq) return;
-      MMM.lookup = r; renderMmm();
-    }).catch(function () { if (seq === MMM.seq) { MMM.lookup = { confident: false, reason: 'the zone lookup is unavailable', zones: [] }; renderMmm(); } });
+      MMM.lookup = r; if (r.rates) MMM.rates = r.rates; renderMmm();
+    }).catch(function () { if (seq === MMM.seq) { MMM.lookup = null; renderMmm(); } });
   }
-  /** The zone to send with Create appointment, or null (nothing chosen). */
-  BR.mmmZoneForSave = function (address) {
+  /** The zone chosen on purpose in "Charge at", or null for Automatic. */
+  BR.mmmZoneForSave = function () {
     var sel = $('bsp-mmm-zone');
-    if (!sel || !MMM.lookup || String(address || '').trim() !== MMM.addr) return null;
+    if (!sel || !MMM.picked || !mmmVisible()) return null;
     var z = parseInt(sel.value, 10);
     return z >= 1 && z <= 7 ? z : null;
   };

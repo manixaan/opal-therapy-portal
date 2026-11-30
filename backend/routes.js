@@ -2437,7 +2437,7 @@ async function createBookingCore(req, body) {
   // choice (differs from what the session address says). Billing only.
   if (!dbEventId && body.mmmZone != null) {
     await require('./billing/session-mmm-store').recordBookingZone(db.pool, {
-      eventId: localDbId, zone: body.mmmZone, address: location || '', userId: req.session.userId,
+      eventId: localDbId, zone: body.mmmZone, address: location || '', userId: req.session.userId, explicit: body.mmmExplicit === true,
     }).catch(e => console.warn('⚠️  Session MMM zone not stored (non-fatal):', e.message));
   }
 

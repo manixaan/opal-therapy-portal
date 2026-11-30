@@ -231,7 +231,7 @@ async function prepare(q, orgId, opts) {
       continue;
     }
     // Never more than the block as it is now (a resized block, a FULL_BLOCK answer).
-    const timed = timer && timer.resolution === 'FULL_BLOCK' ? blockSecs : Math.min(Number(timer && timer.accumulated_seconds) || 0, blockSecs);
+    const timed = timer && (timer.resolution === 'FULL_BLOCK' || NF.allocatedUntimed(timer)) ? blockSecs : Math.min(Number(timer && timer.accumulated_seconds) || 0, blockSecs);
     if (timed <= 0) continue;
     const alloc = NF.allocationFor(timer, clients);
     for (const part of NF.clientParts(timer, clients, timed, blockSecs)) {
@@ -321,16 +321,16 @@ async function prepare(q, orgId, opts) {
   for (const { ev, res } of evaluated) {
     if (res.state === 'SKIP' || !ev.client_id) continue;
     if (!clientNames.has(ev.client_id)) clientNames.set(ev.client_id, ev.client_name);
-    if (res.telehealth && ev.mmm_set_zone == null) profileZoneClients.add(ev.client_id);
+    // Every direct service is capped at the client's own zone, so every session client is classified.
+    if (ev.mmm_set_zone == null) profileZoneClients.add(ev.client_id);
   }
-  // Non-face-to-face work has no session address: it is priced at the client's own zone.
+  // Non-face-to-face work (reports, resource prep, case noting…) is always the MM1
+  // rate, whoever and wherever: no client zone needed.
   for (const n of nf2fParts) {
     if (!clientNames.has(n.part.clientId)) clientNames.set(n.part.clientId, n.part.clientName);
-    profileZoneClients.add(n.part.clientId);
   }
   for (const x of activityParts) {
     if (!clientNames.has(x.clientId)) clientNames.set(x.clientId, x.clientName);
-    profileZoneClients.add(x.clientId);
   }
   await BP.ensureStubProfiles(q, orgId, [...clientNames].map(([clientId, clientName]) => ({ clientId, clientName })));
   const profiles = await BP.getProfilesByClient(q, orgId, [...clientNames.keys()]);
@@ -345,6 +345,7 @@ async function prepare(q, orgId, opts) {
   // 3. Client-level checks + pricing per event
   // Zones the owner already gave for an address (migration 097) are never asked again.
   const addressZones = await loadAddressZones(q, orgId);
+  const whereWorking = await workingZones(q, orgId, evaluated, addressZones, opts);
   const sessions = []; // billable or calc-blocked, not skipped
   for (const { ev, res } of evaluated) {
     if (res.state === 'SKIP') continue;
@@ -352,7 +353,7 @@ async function prepare(q, orgId, opts) {
     const entry = { ev, res, profile: p, blocked: res.state === 'ISSUE', recipientIssues: [] };
     if (p) {
       // An event already blocked (no location, no client…) is not zoned — its own issue says why.
-      const zone = res.state === 'ISSUE' ? { mmm: null } : sessionZone(ev, res, p, addressZones);
+      const zone = res.state === 'ISSUE' ? { mmm: null } : pricedZone(ev, res, p, sessionZone(ev, res, p, addressZones), whereWorking);
       const mmm = zone.mmm;
       entry.mmm = mmm;
       entry.mmmSnapshot = zone.snapshot || null;
@@ -389,19 +390,16 @@ async function prepare(q, orgId, opts) {
     sessions.push(entry);
   }
 
-  // 3b. Non-face-to-face shares: the client's zone, the session rate, the client's payer.
+  // 3b. Non-face-to-face shares: always the MM1 session rate, the client's payer.
   const nf2f = [];
   for (const n of nf2fParts) {
     const p = profiles.get(n.part.clientId);
     const entry = { ...n, profile: p, blocked: false, recipientIssues: [] };
-    const mmm = MMM.effectiveMmm(p);
+    // Non-face-to-face: always the MM1 rate ($193.99/h), never a remote rate, never travel.
+    const mmm = NF2F_ZONE;
     entry.mmm = mmm;
-    entry.mmmSnapshot = mmm == null ? null : { ...MMM.mmmSnapshot(p), source: 'client profile (non-face-to-face)' };
-    if (mmm == null) {
-      entry.blocked = true;
-      const type = !p || !p.service_address ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
-      issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p), fixTarget: { kind: 'client', clientId: n.part.clientId } });
-    } else {
+    entry.mmmSnapshot = { zone: mmm, source: 'non-face-to-face work — always the MM1 rate' };
+    {
       entry.rate = RC.resolveRule(cards, { serviceDate: n.block.local_date, mmm, discipline: 'OT' });
       if (!entry.rate) {
         entry.blocked = true;
@@ -421,26 +419,26 @@ async function prepare(q, orgId, opts) {
     nf2f.push(entry);
   }
 
-  // 3c. Splose support activities: the client's zone, the session rate, Splose's item code, the client's payer.
+  // 3c. Splose support activities: always the MM1 session rate, Splose's item code, the client's payer.
   const activities = [];
   for (const x of activityParts) {
     const p = profiles.get(x.clientId);
     const entry = { ...x, profile: p, blocked: !!x.blocked, recipientIssues: [] };
-    const zone = clientZone(p);
+    // A support activity is non-face-to-face work: always the MM1 rate.
+    const zone = { mmm: NF2F_ZONE, snapshot: { zone: NF2F_ZONE, source: 'non-face-to-face support activity — always the MM1 rate' } };
     entry.mmm = zone.mmm;
     entry.mmmSnapshot = zone.snapshot;
     const ev = { client_name: x.clientName, local_date: x.date };
-    if (zone.mmm == null) {
-      entry.blocked = true;
-      const type = !p || !p.service_address ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
-      issues.raise(type, { clientId: x.clientId, message: issueMessage(type, ev, p), fixTarget: { kind: 'client', clientId: x.clientId } });
-    } else {
+    {
       entry.rate = RC.resolveRule(cards, { serviceDate: x.date, mmm: zone.mmm, discipline: 'OT' });
       if (!entry.rate) {
         entry.blocked = true;
         issues.raise('RATE_UNAVAILABLE', { clientId: x.clientId, serviceDate: x.date, extraKey: x.id,
           message: issueMessage('RATE_UNAVAILABLE', ev, p, zone.mmm), fixTarget: { kind: 'rate_cards' } });
-      } else if (x.activity.itemCode && SB.baseItemCode(x.activity.itemCode) !== entry.rate.rule.sessionItemCode) {
+      } else if (x.activity.itemCode && SB.baseItemCode(x.activity.itemCode) !== entry.rate.rule.sessionItemCode
+        // A Splose activity coded at any zone's session item is still the same OT work:
+        // non-face-to-face is billed at MM1 whatever zone Splose coded it at.
+        && !cards.some(c => (c.rules || []).some(r => r.sessionItemCode === SB.baseItemCode(x.activity.itemCode)))) {
         entry.blocked = true;
         issues.raise('SPLOSE_ACTIVITY_ITEM_UNSUPPORTED', { clientId: x.clientId, serviceDate: x.date, extraKey: x.id,
           message: `${x.clientName || 'Client'}'s Splose ${x.serviceTitle || 'support activity'} on ${S.displayDate(x.date)} uses support item ${x.activity.itemCode}, which the rate card does not price (it prices ${entry.rate.rule.sessionItemCode}). Bill it by hand or add a rate card for it.`,
@@ -786,6 +784,68 @@ function sessionZone(ev, res, profile, addressZones = new Map()) {
   return { mmm, snapshot: mmm == null ? null : { ...MMM.mmmSnapshot(profile), source: 'client profile (telehealth)' } };
 }
 
+const NF2F_ZONE = 1;
+
+/**
+ * Where each clinician is physically working each day: the highest zone of their
+ * in-person sessions that day, or "in the region" (7) on a trip covering the day.
+ * Otherwise their metro base (1). Online work is never priced above this.
+ */
+async function workingZones(q, orgId, evaluated, addressZones, opts) {
+  const day = new Map();
+  for (const { ev, res } of evaluated) {
+    if (res.state === 'SKIP' || res.telehealth) continue;
+    const z = sessionZone(ev, res, null, addressZones).mmm;
+    if (z == null) continue;
+    const k = `${ev.user_id}|${ev.local_date}`;
+    day.set(k, Math.max(day.get(k) || 1, z));
+  }
+  const { rows: trips } = await q.query(
+    `SELECT tp.user_id::text AS user_id, to_char(t.start_date,'YYYY-MM-DD') AS s, to_char(t.end_date,'YYYY-MM-DD') AS e
+       FROM trips t JOIN trip_practitioners tp ON tp.trip_id = t.id
+      WHERE t.organisation_id = $1 AND t.end_date >= $2::date AND t.start_date <= $3::date`, [orgId, opts.from, opts.to]);
+  return (userId, date) => {
+    const onTrip = trips.some(t => t.user_id === String(userId) && date >= t.s && date <= t.e);
+    return onTrip ? 7 : (day.get(`${userId}|${date}`) || 1);
+  };
+}
+
+/**
+ * The zone a direct service is priced at (Antony's rule, 30 Nov 2026):
+ *   - a rate chosen at booking or by the owner always stands (the exceptions);
+ *   - never above the client's own zone: a metro client is always MM1, wherever
+ *     the session happens;
+ *   - in person: the zone where it is delivered, capped at the client's zone;
+ *   - online: the client's zone only while the clinician is working in that
+ *     region that day; from the metro base it is MM1.
+ */
+function pricedZone(ev, res, p, raw, whereWorking) {
+  if (ev.mmm_set_zone != null) return raw;
+  const cz = MMM.effectiveMmm(p);
+  if (!res.telehealth) {
+    if (raw.mmm == null) {
+      if (cz === 1) return { mmm: 1, snapshot: { zone: 1, source: 'client based in MM1 — always the MM1 rate' } };
+      // Every zone the address could be is at or above the client's: the cap decides, nothing to ask.
+      const cands = (raw.lookup && raw.lookup.zones) || [];
+      if (cz != null && cands.length && Math.min(...cands) >= cz) {
+        return { mmm: cz, snapshot: { zone: cz, candidateZones: cands, source: `capped at the client's own zone (MM${cz})` } };
+      }
+      return raw;
+    }
+    if (cz != null && cz < raw.mmm) {
+      return { mmm: cz, snapshot: { ...(raw.snapshot || {}), zone: cz, deliveredZone: raw.mmm, source: `capped at the client's own zone (MM${cz})` } };
+    }
+    return raw;
+  }
+  const here = whereWorking(ev.user_id, ev.local_date);
+  if (cz == null) {
+    return here === 1 ? { mmm: 1, snapshot: { zone: 1, source: 'online from the metro base — MM1 rate' } } : raw;
+  }
+  const z = Math.min(cz, here);
+  return { mmm: z, snapshot: { ...(raw.snapshot || {}), zone: z, clientZone: cz, workingFromZone: here,
+    source: z === cz ? "online while working in the client's region" : `online from MM${here} — capped at MM${z}` } };
+}
+
 function sessionZoneMessage(zone, ev, p) {
   const who = (p && p.participant_name) || ev.client_name || 'Client';
   const r = zone.lookup;
@@ -1009,7 +1069,7 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
     const label = REPORT_KINDS[bk.kind] || 'Report writing';
     const secs = NF.blockSeconds(b);
     if (b.decision === 'BILL') {
-      // Billed like non-face-to-face work: the block's length, the client's zone and session rate.
+      // Billed like non-face-to-face work: the block's length, at the MM1 session rate.
       nf2fParts.push({ ev: { ...b, client_id: clientId, client_name: bk.clientName || null }, block: b,
         part: { clientId, clientName: bk.clientName || null, seconds: secs, percent: 100 }, timed: secs,
         alloc: { nonBillablePercent: 0 }, clientsOnBlock: 1, activity: label });
@@ -1253,7 +1313,9 @@ async function runInvoicing(opts) {
       if (a.blocked) continue;
       clientRecipient.set(a.clientId, { profile: a.profile, payer: a.payer, recipientIssues: a.recipientIssues });
       const line = S.buildSploseActivityLine({ serviceDate: a.date, minutes: a.minutes, rate: a.rate, mmm: a.mmm,
-        itemCode: a.activity.itemCode || null, serviceTitle: a.serviceTitle, sploseActivityId: a.id,
+        // Splose's own code only when it is the MM1 item; otherwise the MM1 rule's code (billed at MM1).
+        itemCode: a.activity.itemCode && SB.baseItemCode(a.activity.itemCode) === a.rate.rule.sessionItemCode ? a.activity.itemCode : null,
+        serviceTitle: a.serviceTitle, sploseActivityId: a.id,
         splosePricing: a.activity.pricing ?? null, mmmSnapshot: a.mmmSnapshot });
       const claim = actClaims.get(a.id);
       const extra = { clientId: a.clientId, practitionerId: a.practitioner.userId, taxTreatment: settings.defaultTaxTreatment,
@@ -1374,6 +1436,7 @@ async function runInvoicing(opts) {
     }
     await Issues.resolveStale(tx, orgId, {
       runId, from, to, practitionerIds: opts.practitionerIds, tripId: opts.trip ? opts.trip.id : null,
+      onlyClientIds: opts.clientIds && opts.clientIds.length ? opts.clientIds : null,
       raisedKeys: issues.list().map(i => i.dedupeKey), clientIds: [...new Set(sessions.map(s => s.ev.client_id).concat(nf2f.map(n => n.part.clientId), activities.map(a => a.clientId)).filter(Boolean))],
     });
     summary.itemsNeedAttention = issues.list().filter(i => i.severity === 'BLOCKING').length;

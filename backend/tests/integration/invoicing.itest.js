@@ -793,7 +793,7 @@ describe('client billing profile + MMM', () => {
 });
 
 describe('session MMM zone — where the session is delivered (migration 074)', () => {
-  test('the session address sets the zone, not the client home: a Perth client seen in Kununurra bills MM7', async () => {
+  test('never above the client\'s own zone: a Perth client seen in Kununurra bills MM1 (30 Nov 2026 rule)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -804,8 +804,8 @@ describe('session MMM zone — where the session is delivered (migration 074)', 
     expect(summary.sessionsIncluded).toBe(1);
     const [inv] = await invoices(agent);
     const [sess] = byComp((await detail(agent, inv.id)).lines, 'SESSION');
-    expect(sess).toMatchObject({ unit_price: '290.99', mmm_zone: 7 });
-    expect(sess.calculation.mmmSource).toMatchObject({ zone: 7, source: 'session address', locality: 'Kununurra', postcode: '6743', datasetVersion: 'MMM2023' });
+    expect(sess).toMatchObject({ unit_price: '193.99', mmm_zone: 1 });
+    expect(sess.calculation.mmmSource).toMatchObject({ zone: 1, deliveredZone: 7, source: "capped at the client's own zone (MM1)", locality: 'Kununurra', postcode: '6743' });
   });
 
   test('a suburb straddling a zone boundary is queued, then billed at the zone the owner sets (reason required, audited)', async () => {
@@ -813,7 +813,7 @@ describe('session MMM zone — where the session is delivered (migration 074)', 
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0)]);
-    await profile(agent, 'bd', planManaged('Bal Divis', 1));
+    await profile(agent, 'bd', planManaged('Bal Divis', 2));   // an MM1 client would simply be MM1
     const ev = await event(pr, { clientId: 'bd', clientName: 'Bal Divis', date: day(0), location: '1 Main St, Baldivis WA 6171' });
     const first = await run(agent, day(0), day(0));
     expect(first.sessionsIncluded).toBe(0);
@@ -848,7 +848,7 @@ describe('session MMM zone — where the session is delivered (migration 074)', 
     expect((await db.pool.query(`SELECT 1 FROM calendar_event_mmm WHERE event_id = $1`, [ev])).rows).toHaveLength(0);
   });
 
-  test('telehealth has no session address: it uses the client billing-profile zone', async () => {
+  test('online from the metro base is MM1, even for a remote client (30 Nov 2026 rule)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -858,8 +858,8 @@ describe('session MMM zone — where the session is delivered (migration 074)', 
     expect((await run(agent, day(0), day(0))).sessionsIncluded).toBe(1);
     const [inv] = await invoices(agent);
     const [sess] = byComp((await detail(agent, inv.id)).lines, 'SESSION');
-    expect(sess).toMatchObject({ mmm_zone: 6, unit_price: '271.59' });
-    expect(sess.calculation.mmmSource.source).toBe('client profile (telehealth)');
+    expect(sess).toMatchObject({ mmm_zone: 1, unit_price: '193.99' });
+    expect(sess.calculation.mmmSource).toMatchObject({ zone: 1, clientZone: 6, workingFromZone: 1 });
   });
 
   test('setting a session zone needs manage_billing; the address lookup needs only a sign-in', async () => {
@@ -917,7 +917,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     return e.id;
   }
 
-  test('timed work is split across the block\'s clients and priced at each client\'s zone and the session rate', async () => {
+  test('timed work is split across the block\'s clients and priced at the MM1 rate whatever the client\'s zone', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -932,7 +932,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     for (const inv of await invoices(agent)) lines.push(...active((await detail(agent, inv.id)).lines));
     const nf = lines.filter(l => l.component === 'NF2F').sort((a, b) => a.client_id.localeCompare(b.client_id));
     expect(nf.map(l => [l.client_id, l.quantity, l.unit_price, l.amount, l.mmm_zone])).toEqual([
-      ['n1', '0.4000', '193.99', '77.60', 1], ['n7', '0.4000', '290.99', '116.40', 7]]);
+      ['n1', '0.4000', '193.99', '77.60', 1], ['n7', '0.4000', '193.99', '77.60', 1]]);
     expect(nf[0].description).toMatch(/24 minutes, Non-Face-to-Face Support \(Case management\)/);
     expect(nf[0].calculation).toMatchObject({ method: 'timed_nf2f_share', timedSeconds: 3600, sharePercent: 40, nonBillablePercent: 20, claimType: 'NON_FACE_TO_FACE' });
 
