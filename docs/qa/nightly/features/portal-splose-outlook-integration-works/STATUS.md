@@ -4,7 +4,7 @@
 - Tracker environment: none
 - Evidence label: **needs-refinement**
 - Created (any located code): yes
-- Addressed this window (commits touched its files): yes
+- Addressed this window (commits touched its files): no
 
 ## Located files
 - backend/calendar-routes.js, event-cancel-routes.js, event-cancel.js, travel-routes.js, travel-sync-routes.js, client-location-routes.js, flight-routes.js, splose-sync-routes.js, splose-link-routes.js, sync-settings-routes.js, outlook-oauth.js (helper, no routes of its own), maps-routes.js, series-routes.js, nf2f-routes.js.
@@ -27,10 +27,7 @@ None found in any of the 14 backend files or 2 frontend files checked.
 - Multi Calendar Rules — todo (the human stress-test checklist this audit cannot substitute for)
 
 ## Commits in the change window touching this feature
-- f4ca62b feat(calendar): Cancel a session, separate from Delete (new)
-- 5c4bb0d fix(calendar): Make online shows for sessions that carry clientId (not only patientId)
-- 400eee8 fix(calendar): event panel footer wraps instead of running off the panel
-- 66c5065 / 282dcee — test pins confirming visual-system/booking-route behaviour already shipped
+- (none since `400eee8`) — the Cancel/Reinstate feature (`f4ca62b`) and the other calendar/travel/Outlook commits below all predate the last audit and were already reported then. Nothing new for this card tonight.
 
 ## Disagreement with tracker
 Large — tracker stage is still "idea", but the evidence shows a mature, heavily-tested, actively-developed integration (booking, travel, Splose sync, Outlook sync, and now session cancel/reinstate). This is nowhere near "idea" stage in the codebase.

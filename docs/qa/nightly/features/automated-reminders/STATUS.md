@@ -2,9 +2,9 @@
 
 - Tracker stage: idea
 - Tracker environment: none
-- Evidence label: **split — see breakdown**
+- Evidence label: **built-untested**
 - Created (any located code): yes
-- Addressed this window (commits touched its files): yes
+- Addressed this window (commits touched its files): no
 
 ## Located files
 - Client Appt Reminders: NONE. Broad grep for "reminder" across backend/*.js, backend/billing/*.js, frontend/current/*.js/*.html (excluding archive) finds only employee-credential reminders, onboarding reminders, and the therapist's own personal task/reminder list (snapshot-routes.js) — none client-facing. No SMS/notification-provider dependency (Twilio/SendGrid/Nexmo) in backend/package.json.
@@ -29,7 +29,7 @@ None found in either file.
 - Therapist Snapshot — todo
 
 ## Commits in the change window touching this feature
-- reports.js and snapshot-routes.js both changed multiple times in the window (v9 through v14 asset bumps) — actively maintained, alongside the invoicing/billing work that reads the same billable-hours data.
+- (none since `400eee8`) — the `reports.js`/`snapshot-routes.js` version bumps noted below all predate the last audit. Nothing new for this card tonight.
 
 ## Disagreement with tracker
 The client-reminder half matches tracker stage "idea" (nothing built). The Snapshot half does not — it is substantially built and under active development, which "idea" badly understates. The tracker tracks these as one card; recommend splitting it, as last night's audit already suggested.

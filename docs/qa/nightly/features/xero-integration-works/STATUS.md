@@ -4,7 +4,7 @@
 - Tracker environment: none
 - Evidence label: **needs-refinement**
 - Created (any located code): yes
-- Addressed this window (commits touched its files): yes
+- Addressed this window (commits touched its files): no
 
 ## Located files
 - backend/accounting-routes.js, accounting-db.js, accounting-exceptions.js, finance-routes.js
@@ -30,7 +30,7 @@ None found.
 - Payroll Automation — todo
 
 ## Commits in the change window touching this feature
-- 3d63d14 fix(xero): request granular OAuth scopes — new Xero apps reject accounting.transactions / reports.read
+- (none since the real last audit, commit `400eee8` on 2026-11-29) — `3d63d14` (the Xero OAuth scope fix) landed *before* that audit and was already reported then. Nothing new for this card tonight.
 
 ## Disagreement with tracker
 Yes — tracker stage is "idea" but the OAuth client, scope handling, payroll mapping/sync and owner-gated Finance tab are already built and heavily unit-tested. The real gap named in the card's own title ("works") is a live OAuth handshake that has never been completed.

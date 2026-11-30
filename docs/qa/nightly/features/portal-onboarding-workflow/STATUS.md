@@ -19,6 +19,7 @@ onboarding-journey-routes.js and onboarding-pack-routes.js both: router.use('/ap
 - Stage 1 unit: onboarding-offer-docx.test.js, onboarding-offer-pdf.test.js, onboarding-offer-template.test.js, onboarding-journey.test.js, onboarding-journey-frontend-guards.test.js — PASS (sampled). Integration (not run): onboarding-journey.itest.js, onboarding-portal-route.itest.js, onboarding.itest.js.
 - Stage 2 unit: onboarding-contract-docx.test.js -> 7/7 PASS tonight.
 - Stage 3 integration: onboarding-induction.itest.js -> 2/2 PASS, run tonight against therapy_scheduler_audit.
+- Known failing test, confirmed still failing tonight (also failing as of last night's audit — not new): `tests/onboarding-document-reader.test.js` — 14/15 pass, one failure ("the OCR language data is shipped with the portal, not fetched when a document arrives"): `Cannot find module '@tesseract.js-data/eng/package.json'`. This looks like a missing optional package in this sandbox's `node_modules` rather than an application defect — `npm install`/`npm ci` are prohibited in this audit, so it could not be fixed or further diagnosed tonight. Flagging for a human to confirm whether a real install has this package.
 
 ## Browser / E2E evidence
 docs/qa/BROWSER_QA_RESULTS.md row C ("Onboarding/profile chain"): login routes a new therapist to /onboarding, review step 200, setup card renders truthfully, state persists after reload — 7/7. Covers the general flow, not a specific hand-check of the Letter of Offer / contract documents themselves.
@@ -32,7 +33,7 @@ None found in any onboarding-*.js file.
 - stage 3 — todo (code exists and passes tonight's integration test; needs a human walkthrough to fully confirm)
 
 ## Commits in the change window touching this feature
-- b57076a test(onboarding): fixture AHPRA expiry moved to 2030 — unrelated test-fixture date bump, not feature logic.
+- `b57076a` test(onboarding): fixture AHPRA expiry moved to 2030 — the only commit since the real last audit (`400eee8`) touching this feature, and it is a test-fixture date bump, not a functional change.
 
 ## Disagreement with tracker
 Important, flag prominently: last night's claude_update said Stage 2's "SharePoint storage and dynamic employee contract are confirmed still missing." That is only half right — SharePoint storage really is missing, but the dynamic employee contract is built, tested and wired in (onboarding-contract-docx.js, 7/7 tests passing). Last night also said "Stage 3 has no content at all" — also wrong: onboarding-induction.js is a real module with 2/2 integration tests passing tonight. Both corrections should replace the stale record.
