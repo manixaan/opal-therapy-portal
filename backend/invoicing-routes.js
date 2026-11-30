@@ -104,6 +104,8 @@ router.get('/api/invoicing/overview', safe(async (req, res) => {
   const st = await Settings.ensureSettings(pool, orgId(req));
   // Opening the tab reads payments from Xero in the background (throttled), so statuses are current.
   RJ.syncPaymentsFor(orgId(req), { pool }).catch(() => {});
+  // …and warms the shared Splose copy, so the next draft run needs no Splose calls.
+  { const d = new Date().toISOString().slice(0, 10); SB.loadForRun({ from: d, to: d }).catch(() => {}); }
   res.json({ counts, runs: runs.rows, practitioners, timezone: t, job: RJ.latestJob(orgId(req)),
     autoDrafts: { enabled: st.autoDraftsEnabled !== false, lastAt: st.autoDraftsLastAt, lastPeriod: st.autoDraftsLastPeriod, lastError: st.autoDraftsLastError } });
 }));

@@ -79,11 +79,14 @@ async function loadForRun({ from, to }) {
   if (!isConnected()) return { status: 'NOT_CONNECTED' };
   const a = api();
   try {
-    // Invoices, activities and appointments decide what is already billed,
-    // so they are read fresh; a stale copy could bill something twice.
-    const invoices = await a.getInvoices({}, { fresh: true });
-    const activities = await a.getSupportActivities({ fresh: true });
-    const appointments = await a.getAppointments(addDaysIso(from, -1), addDaysIso(to, 1), null, { fresh: true });
+    // The portal is the only invoicer now (Splose issues no new invoices), so a
+    // run uses the shared Splose copy (at most 10 minutes old) instead of paging
+    // every list again: a warm run makes no Splose calls at all. Anything a stale
+    // copy missed is caught the next run (SPLOSE_DOUBLE_BILLED); the invoice
+    // number check at finalise still reads Splose fresh.
+    const invoices = await a.getInvoices({});
+    const activities = await a.getSupportActivities();
+    const appointments = await a.getAppointments(addDaysIso(from, -1), addDaysIso(to, 1), null);
     const contacts = await a.getContacts();
     const patients = await a.getPatientBillingDetails();
     const services = await a.getServices();
