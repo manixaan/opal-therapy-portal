@@ -191,7 +191,7 @@ async function prepare(q, orgId, opts) {
     if (sploseIssueRaised) return;
     sploseIssueRaised = true;
     issues.raise('SPLOSE_UNAVAILABLE', { serviceDate: opts.from, extraKey: 'splose',
-      message: 'Splose could not be read, so this run could not check for older sessions Splose already invoiced, or read Splose support activities. Sessions were drafted anyway; any found invoiced in both will be flagged on the next run.',
+      message: 'Splose could not be read, so this run could not check for older sessions Splose already invoiced. Sessions were drafted anyway; any found invoiced in both will be flagged on the next run.',
       fixTarget: { kind: 'settings' } });
   };
   if (splose.status === 'UNAVAILABLE' && !eventScoped) raiseSploseUnavailable();
@@ -269,8 +269,10 @@ async function prepare(q, orgId, opts) {
   }
 
   // 1c. Splose support activities in the period (not for an event-scoped run).
+  // Off since 30 Nov 2026: all billable work is booked in the portal; nothing
+  // billable is read from Splose. Open drafts' old activity lines are voided below.
   const activityParts = [];
-  if (splose.status === 'OK' && !eventScoped) {
+  if (SPLOSE_ACTIVITIES_BILLED && splose.status === 'OK' && !eventScoped) {
     const pmap = await SB.practitionerMap(q, orgId);
     for (const x of SB.activitiesInRange(splose, { from: opts.from, to: opts.to, tz })) {
       if (opts.clientIds && opts.clientIds.length && !opts.clientIds.includes(x.clientId)) continue;
@@ -726,7 +728,7 @@ async function prepare(q, orgId, opts) {
 
   return { settings, tz, now, sessions, nf2f, activities, issues, summary, profiles, dayPlans,
     splose: { status: splose.status, invoicedEventIds: sploseInvoicedEventIds, invoicedActivityIds: sploseInvoicedActivityIds,
-      activitiesJudged: splose.status === 'OK' && !eventScoped } };
+      activitiesJudged: SPLOSE_ACTIVITIES_BILLED ? splose.status === 'OK' && !eventScoped : !eventScoped } };
 }
 
 /**
@@ -785,6 +787,8 @@ function sessionZone(ev, res, profile, addressZones = new Map()) {
 }
 
 const NF2F_ZONE = 1;
+/** Splose support activities are not a source of billable work (the portal is the master). */
+const SPLOSE_ACTIVITIES_BILLED = false;
 
 /**
  * Where each clinician is physically working each day: the highest zone of their

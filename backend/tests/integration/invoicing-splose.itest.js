@@ -214,85 +214,30 @@ describe('1 — the payer comes from the client\'s latest Splose invoice', () =>
   });
 });
 
-describe('2 — Splose support activities', () => {
-  async function setup() {
+describe('2 — Splose support activities are not billable work (portal is the master, 30 Nov 2026)', () => {
+  test('activities logged in Splose are never billed or asked about; an old activity line on a draft is removed', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, 'Ann Mary Mathew', [day(0), day(1)]);
     fake.patients = [ROBERT]; fake.contacts = [NDSP];
     fake.invoices = [sploseInvoice(2, 'INV-2006', ROBERT.id, NDSP.id, '2026-10-28T16:00:00.000Z')];
-    return { app, org, agent, pr };
-  }
-
-  test('report writing bills like INV-2006: date + service, 2.5 h × $193.99 = $484.98, Splose\'s item code; never twice', async () => {
-    const { agent, pr } = await setup();
-    fake.activities = [activity(11997060, { date: day(1) })];
-    const s = await run(agent, day(0), day(4));
-    expect(s.sploseActivitiesIncluded).toBe(1);
-    const [line] = live(await allLines(agent), 'SPLOSE_ACTIVITY');
-    expect(line).toMatchObject({ item_code: '15_617_0128_1_3_RR', description: `${displayDate(day(1))}, FCA (Report Writing)`,
-      quantity: '2.5000', unit_price: '193.99', amount: '484.98', mmm_zone: 1, practitioner_user_id: pr.id, splose_activity_id: '11997060' });
-    const [inv] = await invoices(agent);
-    expect(inv).toMatchObject({ payer_name: 'NDSP', total: '484.98', practitioner_names: 'Ann Mary Mathew' });
-
-    const again = await run(agent, day(0), day(4));
-    expect(again).toMatchObject({ linesAdded: 0, invoicesCreated: 0 });
-    expect(live(await allLines(agent), 'SPLOSE_ACTIVITY')).toHaveLength(1);
-  });
-
-  test('already invoiced in Splose or marked do-not-invoice: not billed; an Opal draft line leaves when Splose invoices it', async () => {
-    const { agent } = await setup();
-    fake.activities = [activity(1, { date: day(1) }), activity(2, { date: day(1), start: '15:00', invoiceId: 999 }),
-      activity(3, { date: day(1), start: '16:00', doNotInvoice: true })];
-    const s = await run(agent, day(0), day(4));
-    expect(s).toMatchObject({ sploseActivitiesIncluded: 1, invoicedInSplose: 1 });
-    expect(s.skipped).toMatchObject({ invoiced_in_splose: 1, splose_do_not_invoice: 1 });
-
-    fake.activities[0].invoiceId = 20075348;   // Splose invoiced it after Opal drafted it
+    // A session so the client has a draft, plus an activity line left over from before.
+    await event(pr, { clientId: String(ROBERT.id), clientName: 'Robert Weaver', date: day(0) });
     await run(agent, day(0), day(4));
+    const [inv] = await invoices(agent);
+    await db.pool.query(
+      `INSERT INTO invoice_lines (invoice_id, organisation_id, component, client_id, practitioner_user_id, service_date, description,
+                                  duration_minutes, quantity, unit_price, gst_rate, gst_amount, amount, line_status, splose_activity_id)
+       VALUES ($1,$2,'SPLOSE_ACTIVITY',$3,$4,$5,'Old activity',60,1,193.99,0,0,193.99,'ACTIVE','42')`,
+      [inv.id, org.id, String(ROBERT.id), pr.id, day(1)]);
+    fake.activities = [activity(42, { date: day(1) }), activity(43, { date: day(1), start: '15:00', practitionerId: 55555 })];
+    const s = await run(agent, day(0), day(4));
+    expect(s.sploseActivitiesIncluded || 0).toBe(0);
     const lines = await allLines(agent);
     expect(live(lines, 'SPLOSE_ACTIVITY')).toHaveLength(0);
-    expect(lines.find(l => l.splose_activity_id === '1')).toMatchObject({ line_status: 'VOIDED' });
-  });
-
-  test('held, not billed: an unlinked Splose practitioner, an item the rate card does not price, Splose unreadable', async () => {
-    const { org, agent } = await setup();
-    fake.activities = [activity(1, { date: day(1), practitionerId: 55555 }),
-      activity(2, { date: day(1), start: '15:00', itemCode: '15_617_0118_1_3_NF' })];
-    await run(agent, day(0), day(4));
-    expect(live(await allLines(agent), 'SPLOSE_ACTIVITY')).toHaveLength(0);
-    expect(await openIssues(org.id, 'SPLOSE_ACTIVITY_PRACTITIONER_UNMAPPED')).toHaveLength(1);
-    expect(await openIssues(org.id, 'SPLOSE_ACTIVITY_ITEM_UNSUPPORTED')).toHaveLength(1);
-
-    // A billed draft line is left alone (not voided) while Splose cannot be read.
-    fake.activities = [activity(3, { date: day(1) })];
-    await run(agent, day(0), day(4));
-    expect(live(await allLines(agent), 'SPLOSE_ACTIVITY')).toHaveLength(1);
-    fake.failInvoices = true;
-    const s = await run(agent, day(0), day(4));
-    expect(s.splose).toBe('UNAVAILABLE');
-    expect(live(await allLines(agent), 'SPLOSE_ACTIVITY')).toHaveLength(1);
-    expect(await openIssues(org.id, 'SPLOSE_UNAVAILABLE')).toHaveLength(1);
-  });
-
-  test('an activity overlapping a timed Opal non-face-to-face block for the same client is the same work: only the timer bills', async () => {
-    const { org, agent, pr } = await setup();
-    await agent.put(`/api/invoicing/clients/${ROBERT.id}`).send({ serviceAddress: ROBERT.formattedAddress });
-    await db.pool.query(`UPDATE billing_profiles SET mmm_manual_override = 1, mmm_override_reason = 'test' WHERE client_id = $1`, [String(ROBERT.id)]);
-    const startIso = utc(day(1), '12:00');
-    const booking = { kind: 'case-management', group: 'nf2f', clientId: String(ROBERT.id), clientName: 'Robert Weaver',
-      clients: [{ clientId: String(ROBERT.id), clientName: 'Robert Weaver' }] };
-    const { rows: [e] } = await db.pool.query(
-      `INSERT INTO events (user_id, title, start_time, end_time, location, event_type, status, organisation_id, custom_metadata)
-       VALUES ($1,'Report','${startIso}','${new Date(Date.parse(startIso) + 3 * 3600000).toISOString()}','','report','confirmed',$2,$3) RETURNING id`,
-      [pr.id, org.id, JSON.stringify({ booking })]);
-    await db.pool.query(`INSERT INTO event_billing_timers (event_id, organisation_id, user_id, status, accumulated_seconds, limit_seconds)
-                         VALUES ($1,$2,$3,'STOPPED',5400,10800)`, [e.id, org.id, pr.id]);
-    fake.activities = [activity(1, { date: day(1), start: '12:30' })];
-    const s = await run(agent, day(0), day(4));
-    expect(s).toMatchObject({ nf2fIncluded: 1, sploseActivitiesIncluded: 0 });
-    expect(await openIssues(org.id, 'SPLOSE_ACTIVITY_DUPLICATES_NF2F')).toHaveLength(1);
+    expect(lines.find(l => l.splose_activity_id === '42')).toMatchObject({ line_status: 'VOIDED' });
+    expect(await openIssues(org.id, 'SPLOSE_ACTIVITY_PRACTITIONER_UNMAPPED')).toHaveLength(0);
   });
 });
 
