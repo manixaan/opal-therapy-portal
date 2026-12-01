@@ -88,7 +88,7 @@ function mmmSnapshot(profile) {
  * happen here, so call with the pool, before the invoicing transaction.
  * @returns the refreshed profile row
  */
-async function ensureClassified(q, profile, { force = false } = {}) {
+async function ensureClassified(q, profile, { force = false, noGeocode = false } = {}) {
   if (!profile) return profile;
   const address = profile.service_address;
   if (!address || !String(address).trim()) return profile;
@@ -101,6 +101,7 @@ async function ensureClassified(q, profile, { force = false } = {}) {
   const addressChanged = profile.mmm_address_fingerprint
     && profile.mmm_address_fingerprint !== addressFingerprint(address, profile.mmm_dataset_version);
   if (lat == null || lng == null || addressChanged || force) {
+    if (noGeocode) return profile;          // a preview never calls the geocoder
     const g = await getMapsProvider().geocode(address);
     if (g) { lat = g.lat; lng = g.lng; precise = g.precise !== false; geocodeSource = g.provider || 'geocoder'; }
     else { lat = null; lng = null; }

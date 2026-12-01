@@ -21,7 +21,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('./database');
 const { pool } = require('./database');
-const { requireAuth } = require('./permissions');
+const { requireAuth, requireRole } = require('./permissions');
 const log = require('./logger').createLogger('snapshot');
 
 const isUuid = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || ''));
@@ -341,16 +341,19 @@ router.delete('/api/snapshot/tasks/:id', safe(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// ── Billable hours (25 Nov 2026) ─────────────────────────────────────────────
-// The caller's own hours per Perth day, counted by the invoicing rules:
-// billable work, client travel and cancellations (billing/snapshot-hours.js).
-// Read-only, own diary only — the same scope as everything above.
-router.get('/api/snapshot/billable-hours', safe(async (req, res) => {
+// ── Billable hours (rebuilt 1 Dec 2026) ─────────────────────────────────────
+// The caller's own Perth Mon–Sun week, from invoicing's own plan (a pure dry
+// run of invoice-generation.prepare): billable = the planned invoice lines'
+// quantities; booked, not-counted-yet and calendar-vs-billed travel beside it
+// (billing/snapshot-hours.js). ?date=YYYY-MM-DD (any day; the server snaps to
+// the Perth Monday). Own diary only; onboarding accounts have no diary.
+router.get('/api/snapshot/billable-hours', requireRole('read_only', 'therapist', 'admin', 'owner'), safe(async (req, res) => {
   const SH = require('./billing/snapshot-hours');
-  const from = String(req.query.from || ''), to = String(req.query.to || '');
-  if (!SH.validRange(from, to)) return res.status(400).json({ error: 'from and to must be YYYY-MM-DD, at most 31 days apart' });
-  if (!orgOf(req)) return res.json({ from, to, days: {}, method: 'invoicing-rules' });
-  res.json(await SH.snapshotHours(pool, { userId: req.user.id, orgId: orgOf(req), from, to }));
+  const date = String(req.query.date || req.query.from || '');
+  const wk = SH.perthWeek(date);
+  if (!wk) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  if (!orgOf(req)) return res.json({ ...wk, timezone: 'Australia/Perth', days: {}, method: 'invoicing-plan' });
+  res.json(await SH.snapshotWeek(pool, { userId: req.user.id, orgId: orgOf(req), date }));
 }));
 
 module.exports = router;

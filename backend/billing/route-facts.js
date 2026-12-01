@@ -59,7 +59,7 @@ const FAILED_RETRY_MS = 10 * 60 * 1000;
  * @param {Array<{origin, destination}>} pairs
  * @returns {Map<routeKey, {minutes, km, provider, status}>}
  */
-async function resolveRouteFacts(q, orgId, pairs) {
+async function resolveRouteFacts(q, orgId, pairs, { cacheOnly = false } = {}) {
   const wanted = new Map();
   for (const p of pairs) {
     if (!p.origin || !p.destination) continue;
@@ -96,6 +96,8 @@ async function resolveRouteFacts(q, orgId, pairs) {
       out.set(key, { minutes: 0, km: 0, provider: 'same_location', status: 'ok', cached: false });
       continue;
     }
+    // A preview never calls the provider: the leg is reported as not looked up.
+    if (cacheOnly) { out.set(key, { status: 'not_cached', cached: false }); continue; }
     const fact = await getMapsProvider().route(pair.origin, pair.destination);
     if (fact && Number.isFinite(Number(fact.minutes))) {
       await q.query(

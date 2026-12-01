@@ -204,6 +204,10 @@ const NF2F_ACTIVITY = { 'case-noting': 'Case noting and documentation', 'case-ma
  */
 async function prepare(q, orgId, opts) {
   const now = opts.now || new Date();
+  // dryRun (the snapshot's preview): no Splose, no maps provider calls (cached
+  // routes only, no geocoding). The caller runs it inside a transaction it
+  // rolls back (previewPlan), so the stub/settle/fill writes below never persist.
+  const dry = !!opts.dryRun;
   const settings = await Settings.ensureSettings(q, orgId);
   await RC.ensureDefaultRateCard(q, orgId);
   const tz = settings.timezone || 'Australia/Perth';
@@ -241,7 +245,7 @@ async function prepare(q, orgId, opts) {
 
   // 0. Splose: read once. Anything Splose must judge is held back when it cannot be read.
   if (opts.progress) opts.progress('Checking Splose for what is already invoiced');
-  const splose = await SB.loadForRun({ from: opts.from, to: opts.to });
+  const splose = dry ? { status: 'NOT_READ' } : await SB.loadForRun({ from: opts.from, to: opts.to });
   summary.splose = splose.status;
   const sploseHeld = splose.status !== 'OK';
   const eventScoped = !!(opts.eventIds && opts.eventIds.length);
@@ -264,17 +268,19 @@ async function prepare(q, orgId, opts) {
 
   // 1b. Non-face-to-face blocks: each client's share of the timed work.
   const nf2fParts = [];
+  const notYet = [];          // client blocks (nf2f / report) not over yet — booked, not billable
+  const skippedBlocks = [];   // client blocks cancelled / not billable / did not happen
   for (const b of await loadNf2fBlocks(q, orgId, { ...opts, tz })) {
     const clients = NF.blockClients(b);
     if (!clients.length) continue;                                   // no clients = not billable
-    if (String(b.status || '').toLowerCase() === 'cancelled' || ['CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND'].includes(b.attendance)) continue;
-    if (new Date(b.end_time) > now) continue;                       // not over yet
+    if (String(b.status || '').toLowerCase() === 'cancelled' || ['CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND'].includes(b.attendance)) { skippedBlocks.push({ block: b, group: 'nf2f', reason: 'cancelled' }); continue; }
+    if (new Date(b.end_time) > now) { notYet.push({ block: b, group: 'nf2f' }); continue; }   // not over yet
     summary.eventsExamined++;
     const timer = b.t_event_id ? await NF.settleRow(q, { event_id: b.t_event_id, status: b.t_status, run_started_at: b.run_started_at,
       accumulated_seconds: b.accumulated_seconds, limit_seconds: b.limit_seconds, auto_stopped: b.auto_stopped,
       stopped_at: b.stopped_at, non_billable_percent: b.non_billable_percent, allocation: b.allocation,
       resolution: b.resolution, client_seconds: b.client_seconds }, now) : null;
-    if (timer && timer.resolution === 'DID_NOT_HAPPEN') { skip('nf2f_did_not_happen'); continue; }
+    if (timer && timer.resolution === 'DID_NOT_HAPPEN') { skip('nf2f_did_not_happen'); skippedBlocks.push({ block: b, group: 'nf2f', reason: 'did_not_happen' }); continue; }
     const blockSecs = NF.blockSeconds(b);
     if (NF.needsResolution(timer, clients, b.end_time, now, blockSecs)) {
       // No time entered: hold each client's draft until the clinician says how to bill it.
@@ -378,7 +384,7 @@ async function prepare(q, orgId, opts) {
   //     support activity; a block with no matching Splose activity (same client,
   //     within a week) is asked about once — bill it here, not billable, or Splose
   //     bills it — and the answer is remembered (billing_event_decisions, mig 096).
-  await collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf2fParts, eventScoped });
+  await collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf2fParts, eventScoped, notYet, skippedBlocks });
 
   // 2. Profiles (stub on first sight). Only a telehealth session with no zone set
   //    falls back to the client's own address, so only those profiles are classified (may geocode).
@@ -405,7 +411,7 @@ async function prepare(q, orgId, opts) {
   for (const [cid, p] of profiles) {
     if (SB.needsFill(p)) profiles.set(cid, (await SB.fillProfile(q, orgId, p, splose.status === 'OK' ? splose : null, opts.userId)).profile);
   }
-  for (const cid of profileZoneClients) if (profiles.has(cid)) profiles.set(cid, await MMM.ensureClassified(q, profiles.get(cid)));
+  for (const cid of profileZoneClients) if (profiles.has(cid)) profiles.set(cid, await MMM.ensureClassified(q, profiles.get(cid), { noGeocode: dry }));
   const cards = await RC.loadRateCards(q, orgId);
 
   // 3. Client-level checks + pricing per event
@@ -592,7 +598,7 @@ async function prepare(q, orgId, opts) {
     const ordered = list.map(s => s.ev).sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
     // Facts for a possible trip home decide between chaining and going back to base.
     const cand = DR.candidatePairs({ user: list[0].ev, date, sessions: ordered });
-    const candFacts = await RF.resolveRouteFacts(q, orgId, cand);
+    const candFacts = await RF.resolveRouteFacts(q, orgId, cand, { cacheOnly: dry });
     const minutesFor = (o, d2) => { const f = candFacts.get(RF.routeKey(o, d2)); return f && f.status === 'ok' ? f.minutes : null; };
     // Rule book: travel time is client-to-client driving only (mid-day detours billed as the direct drive).
     const route = DR.buildDayLegs({ user: list[0].ev, date, sessions: ordered, minutesFor, clientToClient: true,
@@ -611,7 +617,7 @@ async function prepare(q, orgId, opts) {
     dayPlans.push({ userId, date, list, route });
   }
   if (opts.progress) opts.progress('Working out travel');
-  const facts = await RF.resolveRouteFacts(q, orgId, pairs);
+  const facts = await RF.resolveRouteFacts(q, orgId, pairs, { cacheOnly: dry });
   // The calendar's own (traffic-aware) minutes win over the cached lookup, so
   // the invoice bills what the calendar showed (migration 090). Kilometres
   // still come from the route facts — distance does not depend on traffic.
@@ -620,6 +626,12 @@ async function prepare(q, orgId, opts) {
     let failed = false;
     const dayCal = calendarMinutes.get(`${d.userId}|${d.date}`) || null;
     let estimated = 0;
+    // What the calendar shows for the day (a via-home detour as its own legs), for the snapshot's comparison.
+    d.calendarMinutes = 0; d.legsNotOnCalendar = 0; d.failedLegs = 0; d.notLookedUpLegs = 0;
+    for (const leg of d.route.legs) {
+      const shown = leg.detour ? leg.detour.legs.map(l => CTM.minutesFor(dayCal, l.origin, l.destination)) : [CTM.minutesFor(dayCal, leg.origin, leg.destination)];
+      if (shown.some(m => m == null)) d.legsNotOnCalendar++; else d.calendarMinutes += shown.reduce((a, b) => a + b, 0);
+    }
     for (const leg of d.route.legs) {
       const f = facts.get(RF.routeKey(leg.origin, leg.destination));
       const needed = true;            // the trip home is part of the day's total T (rule book)
@@ -627,7 +639,7 @@ async function prepare(q, orgId, opts) {
       // A calendar figure far from the route lookup is not trusted blindly (a bug or a tampered client).
       if (cal != null && f && f.status === 'ok' && !CTM.plausible(cal, f.minutes)) {
         if (needed) {
-          failed = true;
+          failed = true; d.failedLegs++;
           issues.raise('TRAVEL_MINUTES_IMPLAUSIBLE', { eventId: leg.toEventId || leg.fromEventId, practitionerId: d.userId, serviceDate: d.date, extraKey: leg.id,
             clientId: (d.list.find(s => s.ev.id === (leg.toEventId || leg.fromEventId)) || {}).ev?.client_id || null,
             message: `The calendar recorded ${cal} min for ${leg.origin} → ${leg.destination} on ${S.displayDate(d.date)}, but the route is about ${f.minutes} min. Check the day on the calendar, then reprocess.`,
@@ -640,8 +652,12 @@ async function prepare(q, orgId, opts) {
         leg.minutesSource = cal != null ? 'calendar' : 'route lookup';
         if (cal == null && needed && !leg.detour) estimated++;   // a detour's direct drive is a comparison, not a drive
       }
+      else if (needed && f && f.status === 'not_cached') {
+        // Dry run only: the route was never looked up — a real run would ask the maps provider.
+        failed = true; d.notLookedUpLegs++;
+      }
       else if (needed) {
-        failed = true;
+        failed = true; d.failedLegs++;
         issues.raise('TRAVEL_ROUTE_FAILED', { eventId: leg.toEventId || leg.fromEventId, practitionerId: d.userId, serviceDate: d.date, extraKey: leg.id,
           clientId: (d.list.find(s => s.ev.id === (leg.toEventId || leg.fromEventId)) || {}).ev?.client_id || null,
           message: `No route could be calculated for ${S.displayDate(d.date)}: ${leg.origin} → ${leg.destination}. Check both addresses or enter the route manually.`,
@@ -791,7 +807,8 @@ async function prepare(q, orgId, opts) {
   if (opts.progress) opts.progress('Checking case notes');
   await checkCaseNotes(q, orgId, sessions, issues, { tz, practitionerIds: opts.practitionerIds });
 
-  return { settings, tz, now, sessions, nf2f, activities, issues, summary, profiles, dayPlans,
+  const skippedEvents = evaluated.filter(x => x.res.state === 'SKIP').map(x => ({ ev: x.ev, reason: x.res.reason }));
+  return { settings, tz, now, sessions, nf2f, activities, issues, summary, profiles, dayPlans, skippedEvents, notYet, skippedBlocks, deferredDays: [...days.keys()].filter(k => !dayPlans.some(d => `${d.userId}|${d.date}` === k)),
     splose: { status: splose.status, invoicedEventIds: sploseInvoicedEventIds, invoicedActivityIds: sploseInvoicedActivityIds,
       activitiesJudged: SPLOSE_ACTIVITIES_BILLED ? splose.status === 'OK' && !eventScoped : !eventScoped } };
 }
@@ -1106,7 +1123,7 @@ async function refreshDraft(tx, invoiceId, { profile, payer, recipientIssues }) 
 
 const REPORT_KINDS = { fca: 'FCA report', 'at-report': 'AT report', 'progress-report': 'Progress report', 'support-letter': 'Support letter' };
 
-async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf2fParts, eventScoped }) {
+async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf2fParts, eventScoped, notYet = [], skippedBlocks = [] }) {
   const params = [orgId, opts.from, opts.to, tz];
   const where = [
     'u.organisation_id = $1',
@@ -1131,11 +1148,11 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
     const bk = b.custom_metadata.booking || {};
     const clientId = String(bk.clientId);
     if (opts.clientIds && opts.clientIds.length && !opts.clientIds.includes(clientId)) continue;
-    if (String(b.status || '').toLowerCase() === 'cancelled' || ['CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND'].includes(b.attendance)) continue;
-    if (new Date(b.end_time) > now) continue;
+    if (String(b.status || '').toLowerCase() === 'cancelled' || ['CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND'].includes(b.attendance)) { skippedBlocks.push({ block: b, group: 'report', reason: 'cancelled' }); continue; }
+    if (new Date(b.end_time) > now) { notYet.push({ block: b, group: 'report' }); continue; }
     // The portal bills every report block (nothing is left to Splose): it is billed
     // or asked about. An old "Billed in Splose" answer no longer settles it.
-    if (b.decision === 'NOT_BILLABLE') continue;
+    if (b.decision === 'NOT_BILLABLE') { skippedBlocks.push({ block: b, group: 'report', reason: 'not_billable' }); continue; }
     const label = REPORT_KINDS[bk.kind] || 'Report writing';
     const secs = NF.blockSeconds(b);
     if (b.decision === 'BILL') {
@@ -1225,6 +1242,47 @@ async function checkCaseNotes(q, orgId, sessions, issues, { tz, practitionerIds 
  * @param {Function} [opts.extraPhase]     async (tx, ctx) → extra lines (trip costs)
  * @param {Date}     [opts.now]
  */
+/**
+ * The lines a run plans for one billable (non-blocked) session: the session
+ * line, plus its travel lines. runInvoicing and the snapshot both use this,
+ * so the snapshot's hours are the invoice's quantities by construction.
+ */
+function sessionPlannedLines(s, settings) {
+  const ev = s.ev;
+  const planned = [S.buildSessionLine({ serviceDate: ev.local_date, minutes: s.res.minutes, rate: s.rate, mmm: s.mmm,
+    sessionLabel: settings.sessionDescription, telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot, cancellation: !!s.res.cancellation })];
+  // Travel is billed only with a face-to-face session — never an online one,
+  // and never with a charged cancellation (travel there is the owner's call).
+  if (s.travel && s.travel.allocation && !s.res.telehealth && !s.res.cancellation) {
+    planned.push(...S.buildTravelLines({ serviceDate: ev.local_date, allocation: s.travel.allocation, rate: s.rate,
+      practitionerName: ev.practitioner_name, legs: s.travel.legs }));
+  }
+  return planned;
+}
+
+/** The one NF2F (or report, claimType NDIA_REPORT) line for a client's share of a block. */
+function nf2fPlannedLine(n) {
+  return S.buildNf2fLine({ serviceDate: n.block.local_date, seconds: n.part.seconds, rate: n.rate, mmm: n.mmm,
+    activity: n.activity, sharePercent: n.part.percent, timedSeconds: n.timed, clientsOnBlock: n.clientsOnBlock,
+    nonBillablePercent: n.alloc.nonBillablePercent, mmmSnapshot: n.mmmSnapshot, claimType: n.claimType });
+}
+
+/**
+ * prepare() as a pure preview: dryRun (no Splose, no maps calls) inside a
+ * transaction that is always rolled back, so nothing it touches persists
+ * (stub profiles, timer auto-stop, default rate card, settings row).
+ */
+async function previewPlan(orgId, opts, q = defaultPool) {
+  const c = await q.connect();
+  try {
+    await c.query('BEGIN');
+    return await prepare(c, orgId, { ...opts, dryRun: true, progress: null });
+  } finally {
+    await c.query('ROLLBACK').catch(() => {});
+    c.release();
+  }
+}
+
 async function runInvoicing(opts) {
   const q = opts.pool || defaultPool;
   const { orgId, userId, from, to } = opts;
@@ -1253,14 +1311,7 @@ async function runInvoicing(opts) {
       if (s.blocked) continue;
       const ev = s.ev;
       clientRecipient.set(ev.client_id, { profile: s.profile, payer: s.payer, recipientIssues: s.recipientIssues });
-      const planned = [S.buildSessionLine({ serviceDate: ev.local_date, minutes: s.res.minutes, rate: s.rate, mmm: s.mmm,
-        sessionLabel: settings.sessionDescription, telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot, cancellation: !!s.res.cancellation })];
-      // Travel is billed only with a face-to-face session — never an online one,
-      // and never with a charged cancellation (travel there is the owner's call).
-      if (s.travel && s.travel.allocation && !s.res.telehealth && !s.res.cancellation) {
-        planned.push(...S.buildTravelLines({ serviceDate: ev.local_date, allocation: s.travel.allocation, rate: s.rate,
-          practitionerName: ev.practitioner_name, legs: s.travel.legs }));
-      }
+      const planned = sessionPlannedLines(s, settings);
       let allocationId = null;
       let sessionCounted = false;
       const plannedComponents = new Set(planned.map(l => l.component));
@@ -1328,9 +1379,7 @@ async function runInvoicing(opts) {
       if (n.blocked) continue;
       const clientId = n.part.clientId;
       clientRecipient.set(clientId, { profile: n.profile, payer: n.payer, recipientIssues: n.recipientIssues });
-      const line = S.buildNf2fLine({ serviceDate: n.block.local_date, seconds: n.part.seconds, rate: n.rate, mmm: n.mmm,
-        activity: n.activity, sharePercent: n.part.percent, timedSeconds: n.timed, clientsOnBlock: n.clientsOnBlock,
-        nonBillablePercent: n.alloc.nonBillablePercent, mmmSnapshot: n.mmmSnapshot, claimType: n.claimType });
+      const line = nf2fPlannedLine(n);
       const claim = claims.get(claimKey(n.block.id, 'NF2F', clientId));
       const extra = { eventId: n.block.id, clientId, practitionerId: n.block.user_id, taxTreatment: settings.defaultTaxTreatment,
         tripId: null, sortOrder: sortKey(nf2fAnchor(sessions, clientId, n.block), 'NF2F') };
@@ -1579,4 +1628,4 @@ async function runInvoicing(opts) {
   }
 }
 
-module.exports = { addressKey, runInvoicing, prepare, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+module.exports = { addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

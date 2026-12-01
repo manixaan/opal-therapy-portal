@@ -721,7 +721,7 @@ describe('changed assets are cache-busted', () => {
       ['profile.js', 13],
       // 1: reports.js is new — the Daily & Weekly Snapshot domain lifted out
       // of the shell. Same reason as profile.js: a first pin is still a pin.
-      ['reports.js', 14],
+      ['reports.js', 15],
       // 3: the travel panel shows full addresses, edits the client's location
       // on the appointment, and takes a one-off start/finish address for the day.
       // 15: the superseded leg is hidden as soon as the panel opens; a placeholder
@@ -794,7 +794,7 @@ describe('changed assets are cache-busted', () => {
       ['sync-settings.js', 6], ['sync-settings.css', 3],
       // 1: Calendar → Blocks to review — outside-the-portal blocks classified
       // and settled (migration 086).
-      ['block-review.js', 5], ['block-review.css', 5],
+      ['block-review.js', 6], ['block-review.css', 5],
       // 1: calendar-bill-icon is new — billing-status icon on billable tiles.
       ['calendar-bill-icon.js', 1], ['calendar-bill-icon.css', 1],
       // 2: Opa chat streams — answers arrive over /api/opa/chat/stream as

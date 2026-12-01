@@ -291,6 +291,15 @@ function _rptDayKey(dateStr) {
    week at a time, kept for a minute; the panel redraws when it lands. */
 var _rptHours = {};          // 'YYYY-MM-DD' → day from the server
 var _rptHoursAt = {};        // week start → fetched at (ms) / 'loading'
+var _rptWeekHours = {};      // week start (Perth Monday) → the server's week (billable / booked / notCounted / travel)
+/* Calendar saves and block-review changes make the cached weeks stale: drop them. */
+function _rptHoursInvalidate() {
+  _rptHoursAt = {};
+  if (_reportOpen) { try { renderReportPanel(); } catch (_) {} }
+}
+['opal:events-loaded', 'opal:session-moved', 'opal:block-review-changed', 'opal:billing-changed'].forEach(function (n) {
+  try { window.addEventListener(n, _rptHoursInvalidate); } catch (_) {}
+});
 function _rptWeekKeyFor(dateStr) {
   var d = new Date(dateStr + 'T00:00:00Z');
   var dow = d.getUTCDay();
@@ -301,13 +310,13 @@ function _rptEnsureHours(dateStr) {
   var from = _rptWeekKeyFor(dateStr);
   var at = _rptHoursAt[from];
   if (at === 'loading' || (typeof at === 'number' && Date.now() - at < 60000)) return;
-  var end = new Date(from + 'T00:00:00Z'); end.setUTCDate(end.getUTCDate() + 6);
-  var to = end.toISOString().slice(0, 10);
   _rptHoursAt[from] = 'loading';
-  fetch('/api/snapshot/billable-hours?from=' + from + '&to=' + to, { credentials: 'include' })
+  // The server snaps the date to its Perth Monday and plans the week with invoicing's own code.
+  fetch('/api/snapshot/billable-hours?date=' + encodeURIComponent(dateStr), { credentials: 'include' })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (j) {
       _rptHoursAt[from] = Date.now();
+      if (j && j.from) _rptWeekHours[j.from] = j;
       if (j && j.days) Object.keys(j.days).forEach(function (k) { _rptHours[k] = j.days[k]; });
       if (_reportOpen) { try { renderReportPanel(); } catch (_) {} }
     })
@@ -326,6 +335,40 @@ function _rptApplyHours(metrics, dateStr) {
   metrics.nonBillableMin = Math.max(0, metrics.totalMin - metrics.workMin - metrics.cancelledMin);
   metrics.billingNotes = h ? { issues: h.issueCount || 0, untimed: h.untimedBlocks || 0, unpriced: h.unpricedLegs || 0, dna: h.dnaCount || 0 } : null;
   return metrics;
+}
+/* h:mm from minutes (the line quantities are 4 dp hours; minutes are exact to 2 dp). */
+function _rptHmm(min) { var m = Math.round(Number(min) || 0); return Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'); }
+/* The week as invoicing would bill it: billable, booked, not counted yet, travel compared. */
+function _rptWeekBreakdown(w) {
+  if (!w || !w.billable) return '';
+  var b = w.billable, n = w.notCounted || {}, bk = w.booked || {}, t = w.travel || {};
+  var row = function (label, hrs, min, note) {
+    return '<tr><td>' + label + '</td><td title="' + hrs + ' h">' + _rptHmm(min) + '</td><td>' + (note || '') + '</td></tr>';
+  };
+  var html = '<div class="rpt-section"><div class="rpt-section-title">Billable this week (as invoiced)</div><table class="rpt-bill-table">';
+  html += row('Sessions', b.sessions.hours, b.sessions.minutes, b.sessions.count + ' (' + b.sessions.telehealth + ' telehealth, ' + b.sessions.chargedCancellations + ' charged cancellation' + (b.sessions.chargedCancellations === 1 ? '' : 's') + ')');
+  html += row('Case noting / NF2F', b.nf2f.hours, b.nf2f.minutes, b.nf2f.count + ' client share' + (b.nf2f.count === 1 ? '' : 's'));
+  html += row('Reports', b.reports.hours, b.reports.minutes, String(b.reports.count));
+  html += row('Travel', b.travel.hours, b.travel.minutes, b.travel.km ? b.travel.km + ' km' : '');
+  html += '<tr class="rpt-bill-total"><td>Total</td><td title="' + b.total.hours + ' h">' + _rptHmm(b.total.minutes) + '</td><td>' + b.total.hours + ' h</td></tr></table>';
+  var booked = (bk.sessions ? bk.sessions.minutes : 0) + (bk.blocks ? bk.blocks.minutes : 0);
+  if (booked) html += '<div class="rpt-billing-notes">Booked, not yet billable: ' + _rptHmm(booked) + ' (' + ((bk.sessions || {}).count || 0) + ' sessions, ' + ((bk.blocks || {}).count || 0) + ' blocks)</div>';
+  var nc = [
+    ['heldForReview', 'held for block review'], ['reportsAwaitingDecision', 'reports awaiting a Bill decision'],
+    ['nf2fUnresolved', 'non-face-to-face with no time entered'], ['nf2fTimerRunning', 'timers still running'],
+    ['billingIssue', 'held by a billing detail (zone, rate, location)'], ['awaitingCompletion', 'awaiting completion'],
+    ['cancelled', 'cancelled'], ['didNotAttend', 'did not attend'], ['notBillable', 'not billable']];
+  var items = [];
+  nc.forEach(function (p) { var x = n[p[0]]; if (x && x.count) items.push('<li>' + x.count + ' ' + p[1] + ' · ' + _rptHmm(x.minutes) + '</li>'); });
+  var tn = n.travelNotComputable || {};
+  if (tn.days || tn.deferredDays) items.push('<li>Travel not computable on ' + ((tn.days || 0) + (tn.deferredDays || 0)) + ' day(s)' + (tn.legs ? ' · ' + tn.legs + ' leg(s) failed' : '') + (tn.notLookedUpLegs ? ' · ' + tn.notLookedUpLegs + ' leg(s) not looked up yet' : '') + (tn.deferredDays ? ' · waiting on other sessions' : '') + '</li>');
+  if (items.length) html += '<div class="rpt-section-sub">Not counted yet</div><ul class="rpt-bill-list">' + items.join('') + '</ul>';
+  if (t.calendarMinutes || t.billedMinutes) {
+    html += '<div class="rpt-billing-notes">Travel: calendar shows ' + _rptHmm(t.calendarMinutes) + ', billed ' + _rptHmm(t.billedMinutes);
+    if (t.difference) html += ' — ' + _rptHmm((t.explained || {}).routeRules) + ' route rules (via home billed as the lesser drive, legs that are not client travel), ' + _rptHmm((t.explained || {}).capsAndShares) + ' caps / shares';
+    html += '</div>';
+  }
+  return html + '</div>';
 }
 function _rptHoursCell(metrics, min) { return metrics.hoursLoaded ? _rptFmtH(min) : '…'; }
 function _rptBillingNotes(n) {
@@ -481,10 +524,11 @@ function _rptFmtTime(h, m) {
   return (h % 12 || 12) + ':' + String(m || 0).padStart(2, '0') + ap;
 }
 
+/* The Monday of the date's week, by calendar date (the server snaps the same
+   date to its Australia/Perth Monday), never by the browser's clock offset. */
 function _rptWeekStart(date) {
-  var d = new Date(date), day = d.getDay();
-  d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
-  return d;
+  var mon = _rptWeekKeyFor(_rptDateKey(new Date(date))).split('-').map(Number);
+  return new Date(mon[0], mon[1] - 1, mon[2]);
 }
 
 // ── Daily report ─────────────────────────────────────────────
@@ -1266,7 +1310,8 @@ function buildWeeklyReportHTML(date, role) {
     totalWorkMin += metrics.workMin; totalClientTravelMin += metrics.clientTravelMin;
     totalCancelMin += metrics.cancelledMin; totalCancelCount += metrics.cancelledCount;
     if (metrics.billingNotes) Object.keys(weekNotes).forEach(function (k) { weekNotes[k] += metrics.billingNotes[k] || 0; });
-    var travel   = _inclTravelW ? _rptTravel(dayKey || '') : { travelMin: 0, legs: [], kmTotal: 0 };
+    // Travel comes from the server (invoicing's own plan), never the client-side estimate.
+    var travel   = { travelMin: metrics.clientTravelMin || 0, legs: [], kmTotal: 0 };
     var missing  = _rptMissingLocs(sessions);
     weekData.push({ date: d, dateStr: dateStr, dayKey: dayKey, dayName: dayNames[i],
                     sessions: sessions, metrics: metrics, travel: travel, missing: missing });
@@ -1304,6 +1349,7 @@ function buildWeeklyReportHTML(date, role) {
   if (totalMissing > 0) html += _rptCard('', totalMissing, 'Missing addr', _rptFixButton('week', 0, totalMissing > 1 ? 'Fix all ' + totalMissing + ' →' : 'Fix it →'), '#c2412e');
   html += '</div>';
   html += _rptBillingNotes(hoursLoaded ? weekNotes : null);
+  html += _rptWeekBreakdown(_rptWeekHours[_rptWeekKeyFor(_rptDateKey(weekStart))]);
 
   // Weekly target progress — SVG ring
   if (role !== 'admin') {

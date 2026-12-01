@@ -88,6 +88,8 @@
     var o = Object.assign({ credentials: 'include' }, opts || {});
     if (o.body && typeof o.body !== 'string') { o.body = JSON.stringify(o.body); o.headers = Object.assign({ 'Content-Type': 'application/json' }, o.headers || {}); }
     return fetch(url, o).then(function (r) {
+      // A review answer changes what bills: the snapshot's cached weeks are stale.
+      if (r.ok && o.method && o.method !== 'GET') { try { window.dispatchEvent(new CustomEvent('opal:block-review-changed')); } catch (e) { /* old browsers */ } }
       return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, data: d }; });
     }).catch(function () { return { ok: false, status: 0, data: { error: 'Could not reach the server' } }; });
   };
