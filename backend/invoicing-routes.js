@@ -39,7 +39,32 @@ const XP = require('./billing/xero-invoice-push');
 const RJ = require('./billing/run-jobs');
 const QF = require('./billing/quick-fix');
 const { recordAudit, listAudit } = require('./billing/billing-audit');
+const Delivery = require('./billing/invoice-delivery');
 const storage = require('./storage');
+
+/**
+ * "View your invoice online" (migration 098) — the link in an invoice email/SMS.
+ * Public by design: the bearer of an unguessable, expiring, revocable token
+ * (only its SHA-256 is stored) sees that one final PDF, nothing else. Unknown,
+ * expired, revoked, voided or reverted → 404. Outside /api/invoicing so the
+ * staff guard below does not apply.
+ */
+router.get('/invoice/view/:token', async (req, res) => {
+  try {
+    const hit = await require('./billing/invoice-delivery').resolveViewLink(pool, req.params.token);
+    if (!hit) return res.status(404).type('text/plain').send('This invoice link is not valid. Please contact Opal Therapy.');
+    const pdf = await Life.currentPdf({ pool, orgId: hit.orgId, userId: null, invoiceId: hit.invoiceId, store: false });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Disposition', contentDisposition('inline', pdf.fileName));
+    res.send(pdf.bytes);
+  } catch (e) {
+    log.error('invoice view link failed', { code: e && e.code });
+    res.status(500).type('text/plain').send('Something went wrong.');
+  }
+});
 
 const guard = [requireAuth, requirePermission('manage_billing')];
 router.use('/api/invoicing', ...guard);
@@ -285,8 +310,38 @@ router.post('/api/invoicing/invoices/:id/mark-sent', uuidParam('id'), safe(async
 
 router.post('/api/invoicing/invoices/:id/email', uuidParam('id'), safe(async (req, res) => {
   const b = req.body || {};
-  res.json(await Life.emailInvoice({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, to: b.to, resend: b.resend === true,
-    hooks: sendHooks() }));
+  const str = v => (typeof v === 'string' && v.trim() ? v : null);
+  res.json(await Life.emailInvoice({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, to: str(b.to),
+    subject: str(b.subject), body: str(b.body), resend: b.resend === true, hooks: sendHooks() }));
+}));
+
+// ── Lifecycle (migration 098): revert, email draft, SMS, manual payment overrides ──
+
+router.post('/api/invoicing/invoices/:id/revert', uuidParam('id'), safe(async (req, res) => {
+  res.json(await Delivery.revertToDraft({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason }));
+}));
+
+router.get('/api/invoicing/invoices/:id/email-draft', uuidParam('id'), safe(async (req, res) => {
+  res.json({ ...(await Delivery.emailDraft(pool, orgId(req), req.params.id)), sms: { enabled: Delivery.smsEnabled(), available: Delivery.smsAvailable() } });
+}));
+
+router.post('/api/invoicing/invoices/:id/sms', uuidParam('id'), safe(async (req, res) => {
+  const b = req.body || {};
+  res.json(await Delivery.sendSms({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, to: b.to, text: typeof b.text === 'string' ? b.text : null }));
+}));
+
+router.post('/api/invoicing/invoices/:id/mark-paid', uuidParam('id'), safe(async (req, res) => {
+  const b = req.body || {};
+  res.json(await Delivery.markPaid({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: b.reason, paidOn: b.paidOn }));
+}));
+
+router.post('/api/invoicing/invoices/:id/cancel-payment', uuidParam('id'), safe(async (req, res) => {
+  res.json(await Delivery.cancelPayment({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason }));
+}));
+
+// Bulk send: every finalised invoice not yet sent (the popup's list).
+router.get('/api/invoicing/bulk-send/candidates', safe(async (req, res) => {
+  res.json({ invoices: await Delivery.unsentFinal(pool, orgId(req)) });
 }));
 
 // Copy one final invoice to Xero now (catch-up for invoices sent before the copy was on).
@@ -352,6 +407,16 @@ router.post('/api/invoicing/invoices/:id/lines', uuidParam('id'), safe(async (re
 }));
 
 // ── Calendar integration ──────────────────────────────────────────────────
+
+/**
+ * Calendar billing icon: GET /api/invoicing/events/billing-status?ids=<uuid>,<uuid>  (max 200)
+ * → { statuses: { <eventId>: { status: 'none'|'draft'|'finalised'|'sent'|'paid', invoiceId, invoiceNumber } } }
+ * Most advanced non-void invoice with an ACTIVE line for the event wins. Invalid ids are dropped.
+ */
+router.get('/api/invoicing/events/billing-status', safe(async (req, res) => {
+  const ids = [...new Set(String(req.query.ids || '').split(',').map(s => s.trim()).filter(id => UUID_RE.test(id)))].slice(0, 200);
+  res.json({ statuses: await Delivery.eventBillingStatuses(pool, orgId(req), ids) });
+}));
 
 /** Invoice numbers + billing marks for a set of calendar events (badges). */
 router.post('/api/invoicing/events/links', safe(async (req, res) => {

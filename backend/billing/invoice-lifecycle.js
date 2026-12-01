@@ -163,7 +163,7 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
        LEFT JOIN travel_billing_allocations tba ON tba.id = l.travel_allocation_id
       WHERE l.invoice_id = $1 ORDER BY l.sort_order, l.created_at`, [invoiceId]),
   q.query(
-    `SELECT p.id, p.amount, to_char(p.paid_on,'YYYY-MM-DD') AS paid_on, p.method, p.reference, p.created_at, u.name AS recorded_by
+    `SELECT p.id, p.amount, to_char(p.paid_on,'YYYY-MM-DD') AS paid_on, p.method, p.reference, p.created_at, p.reversed_at, p.reverse_reason, u.name AS recorded_by
        FROM invoice_payments p LEFT JOIN users u ON u.id = p.recorded_by_user_id
       WHERE p.invoice_id = $1 ORDER BY p.paid_on, p.created_at`, [invoiceId]),
   q.query(
@@ -492,8 +492,10 @@ async function markSent({ pool = defaultPool, orgId, userId, invoiceId, sentTo, 
     const inv = await lockInvoice(tx, orgId, invoiceId);
     if (!['READY', 'SENT', 'PART_PAID', 'PAID'].includes(inv.status)) throw err(409, 'Finalise the invoice before sending it', 'NOT_FINAL');
     const status = inv.status === 'READY' ? 'SENT' : inv.status;
-    await tx.query(`UPDATE invoices SET sent_status = 'SENT', sent_at = NOW(), sent_to = $2, status = $3, updated_at = NOW() WHERE id = $1`,
-      [invoiceId, sentTo ? String(sentTo).slice(0, 255) : null, status]);
+    const firstVia = String(via || 'manual').startsWith('email') ? 'email' : (via === 'sms' ? 'sms' : 'manual');
+    await tx.query(`UPDATE invoices SET sent_status = 'SENT', sent_at = COALESCE(CASE WHEN sent_status = 'SENT' THEN sent_at END, NOW()), sent_to = $2, status = $3,
+                           sent_via = COALESCE(sent_via, $4), updated_at = NOW() WHERE id = $1`,
+      [invoiceId, sentTo ? String(sentTo).slice(0, 255) : null, status, firstVia]);
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.sent', entityType: 'invoice', entityId: invoiceId, invoiceId,
       before: { status: inv.status, sentStatus: inv.sent_status }, after: { status, sentStatus: 'SENT', via: via || 'manual', sentTo: sentTo || null } });
     return { status };
@@ -518,7 +520,8 @@ async function claimSend({ pool, orgId, invoiceId, resend = false, batchId = nul
       // An attempt that never finished: the email may have gone. Only a deliberate resend sends it.
       if (!resend) throw err(409, 'An earlier send of this invoice did not finish, so it may already have been emailed. Check with the payer, then use Email invoice to resend.', 'SEND_OUTCOME_UNKNOWN');
     }
-    if (inv.sent_status === 'SENT' && !resend) throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
+    if (inv.sms_status === 'SENDING') throw err(409, 'This invoice is being sent by SMS right now', 'SEND_IN_PROGRESS');
+    if ((inv.sent_status === 'SENT' || inv.sms_status === 'SENT') && !resend) throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
     await tx.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW(), email_last_error = NULL,
                            email_batch_id = COALESCE($2, email_batch_id), updated_at = NOW() WHERE id = $1`, [invoiceId, batchId]);
     return inv;
@@ -538,6 +541,8 @@ async function sendFailed({ pool, orgId, userId, invoiceId, reason, previous }) 
 }
 
 /** A failure the owner can read — never a stack, an address or the mail body. */
+function inv_smsSent(inv) { return inv.sms_status === 'SENT'; }
+
 function sendErrorText(e) {
   if (e && e.code === 'EMAIL_NOT_CONFIGURED') return 'Email is not set up for this portal';
   const status = e && (e.status || e.statusCode);
@@ -548,12 +553,13 @@ function sendErrorText(e) {
 }
 
 /** Email the final PDF through the shared mail transport, exactly once unless `resend`. */
-async function emailInvoice({ pool = defaultPool, orgId, userId, invoiceId, to, mailer, resend = false, batchId = null, hooks = {} }) {
+async function emailInvoice({ pool = defaultPool, orgId, userId, invoiceId, to, subject = null, body = null, mailer, resend = false, batchId = null, hooks = {} }) {
   const email = mailer || require('../email');
   const { rows: [pre] } = await pool.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2`, [invoiceId, orgId]);
   if (!pre) throw err(404, 'Invoice not found');
   if (!FINAL_STATUSES.includes(pre.status)) throw err(409, 'Finalise the invoice before emailing it', 'NOT_FINAL');
   const recipient = to || pre.payer_email;
+  if (inv_smsSent(pre) && !resend) throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
   if (!recipient || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipient)) throw err(400, 'No valid recipient email address', 'NO_EMAIL');
   if (typeof email.isEmailConfigured === 'function' && !email.isEmailConfigured()) return { sent: false, reason: 'EMAIL_NOT_CONFIGURED' };
   if (hooks.beforeEmail) await hooks.beforeEmail({ pool, orgId, userId, invoiceId });
@@ -562,15 +568,12 @@ async function emailInvoice({ pool = defaultPool, orgId, userId, invoiceId, to, 
   try {
     const pdf = await currentPdf({ pool, orgId, userId, invoiceId });
     const business = await Settings.businessProfile(pool, orgId);
-    const esc = email.escapeHtml || (s => String(s));
-    const due = M.formatAud(M.toCents(inv.total) - M.toCents(inv.amount_paid));
-    const subject = `Tax invoice ${inv.invoice_number} from ${business.name}`;
-    const html = `<p>Hello${inv.payer_name ? ` ${esc(inv.payer_name)}` : ''},</p>
-<p>Please find attached tax invoice <strong>${esc(inv.invoice_number)}</strong> for ${esc(inv.client_name || 'our client')}${inv.ndis_number ? ` (NDIS ${esc(inv.ndis_number)})` : ''}.</p>
-<p>Amount due: <strong>${esc(due)}</strong>${inv.due_date ? `, due ${esc(S.displayDate(ymd(inv.due_date)))}` : ''}.</p>
-<p>Kind regards,<br>${esc(business.name)}</p>`;
-    result = await email.sendTemplated({ to: recipient, subject, html,
-      text: `Tax invoice ${inv.invoice_number} attached. Amount due ${due}.`,
+    // Splose-style message with a view link and the PDF attached (migration 098). The owner may edit it.
+    const D = require('./invoice-delivery');
+    const draft = D.defaultEmail(inv, business);
+    const link = await D.createViewLink(pool, { orgId, userId, invoiceId });
+    const m = D.renderEmail({ subject: subject || draft.subject, body: body || draft.body }, link.url, email.escapeHtml);
+    result = await email.sendTemplated({ to: recipient, subject: m.subject, html: m.html, text: m.text,
       attachments: [{ filename: pdf.fileName, content: pdf.bytes, contentType: 'application/pdf' }] });
   } catch (e) {
     await sendFailed({ pool, orgId, userId, invoiceId, reason: sendErrorText(e), previous: inv.sent_status });
@@ -614,11 +617,11 @@ async function sendBatch({ pool = defaultPool, orgId, userId, ids, mailer, pause
     for (let i = 0; i < list.length; i++) {
       const id = list[i];
       const { rows: [inv] } = await pool.query(
-        `SELECT id, invoice_number, status, sent_status, payer_email, client_name, total FROM invoices WHERE id = $1 AND organisation_id = $2`, [id, orgId]);
+        `SELECT id, invoice_number, status, sent_status, sms_status, payer_email, client_name, total FROM invoices WHERE id = $1 AND organisation_id = $2`, [id, orgId]);
       const base = { id, number: inv && inv.invoice_number, client: inv && inv.client_name, to: inv && inv.payer_email };
       if (!inv) { results.push({ ...base, outcome: 'skipped', code: 'NOT_FOUND', message: 'Invoice not found' }); continue; }
       if (inv.status === 'VOID') { results.push({ ...base, outcome: 'skipped', code: 'VOID', message: 'Voided' }); continue; }
-      if (inv.sent_status === 'SENT') { results.push({ ...base, outcome: 'skipped', code: 'ALREADY_SENT', message: 'Already sent' }); continue; }
+      if (inv.sent_status === 'SENT' || inv.sms_status === 'SENT') { results.push({ ...base, outcome: 'skipped', code: 'ALREADY_SENT', message: 'Already sent' }); continue; }
       if (inv.sent_status === 'SENDING') { results.push({ ...base, outcome: 'skipped', code: 'SEND_OUTCOME_UNKNOWN', message: 'An earlier send did not finish — check, then resend it from the invoice' }); continue; }
       if (inv.status === 'NEEDS_ATTENTION') { results.push({ ...base, outcome: 'skipped', code: 'NEEDS_ATTENTION', message: 'Needs attention first' }); continue; }
       if (!inv.payer_email) { results.push({ ...base, outcome: 'skipped', code: 'NO_EMAIL', message: 'No email address for the payer' }); continue; }
@@ -662,6 +665,7 @@ async function voidInvoice({ pool = defaultPool, orgId, userId, invoiceId, reaso
     // An invoice copied to Xero is voided there first (xero-invoice-push beforeVoid); never leave a live Xero copy behind.
     const { rows: [xl] } = await tx.query(`SELECT state FROM xero_invoice_links WHERE invoice_id = $1 FOR UPDATE`, [invoiceId]);
     if (xl && (xl.state === 'PUSHED' || xl.state === 'PENDING')) throw err(409, 'This invoice is in Xero; void it through Opal so Xero is voided too', 'XERO_LINKED');
+    await tx.query(`UPDATE invoice_view_links SET revoked_at = NOW() WHERE invoice_id = $1 AND revoked_at IS NULL`, [invoiceId]);
     await tx.query(`UPDATE invoices SET status = 'VOID', voided_at = NOW(), voided_by_user_id = $2, void_reason = $3, updated_at = NOW() WHERE id = $1`,
       [invoiceId, userId, why]);
     // Freeing the claims is what lets a corrected invoice be issued for the same events.

@@ -236,7 +236,8 @@ async function liveDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
 // syncPayments) and sets its status (Sent → Part paid → Paid) — nobody enters
 // payments twice. Hourly in the background, and when the Invoicing tab opens
 // (at most every 5 minutes).
-const PAYMENTS_EVERY_MS = 60 * 60 * 1000;
+// Xero is the primary source of payment status: poll every 15 minutes (webhooks, when on, sync at once).
+const PAYMENTS_EVERY_MS = 15 * 60 * 1000;
 const PAYMENTS_ON_OPEN_MS = 5 * 60 * 1000;
 const lastPaymentsSync = new Map(); // orgId → ms
 

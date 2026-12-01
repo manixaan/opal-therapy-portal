@@ -1,0 +1,278 @@
+'use strict';
+
+/**
+ * Invoice delivery + payment overrides (migration 098).
+ *
+ *   revertToDraft    READY → DRAFT, only while nothing has left Opal
+ *   view links       "View your invoice online": random token, SHA-256 stored, 90 days
+ *   email template   Splose-style wording; owner may edit to/subject/body
+ *   sendSms          behind INVOICE_SMS_ENABLED (off) AND a configured provider (none yet)
+ *   markPaid / cancelPayment  manual overrides, reason required, audited
+ *   eventBillingStatuses       none | draft | finalised | sent | paid per calendar event
+ *
+ * Payment precedence (Xero is primary):
+ *   - Invoice NOT in Xero: Opal's own payment rows are the record. Mark as paid
+ *     records a payment of the outstanding amount; Cancel payment reverses the
+ *     payment rows (kept, stamped reversed_*).
+ *   - Invoice in Xero: the Xero sync sets amount_paid. A manual override stores
+ *     Xero's paid figure at that moment; the sync leaves the override alone while
+ *     Xero still reports that same figure, and supersedes it — with an audit
+ *     event `invoice.payment_override_superseded_by_xero` — as soon as Xero
+ *     reports a different figure (new information wins, never silently).
+ */
+
+const crypto = require('crypto');
+const M = require('./money');
+const S = require('./session-billing');
+const Settings = require('./billing-settings');
+const { recordAudit } = require('./billing-audit');
+
+function err(status, message, code) { return Object.assign(new Error(message), { status, code }); }
+const sha = t => crypto.createHash('sha256').update(String(t)).digest('hex');
+const ymd = v => (v == null ? null : (typeof v === 'string' ? v.slice(0, 10) : new Date(v).toISOString().slice(0, 10)));
+
+function Life() { return require('./invoice-lifecycle'); }
+
+async function isInXero(q, invoiceId) {
+  const { rows } = await q.query(`SELECT 1 FROM xero_invoice_links WHERE invoice_id = $1 AND state IN ('PUSHED', 'PENDING')`, [invoiceId]);
+  return rows.length > 0;
+}
+
+// ── Revert ────────────────────────────────────────────────────────────────
+
+/**
+ * Chosen rule: revert is allowed only while the invoice has not left Opal —
+ * READY, never emailed or texted (no send claimed, none counted), not copied to
+ * Xero, and no money against it. Anything later is corrected with Void & reissue.
+ */
+async function revertToDraft({ pool, orgId, userId, invoiceId, reason }) {
+  return Life().withTx(pool, async tx => {
+    const { rows: [inv] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
+    if (!inv) throw err(404, 'Invoice not found');
+    if (inv.status !== 'READY') throw err(409, 'Only a finalised invoice that has not been sent can be reverted', 'NOT_REVERTIBLE');
+    if (inv.sent_status !== 'NOT_SENT' && !(inv.sent_status === 'FAILED' && !inv.email_send_count)) throw err(409, 'This invoice has been sent — use Void & reissue', 'ALREADY_SENT');
+    if (inv.sms_status === 'SENT' || inv.sms_status === 'SENDING') throw err(409, 'This invoice has been sent by SMS — use Void & reissue', 'ALREADY_SENT');
+    if (M.toCents(inv.amount_paid) > 0) throw err(409, 'This invoice has payments against it', 'HAS_PAYMENTS');
+    if (await isInXero(tx, invoiceId)) throw err(409, 'This invoice is in Xero — use Void & reissue', 'IN_XERO');
+    await tx.query(`UPDATE invoices SET status = 'DRAFT', finalised_at = NULL, finalised_by_user_id = NULL, sent_status = 'NOT_SENT',
+                           email_last_error = NULL, sms_status = 'NOT_SENT', sms_last_error = NULL, updated_at = NOW() WHERE id = $1`, [invoiceId]);
+    await tx.query(`UPDATE invoice_view_links SET revoked_at = NOW() WHERE invoice_id = $1 AND revoked_at IS NULL`, [invoiceId]);
+    // The final PDF is kept as history (never sent) but is no longer "the" final: re-finalising stores a new one.
+    await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.reverted_to_draft', entityType: 'invoice', entityId: invoiceId, invoiceId,
+      before: { status: 'READY', finalisedAt: inv.finalised_at }, after: { status: 'DRAFT' }, reason: reason ? String(reason).slice(0, 500) : null });
+    return { status: 'DRAFT' };
+  });
+}
+
+// ── View links ────────────────────────────────────────────────────────────
+
+const VIEW_LINK_DAYS = 90;
+async function createViewLink(q, { orgId, userId, invoiceId }) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  await q.query(`INSERT INTO invoice_view_links (token_hash, invoice_id, organisation_id, created_by_user_id, expires_at)
+                 VALUES ($1,$2,$3,$4, NOW() + ($5 || ' days')::interval)`, [sha(token), invoiceId, orgId, userId || null, String(VIEW_LINK_DAYS)]);
+  return { token, url: `${require('../email').getBaseUrl()}/invoice/view/${token}` };
+}
+
+/** The invoice behind a view token, or null (unknown, expired, revoked, void, not final). */
+async function resolveViewLink(q, token) {
+  if (!/^[A-Za-z0-9_-]{40,60}$/.test(String(token || ''))) return null;
+  const { rows: [r] } = await q.query(
+    `SELECT l.invoice_id, l.organisation_id, i.status FROM invoice_view_links l JOIN invoices i ON i.id = l.invoice_id
+      WHERE l.token_hash = $1 AND l.revoked_at IS NULL AND l.expires_at > NOW()`, [sha(token)]);
+  if (!r || !Life().FINAL_STATUSES.includes(r.status)) return null;
+  await q.query(`UPDATE invoice_view_links SET last_viewed_at = NOW(), view_count = view_count + 1 WHERE token_hash = $1`, [sha(token)]);
+  return { invoiceId: r.invoice_id, orgId: r.organisation_id };
+}
+
+async function revokeViewLinks(q, invoiceId) {
+  await q.query(`UPDATE invoice_view_links SET revoked_at = NOW() WHERE invoice_id = $1 AND revoked_at IS NULL`, [invoiceId]);
+}
+
+// ── Email template ────────────────────────────────────────────────────────
+
+const LINK_TOKEN = '{link}';
+function firstName(inv) {
+  const n = String(inv.payer_name || inv.client_name || '').trim();
+  return n ? n.split(/\s+/)[0] : 'there';
+}
+function templateVars(inv, business) {
+  const outstanding = M.toCents(inv.total) - M.toCents(inv.amount_paid);
+  return {
+    first: firstName(inv), number: inv.invoice_number, total: M.formatAud(M.toCents(inv.total)),
+    outstanding: M.formatAud(outstanding), due: inv.due_date ? S.displayDate(ymd(inv.due_date)) : 'receipt',
+    business: (business && business.name) || 'Opal Therapy',
+  };
+}
+function defaultEmail(inv, business) {
+  const v = templateVars(inv, business);
+  return {
+    to: inv.payer_email || '',
+    subject: `Invoice ${v.number} from ${v.business}`,
+    body: `Hi ${v.first},\n\nHere is invoice ${v.number} for ${v.total}.\n\nThe amount outstanding of ${v.outstanding} is due on ${v.due}.\n\n` +
+      `View your invoice online at ${LINK_TOKEN}\n\nPlease reply to this email if you have any questions.\n\nRegards,\n${v.business}`,
+  };
+}
+
+/** Owner-edited (or default) text → { subject, text, html } with the view link in place. */
+function renderEmail({ subject, body }, link, escapeHtml) {
+  const esc = escapeHtml || (s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  let text = String(body || '').slice(0, 5000);
+  if (!text.includes(LINK_TOKEN)) text += `\n\nView your invoice online at ${LINK_TOKEN}`;
+  const parts = text.split(LINK_TOKEN);
+  const html = parts.map(p => esc(p).replace(/\r?\n/g, '<br>')).join(`<a href="${esc(link)}">${esc(link)}</a>`);
+  return { subject: String(subject || '').replace(/[\r\n]+/g, ' ').slice(0, 200), text: parts.join(link), html: `<div>${html}</div>` };
+}
+
+async function emailDraft(q, orgId, invoiceId) {
+  const { rows: [inv] } = await q.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2`, [invoiceId, orgId]);
+  if (!inv) throw err(404, 'Invoice not found');
+  const business = await Settings.businessProfile(q, orgId);
+  return { ...defaultEmail(inv, business), linkPlaceholder: LINK_TOKEN };
+}
+
+// ── SMS ───────────────────────────────────────────────────────────────────
+
+let smsProvider = null;   // { send({ to, text }) } — none in production yet; tests inject one.
+function setSmsProvider(p) { smsProvider = p; }
+function smsEnabled() { return process.env.INVOICE_SMS_ENABLED === 'true'; }
+function smsAvailable() { return smsEnabled() && !!smsProvider; }
+const PHONE_RE = /^\+?[0-9 ()-]{8,20}$/;
+
+async function sendSms({ pool, orgId, userId, invoiceId, to, text }) {
+  if (!smsEnabled()) throw err(409, 'Sending invoices by SMS is switched off', 'SMS_DISABLED');
+  if (!smsProvider) throw err(409, 'No SMS provider is set up', 'SMS_NOT_CONFIGURED');
+  const phone = String(to || '').trim();
+  if (!PHONE_RE.test(phone)) throw err(400, 'Enter a valid mobile number', 'NO_PHONE');
+  const inv = await Life().withTx(pool, async tx => {
+    const { rows: [i] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
+    if (!i) throw err(404, 'Invoice not found');
+    if (!Life().FINAL_STATUSES.includes(i.status)) throw err(409, 'Finalise the invoice before sending it', 'NOT_FINAL');
+    if (i.sent_status === 'SENT' || i.sms_status === 'SENT') throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
+    if (i.sms_status === 'SENDING' || i.sent_status === 'SENDING') throw err(409, 'This invoice is being sent, or an earlier send did not finish', 'SEND_IN_PROGRESS');
+    await tx.query(`UPDATE invoices SET sms_status = 'SENDING', sms_attempted_at = NOW(), sms_last_error = NULL WHERE id = $1`, [invoiceId]);
+    return i;
+  });
+  const link = await createViewLink(pool, { orgId, userId, invoiceId });
+  const business = await Settings.businessProfile(pool, orgId);
+  const v = templateVars(inv, business);
+  const msg = (text ? String(text).slice(0, 600) : `Hi ${v.first}, here is invoice ${v.number} for ${v.total}, due ${v.due}. View it at ${LINK_TOKEN} — ${v.business}`)
+    .split(LINK_TOKEN).join(link.url);
+  try {
+    await smsProvider.send({ to: phone, text: msg });
+  } catch (_) {
+    await pool.query(`UPDATE invoices SET sms_status = 'FAILED', sms_last_error = 'The SMS could not be sent' WHERE id = $1`, [invoiceId]);
+    await recordAudit(pool, { orgId, actorUserId: userId, action: 'invoice.sms_failed', entityType: 'invoice', entityId: invoiceId, invoiceId });
+    throw err(502, 'The SMS could not be sent', 'SEND_FAILED');
+  }
+  await pool.query(`UPDATE invoices SET sms_status = 'SENT', sms_sent_at = NOW(), sms_sent_to = $2 WHERE id = $1`, [invoiceId, phone.slice(0, 40)]);
+  await Life().markSent({ pool, orgId, userId, invoiceId, sentTo: phone, via: 'sms' });
+  return { sent: true, to: phone };
+}
+
+// ── Manual payment overrides ──────────────────────────────────────────────
+
+function needReason(reason) {
+  const r = String(reason || '').trim();
+  if (r.length < 3) throw err(400, 'A reason is required', 'REASON_REQUIRED');
+  return r.slice(0, 500);
+}
+
+async function markPaid({ pool, orgId, userId, invoiceId, reason, paidOn }) {
+  const why = needReason(reason);
+  return Life().withTx(pool, async tx => {
+    const { rows: [inv] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
+    if (!inv) throw err(404, 'Invoice not found');
+    if (!['SENT', 'PART_PAID'].includes(inv.status)) throw err(409, 'Only a sent, unpaid invoice can be marked as paid', 'INVALID_STATE');
+    const outstanding = M.toCents(inv.total) - M.toCents(inv.amount_paid);
+    const { rows: [lk] } = await tx.query(`SELECT state, xero_amount_paid FROM xero_invoice_links WHERE invoice_id = $1 FOR UPDATE`, [invoiceId]);
+    const inXero = lk && ['PUSHED', 'PENDING'].includes(lk.state);
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(paidOn || '')) ? paidOn : new Date().toISOString().slice(0, 10);
+    if (!inXero && outstanding > 0) {
+      await tx.query(`INSERT INTO invoice_payments (invoice_id, organisation_id, amount, paid_on, method, reference, recorded_by_user_id)
+                      VALUES ($1,$2,$3,$4,'Manual','Marked as paid',$5)`, [invoiceId, orgId, M.fromCents(outstanding), day, userId]);
+    }
+    await tx.query(`UPDATE invoices SET amount_paid = total, status = 'PAID', payment_override = $2, payment_override_at = NOW(),
+                           payment_override_by_user_id = $3, payment_override_reason = $4, payment_override_xero_paid = $5, updated_at = NOW() WHERE id = $1`,
+      [invoiceId, inXero ? 'PAID' : null, userId, why, inXero ? (lk.xero_amount_paid || '0') : null]);
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.marked_paid', entityType: 'invoice', entityId: invoiceId, invoiceId, reason: why,
+      before: { status: inv.status, amountPaid: inv.amount_paid }, after: { status: 'PAID', amountPaid: inv.total, inXero: !!inXero, paidOn: day } });
+    return { status: 'PAID', override: !!inXero };
+  });
+}
+
+async function cancelPayment({ pool, orgId, userId, invoiceId, reason }) {
+  const why = needReason(reason);
+  return Life().withTx(pool, async tx => {
+    const { rows: [inv] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
+    if (!inv) throw err(404, 'Invoice not found');
+    if (!['PAID', 'PART_PAID'].includes(inv.status)) throw err(409, 'There is no payment to cancel', 'INVALID_STATE');
+    const { rows: [lk] } = await tx.query(`SELECT state, xero_amount_paid FROM xero_invoice_links WHERE invoice_id = $1 FOR UPDATE`, [invoiceId]);
+    const inXero = lk && ['PUSHED', 'PENDING'].includes(lk.state);
+    if (!inXero) {
+      await tx.query(`UPDATE invoice_payments SET reversed_at = NOW(), reversed_by_user_id = $2, reverse_reason = $3
+                       WHERE invoice_id = $1 AND reversed_at IS NULL`, [invoiceId, userId, why]);
+    }
+    const status = inv.sent_status === 'SENT' ? 'SENT' : 'READY';
+    await tx.query(`UPDATE invoices SET amount_paid = 0, status = $2, payment_override = $3, payment_override_at = NOW(),
+                           payment_override_by_user_id = $4, payment_override_reason = $5, payment_override_xero_paid = $6, updated_at = NOW() WHERE id = $1`,
+      [invoiceId, status, inXero ? 'CANCELLED' : null, userId, why, inXero ? (lk.xero_amount_paid || '0') : null]);
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.payment_cancelled', entityType: 'invoice', entityId: invoiceId, invoiceId, reason: why,
+      before: { status: inv.status, amountPaid: inv.amount_paid }, after: { status, amountPaid: '0.00', inXero: !!inXero } });
+    return { status, override: !!inXero };
+  });
+}
+
+/**
+ * Called by the Xero payment sync for an invoice carrying a manual override.
+ * Returns true when the override still stands (Xero has said nothing new).
+ */
+function overrideStands(inv, xeroPaidCents) {
+  if (!inv.payment_override) return false;
+  return M.toCents(inv.payment_override_xero_paid || 0) === xeroPaidCents;
+}
+
+// ── Calendar: billing status per event ────────────────────────────────────
+
+const RANK = { none: 0, draft: 1, finalised: 2, sent: 3, paid: 4 };
+function statusWord(s) {
+  if (s === 'DRAFT' || s === 'NEEDS_ATTENTION') return 'draft';
+  if (s === 'READY') return 'finalised';
+  if (s === 'SENT' || s === 'PART_PAID') return 'sent';
+  if (s === 'PAID') return 'paid';
+  return 'none';
+}
+
+async function eventBillingStatuses(q, orgId, eventIds) {
+  const out = {};
+  for (const id of eventIds) out[id] = { status: 'none', invoiceId: null, invoiceNumber: null };
+  if (!eventIds.length) return out;
+  const { rows } = await q.query(
+    `SELECT l.calendar_event_id AS event_id, i.id, i.invoice_number, i.status
+       FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+      WHERE l.calendar_event_id = ANY($1::uuid[]) AND i.organisation_id = $2
+        AND l.line_status = 'ACTIVE' AND i.status <> 'VOID'`, [eventIds, orgId]);
+  for (const r of rows) {
+    const w = statusWord(r.status);
+    const cur = out[r.event_id];
+    if (cur && RANK[w] > RANK[cur.status]) out[r.event_id] = { status: w, invoiceId: r.id, invoiceNumber: r.invoice_number };
+  }
+  return out;
+}
+
+/** Bulk send: every finalised invoice not yet sent. */
+async function unsentFinal(q, orgId) {
+  const { rows } = await q.query(
+    `SELECT id, invoice_number, client_name, payer_name, payer_email, total, sent_status, email_last_error,
+            to_char(due_date,'YYYY-MM-DD') AS due_date
+       FROM invoices WHERE organisation_id = $1 AND status = 'READY' AND sent_status IN ('NOT_SENT', 'FAILED') AND sms_status <> 'SENT'
+      ORDER BY invoice_number`, [orgId]);
+  return rows;
+}
+
+module.exports = {
+  revertToDraft, createViewLink, resolveViewLink, revokeViewLinks, defaultEmail, renderEmail, emailDraft, LINK_TOKEN,
+  setSmsProvider, smsEnabled, smsAvailable, sendSms, markPaid, cancelPayment, overrideStands, eventBillingStatuses, statusWord, unsentFinal,
+  VIEW_LINK_DAYS,
+};

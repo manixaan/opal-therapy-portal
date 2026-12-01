@@ -34,7 +34,7 @@
   function ymdLocal(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   function addDays(d, n) { var x = new Date(d); x.setDate(x.getDate() + n); return x; }
   function mondayOf(d) { var x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
-  var STATUS_LABEL = { DRAFT: 'Draft', NEEDS_ATTENTION: 'Needs attention', READY: 'Ready', SENT: 'Sent', PART_PAID: 'Part paid', PAID: 'Paid', OVERDUE: 'Overdue', VOID: 'Void' };
+  var STATUS_LABEL = { DRAFT: 'Draft', NEEDS_ATTENTION: 'Needs attention', READY: 'Finalised', SENT: 'Awaiting payment', PART_PAID: 'Part paid', PAID: 'Paid', OVERDUE: 'Overdue', VOID: 'Void' };
   function pill(status) { return '<span class="inv-pill ' + esc(status) + '">' + esc(STATUS_LABEL[status] || status) + '</span>'; }
   function toast(msg, sub) { if (typeof window.showToast === 'function') window.showToast(msg, sub || ''); }
   function skel(n) { var h = ''; for (var i = 0; i < (n || 4); i++) h += '<div class="inv-skel" style="width:' + (60 + (i * 13) % 40) + '%"></div>'; return h; }
@@ -106,7 +106,7 @@
     el.dataset.ready = '1';
     el.innerHTML =
       '<div class="inv-head"><div><h1>Invoicing</h1><div class="inv-sub" id="inv-sub">Calendar sessions and travel become NDIS invoice drafts.</div></div>' +
-      '<div class="inv-head-actions"><button class="btn" data-inv="sync-now" id="inv-sync-btn" title="Read the latest from Splose and the calendar and bring every draft from last week to today up to date">Sync now</button><button class="btn" data-inv="xero-payments" title="Read payments recorded in Xero onto invoices copied there">Update payments from Xero</button><button class="btn" data-inv="complete">Complete invoicing…</button><button class="btn primary" data-inv="complete-last" title="Draft every client\'s invoice for last Monday to Friday, all practitioners">Invoice last week</button></div></div>' +
+      '<div class="inv-head-actions"><button class="btn" data-inv="sync-now" id="inv-sync-btn" title="Read the latest from Splose and the calendar and bring every draft from last week to today up to date">Sync now</button><button class="btn" data-inv="xero-payments" title="Read payments recorded in Xero onto invoices copied there">Update payments from Xero</button><button class="btn" data-inv="bulk-send" title="Email every finalised invoice that has not been sent yet">Bulk send</button><button class="btn" data-inv="complete">Complete invoicing…</button><button class="btn primary" data-inv="complete-last" title="Draft every client\'s invoice for last Monday to Friday, all practitioners">Invoice last week</button></div></div>' +
       '<div id="inv-sync" class="inv-sync inv-dim" aria-live="polite"></div>' +
       '<div id="inv-cards" class="inv-cards">' + skel(1) + '</div>' +
       '<nav class="inv-subnav" id="inv-subnav" aria-label="Invoicing sections">' + SECTIONS.map(function (s) {
@@ -268,6 +268,18 @@
     modal('Send ' + rows.length + ' invoice' + (rows.length === 1 ? '' : 's'), body,
       '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" id="inv-send-go" data-inv="send-go">Finalise &amp; send</button>', { wide: true });
     document.getElementById('inv-backdrop').__ids = rows.map(function (i) { return i.id; });
+  }
+
+  async function openBulkSend() {
+    var r = await get('/bulk-send/candidates');
+    var rows = r.invoices || [];
+    var body = rows.length ? '<p>Finalised invoices not sent yet. Each ticked one is emailed once, with its PDF and view link, to:</p>' +
+      '<div class="inv-table-wrap" style="max-height:320px"><table class="inv-table"><thead><tr><th></th><th>Invoice #</th><th>Client</th><th>To</th><th class="num">Amount</th></tr></thead><tbody>' +
+      rows.map(function (i) {
+        return '<tr><td><input type="checkbox" data-bulk="' + esc(i.id) + '"' + (i.payer_email ? ' checked' : ' disabled') + ' aria-label="Send ' + esc(i.invoice_number) + '"></td><td>' + esc(i.invoice_number) + '</td><td>' + esc(i.client_name || '—') + '</td><td>' + (i.payer_email ? esc(i.payer_email) : '<span class="inv-dim">No email address</span>') + (i.email_last_error ? '<div class="inv-dim">Last try: ' + esc(i.email_last_error) + '</div>' : '') + '</td><td class="num">' + money(i.total) + '</td></tr>';
+      }).join('') + '</tbody></table></div><div id="inv-send-result"></div>'
+      : '<p class="inv-note">Every finalised invoice has been sent.</p>';
+    modal('Bulk send', body, '<button class="btn" data-inv="close-modal">' + (rows.length ? 'Cancel' : 'Close') + '</button>' + (rows.length ? '<button class="btn primary" data-inv="bulk-go">Send ticked</button>' : ''), { wide: true });
   }
 
   async function sendSelected(btn) {
@@ -576,8 +588,21 @@
     actions.push('<a class="btn" href="' + API + '/invoices/' + encodeURIComponent(inv.id) + '/pdf?disposition=inline" target="_blank" rel="noopener">Preview PDF</a>');
     actions.push('<a class="btn" href="' + API + '/invoices/' + encodeURIComponent(inv.id) + '/pdf" download>Download PDF</a>');
     if (finalised) {
-      actions.push('<button class="btn" data-inv="email" data-id="' + esc(inv.id) + '">Email invoice</button>');
-      if (inv.sent_status !== 'SENT') actions.push('<button class="btn" data-inv="mark-sent" data-id="' + esc(inv.id) + '">Mark sent</button>');
+      // Lifecycle (migration 098): Revert while nothing has left Opal; Email / SMS exactly once; manual paid / cancel.
+      var wasSent = inv.sent_status === 'SENT' || inv.sms_status === 'SENT';
+      var inXero = inv.xero_state === 'PUSHED' || inv.xero_state === 'PENDING';
+      if (inv.status === 'READY' && !wasSent && inv.sent_status !== 'SENDING' && inv.sms_status !== 'SENDING' && !inXero) {
+        actions.push('<button class="btn" data-inv="revert" data-id="' + esc(inv.id) + '" title="Back to draft so it can be edited (only before it is sent)">Revert</button>');
+      }
+      var sentNote = wasSent ? 'Already sent ' + (inv.sent_via === 'sms' ? 'by SMS' : inv.sent_via === 'manual' ? '(marked sent)' : 'by email') + ' · ' + dt(inv.sms_status === 'SENT' && inv.sent_via === 'sms' ? inv.sms_sent_at : inv.sent_at) + (inv.sent_to ? ' · ' + inv.sent_to : '') : '';
+      var dis = wasSent ? ' disabled aria-disabled="true" title="' + esc(sentNote) + '"' : '';
+      actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '><span class="inv-ico" aria-hidden="true">✉</span> ' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');
+      actions.push('<button class="btn inv-outline" data-inv="sms-open" data-id="' + esc(inv.id) + '"' + dis + '><span class="inv-ico" aria-hidden="true">💬</span> ' + (wasSent ? 'Already sent' : 'Send SMS') + '</button>');
+      if (wasSent) actions.push('<span class="inv-sent-note">' + esc(sentNote) + '</span>');
+      if (inv.status === 'SENT' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="mark-paid" data-id="' + esc(inv.id) + '">Mark as paid</button>');
+      if (inv.status === 'PAID' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="cancel-payment" data-id="' + esc(inv.id) + '">Cancel payment</button>');
+      if (inv.payment_override) actions.push('<span class="inv-sent-note" title="' + esc(inv.payment_override_reason || '') + '">Manual: ' + (inv.payment_override === 'PAID' ? 'marked paid' : 'payment cancelled') + ' — Xero takes over when it reports a new payment</span>');
+      if (!wasSent && inv.sent_status !== 'SENT') actions.push('<button class="btn" data-inv="mark-sent" data-id="' + esc(inv.id) + '">Mark sent</button>');
       if (inv.xero_state !== 'PUSHED' && inv.xero_state !== 'VOIDED') actions.push('<button class="btn" data-inv="xero-push" data-id="' + esc(inv.id) + '" title="Copy this invoice to Xero with the same number">Copy to Xero</button>');
     }
     if (inv.status !== 'VOID') {
@@ -1537,6 +1562,57 @@
           break;
         }
         case 'send-go': await sendSelected(btn); break;
+        case 'revert': {
+          if (!(await confirmIt('Revert this invoice to a draft so it can be edited? It has not been sent; finalise it again when ready.'))) return;
+          await post('/invoices/' + id + '/revert', {}); toast('Back to draft'); refreshDetail(); break;
+        }
+        case 'email-open': {
+          var ed = await get('/invoices/' + id + '/email-draft');
+          modal('Email invoice', '<form class="inv-form" id="inv-mail-form"><label class="wide">To<input name="to" type="email" value="' + esc(ed.to) + '"></label>' +
+            '<label class="wide">Subject<input name="subject" value="' + esc(ed.subject) + '"></label>' +
+            '<label class="wide">Message<textarea name="body" rows="12">' + esc(ed.body) + '</textarea></label></form>' +
+            '<div class="inv-note">' + esc(ed.linkPlaceholder) + ' becomes the invoice\'s view link. The PDF is attached. It is sent once.</div><div id="inv-mail-msg"></div>',
+            '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="email-go" data-id="' + esc(id) + '">Send email</button>', { wide: true });
+          break;
+        }
+        case 'email-go': {
+          var mf = document.getElementById('inv-mail-form');
+          btn.disabled = true;
+          try {
+            var mr = await post('/invoices/' + id + '/email', { to: mf.elements.to.value, subject: mf.elements.subject.value, body: mf.elements.body.value });
+            closeModal(); toast(mr.sent ? 'Invoice emailed' : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent'); refreshDetail();
+          } catch (e) { btn.disabled = false; document.getElementById('inv-mail-msg').innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+          break;
+        }
+        case 'sms-open': {
+          var sd = await get('/invoices/' + id + '/email-draft');
+          var off = !sd.sms.available;
+          modal('Send SMS', (off ? '<div class="inv-warn">Sending invoices by SMS is not switched on yet (no SMS provider is set up). Nothing will be sent.</div>' : '') +
+            '<form class="inv-form" id="inv-sms-form"><label class="wide">Mobile<input name="to" inputmode="tel" placeholder="04xx xxx xxx"></label></form><div class="inv-note">The SMS carries the invoice number, total, due date and its view link. It is sent once.</div><div id="inv-sms-msg"></div>',
+            '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="sms-go" data-id="' + esc(id) + '"' + (off ? ' disabled' : '') + '>Send SMS</button>');
+          break;
+        }
+        case 'sms-go': {
+          var sf = document.getElementById('inv-sms-form');
+          btn.disabled = true;
+          try { await post('/invoices/' + id + '/sms', { to: sf.elements.to.value }); closeModal(); toast('SMS sent'); refreshDetail(); }
+          catch (e) { btn.disabled = false; document.getElementById('inv-sms-msg').innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+          break;
+        }
+        case 'mark-paid': case 'cancel-payment': {
+          var paidMode = a === 'mark-paid';
+          var why = await ask(paidMode ? 'Mark as paid — reason (recorded in the audit trail):' : 'Cancel payment — reason (recorded in the audit trail):', { value: '' });
+          if (!why) return;
+          await post('/invoices/' + id + '/' + a, { reason: why });
+          toast(paidMode ? 'Marked as paid' : 'Payment cancelled', 'Awaiting payment'); refreshDetail(); break;
+        }
+        case 'bulk-send': await openBulkSend(); break;
+        case 'bulk-go': {
+          var bdx = document.getElementById('inv-backdrop');
+          bdx.__ids = Array.prototype.slice.call(bdx.querySelectorAll('input[data-bulk]:checked')).map(function (c) { return c.dataset.bulk; });
+          if (!bdx.__ids.length) return;
+          await sendSelected(btn); break;
+        }
         case 'email': {
           var inv = state.detail && state.detail.invoice;
           var resend = !!(inv && inv.sent_status === 'SENT');
