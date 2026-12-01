@@ -99,6 +99,23 @@ describe('non-face-to-face timer', () => {
     expect((await request(app).post(`/api/events/${id}/nf2f/start`)).status).toBe(401);
   });
 
+  test('full block keeps a saved allocation, and a later allocation reprices it', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await agentFor(app, 'therapist', org.id);
+    const end = new Date(Date.now() - 2 * 3600e3); end.setUTCSeconds(0, 0);
+    const start = new Date(end.getTime() - 30 * 60e3);
+    const id = (await agent.post('/api/outlook/events').send({ ...block(five.slice(0, 2)), startTime: start.toISOString(), endTime: end.toISOString() })).body.dbId;
+    expect((await agent.put(`/api/events/${id}/nf2f/allocation`).send({ allocation: [
+      { clientId: five[0].clientId, percent: 25 }, { clientId: five[1].clientId, percent: 75 }] })).status).toBe(200);
+    const r = await agent.post(`/api/events/${id}/nf2f/resolve`).send({ mode: 'FULL_BLOCK' });
+    expect(r.status).toBe(200);
+    expect(r.body.split.map((p) => p.seconds)).toEqual([450, 1350]);   // not overwritten with 50/50
+    expect((await agent.put(`/api/events/${id}/nf2f/allocation`).send({ allocation: [
+      { clientId: five[0].clientId, percent: 50 }, { clientId: five[1].clientId, percent: 50 }] })).status).toBe(200);
+    expect((await agent.get(`/api/events/${id}/nf2f`)).body.split.map((p) => p.seconds)).toEqual([900, 900]);
+  });
+
   test('a block that ended with no time entered must be answered (migration 089)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();

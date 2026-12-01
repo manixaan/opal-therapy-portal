@@ -933,7 +933,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     const nf = lines.filter(l => l.component === 'NF2F').sort((a, b) => a.client_id.localeCompare(b.client_id));
     expect(nf.map(l => [l.client_id, l.quantity, l.unit_price, l.amount, l.mmm_zone])).toEqual([
       ['n1', '0.4000', '193.99', '77.60', 1], ['n7', '0.4000', '193.99', '77.60', 1]]);
-    expect(nf[0].description).toMatch(/, Case management \(Occupational Therapy\)$/);
+    expect(nf[0].description).toMatch(/, 24 minutes, Case management \(Occupational Therapy\)$/);
     expect(nf[0].item_code).toBe('15_617_0128_1_3_NF');
     expect(nf[0].calculation).toMatchObject({ method: 'timed_nf2f_share', timedSeconds: 3600, sharePercent: 40, nonBillablePercent: 20, claimType: 'NON_FACE_TO_FACE' });
 
@@ -945,6 +945,76 @@ describe('non-face-to-face billable time (migration 076)', () => {
     for (const inv of await invoices(agent)) after.push(...active((await detail(agent, inv.id)).lines));
     const nf2 = after.filter(l => l.component === 'NF2F');
     expect(nf2.map(l => [l.client_id, l.amount])).toEqual([['n1', '193.99']]);   // n7's 0% share left its draft
+  });
+
+  test('full block bills by the saved allocation; a new allocation reprices the draft', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0)]);
+    for (const [id, name] of [['f1', 'Fay One'], ['f2', 'Fay Two'], ['f3', 'Fay Three']]) await profile(agent, id, planManaged(name, 1));
+    const clients = [{ clientId: 'f1', clientName: 'Fay One' }, { clientId: 'f2', clientName: 'Fay Two' }, { clientId: 'f3', clientName: 'Fay Three' }];
+    const ev = await nf2fBlock(pr, { date: day(0), minutes: 35, clients, timer: { seconds: 0 } });
+    await db.pool.query(`UPDATE event_billing_timers SET resolution = 'FULL_BLOCK', accumulated_seconds = 2100, allocation = $2 WHERE event_id = $1`,
+      [ev, JSON.stringify([{ clientId: 'f1', percent: 28.57 }, { clientId: 'f2', percent: 28.57 }, { clientId: 'f3', percent: 42.86 }])]);
+    await run(agent, day(0), day(0));
+    const nfLines = async () => {
+      const out = [];
+      for (const inv of await invoices(agent)) out.push(...active((await detail(agent, inv.id)).lines));
+      return out.filter(l => l.component === 'NF2F').sort((a, b) => a.client_id.localeCompare(b.client_id));
+    };
+    let nf = await nfLines();
+    expect(nf.map(l => [l.client_id, Number(l.duration_minutes)])).toEqual([['f1', 10], ['f2', 10], ['f3', 15]]);
+    expect(nf[2].description).toMatch(/, 15 minutes, Case management \(Occupational Therapy\)$/);
+    await db.pool.query(`UPDATE event_billing_timers SET allocation = $2 WHERE event_id = $1`,
+      [ev, JSON.stringify([{ clientId: 'f1', percent: 60 }, { clientId: 'f2', percent: 20 }, { clientId: 'f3', percent: 20 }])]);
+    await run(agent, day(0), day(0));
+    nf = await nfLines();
+    expect(nf.map(l => [l.client_id, Number(l.duration_minutes)])).toEqual([['f1', 21], ['f2', 7], ['f3', 7]]);
+  });
+
+  test('edited, finalised and stale-travel lines are flagged, never changed', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'e', planManaged('Edit Client', 1));
+    await profile(agent, 'g', planManaged('Gone Client', 1));
+    const eEdit = await event(pr, { clientId: 'e', clientName: 'Edit Client', date: day(0), location: 'Base, Perth WA 6000', minutes: 60 });
+    const eGone = await event(pr, { clientId: 'g', clientName: 'Gone Client', date: day(1), location: 'Base, Perth WA 6000', minutes: 60 });
+    await run(agent, day(0), day(1));
+    const list = await invoices(agent);
+    const edit = list.find(i => i.client_id === 'e');
+    const gone = list.find(i => i.client_id === 'g');
+    const sess = byComp((await detail(agent, edit.id)).lines, 'SESSION')[0];
+    expect((await agent.patch(`/api/invoicing/invoices/${edit.id}/lines/${sess.id}`).send({ quantity: '0.9000', reason: 'Owner call' })).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${gone.id}/finalise`)).status).toBe(200);
+    const goneBefore = await detail(agent, gone.id);
+
+    // No calendar change: an edit alone is not flagged.
+    await run(agent, day(0), day(1));
+    let types = (await agent.get('/api/invoicing/issues')).body.issues.map(i => i.issue_type);
+    expect(types).not.toContain('CALENDAR_CHANGED_SINCE_EDIT');
+    expect(types).not.toContain('INVOICED_LINE_DIFFERS');
+
+    await db.pool.query(`UPDATE events SET end_time = end_time - INTERVAL '15 minutes' WHERE id = $1`, [eEdit]);
+    await db.pool.query(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [eGone]);
+    await run(agent, day(0), day(1));
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues;
+    const changed = issues.find(i => i.issue_type === 'CALENDAR_CHANGED_SINCE_EDIT');
+    expect(changed).toBeTruthy();
+    expect(changed.message).toMatch(/quantity 1\.0000 → 0\.7500/);
+    expect(changed.fix_target).toMatchObject({ kind: 'invoice', invoiceId: edit.id });
+    const differs = issues.find(i => i.issue_type === 'INVOICED_LINE_DIFFERS');
+    expect(differs).toBeTruthy();
+    expect(differs.message).toContain(goneBefore.invoice.invoice_number);
+    expect(differs.message).toMatch(/no longer bills it/);
+    // Neither line moved.
+    expect(byComp((await detail(agent, edit.id)).lines, 'SESSION')[0].quantity).toBe('0.9000');
+    const goneAfter = await detail(agent, gone.id);
+    expect(goneAfter.invoice.total).toBe(goneBefore.invoice.total);
+    expect(active(goneAfter.lines).length).toBe(active(goneBefore.lines).length);
   });
 
   test('no clients = not billable; a running timer is a warning, not a charge; nothing timed bills nothing', async () => {

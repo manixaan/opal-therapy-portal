@@ -73,6 +73,12 @@ describe('a block that ended with no time entered (migration 089)', () => {
     const parts = T.clientParts({ resolution: 'FULL_BLOCK', allocation: v.allocation, non_billable_percent: 0 }, two, 1800);
     expect(parts.map((p) => p.seconds)).toEqual([900, 900]);
   });
+  test('full block honours a saved allocation (2100 s at 28.57/28.57/42.86 = 600/600/900)', () => {
+    const three = [{ clientId: '1' }, { clientId: '2' }, { clientId: '3' }];
+    const allocation = [{ clientId: '1', percent: 28.57 }, { clientId: '2', percent: 28.57 }, { clientId: '3', percent: 42.86 }];
+    const parts = T.clientParts({ resolution: 'FULL_BLOCK', allocation, non_billable_percent: 0 }, three, 0, 2100);
+    expect(parts.map((p) => p.seconds)).toEqual([600, 600, 900]);
+  });
   test('per client: exactly the minutes entered, never longer than the block', () => {
     const v = T.validateResolution({ mode: 'PER_CLIENT', minutes: [{ clientId: '1', minutes: 10 }, { clientId: '2', minutes: 7 }] }, two, 1800);
     expect(v).toMatchObject({ ok: true, seconds: 1020 });

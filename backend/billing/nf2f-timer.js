@@ -159,7 +159,7 @@ function perClientStale(row, clients, blockSecs) {
 /**
  * Each client's billable seconds for a block, judged against the block as it
  * is now (blockSecs):
- *   FULL_BLOCK     the block's CURRENT length, split evenly across its CURRENT clients;
+ *   FULL_BLOCK     the block's CURRENT length, split by the saved allocation (else evenly) across its CURRENT clients;
  *   PER_CLIENT     exactly the minutes entered (the caller has checked perClientStale);
  *   DID_NOT_HAPPEN nothing;
  *   timer          the timed seconds, never more than the block, split by the allocation.
@@ -167,7 +167,8 @@ function perClientStale(row, clients, blockSecs) {
 function clientParts(row, clients, timedSeconds, blockSecs = null) {
   if (row && row.resolution === 'DID_NOT_HAPPEN') return [];
   if (row && row.resolution === 'FULL_BLOCK' && blockSecs != null) {
-    return splitSeconds(blockSecs, { nonBillablePercent: 0, clients: equalSplit(clients, 100) });
+    // The saved allocation when it covers these clients, else an equal split.
+    return splitSeconds(blockSecs, allocationFor(row, clients));
   }
   if (row && row.resolution === 'PER_CLIENT' && Array.isArray(row.client_seconds) && !perClientStale(row, clients, blockSecs)) {
     const names = new Map(clients.map(c => [String(c.clientId), c.clientName || null]));

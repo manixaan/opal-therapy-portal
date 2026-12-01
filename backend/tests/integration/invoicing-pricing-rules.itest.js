@@ -168,7 +168,7 @@ describe('NDIA-requested reports (migration 099)', () => {
     const nf = (await linesFor(agent, 'q1')).filter(l => l.component === 'NF2F');
     const byEvent = Object.fromEntries(nf.map(l => [l.calendar_event_id, l]));
     expect(byEvent[ndia].item_code).toBe('15_617_0128_1_3_RR');
-    expect(byEvent[ndia].description).toMatch(/NDIA Requested Report – FCA report \(Occupational Therapy\)$/);
+    expect(byEvent[ndia].description).toMatch(/, \d+ minutes?, NDIA Requested Report – FCA report \(Occupational Therapy\)$/);
     expect(byEvent[plain].item_code).toBe('15_617_0128_1_3_NF');
     const { rows } = await db.pool.query(`SELECT action FROM billing_audit_events WHERE entity_id = $1`, [ndia]);
     expect(rows.map(r => r.action)).toContain('event.ndia_requested_marked');
