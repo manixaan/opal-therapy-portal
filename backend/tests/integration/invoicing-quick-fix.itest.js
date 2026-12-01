@@ -300,8 +300,8 @@ describe('answers are remembered', () => {
     const d = await detail(agent, inv.id);
     expect(d.business.abn).toBe('49 699 791 958'); // the practice ABN, with nothing typed in Billing settings
     expect(d.business.paymentDetails).toMatch(/BSB: 067-873/);
-    expect(d.business.paymentDetails).toMatch(/24820381/);
-    expect(d.business.paymentDetails).toMatch(/ann\.matthew@opaltherapy\.com\.au/);
+    expect(d.business.paymentDetails).toMatch(/Account Number: 2482 0381/);
+    expect(d.business.paymentDetails).toMatch(/ann\.mathew@opaltherapy\.com\.au/);
     await agent.put('/api/invoicing/settings').send({ paymentDetails: 'Pay by EFT only' });
     expect((await detail(agent, inv.id)).business.paymentDetails).toBe('Pay by EFT only');
   });
