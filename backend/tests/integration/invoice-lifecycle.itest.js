@@ -72,7 +72,15 @@ function buildApp() {
   app.use(session({ secret: process.env.SESSION_SECRET, resave: false, saveUninitialized: false, cookie: { secure: false } }));
   app.use('/', require('../../auth'));
   app.use('/', require('../../invoicing-routes'));
+  app.use('/', require('../../event-billing-status-routes'));
   return app;
+}
+
+// The calendar icon's status for one event (the range endpoint the calendar uses).
+async function iconStatus(agent, eventId) {
+  const r = await agent.get(`/api/invoicing/event-billing-status?from=${day(0)}&to=${day(6)}`);
+  expect(r.status).toBe(200);
+  return (r.body.events.find(e => e.eventId === eventId) || { status: 'none' });
 }
 
 async function login(app, role, orgId, extra = {}) {
@@ -195,7 +203,7 @@ describe('guards', () => {
       ['post', `/api/invoicing/invoices/${inv.id}/revert`], ['get', `/api/invoicing/invoices/${inv.id}/email-draft`],
       ['post', `/api/invoicing/invoices/${inv.id}/sms`], ['post', `/api/invoicing/invoices/${inv.id}/mark-paid`],
       ['post', `/api/invoicing/invoices/${inv.id}/cancel-payment`], ['get', '/api/invoicing/bulk-send/candidates'],
-      ['get', `/api/invoicing/events/billing-status?ids=${eventId}`],
+      ['get', `/api/invoicing/event-billing-status?from=${day(0)}&to=${day(6)}`],
     ];
     for (const role of ['therapist', 'admin']) {
       const { agent } = await login(app, role, org.id);
@@ -208,12 +216,10 @@ describe('guards', () => {
 describe('finalise ↔ revert, email with view link, exactly once', () => {
   test('revert returns to draft before sending; refused after; email carries link + PDF; view link serves PDF', async () => {
     const { app, agent, inv, eventId } = await oneDraft();
-    let st = await agent.get(`/api/invoicing/events/billing-status?ids=${eventId},not-a-uuid`);
-    expect(st.body.statuses).toEqual({ [eventId]: { status: 'draft', invoiceId: inv.id, invoiceNumber: inv.invoice_number } });
+    expect(await iconStatus(agent, eventId)).toEqual({ eventId, status: 'draft', invoiceNumber: inv.invoice_number });
 
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
-    st = await agent.get(`/api/invoicing/events/billing-status?ids=${eventId}`);
-    expect(st.body.statuses[eventId].status).toBe('finalised');
+    expect((await iconStatus(agent, eventId)).status).toBe('finalised');
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body).toEqual({ status: 'DRAFT' });
     expect((await detail(agent, inv.id)).invoice.status).toBe('DRAFT');
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);   // a second final PDF is allowed
@@ -246,8 +252,7 @@ describe('finalise ↔ revert, email with view link, exactly once', () => {
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).body.code).toBe('ALREADY_SENT');
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('NOT_REVERTIBLE');
     expect((await agent.get('/api/invoicing/bulk-send/candidates')).body.invoices).toHaveLength(0);
-    st = await agent.get(`/api/invoicing/events/billing-status?ids=${eventId}`);
-    expect(st.body.statuses[eventId].status).toBe('sent');
+    expect((await iconStatus(agent, eventId)).status).toBe('sent');
     expect((await audits(inv.id)).map(a => a.action)).toEqual(expect.arrayContaining(['invoice.finalised', 'invoice.reverted_to_draft', 'invoice.sent']));
   });
 });
@@ -285,7 +290,7 @@ describe('manual payment overrides', () => {
     let d = await detail(agent, inv.id);
     expect(d.invoice.status).toBe('PAID');
     expect(d.payments).toHaveLength(1);
-    expect((await agent.get(`/api/invoicing/events/billing-status?ids=${eventId}`)).body.statuses[eventId].status).toBe('paid');
+    expect((await iconStatus(agent, eventId)).status).toBe('paid');
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/cancel-payment`).send({ reason: 'bounced' })).body).toMatchObject({ status: 'SENT' });
     d = await detail(agent, inv.id);
     expect(d.invoice).toMatchObject({ status: 'SENT', amount_paid: '0.00' });

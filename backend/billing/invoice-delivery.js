@@ -8,7 +8,6 @@
  *   email template   Splose-style wording; owner may edit to/subject/body
  *   sendSms          behind INVOICE_SMS_ENABLED (off) AND a configured provider (none yet)
  *   markPaid / cancelPayment  manual overrides, reason required, audited
- *   eventBillingStatuses       none | draft | finalised | sent | paid per calendar event
  *
  * Payment precedence (Xero is primary):
  *   - Invoice NOT in Xero: Opal's own payment rows are the record. Mark as paid
@@ -235,30 +234,12 @@ function overrideStands(inv, xeroPaidCents) {
 
 // ── Calendar: billing status per event ────────────────────────────────────
 
-const RANK = { none: 0, draft: 1, finalised: 2, sent: 3, paid: 4 };
 function statusWord(s) {
   if (s === 'DRAFT' || s === 'NEEDS_ATTENTION') return 'draft';
   if (s === 'READY') return 'finalised';
   if (s === 'SENT' || s === 'PART_PAID') return 'sent';
   if (s === 'PAID') return 'paid';
   return 'none';
-}
-
-async function eventBillingStatuses(q, orgId, eventIds) {
-  const out = {};
-  for (const id of eventIds) out[id] = { status: 'none', invoiceId: null, invoiceNumber: null };
-  if (!eventIds.length) return out;
-  const { rows } = await q.query(
-    `SELECT l.calendar_event_id AS event_id, i.id, i.invoice_number, i.status
-       FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-      WHERE l.calendar_event_id = ANY($1::uuid[]) AND i.organisation_id = $2
-        AND l.line_status = 'ACTIVE' AND i.status <> 'VOID'`, [eventIds, orgId]);
-  for (const r of rows) {
-    const w = statusWord(r.status);
-    const cur = out[r.event_id];
-    if (cur && RANK[w] > RANK[cur.status]) out[r.event_id] = { status: w, invoiceId: r.id, invoiceNumber: r.invoice_number };
-  }
-  return out;
 }
 
 /** Bulk send: every finalised invoice not yet sent. */
@@ -273,6 +254,6 @@ async function unsentFinal(q, orgId) {
 
 module.exports = {
   revertToDraft, createViewLink, resolveViewLink, revokeViewLinks, defaultEmail, renderEmail, emailDraft, LINK_TOKEN,
-  setSmsProvider, smsEnabled, smsAvailable, sendSms, markPaid, cancelPayment, overrideStands, eventBillingStatuses, statusWord, unsentFinal,
+  setSmsProvider, smsEnabled, smsAvailable, sendSms, markPaid, cancelPayment, overrideStands, statusWord, unsentFinal,
   VIEW_LINK_DAYS,
 };

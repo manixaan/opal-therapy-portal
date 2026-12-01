@@ -408,15 +408,7 @@ router.post('/api/invoicing/invoices/:id/lines', uuidParam('id'), safe(async (re
 
 // ── Calendar integration ──────────────────────────────────────────────────
 
-/**
- * Calendar billing icon: GET /api/invoicing/events/billing-status?ids=<uuid>,<uuid>  (max 200)
- * → { statuses: { <eventId>: { status: 'none'|'draft'|'finalised'|'sent'|'paid', invoiceId, invoiceNumber } } }
- * Most advanced non-void invoice with an ACTIVE line for the event wins. Invalid ids are dropped.
- */
-router.get('/api/invoicing/events/billing-status', safe(async (req, res) => {
-  const ids = [...new Set(String(req.query.ids || '').split(',').map(s => s.trim()).filter(id => UUID_RE.test(id)))].slice(0, 200);
-  res.json({ statuses: await Delivery.eventBillingStatuses(pool, orgId(req), ids) });
-}));
+// Calendar billing icon status: GET /api/invoicing/event-billing-status (event-billing-status-routes.js).
 
 /** Invoice numbers + billing marks for a set of calendar events (badges). */
 router.post('/api/invoicing/events/links', safe(async (req, res) => {
