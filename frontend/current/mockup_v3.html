@@ -11968,6 +11968,7 @@ function _calColPointerMove(e) {
     _calDragPending.dragging = true;
     dragState.isCreating    = true;
     dragState.startY        = _calDragPending.startY;
+    dragState.lastClientY   = e.clientY;
     dragState.anchorMinutes = _calDragPending.dragAnchorMinutes; // fixed end of the range (5-min snap)
     dragState.startMinutes  = _calDragPending.dragAnchorMinutes;
     dragState.currentMinutes = SLOT_SNAP_MIN;
@@ -12076,6 +12077,8 @@ function createDragBlock(col, startMinutes, durationMinutes) {
   // Same proposed treatment as the Smart Booking preview block (.cal-proposed):
   // a session-shaped tile, lighter and dashed — not a different event style.
   block.className = 'drag-block cal-proposed';
+  block.dataset.startMin = startMinutes;
+  block.dataset.durationMin = durationMinutes;
   block.style.top = `${yPos}px`;
   block.style.height = `${height}px`;
 
@@ -12096,6 +12099,7 @@ function handleDragMove(event) {
   // Read the pointer position NOW (the event object is reused by some
   // browsers once the handler returns), then paint on the next frame.
   const pointerClientY = event.clientY;
+  dragState.lastClientY = pointerClientY; // a pinch mid-drag re-reads it
   dragState.animationFrameId = requestAnimationFrame(() => {
     const col = dragState.col;
     // The range is anchor-slot → hover-slot, in EITHER direction, snapped
@@ -12112,6 +12116,8 @@ function handleDragMove(event) {
     dragState.startMinutes   = selStart;
     dragState.currentMinutes = selEnd - selStart;
 
+    dragState.block.dataset.startMin = selStart;
+    dragState.block.dataset.durationMin = selEnd - selStart;
     dragState.block.style.top    = `${calMinutesToY(selStart)}px`;
     dragState.block.style.height = `${((selEnd - selStart) / 60) * HOUR_PX - 4}px`;
 
@@ -14067,6 +14073,21 @@ function setCalendarHourPx(px, clientY) {
   if (typeof redrawTravelLegsFromCache === 'function') { try { redrawTravelLegsFromCache(); } catch (_) { /* never break the zoom */ } }
   if (typeof updateNowLine === 'function') updateNowLine();
   if (grid && anchorMin != null) grid.scrollTop += anchorMin / 60 * HOUR_PX - anchorY;
+  // Proposed blocks (the drag-to-create ghost and the Smart Booking preview)
+  // are positioned in pixels too — re-place them from their minutes, or a
+  // pinch left them at the old scale, off the times they show.
+  document.querySelectorAll('#cal-grid .cal-proposed').forEach(el => {
+    const st = Number(el.dataset.startMin), d = Number(el.dataset.durationMin);
+    if (!Number.isFinite(st) || !Number.isFinite(d)) return;
+    el.style.top = calMinutesToY(st) + 'px';
+    if (el.classList.contains('drag-block')) el.style.height = (d / 60 * HOUR_PX - 4) + 'px';
+    else { const px = d / 60 * HOUR_PX; el.style.height = Math.min(Math.max(18, px - 4), Math.max(4, px - 2)) + 'px'; }
+  });
+  // Mid-drag, the pointer now sits over a different time: re-read it so the
+  // selection follows the pointer, not the old scale.
+  if (dragState.isCreating && dragState.block && dragState.lastClientY != null) {
+    handleDragMove({ clientY: dragState.lastClientY });
+  }
   try { localStorage.setItem('opal.calendar.hourPx', String(px)); } catch (_) { /* storage unavailable */ }
   return true;
 }
