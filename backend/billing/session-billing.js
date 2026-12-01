@@ -183,15 +183,16 @@ function buildSploseActivityLine({ serviceDate, minutes, rate, mmm, itemCode, se
  * client's MMM zone, same support item, NDIS non-face-to-face claim — with
  * quantity = the client's seconds ÷ 3600 (4 dp) so the face reconciles.
  */
-function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent, timedSeconds, clientsOnBlock, nonBillablePercent, mmmSnapshot = null }) {
+function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent, timedSeconds, clientsOnBlock, nonBillablePercent, mmmSnapshot = null, claimType = 'NON_FACE_TO_FACE' }) {
+  const ndia = claimType === 'NDIA_REPORT';
   const qtyE4 = M.minutesToHoursQty(seconds, 60);
   const unitCents = rate.sessionRateCents;
   const amountCents = M.lineAmount(qtyE4, unitCents);
   const minutes = Math.round(seconds / 60);
   return {
     component: 'NF2F',
-    itemCode: claimCode(rate.rule.sessionItemCode, 'NON_FACE_TO_FACE'),
-    description: `${displayDate(serviceDate)}, ${activity || 'Non-Face-to-Face Support'} (Occupational Therapy)`,
+    itemCode: claimCode(rate.rule.sessionItemCode, ndia ? 'NDIA_REPORT' : 'NON_FACE_TO_FACE'),
+    description: `${displayDate(serviceDate)}, ${ndia ? 'NDIA Requested Report – ' : ''}${activity || 'Non-Face-to-Face Support'} (Occupational Therapy)`,
     serviceDate,
     durationMinutes: minutes,
     quantityE4: qtyE4,
@@ -215,7 +216,7 @@ function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent
       zone: rate.rule.zoneLabel,
       hourlyRate: M.fromCents(unitCents),
       amount: M.fromCents(amountCents),
-      claimType: 'NON_FACE_TO_FACE',
+      claimType: ndia ? 'NDIA_REPORT' : 'NON_FACE_TO_FACE',
     },
   };
 }

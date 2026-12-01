@@ -1055,11 +1055,13 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
   const { rows } = await q.query(
     `SELECT e.id, e.user_id, e.title, e.start_time, e.end_time, e.status, e.custom_metadata,
             to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date, 'YYYY-MM-DD') AS local_date,
-            COALESCE(tp.display_name, u.name) AS practitioner_name, ceb.attendance, d.decision
+            COALESCE(tp.display_name, u.name) AS practitioner_name, ceb.attendance, d.decision,
+            (nr.event_id IS NOT NULL) AS ndia_requested
        FROM events e JOIN users u ON u.id = e.user_id
        LEFT JOIN therapist_profiles tp ON tp.user_id = u.id
        LEFT JOIN calendar_event_billing ceb ON ceb.event_id = e.id
        LEFT JOIN billing_event_decisions d ON d.event_id = e.id
+       LEFT JOIN calendar_event_ndia_report nr ON nr.event_id = e.id
       WHERE ${where.join(' AND ')} ORDER BY e.start_time`, params);
   for (const b of rows) {
     const bk = b.custom_metadata.booking || {};
@@ -1076,7 +1078,9 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
       // Billed like non-face-to-face work: the block's length, at the MM1 session rate.
       nf2fParts.push({ ev: { ...b, client_id: clientId, client_name: bk.clientName || null }, block: b,
         part: { clientId, clientName: bk.clientName || null, seconds: secs, percent: 100 }, timed: secs,
-        alloc: { nonBillablePercent: 0 }, clientsOnBlock: 1, activity: label });
+        alloc: { nonBillablePercent: 0 }, clientsOnBlock: 1, activity: label,
+        // Requested by the NDIA (migration 099) → the NDIA-requested-report claim (_RR).
+        claimType: b.ndia_requested ? 'NDIA_REPORT' : 'NON_FACE_TO_FACE' });
       continue;
     }
     if (eventScoped) continue;
@@ -1243,7 +1247,7 @@ async function runInvoicing(opts) {
       clientRecipient.set(clientId, { profile: n.profile, payer: n.payer, recipientIssues: n.recipientIssues });
       const line = S.buildNf2fLine({ serviceDate: n.block.local_date, seconds: n.part.seconds, rate: n.rate, mmm: n.mmm,
         activity: n.activity, sharePercent: n.part.percent, timedSeconds: n.timed, clientsOnBlock: n.clientsOnBlock,
-        nonBillablePercent: n.alloc.nonBillablePercent, mmmSnapshot: n.mmmSnapshot });
+        nonBillablePercent: n.alloc.nonBillablePercent, mmmSnapshot: n.mmmSnapshot, claimType: n.claimType });
       const claim = claims.get(claimKey(n.block.id, 'NF2F', clientId));
       const extra = { eventId: n.block.id, clientId, practitionerId: n.block.user_id, taxTreatment: settings.defaultTaxTreatment,
         tripId: null, sortOrder: sortKey(nf2fAnchor(sessions, clientId, n.block), 'NF2F') };

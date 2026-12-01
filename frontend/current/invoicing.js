@@ -1398,7 +1398,11 @@
         : '<span class="inv-dim">Not invoiced yet</span>') +
         '<div class="row2"><label class="inv-dim" for="inv-att-sel">Bill this session</label><select id="inv-att-sel" data-event="' + esc(s.dbId) + '" title="' + esc(autoHelp()) + '">' +
         opt('', autoLabel(), l.attendance) + opt('COMPLETED', 'Completed — bill it', l.attendance) + opt('DID_NOT_ATTEND', 'Did not attend', l.attendance) + opt('CANCELLED', 'Cancelled', l.attendance) + opt('NOT_BILLABLE', 'Not billable', l.attendance) + '</select></div>' +
-        '<div class="inv-dim inv-att-help">' + esc(autoHelp()) + '</div>' + mmmRow(s.dbId, l.mmm);
+        '<div class="inv-dim inv-att-help">' + esc(autoHelp()) + '</div>' + mmmRow(s.dbId, l.mmm) +
+        (typeof l.ndiaRequested === 'boolean'
+          ? '<div class="row2"><label class="inv-dim" for="inv-ndia-chk">Requested by NDIA</label><input type="checkbox" id="inv-ndia-chk" data-event="' + esc(s.dbId) + '"' + (l.ndiaRequested ? ' checked' : '') + '></div>' +
+            '<div class="inv-dim inv-att-help">Ticked: bills as an NDIA-requested report (15_617_0128_1_3_RR). Otherwise non-face-to-face (_NF).</div>'
+          : '');
     }).catch(function () { box.remove(); });
   };
 
@@ -1891,6 +1895,12 @@
       put('/events/' + t.dataset.event + '/attendance', { attendance: t.value || null, reason: 'Set from the calendar' })
         .then(function () { toast('Billing mark saved', 'Linked drafts are flagged for regeneration'); })
         .catch(function (err) { toast(err.message); });
+      return;
+    }
+    if (t.id === 'inv-ndia-chk') {
+      put('/events/' + t.dataset.event + '/ndia-requested', { requested: t.checked })
+        .then(function () { toast(t.checked ? 'Marked as requested by the NDIA' : 'No longer marked as NDIA-requested', 'Run invoicing again to update the line'); })
+        .catch(function (err) { t.checked = !t.checked; toast(err.message); });
       return;
     }
     if (t.id === 'inv-mmm-sel') {
