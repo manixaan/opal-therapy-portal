@@ -121,3 +121,16 @@
 [data-theme="dark"] .br-toolbar-btn { background: #3a2f1a; border-color: #6b5321; color: #f1d9a6; }
 [data-theme="dark"] .br-toolbar-btn.has-needs { background: #3d2320; border-color: #7a3a2f; color: #f3c4ba; }
 [data-theme="dark"] .br-step.br-gap .br-in { background: var(--danger-soft); }
+
+/* Intake (1 Dec 2026): day groups, nav badge, status-specific tile chips */
+.br-day { margin: 0 0 14px; }
+.br-day-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; margin: 6px 0 8px; }
+.br-day-head h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted, #6b6359); }
+.br-note { background: var(--accent-soft, #efe9f9); border-radius: 8px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; }
+.br-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; margin: 6px 8px 0 0; }
+.br-extra { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
+.br-in-sm { width: auto; max-width: 260px; margin-top: 6px; }
+.br-tile-chip.br-tile-guessed { background: #8fb3e0; color: #0f2440; }
+.br-tile-chip.br-tile-needs { background: #d9a441; color: #2a1d05; }
+.tab .br-nav-badge { display: inline-block; min-width: 16px; height: 16px; padding: 0 4px; margin-left: 6px; border-radius: 999px; background: #d9a441; color: #2a1d05; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; vertical-align: middle; }
+.tab .br-nav-badge[hidden] { display: none; }
