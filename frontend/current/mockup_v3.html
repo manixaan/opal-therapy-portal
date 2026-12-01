@@ -26767,6 +26767,15 @@ function applyUserSettings(s, os) {
 //  TASK #104 — CALENDAR CONFLICT DETECTION + TILE BADGES
 // ═══════════════════════════════════════════════════════
 
+/* Who an appointment is for, normalised so the portal, Splose and Outlook
+   copies agree: the client's name (patient / clientName, else the part of an
+   Outlook title after "—"), lower-cased, spaces collapsed. '' when unknown. */
+function _conflictClientKey(s) {
+  var name = s.patient || s.clientName || '';
+  if (!name && s.title) { var m = String(s.title).split(/\s+[—–-]\s+/); if (m.length > 1) name = m[m.length - 1]; }
+  return String(name || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
 function detectAndMarkCalendarConflicts() {
   // Clear any previous conflict marks
   document.querySelectorAll('.session.conflict-tile').forEach(function(el) {
@@ -26794,7 +26803,7 @@ function detectAndMarkCalendarConflicts() {
     var startMin = (s.startH || 0) * 60 + (s.startM || 0);
     var endMin   = (s.endH   || s.startH || 0) * 60 + (s.endM || 0);
     if (endMin <= startMin) endMin = startMin + 60; // fallback 60 min
-    byDay[s.day].push({ id: s.id, startMin: startMin, endMin: endMin, el: s.element, title: s.title });
+    byDay[s.day].push({ id: s.id, startMin: startMin, endMin: endMin, el: s.element, title: s.title, who: _conflictClientKey(s) });
   });
 
   var conflictCount = 0;
@@ -26803,6 +26812,9 @@ function detectAndMarkCalendarConflicts() {
     for (var i = 0; i < sessions.length; i++) {
       for (var j = i + 1; j < sessions.length; j++) {
         var a = sessions[i], b = sessions[j];
+        // The same client at the same time is one appointment shown twice
+        // (portal + Splose / Outlook copies) — never a clash.
+        if (a.who && a.who === b.who && a.startMin === b.startMin && a.endMin === b.endMin) continue;
         // Overlap: a starts before b ends AND a ends after b starts
         if (a.startMin < b.endMin && a.endMin > b.startMin) {
           [a, b].forEach(function(s) {
