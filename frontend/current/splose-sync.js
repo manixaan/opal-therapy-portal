@@ -59,7 +59,7 @@
   var TABS = [{ key: 'outlook', label: 'Outlook' }, { key: 'splose', label: 'Splose' }, { key: 'portal', label: 'Portal' }, { key: 'review', label: 'To check' }];
   function review() { return global.SyncSettings && global.SyncSettings.review; }
   function blocks() { return global.BlockReview && typeof global.BlockReview.renderInto === 'function' ? global.BlockReview : null; }
-  function reviewCount() { var br = blocks(); return br ? br.count() : 0; }
+  function reviewCount() { var br = blocks(); return (br ? br.count() : 0) + nioCount(); }
 
   function esc(s) {
     return String(s === undefined || s === null ? '' : s)
@@ -211,7 +211,8 @@
     if (btn.querySelector('.lbl').textContent !== lbl) btn.querySelector('.lbl').textContent = lbl;
     var parts = [];
     if (waiting) parts.push(waiting + ' change' + (waiting === 1 ? '' : 's') + ' waiting to be written to Splose');
-    if (toCheck) parts.push(toCheck + ' booking' + (toCheck === 1 ? '' : 's') + ' made in Outlook or Splose to check');
+    if (toCheck - nioCount() > 0) parts.push((toCheck - nioCount()) + ' booking' + (toCheck - nioCount() === 1 ? '' : 's') + ' made in Outlook or Splose to check');
+    if (nioCount()) parts.push(nioCount() + ' portal booking' + (nioCount() === 1 ? '' : 's') + ' not in Outlook yet');
     cnt.title = parts.join(' · ');
   }
 
@@ -311,7 +312,7 @@
       var plan = rv.count('splose');
       if (typeof plan === 'number' && counts.splose != null) counts.splose += plan;
     }
-    counts.review = blocks() ? reviewCount() : null;
+    counts.review = (blocks() || nioCount()) ? reviewCount() : null;
     TABS.forEach(function (t) {
       var b = doc.getElementById('ssp-tab-' + t.key);
       if (!b) return;
@@ -517,7 +518,9 @@
     body.onchange = null; body.onclick = null; foot.onchange = null; foot.onclick = null;
     if (S.tab === 'review') {
       if (blocks()) blocks().renderInto(body, foot);
-      else { body.innerHTML = '<div class="ssp-empty">Still loading — try again in a moment.</div>'; foot.innerHTML = ''; }
+      else if (!nioCount()) { body.innerHTML = '<div class="ssp-empty">Still loading — try again in a moment.</div>'; foot.innerHTML = ''; }
+      else { body.innerHTML = ''; foot.innerHTML = ''; }
+      renderNio(body);
       return;
     }
     if (S.tab !== 'splose') {
@@ -990,6 +993,113 @@
       }
     });
   }
+
+
+  // ── Not in Outlook (migration 100) ─────────────────────────────────────────
+  // Portal bookings whose Outlook copy has not been made (or a portal edit not
+  // yet sent). The server's push sweep retries them on its own; "Retry now"
+  // runs it for me straight away. Tiles get a small marker, patched in place.
+  var NIO = { enabled: false, items: [], busy: false, msg: '' };
+  function nioCount() { return NIO.enabled ? NIO.items.length : 0; }
+  function loadNio() {
+    return fetch('/api/sync-settings/outlook/pending', { credentials: 'include' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j) return;
+        var before = JSON.stringify(NIO.items.map(function (x) { return x.id; })) + NIO.enabled;
+        NIO.enabled = !!j.enabled; NIO.items = j.items || [];
+        if (before !== JSON.stringify(NIO.items.map(function (x) { return x.id; })) + NIO.enabled) {
+          renderButton(); paintTabs(); decorateNio();
+          if (S.panelOpen && S.tab === 'review') renderNio(doc.querySelector('#splose-sync-panel .ssp-body'));
+        }
+      }).catch(function () {});
+  }
+  function nioWhen(x) {
+    try { return new Date(x.start).toLocaleString('en-AU', { timeZone: 'Australia/Perth', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); }
+    catch (e) { return ''; }
+  }
+  function renderNio(body) {
+    if (!body) return;
+    var host = body.querySelector('#ssp-nio');
+    if (!nioCount()) { if (host) host.remove(); return; }
+    if (!host) { host = doc.createElement('section'); host.id = 'ssp-nio'; host.className = 'ssp-nio'; body.insertBefore(host, body.firstChild); }
+    var n = NIO.items.length;
+    var html = '<div class="ssp-nio-head"><strong>' + n + ' portal booking' + (n === 1 ? '' : 's') + ' not in Outlook yet</strong>' +
+      '<button type="button" class="btn" data-nio="retry"' + (NIO.busy ? ' disabled' : '') + '>' + (NIO.busy ? 'Retrying…' : 'Retry now') + '</button></div>' +
+      (NIO.msg ? '<div class="ssp-nio-msg">' + esc(NIO.msg) + '</div>' : '') +
+      '<ul class="ssp-nio-list">' + NIO.items.map(function (x) {
+        return '<li><span class="t">' + esc(x.title || 'Untitled') + '</span> <span class="w">' + esc(nioWhen(x)) + '</span>' +
+          (x.kind === 'update' ? ' <span class="k">change not sent</span>' : '') +
+          (x.attempts ? ' <span class="k">' + x.attempts + ' tr' + (x.attempts === 1 ? 'y' : 'ies') + '</span>' : '') + '</li>';
+      }).join('') + '</ul>';
+    if (host.innerHTML !== html) host.innerHTML = html;
+    var b = host.querySelector('[data-nio=retry]');
+    if (b) b.onclick = retryNio;
+  }
+  function retryNio(e) {
+    if (e) { e.preventDefault(); e.stopPropagation(); }
+    if (NIO.busy) return;
+    NIO.busy = true; NIO.msg = '';
+    renderNio(doc.querySelector('#splose-sync-panel .ssp-body'));
+    fetch('/api/sync-settings/outlook/retry', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j) { NIO.msg = 'Could not retry right now.'; return; }
+        var r = j.result || {};
+        var done = (r.created || 0) + (r.linked || 0) + (r.updated || 0);
+        NIO.items = j.items || [];
+        NIO.msg = j.skipped === 'locked' || j.skipped === 'running' ? 'A retry is already running — check again in a minute.'
+          : j.skipped === 'token' || j.skipped === 'auth' ? 'Outlook is not connected — reconnect it in Settings.'
+          : j.skipped === 'throttled' ? 'Outlook asked us to slow down — it will retry shortly.'
+          : done ? done + ' sent to Outlook.' + (NIO.items.length ? ' ' + NIO.items.length + ' still waiting.' : '')
+          : NIO.items.length ? 'Still not in Outlook — it will keep retrying.' : '';
+      })
+      .catch(function () { NIO.msg = 'Could not retry right now.'; })
+      .then(function () {
+        NIO.busy = false;
+        renderButton(); paintTabs(); decorateNio();
+        renderNio(doc.querySelector('#splose-sync-panel .ssp-body'));
+      });
+  }
+  var nioDecorating = false;
+  function decorateNio() {
+    if (nioDecorating) return;
+    nioDecorating = true;
+    try {
+      var ids = {};
+      if (NIO.enabled) NIO.items.forEach(function (x) { if (x.kind === 'create') ids[x.id] = true; });
+      var sessions = global.SESSIONS || {};
+      Object.keys(sessions).forEach(function (k) {
+        var s = sessions[k];
+        if (!s || !s.element) return;
+        var mark = s.element.querySelector('.nio-tile-mark');
+        if (!(s.dbId && ids[s.dbId])) { if (mark) mark.remove(); return; }
+        if (!mark) {
+          mark = doc.createElement('span');
+          mark.className = 'nio-tile-mark';
+          mark.textContent = 'Not in Outlook';
+          mark.title = 'Saved in the portal, not in Outlook yet — it retries automatically (Sync › To check)';
+          s.element.appendChild(mark);
+        }
+      });
+    } finally { nioDecorating = false; }
+  }
+  function watchNio() {
+    var grid = doc.getElementById('cal-grid') || doc.querySelector('#view-calendar');
+    if (grid && !grid.__nioWatched && typeof MutationObserver === 'function') {
+      grid.__nioWatched = true;
+      var t = null;
+      new MutationObserver(function () {
+        if (nioDecorating || !nioCount()) return;
+        clearTimeout(t); t = setTimeout(decorateNio, 150);
+      }).observe(grid, { childList: true, subtree: true });
+    }
+  }
+  function bootNio() {
+    loadNio().then(function () { watchNio(); decorateNio(); });
+    setInterval(function () { if (!doc.hidden) loadNio(); }, 60000);
+  }
+  if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', bootNio); else setTimeout(bootNio, 0);
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot); else boot();
 

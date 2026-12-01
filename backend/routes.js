@@ -2503,6 +2503,21 @@ async function createBookingCore(req, body) {
         outlookStatus = 'failed';
         console.warn('⚠️  Outlook mirror failed (booking kept in the portal):', outlookErr.response?.data || outlookErr.message);
         await db.updateEventWriteError(localDbId, outlookErr.message).catch(() => {});
+        // Left for the Outlook push sweep (100), which retries with backoff.
+        await db.pool.query(
+          `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'created', 'app', 'outlook', 'failed', $2)`,
+          [localDbId, outlookErr.message]).catch(() => {});
+        try {
+          const { storeNotification } = require('./app-routes');   // deduplicated per day
+          if (typeof storeNotification === 'function') {
+            await storeNotification(targetUser.id, {
+              type: 'outlook_writeback_failed',
+              title: 'Appointment not in Outlook yet',
+              message: 'A booking is saved in the portal but could not be added to Outlook. It will be retried automatically.',
+              severity: 'error', relatedEntity: 'integration', actionPayload: { action: 'reconnect_outlook' },
+            });
+          }
+        } catch (_) { /* notifications unavailable — the sweep still retries */ }
       }
     }
   }

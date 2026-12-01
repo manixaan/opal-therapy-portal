@@ -8,6 +8,8 @@
  *   POST /api/sync-settings/:direction/plan       what "Sync now" would do — reads only, writes nothing
  *   POST /api/sync-settings/:direction/apply      { decisions: [{ key, action, counterpartId? }] }
  *   POST /api/sync-settings/outlook/pull          run the Outlook → portal catch-up now (this calendar)
+ *   GET  /api/sync-settings/outlook/pending       my portal events not (yet) in Outlook (100)
+ *   POST /api/sync-settings/outlook/retry         push them now (the Outlook push sweep, me only)
  *
  * Guards: signed in, not read-only / pre-employee. Everything is the caller's
  * own calendar; an Owner or Admin may name another person with ?userId= (the
@@ -132,6 +134,24 @@ router.post('/api/sync-settings/outlook/pull', safe(async (req, res) => {
   const stats = await runner({ manual: true, userId: t.id });
   await audit(req, 'sync_settings.outlook_pulled', t.id, { forUser: t.id, upserted: stats.upserted, removed: stats.removed, skippedOld: stats.skippedOld });
   res.json({ ok: true, skipped: !!stats.skipped, upserted: stats.upserted, cancelled: stats.cancelled, removed: stats.removed, skippedOld: stats.skippedOld, errors: (stats.errors || []).length });
+}));
+
+// Outlook push sweep (migration 100). Always the caller's own calendar.
+router.get('/api/sync-settings/outlook/pending', safe(async (req, res) => {
+  const p = await prefs.effectiveOrNull(db, req.user.id);
+  const enabled = prefs.allows(p, 'portal_to_outlook', { manual: true });
+  const items = enabled ? await require('./outlook-push-sweep').pendingFor(db, req.user.id) : [];
+  res.json({ enabled, count: items.length, items });
+}));
+
+router.post('/api/sync-settings/outlook/retry', safe(async (req, res) => {
+  const sweep = require('./outlook-push-sweep');
+  const result = await sweep.runSweep({ userId: req.user.id, manual: true });
+  const mine = (result.users || [])[0] || null;
+  const items = await sweep.pendingFor(db, req.user.id);
+  res.json({ ok: !result.skipped, skipped: result.skipped || (mine && mine.skipped) || null,
+    result: mine ? { created: mine.created || 0, linked: mine.linked || 0, updated: mine.updated || 0, failed: mine.failed || 0 } : null,
+    count: items.length, items });
 }));
 
 router.post('/api/sync-settings/:direction/plan', safe(async (req, res) => {
