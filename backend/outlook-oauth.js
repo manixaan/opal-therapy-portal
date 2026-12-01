@@ -184,7 +184,7 @@ async function getOutlookCalendarEvents(accessToken, startDate, endDate) {
     // Construct the query with StartDateTime and EndDateTime parameters
     // Note: calendarview endpoint requires these specific parameter names
     // $top=250 requests more events per page (faster pagination, but within API limits)
-    const query = `?startDateTime=${encodeURIComponent(startDate)}&endDateTime=${encodeURIComponent(endDate)}&$top=250&$select=id,iCalUId,changeKey,subject,start,end,location,categories,organizer,responseStatus,isCancelled,showAs,lastModifiedDateTime,onlineMeetingUrl,isOnlineMeeting,type,seriesMasterId`;
+    const query = `?startDateTime=${encodeURIComponent(startDate)}&endDateTime=${encodeURIComponent(endDate)}&$top=250&$select=id,iCalUId,changeKey,subject,start,end,location,categories,organizer,responseStatus,isCancelled,showAs,lastModifiedDateTime,onlineMeetingUrl,isOnlineMeeting,onlineMeeting,isAllDay,isOrganizer,type,seriesMasterId`;
 
     console.log('📍 Fetching Outlook events with query:', query.substring(0, 100) + '...');
 
@@ -278,8 +278,11 @@ async function getOutlookCalendarEvents(accessToken, startDate, endDate) {
       endTime:             toUtcIso(event.end),
       location:            event.location?.displayName || '',
       organizer:           event.organizer?.emailAddress?.address || '',
-      isTeamsMeeting:      !!(event.isOnlineMeeting || event.onlineMeetingUrl),
-      teamsJoinLink:       event.onlineMeetingUrl || null,
+      isTeamsMeeting:      !!(event.isOnlineMeeting || event.onlineMeetingUrl || (event.onlineMeeting && event.onlineMeeting.joinUrl)),
+      teamsJoinLink:       (event.onlineMeeting && event.onlineMeeting.joinUrl) || event.onlineMeetingUrl || null,
+      isAllDay:            !!event.isAllDay,
+      isOrganizer:         event.isOrganizer === undefined ? undefined : !!event.isOrganizer,
+      responseStatus:      (event.responseStatus && event.responseStatus.response) || null,
       categories:          event.categories || [],
       isCancelled:         !!(event.isCancelled),
       showAs:              event.showAs || null,
@@ -486,8 +489,24 @@ function mapDeltaItem(item, toUtcIso) {
   if ('categories' in item) {
     mapped.categories = Array.isArray(item.categories) ? item.categories : [];
   }
+  // Online meeting: only when Graph said something about it (absence-preserving).
+  const joinUrl = (item.onlineMeeting && item.onlineMeeting.joinUrl) || item.onlineMeetingUrl || null;
+  if ('isOnlineMeeting' in item || 'onlineMeetingUrl' in item || 'onlineMeeting' in item) {
+    mapped.isTeamsMeeting = !!(item.isOnlineMeeting || joinUrl);
+    mapped.teamsJoinLink = joinUrl;
+  }
+  if ('isAllDay' in item) mapped.isAllDay = !!item.isAllDay;
+  if ('isOrganizer' in item) mapped.isOrganizer = !!item.isOrganizer;
+  if (item.responseStatus && 'response' in item.responseStatus) mapped.responseStatus = item.responseStatus.response || 'none';
   return mapped;
 }
+
+// Online-meeting, all-day and response facts (1 Dec 2026, block review intake):
+// a Teams join link makes a session telehealth; all-day, free and declined
+// events are not appointments. Only a fresh (bootstrap) delta carries a new
+// $select — a stored deltaLink keeps the one it was issued with.
+const DELTA_SELECT = 'id,iCalUId,changeKey,subject,start,end,location,categories,isCancelled,showAs,lastModifiedDateTime,type,seriesMasterId,'
+  + 'isOnlineMeeting,onlineMeetingUrl,onlineMeeting,isAllDay,responseStatus,isOrganizer';
 
 async function getOutlookCalendarDelta(accessToken, deltaToken = null) {
   const baseUrl = `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/calendarView/delta`;
@@ -506,7 +525,7 @@ async function getOutlookCalendarDelta(accessToken, deltaToken = null) {
   // Graph rejects with 400 — that was the root cause of the perpetual bootstrap.
   const firstUrl = deltaToken
     ? (deltaToken.startsWith('https://') ? deltaToken : `${baseUrl}?$deltaToken=${encodeURIComponent(deltaToken)}`)
-    : `${baseUrl}?startDateTime=${encodeURIComponent(startDateTime)}&endDateTime=${encodeURIComponent(endDateTime)}&$select=id,iCalUId,changeKey,subject,start,end,location,categories,isCancelled,showAs,lastModifiedDateTime,type,seriesMasterId`;
+    : `${baseUrl}?startDateTime=${encodeURIComponent(startDateTime)}&endDateTime=${encodeURIComponent(endDateTime)}&$select=${DELTA_SELECT}`;
 
   const changed = [];
   const deleted = [];

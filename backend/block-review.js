@@ -26,9 +26,14 @@
  * Audit and logs carry ids and counts, never titles, names or addresses.
  */
 
-const { bookingGroup, CLIENT_RULE } = require('./booking-rules');
+const { bookingGroup, CLIENT_RULE, validateBooking } = require('./booking-rules');
+const { applyBooking } = require('./booking-apply');
+const { buildCancellation } = require('./event-cancel');
 
-const CLASSIFIER_VERSION = 1;
+// Bumping this re-guesses every unconfirmed (guessed / needs_input) row on the
+// next sweep; confirmed and dismissed rows are never re-guessed.
+//   2 (1 Dec 2026): Teams join links, Outlook "Travel", travel kinds, intake filters.
+const CLASSIFIER_VERSION = 2;
 
 // Splose service ids the practice books (mockup_v3.html BOOKING_LEAVES) — the
 // fallback when the live service list cannot be read.
@@ -88,6 +93,9 @@ const KIND_RULES = [
   [/resource|session prep|\bprep\b/, 'resource-prep'],
   [/\bemails?\b/, 'emails'],
   [/phone call|\bcalls?\b/, 'phone-calls'],
+  [/\bflight\b.*\bcheck ?in\b|\bcheck ?in\b.*\bflight\b/, 'flight-checkin'],
+  [/\bflight\b|\bflying\b/, 'flight'],
+  [/\btravel\b|\bdriv(e|ing) to\b/, 'travel-block'],
   [/supervision/, 'supervision'],
   [/\bpd\b|\bcpd\b|professional development|training|webinar|conference/, 'pd'],
   [/\blunch\b/, 'lunch'],
@@ -175,7 +183,7 @@ function classifyBlock(ev, ctx = {}) {
   const clients = ctx.clients || [];
   const fields = {};
   const location = String(ev.location || '').trim();
-  const virtual = !!ev.is_teams_meeting || ev.event_type === 'teams_meeting' || (location && VIRTUAL_PLACE.test(location));
+  const virtual = !!ev.is_teams_meeting || !!ev.teams_join_link || ev.event_type === 'teams_meeting' || (location && VIRTUAL_PLACE.test(location));
 
   // ── Kind ─────────────────────────────────────────────────────────────────
   let kind = null;
@@ -186,10 +194,16 @@ function classifyBlock(ev, ctx = {}) {
     fields.kind = { value: kind, confidence: 'high', source: 'splose' };
   } else {
     // The portal's own placeholder title for a Splose import says nothing.
-    const k = /booked in splose/i.test(ev.title || '') ? null : kindFromText(ev.title, location);
+    let k = /booked in splose/i.test(ev.title || '') ? null : kindFromText(ev.title, location);
+    // A Teams / online meeting turns a plain session into telehealth.
+    if (k && virtual && /^therapy/.test(k)) k = k.replace('therapy', 'telehealth');
     if (k) {
       kind = k;
       fields.kind = { value: kind, confidence: 'high', source: 'title' };
+    } else if (ev.event_type === 'travel') {
+      // Outlook's "Travel" category: a travel block, from where to where is asked.
+      kind = 'travel-block';
+      fields.kind = { value: kind, confidence: 'medium', source: 'category' };
     } else if (ev.splose_id || ev.event_type === 'therapy') {
       // A Splose appointment, or Outlook's "Client Appointments" category:
       // a client session of some sort, but which one is a guess.
@@ -253,6 +267,9 @@ function classifyBlock(ev, ctx = {}) {
     if (!place) missing.push('location');
     else if (fields.location.confidence !== 'high') unsure.push('location');
   }
+  // A travel block is its start and end; a flight its number and time — asked.
+  if (kind === 'travel-block') missing.push('route');
+  else if (kind === 'flight' || kind === 'flight-checkin') missing.push('flight');
   // Every block made outside the portal waits for a person (19 Nov 2026):
   // even one Splose fully describes still needs where the clinician came from
   // and went to, so nothing is settled outright any more. A confident guess is
@@ -263,7 +280,7 @@ function classifyBlock(ev, ctx = {}) {
     status, kind, group, eventType: kind ? eventTypeFor(kind) : null,
     client: client && clientRule !== 'none' ? client : null,
     location: place, virtual, fields, missing, unsure,
-    needsTravel: needsTravel(place, virtual),
+    needsTravel: group === 'travel' ? false : needsTravel(place, virtual),
   };
 }
 
@@ -274,6 +291,16 @@ function needsTravel(location, virtual) {
 }
 
 const TRAVEL_SIDES = ['before', 'after'];
+/**
+ * "As the day runs" — the answer bulk confirm gives a block at a place. It
+ * resolves to nothing (day-route.js resolveSpec / travel.js resolveTravelPoint
+ * return null for it) and is not a review answer between stops, so the day's
+ * legs are exactly what billing's day route draws with no answer: the day's
+ * base at the ends, a direct drive between stops. It follows the day as it
+ * changes, so a moved block needs nothing re-derived.
+ */
+function routeDefault() { return { kind: 'route', purpose: 'route', source: 'day_route_default' }; }
+function isRouteDefault(spec) { return !!(spec && spec.source === 'day_route_default'); }
 /**
  * PURE — validate one before/after answer from the review and turn it into
  * the travel spec Smart Booking stores (custom_metadata.travel.before/after,
@@ -286,6 +313,7 @@ function travelSpecFrom(raw) {
   if (!raw || typeof raw !== 'object') return { error: 'missing' };
   const str = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
   const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  if (raw.mode === 'route') return { spec: routeDefault() };
   if (raw.mode === 'home') {
     const spec = { kind: 'address', address: str(raw.homeAddress, 300), label: 'Home', purpose: 'home', source: 'block_review' };
     return { spec };
@@ -316,33 +344,81 @@ function travelFrom(raw) {
 /** PURE — what a guess was made from; a change means look again. */
 function fingerprintOf(ev) {
   const t = (v) => (v instanceof Date ? v.toISOString() : String(v || ''));
-  return [norm(ev.title), norm(ev.location), t(ev.start_time), t(ev.end_time), String(ev.client_id || '')].join('|');
+  return [norm(ev.title), norm(ev.location), t(ev.start_time), t(ev.end_time), String(ev.client_id || ''),
+    (ev.is_teams_meeting || ev.teams_join_link) ? 'online' : ''].join('|');
 }
 
-/** PURE — the booking object a portal booking would carry (booking-rules.js shape). */
-function bookingFor(kind, client) {
+/**
+ * PURE — the booking a portal booking would carry, through Smart Booking's own
+ * validator (booking-rules.validateBooking): one rule for both. Returns
+ * { booking } or { error }.
+ *   extra.clients  [{id, fullName}] — nf2f (several or none), MDT/MDU (several)
+ *   extra.route    { from, to } — travel block
+ *   extra.flight   { number, depUtc, … } — flight / check-in
+ */
+function buildBooking(kind, client, extra = {}) {
   const group = bookingGroup(kind);
-  const withClient = client && CLIENT_RULE[group] !== 'none';
-  const b = { kind, group, clientId: withClient ? String(client.id) : null, clientName: withClient ? (client.fullName || null) : null };
-  if (group === 'nf2f' && withClient) b.clients = [{ clientId: b.clientId, clientName: b.clientName }];
-  return b;
+  if (!group) return { error: 'Unknown booking type' };
+  const list = (extra.clients || []).filter(Boolean).map(c => ({ clientId: String(c.id), clientName: c.fullName || null }));
+  const first = client ? { clientId: String(client.id), clientName: client.fullName || null } : (list[0] || null);
+  const b = { kind, clientId: first ? first.clientId : null, clientName: first ? first.clientName : null };
+  if (group === 'nf2f') b.clients = list.length ? list : (first ? [first] : []);
+  if ((kind === 'mdt' || kind === 'mdu') && list.length > 1) b.clients = list;
+  if (extra.route) b.route = extra.route;
+  if (extra.flight) b.flight = extra.flight;
+  // "Client to be added": a report/direct service whose client is not on the
+  // caseload yet is held — validated as if it had one, then the id is dropped.
+  if (extra.pendingClientName && !b.clientId && CLIENT_RULE[group] === 'required') b.clientId = 'pending';
+  const v = validateBooking({ booking: b });
+  if (!v.ok) return { error: v.error };
+  const booking = v.booking;
+  if (extra.pendingClientName && booking.clientId === 'pending') {
+    booking.clientId = null; booking.clientName = null; booking.pendingClientName = String(extra.pendingClientName).slice(0, 120);
+  }
+  return { booking };
+}
+
+/** PURE — kept for older callers: the booking, or a bare one when the validator refuses. */
+function bookingFor(kind, client) {
+  const r = buildBooking(kind, client);
+  if (r.booking) return r.booking;
+  const group = bookingGroup(kind);
+  return { kind, group, clientId: null, clientName: null };
+}
+
+/** PURE — intake filter: why an Outlook event is not an appointment to review, or null. */
+function intakeSkipReason(ev) {
+  if ((ev.origin || ev.source) === 'splose') return null;
+  if (ev.outlook_is_all_day === true) return 'all_day';
+  if (String(ev.outlook_show_as || '').toLowerCase() === 'free') return 'free';
+  const resp = String(ev.outlook_response || '').toLowerCase();
+  if (resp === 'declined') return 'declined';
+  if (ev.outlook_is_organizer === false && ['tentativelyaccepted', 'notresponded', 'none'].includes(resp)) return 'invitee';
+  return null;
 }
 
 // ── Service: sweep, apply, confirm, dismiss ─────────────────────────────────
 
 const SWEEP_LIMIT = 300;
 const SPLOSE_LOOKUPS_PER_SWEEP = 25;
+const OPEN_STATUSES = ['guessed', 'needs_input', 'client_pending'];
 
 function createBlockReview({ db, sploseApi, log = () => {} }) {
   const pool = db.pool;
 
   /**
-   * Write a booking onto the event and keep what it replaced. client_id is set
-   * only for a direct service — a report/nf2f client lives in `booking`, as a
-   * portal booking's does (routes.js): client_id marks a Splose appointment.
+   * Write a booking onto the event (booking-apply.js, the writer Smart Booking
+   * uses) and keep what it replaced. client_id is set only for a direct
+   * service — a report/nf2f client lives in `booking`, as a portal booking's
+   * does: client_id marks a Splose appointment.
    */
-  async function applyToEvent(q, ev, { kind, client, location, travel = null, clearPlace = false }) {
-    const booking = bookingFor(kind, client);
+  async function applyToEvent(q, ev, { kind, client, clients = null, route = null, flight = null, location, travel = null,
+    clearPlace = false, pendingClientName = null, booking = null }) {
+    if (!booking) {
+      const built = buildBooking(kind, client, { clients, route, flight, pendingClientName });
+      if (built.error) { const e = new Error(built.error); e.code = 'BOOKING_INVALID'; throw e; }
+      booking = built.booking;
+    }
     const group = booking.group;
     const before = {
       event_type: ev.event_type, client_id: ev.client_id ?? null, client_name: ev.client_name ?? null,
@@ -350,23 +426,20 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
       travel: (ev.custom_metadata && ev.custom_metadata.travel) || null,
       location: ev.location ?? null, manual_location: ev.manual_location ?? null,
       is_manual_location_override: !!ev.is_manual_location_override,
+      is_teams_meeting: !!ev.is_teams_meeting,
     };
-    const setClient = group === 'direct' && client && !ev.client_id;
+    const linkId = booking.clientId;
+    const setClient = group === 'direct' && linkId && !ev.client_id;
+    await applyBooking(q, ev.id, {
+      booking, eventType: eventTypeFor(kind), telehealth: /^telehealth/.test(kind),
+      clientLink: setClient ? { id: linkId, name: booking.clientName || null } : null, clientNameKeep: false,
+    });
     const setPlace = location && location !== String(ev.location || '').trim();
-    await q.query(
-      `UPDATE events SET
-          event_type      = $2,
-          custom_metadata = COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('booking', $3::jsonb),
-          client_id       = CASE WHEN $4::text IS NOT NULL THEN $4 ELSE client_id END,
-          client_name     = CASE WHEN $4::text IS NOT NULL THEN $5 ELSE client_name END,
-          location        = CASE WHEN $6::text IS NOT NULL THEN $6 ELSE location END,
-          manual_location = CASE WHEN $6::text IS NOT NULL THEN jsonb_build_object('address', $6::text, 'source', 'block_review') ELSE manual_location END,
-          is_manual_location_override = CASE WHEN $6::text IS NOT NULL THEN TRUE ELSE is_manual_location_override END,
-          updated_at      = NOW()
-        WHERE id = $1`,
-      [ev.id, eventTypeFor(kind), JSON.stringify(booking),
-        setClient ? String(client.id) : null, setClient ? (client.fullName || null) : null,
-        setPlace ? location : null]);
+    if (setPlace) {
+      await q.query(
+        `UPDATE events SET location = $2::text, manual_location = jsonb_build_object('address', $2::text, 'source', 'block_review'),
+                is_manual_location_override = TRUE, updated_at = NOW() WHERE id = $1`, [ev.id, location]);
+    }
     if (clearPlace && !location) {
       // The person cleared the place ("at my desk / online"): the block stops
       // being a stop on the day's route. Its Outlook text is kept in `before`.
@@ -375,9 +448,8 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
     }
     if (travel) {
       // Where the clinician came from and went to: merged into the event's
-      // travel the way Smart Booking stores it, so the day's legs and trip
-      // billing are worked out from it. A between-stops choice made earlier
-      // (travel.next) and moved legs stay as they were.
+      // travel the way Smart Booking stores it. A between-stops choice made
+      // earlier (travel.next) and moved legs stay as they were.
       await q.query(
         `UPDATE events SET custom_metadata = COALESCE(custom_metadata, '{}'::jsonb)
             || jsonb_build_object('travel', COALESCE(custom_metadata->'travel', '{}'::jsonb) || $2::jsonb)
@@ -395,11 +467,14 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
           custom_metadata = CASE WHEN $3::jsonb IS NULL THEN COALESCE(custom_metadata, '{}'::jsonb) - 'booking'
                                  ELSE COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('booking', $3::jsonb) END,
           client_id = $4, client_name = $5, location = $6, manual_location = $7::jsonb,
-          is_manual_location_override = $8, updated_at = NOW()
+          is_manual_location_override = $8,
+          is_teams_meeting = CASE WHEN $9::boolean IS NULL THEN is_teams_meeting ELSE $9 END,
+          updated_at = NOW()
         WHERE id = $1`,
       [eventId, before.event_type, before.booking ? JSON.stringify(before.booking) : null,
         before.client_id, before.client_name, before.location,
-        before.manual_location ? JSON.stringify(before.manual_location) : null, !!before.is_manual_location_override]);
+        before.manual_location ? JSON.stringify(before.manual_location) : null, !!before.is_manual_location_override,
+        before.is_teams_meeting === undefined ? null : !!before.is_teams_meeting]);
   }
 
   /** The Splose service of a Splose-sourced block, read once and kept on the event. */
@@ -433,17 +508,36 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
     } catch (_) { return null; }
   }
 
+  async function writeReview(q, ev, userId, status, guess, before, extra = {}) {
+    await q.query(
+      `INSERT INTO event_block_reviews (event_id, user_id, status, guess, before, fingerprint, classifier_version, classified_at, reason)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, NOW(), $8)
+       ON CONFLICT (event_id) DO UPDATE SET status = EXCLUDED.status, guess = EXCLUDED.guess,
+         before = COALESCE(event_block_reviews.before, EXCLUDED.before), fingerprint = EXCLUDED.fingerprint,
+         classifier_version = EXCLUDED.classifier_version, classified_at = NOW(), reason = EXCLUDED.reason`,
+      [ev.id, userId, status, JSON.stringify(guess), before ? JSON.stringify(before) : null,
+        fingerprintOf(ev), CLASSIFIER_VERSION, extra.reason || null]);
+  }
+
   /**
-   * Classify the caller's outside-the-portal blocks from `since` onward.
-   * New blocks, and needs_input blocks whose title/place/time changed, are
-   * (re)classified; guessed/confirmed/dismissed rows are left alone.
+   * Classify the caller's outside-the-portal blocks from `since` onward:
+   *   • new blocks are classified (or auto-dismissed by the intake filters:
+   *     all-day, shown free, declined, invited and not accepted);
+   *   • guessed / needs_input blocks whose title, place, time or online facts
+   *     changed — or that were classified by an older CLASSIFIER_VERSION — are
+   *     guessed again (an applied guess is undone first);
+   *   • a confirmed block that moved keeps the person's kind and client; only
+   *     a defaulted travel answer ("as the day runs") is re-derived.
+   * Dismissed rows are left alone.
    */
   async function sweep(userId, { since, clients }) {
     const { rows } = await pool.query(
       `SELECT e.id, e.title, e.start_time, e.end_time, e.location, e.event_type, e.client_id, e.client_name,
-              e.splose_id, e.outlook_id, e.is_teams_meeting, e.custom_metadata, e.manual_location,
+              e.splose_id, e.outlook_id, e.is_teams_meeting, e.teams_join_link, e.custom_metadata, e.manual_location,
               e.is_manual_location_override, COALESCE(e.created_by_source, e.source) AS origin,
-              br.status AS review_status, br.fingerprint AS review_fingerprint
+              e.outlook_is_all_day, e.outlook_show_as, e.outlook_response, e.outlook_is_organizer,
+              br.status AS review_status, br.fingerprint AS review_fingerprint, br.before AS review_before,
+              br.classifier_version AS review_version
          FROM events e
          LEFT JOIN event_block_reviews br ON br.event_id = e.id
         WHERE e.user_id = $1
@@ -451,42 +545,68 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
           AND COALESCE(e.created_by_source, e.source) IN ('outlook', 'splose')
           AND e.start_time >= ($2::date)
           AND e.start_time <  NOW() + INTERVAL '60 days'
-          AND COALESCE(e.event_type, '') NOT IN ('leave', 'travel')
-          AND (br.event_id IS NULL OR (br.status = 'needs_input' AND e.custom_metadata->'booking' IS NULL))
-          AND (br.event_id IS NOT NULL OR e.custom_metadata->'booking' IS NULL)
-        ORDER BY e.start_time
-        LIMIT ${SWEEP_LIMIT}`,
+          AND COALESCE(e.event_type, '') <> 'leave'
+          AND (
+                (br.event_id IS NULL AND e.custom_metadata->'booking' IS NULL)
+             OR br.status IN ('guessed', 'needs_input')
+             OR br.status = 'confirmed'
+          )
+        ORDER BY (br.event_id IS NULL) DESC, e.start_time
+        LIMIT ${SWEEP_LIMIT * 2}`,
       [userId, since]);
-    const pending = rows.filter(r => !r.review_status || r.review_fingerprint !== fingerprintOf(r));
-    if (!pending.length) return { classified: 0 };
+    const fresh = (r) => r.review_fingerprint !== fingerprintOf(r);
+    const pending = rows.filter(r => !r.review_status
+      || ((r.review_status === 'guessed' || r.review_status === 'needs_input') && (fresh(r) || Number(r.review_version) < CLASSIFIER_VERSION)))
+      .slice(0, SWEEP_LIMIT);
+    const moved = rows.filter(r => r.review_status === 'confirmed' && fresh(r));
+    const counts = { guessed: 0, needs_input: 0, confirmed: 0, skipped: 0, reguessed: 0, retimed: 0 };
 
     const budget = { left: SPLOSE_LOOKUPS_PER_SWEEP };
     const serviceNames = pending.some(r => r.splose_id) ? await loadServiceNames() : null;
-    const counts = { guessed: 0, needs_input: 0, confirmed: 0 };
     for (const ev of pending) {
-      const svc = ev.splose_id ? await serviceFor(ev, budget, serviceNames) : {};
-      const g = classifyBlock(ev, { clients, serviceId: svc.serviceId, serviceName: svc.serviceName });
+      const skip = intakeSkipReason(ev);
+      const svc = !skip && ev.splose_id ? await serviceFor(ev, budget, serviceNames) : {};
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        let before = null;
-        if (g.status === 'guessed' || g.status === 'confirmed') {
-          before = await applyToEvent(client, ev, { kind: g.kind, client: g.client, location: g.location });
+        let base = ev;
+        if (ev.review_status === 'guessed' && ev.review_before) {
+          // Outlook changed a guessed block: undo the old guess, guess again.
+          await restoreEvent(client, ev.id, ev.review_before);
+          base = { ...ev, ...(await client.query('SELECT * FROM events WHERE id = $1', [ev.id])).rows[0], origin: ev.origin };
+          counts.reguessed += 1;
         }
-        await client.query(
-          `INSERT INTO event_block_reviews (event_id, user_id, status, guess, before, fingerprint, classifier_version, classified_at)
-           VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, NOW())
-           ON CONFLICT (event_id) DO UPDATE SET status = EXCLUDED.status, guess = EXCLUDED.guess,
-             before = COALESCE(event_block_reviews.before, EXCLUDED.before), fingerprint = EXCLUDED.fingerprint,
-             classifier_version = EXCLUDED.classifier_version, classified_at = NOW()`,
-          [ev.id, userId, g.status, JSON.stringify(storedGuess(g)), before ? JSON.stringify(before) : null,
-            fingerprintOf(ev), CLASSIFIER_VERSION]);
+        if (skip) {
+          await writeReview(client, base, userId, 'dismissed', { skipped: skip }, null, { reason: skip });
+          counts.skipped += 1;
+        } else {
+          const g = classifyBlock(base, { clients, serviceId: svc.serviceId, serviceName: svc.serviceName });
+          let before = null;
+          if (g.status === 'guessed') before = await applyToEvent(client, base, { kind: g.kind, client: g.client, location: g.location });
+          await writeReview(client, base, userId, g.status, storedGuess(g), before);
+          counts[g.status] += 1;
+        }
         await client.query('COMMIT');
-        counts[g.status] += 1;
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         log(`block-review: event ${ev.id} not classified (${err.code || 'error'})`);
       } finally { client.release(); }
+    }
+    for (const ev of moved) {
+      // The person's classification stands; a defaulted travel answer follows the day.
+      const t = (ev.custom_metadata && ev.custom_metadata.travel) || {};
+      const patch = {};
+      for (const side of TRAVEL_SIDES) if (isRouteDefault(t[side])) patch[side] = routeDefault();
+      if (Object.keys(patch).length) {
+        await pool.query(
+          `UPDATE events SET custom_metadata = COALESCE(custom_metadata, '{}'::jsonb)
+              || jsonb_build_object('travel', COALESCE(custom_metadata->'travel', '{}'::jsonb) || $2::jsonb) WHERE id = $1`,
+          [ev.id, JSON.stringify(patch)]);
+      }
+      await pool.query(
+        `UPDATE event_block_reviews SET fingerprint = $2, guess = guess || jsonb_build_object('retimedAt', NOW()::text) WHERE event_id = $1`,
+        [ev.id, fingerprintOf(ev)]);
+      counts.retimed += 1;
     }
     return { classified: pending.length, ...counts };
   }
@@ -497,21 +617,35 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
       fields: g.fields, missing: g.missing, unsure: g.unsure, needsTravel: !!g.needsTravel };
   }
 
-  /** The caller's open reviews (guessed + needs_input), oldest first. */
+  /** The caller's open reviews (guessed, needs_input, client to be added), oldest first. */
   async function list(userId, { since }) {
     const { rows } = await pool.query(
       `SELECT br.event_id, br.status, br.guess, br.classified_at,
               e.title, e.start_time, e.end_time, e.location, e.client_id, e.client_name,
-              e.splose_id, e.outlook_id, COALESCE(e.created_by_source, e.source) AS origin
+              e.splose_id, e.outlook_id, e.outlook_series_master_id, e.is_teams_meeting,
+              COALESCE(e.created_by_source, e.source) AS origin
          FROM event_block_reviews br
          JOIN events e ON e.id = br.event_id
-        WHERE br.user_id = $1 AND br.status IN ('guessed', 'needs_input')
+        WHERE br.user_id = $1 AND br.status = ANY($3::text[])
           AND COALESCE(e.is_deleted, FALSE) = FALSE
           AND e.start_time >= ($2::date)
         ORDER BY e.start_time
         LIMIT ${SWEEP_LIMIT}`,
-      [userId, since]);
+      [userId, since, OPEN_STATUSES]);
     return rows;
+  }
+
+  /** Unresolved counts for the calendar badge — no sweep, one cheap query. */
+  async function counts(userId, { since }) {
+    const { rows } = await pool.query(
+      `SELECT br.status, COUNT(*)::int AS n
+         FROM event_block_reviews br JOIN events e ON e.id = br.event_id
+        WHERE br.user_id = $1 AND br.status = ANY($3::text[])
+          AND COALESCE(e.is_deleted, FALSE) = FALSE AND e.start_time >= ($2::date)
+        GROUP BY br.status`, [userId, since, OPEN_STATUSES]);
+    const by = Object.fromEntries(rows.map(r => [r.status, r.n]));
+    const guessed = by.guessed || 0, needsInput = by.needs_input || 0, clientPending = by.client_pending || 0;
+    return { guessed, needsInput, clientPending, unresolved: guessed + needsInput + clientPending };
   }
 
   async function lockOwn(q, userId, eventId) {
@@ -523,37 +657,106 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
     return rows[0] || null;
   }
 
+  /** Billing sees the change at once: drafts holding the event go stale, the live-draft pass sees updated_at. */
+  async function touchForBilling(q, eventId, what) {
+    await q.query(`UPDATE events SET updated_at = NOW() WHERE id = $1`, [eventId]);
+    await q.query(`SELECT billing_flag_event_change_for($1, $2)`, [eventId, what]).catch(() => {});
+  }
+
+  function isVirtualFor(kind, ev) {
+    return /^telehealth/.test(kind) || NO_DEFAULT_ADDRESS.has(kind) || bookingGroup(kind) === 'travel'
+      || !!ev.is_teams_meeting || !!ev.teams_join_link || ev.event_type === 'teams_meeting';
+  }
+
+  /** One block, inside the caller's transaction. Returns { ok } or { error }. */
+  async function confirmOne(q, userId, ev, choice) {
+    const { kind, client, clients, route, flight, location, clearPlace = false, outcome = null, pendingClientName = null } = choice;
+    let { travel = null } = choice;
+    let base = ev;
+    if (ev.review_status === 'guessed' && ev.review_before) {
+      await restoreEvent(q, ev.id, ev.review_before);
+      base = (await q.query('SELECT * FROM events WHERE id = $1', [ev.id])).rows[0];
+    }
+    // In person at a real place: where the clinician was before and after is
+    // required — an answer, or "as the day runs" (travel === 'default').
+    const place = clearPlace ? location : (location || base.location);
+    const physical = needsTravel(place, isVirtualFor(kind, base));
+    if (travel === 'default') travel = physical ? { before: routeDefault(), after: routeDefault() } : null;
+    if (physical && !travel) return { error: 'travel_required' };
+    const built = buildBooking(kind, client, { clients, route, flight, pendingClientName });
+    if (built.error) return { error: 'invalid', message: built.error };
+    const before = await applyToEvent(q, base, { kind, client, location, travel, clearPlace, booking: built.booking });
+    if (outcome === 'cancelled' || outcome === 'late_cancellation') {
+      // event-cancel.js semantics: the session stays, status 'cancelled' with
+      // its cancellation record; a late cancellation is charged (billed _CA).
+      const cur = (await q.query('SELECT start_time, client_id FROM events WHERE id = $1', [ev.id])).rows[0];
+      const record = buildCancellation({ startTime: cur.start_time, cancelledAt: new Date(), by: userId,
+        reasonLabel: outcome === 'late_cancellation' ? 'Late cancellation (from block review)' : 'Cancelled (from block review)',
+        charge: outcome === 'late_cancellation', clientId: cur.client_id });
+      record.source = 'block_review';
+      await q.query(
+        `UPDATE events SET status = 'cancelled',
+                custom_metadata = jsonb_set(COALESCE(custom_metadata, '{}'::jsonb), '{cancellation}', $2::jsonb, true), updated_at = NOW()
+          WHERE id = $1`, [ev.id, JSON.stringify(record)]);
+    }
+    const status = built.booking.pendingClientName ? 'client_pending' : 'confirmed';
+    await q.query(
+      `UPDATE event_block_reviews SET status = $7, resolved_by = CASE WHEN $7 = 'confirmed' THEN $2::uuid END,
+              resolved_at = CASE WHEN $7 = 'confirmed' THEN NOW() END,
+              before = COALESCE(before, $3::jsonb),
+              guess = guess || jsonb_build_object('confirmed', jsonb_build_object('kind', $4::text, 'clientId', $5::text, 'location', $6::text,
+                        'clients', $8::jsonb, 'outcome', $9::text, 'pendingClientName', $10::text))
+        WHERE event_id = $1`,
+      [ev.id, userId, JSON.stringify(before), kind, built.booking.clientId || null, location || null, status,
+        JSON.stringify(built.booking.clients || null), outcome, built.booking.pendingClientName || null]);
+    await touchForBilling(q, ev.id, 'reviewed');
+    return { ok: true, status };
+  }
+
   /**
-   * A person settles a block: { kind, client?, location? }. A guessed block's
-   * earlier guess is undone first, so the event ends up exactly as chosen.
+   * A person settles a block: { kind, client?, clients?, route?, flight?,
+   * location?, travel?, outcome?, pendingClientName?, applyToSeries? }.
+   * A guessed block's earlier guess is undone first, so the event ends up
+   * exactly as chosen. applyToSeries copies the choice onto this block's later
+   * occurrences in the same Outlook series that nobody has settled yet.
    */
-  async function confirm(userId, eventId, { kind, client, location, travel = null, clearPlace = false }) {
+  async function confirm(userId, eventId, choice) {
     const q = await pool.connect();
     try {
       await q.query('BEGIN');
       const ev = await lockOwn(q, userId, eventId);
       if (!ev) { await q.query('ROLLBACK'); return { error: 'not_found' }; }
-      if (ev.review_status === 'confirmed' || ev.review_status === 'dismissed') { await q.query('ROLLBACK'); return { error: 'already_resolved' }; }
-      let base = ev;
-      if (ev.review_status === 'guessed' && ev.review_before) {
-        await restoreEvent(q, ev.id, ev.review_before);
-        base = (await q.query('SELECT * FROM events WHERE id = $1', [ev.id])).rows[0];
+      if (!OPEN_STATUSES.includes(ev.review_status)) { await q.query('ROLLBACK'); return { error: 'already_resolved' }; }
+      const out = await confirmOne(q, userId, ev, choice);
+      if (out.error) { await q.query('ROLLBACK'); return out; }
+      const eventIds = [ev.id];
+      if (choice.applyToSeries && ev.outlook_series_master_id) {
+        const { rows: sibs } = await q.query(
+          `SELECT e.id FROM events e LEFT JOIN event_block_reviews br ON br.event_id = e.id
+            WHERE e.user_id = $1 AND e.outlook_series_master_id = $2 AND e.id <> $3 AND e.start_time > $4
+              AND COALESCE(e.is_deleted, FALSE) = FALSE
+              AND (br.event_id IS NULL OR br.status IN ('guessed', 'needs_input'))
+            ORDER BY e.start_time LIMIT 200`,
+          [userId, ev.outlook_series_master_id, ev.id, ev.start_time]);
+        for (const s of sibs) {
+          // An occurrence never classified yet gets its review row first.
+          await q.query(
+            `INSERT INTO event_block_reviews (event_id, user_id, status, guess, classifier_version)
+             VALUES ($1, $2, 'needs_input', '{}'::jsonb, $3) ON CONFLICT (event_id) DO NOTHING`, [s.id, userId, CLASSIFIER_VERSION]);
+          const sev = await lockOwn(q, userId, s.id);
+          if (!sev || !['guessed', 'needs_input'].includes(sev.review_status)) continue;
+          // Each occurrence is its own trip: a typed before/after is copied, else "as the day runs".
+          const r = await confirmOne(q, userId, sev, { ...choice, travel: choice.travel || 'default' });
+          if (r.ok) eventIds.push(s.id);
+        }
       }
-      // In person at a real place: where the clinician was before and after is required.
-      // Same rule as the review panel: online kinds and Teams meetings never travel.
-      const virtual = /^telehealth/.test(kind) || NO_DEFAULT_ADDRESS.has(kind) || !!base.is_teams_meeting || base.event_type === 'teams_meeting';
-      const place = clearPlace ? location : (location || base.location);
-      if (needsTravel(place, virtual) && !travel) { await q.query('ROLLBACK'); return { error: 'travel_required' }; }
-      const before = await applyToEvent(q, base, { kind, client, location, travel, clearPlace });
-      await q.query(
-        `UPDATE event_block_reviews SET status = 'confirmed', resolved_by = $2, resolved_at = NOW(),
-                before = COALESCE(before, $3::jsonb),
-                guess = guess || jsonb_build_object('confirmed', jsonb_build_object('kind', $4::text, 'clientId', $5::text, 'location', $6::text))
-          WHERE event_id = $1`,
-        [ev.id, userId, JSON.stringify(before), kind, client ? String(client.id) : null, location || null]);
       await q.query('COMMIT');
-      return { ok: true };
-    } catch (err) { await q.query('ROLLBACK').catch(() => {}); throw err; } finally { q.release(); }
+      return { ok: true, status: out.status, eventIds, series: eventIds.length - 1 };
+    } catch (err) {
+      await q.query('ROLLBACK').catch(() => {});
+      if (err && err.code === 'BOOKING_INVALID') return { error: 'invalid', message: err.message };
+      throw err;
+    } finally { q.release(); }
   }
 
   /** Leave a block as it came in; an applied guess is undone. */
@@ -563,47 +766,70 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
       await q.query('BEGIN');
       const ev = await lockOwn(q, userId, eventId);
       if (!ev) { await q.query('ROLLBACK'); return { error: 'not_found' }; }
-      if (ev.review_status === 'confirmed' || ev.review_status === 'dismissed') { await q.query('ROLLBACK'); return { error: 'already_resolved' }; }
-      if (ev.review_status === 'guessed') await restoreEvent(q, ev.id, ev.review_before);
+      if (!OPEN_STATUSES.includes(ev.review_status)) { await q.query('ROLLBACK'); return { error: 'already_resolved' }; }
+      if (ev.review_status === 'guessed' || ev.review_status === 'client_pending') await restoreEvent(q, ev.id, ev.review_before);
       await q.query(`UPDATE event_block_reviews SET status = 'dismissed', resolved_by = $2, resolved_at = NOW() WHERE event_id = $1`, [ev.id, userId]);
+      await touchForBilling(q, ev.id, 'dismissed in review');
       await q.query('COMMIT');
-      return { ok: true };
+      return { ok: true, eventIds: [ev.id] };
     } catch (err) { await q.query('ROLLBACK').catch(() => {}); throw err; } finally { q.release(); }
   }
 
   /**
-   * Accept every applied guess as it stands — except blocks at a real place:
-   * those need the before/after answers, one at a time.
+   * Accept every applied guess as it stands. A block at a real place takes
+   * "as the day runs" for before/after (the day route billing already draws),
+   * unless it already carries an answer — so bulk confirm no longer stalls.
    */
   async function confirmAllGuessed(userId, eventIds) {
     const q = await pool.connect();
     try {
       await q.query('BEGIN');
       const { rows } = await q.query(
-        `SELECT br.event_id, br.guess, e.location, e.is_teams_meeting, e.event_type FROM event_block_reviews br JOIN events e ON e.id = br.event_id
+        `SELECT br.event_id, br.guess, e.location, e.is_teams_meeting, e.teams_join_link, e.event_type, e.custom_metadata
+           FROM event_block_reviews br JOIN events e ON e.id = br.event_id
           WHERE br.user_id = $1 AND br.status = 'guessed' AND br.event_id = ANY($2::uuid[]) FOR UPDATE OF br`, [userId, eventIds]);
-      const ok = rows.filter(r => {
+      let defaultedTravel = 0;
+      for (const r of rows) {
         const g = r.guess || {};
-        const virtual = !!g.virtual || /^telehealth/.test(g.kind || '') || NO_DEFAULT_ADDRESS.has(g.kind) || !!r.is_teams_meeting || r.event_type === 'teams_meeting';
-        return !needsTravel(g.location || r.location, virtual);
-      }).map(r => r.event_id);
+        const physical = needsTravel(g.location || r.location, !!g.virtual || isVirtualFor(g.kind || '', r));
+        const t = (r.custom_metadata && r.custom_metadata.travel) || {};
+        if (physical && !(t.before && t.after)) {
+          await q.query(
+            `UPDATE events SET custom_metadata = COALESCE(custom_metadata, '{}'::jsonb)
+                || jsonb_build_object('travel', COALESCE(custom_metadata->'travel', '{}'::jsonb) || $2::jsonb) WHERE id = $1`,
+            [r.event_id, JSON.stringify({ before: t.before || routeDefault(), after: t.after || routeDefault() })]);
+          defaultedTravel += 1;
+        }
+      }
+      const ids = rows.map(r => r.event_id);
       let confirmed = 0;
-      if (ok.length) {
+      if (ids.length) {
         const upd = await q.query(
           `UPDATE event_block_reviews SET status = 'confirmed', resolved_by = $1, resolved_at = NOW()
-            WHERE user_id = $1 AND status = 'guessed' AND event_id = ANY($2::uuid[]) RETURNING event_id`, [userId, ok]);
+            WHERE user_id = $1 AND status = 'guessed' AND event_id = ANY($2::uuid[]) RETURNING event_id`, [userId, ids]);
         confirmed = upd.rows.length;
+        for (const id of ids) await touchForBilling(q, id, 'reviewed');
       }
       await q.query('COMMIT');
-      return { confirmed, needTravel: rows.length - ok.length };
+      return { confirmed, defaultedTravel, needTravel: 0, eventIds: ids };
     } catch (err) { await q.query('ROLLBACK').catch(() => {}); throw err; } finally { q.release(); }
   }
 
-  return { sweep, list, confirm, dismiss, confirmAllGuessed };
+  /** "Confirm all for this day": every guessed block of the caller's local day. */
+  async function confirmDay(userId, date, tz = 'Australia/Perth') {
+    const { rows } = await pool.query(
+      `SELECT br.event_id FROM event_block_reviews br JOIN events e ON e.id = br.event_id
+        WHERE br.user_id = $1 AND br.status = 'guessed' AND COALESCE(e.is_deleted, FALSE) = FALSE
+          AND ((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $3)::date = $2::date`, [userId, date, tz]);
+    if (!rows.length) return { confirmed: 0, defaultedTravel: 0, needTravel: 0, eventIds: [] };
+    return confirmAllGuessed(userId, rows.map(r => r.event_id));
+  }
+
+  return { sweep, list, counts, confirm, dismiss, confirmAllGuessed, confirmDay };
 }
 
 module.exports = {
   CLASSIFIER_VERSION,
-  classifyBlock, kindFromText, clientFromText, leafForServiceName, eventTypeFor,
-  fingerprintOf, bookingFor, createBlockReview, needsTravel, travelSpecFrom, travelFrom,
+  classifyBlock, kindFromText, clientFromText, leafForServiceName, eventTypeFor, intakeSkipReason,
+  fingerprintOf, bookingFor, buildBooking, createBlockReview, needsTravel, travelSpecFrom, travelFrom, routeDefault,
 };

@@ -28,6 +28,20 @@ const TRAVEL_KINDS = ['travel-block', 'flight', 'flight-checkin'];
 const FLIGHT_KINDS = ['flight', 'flight-checkin'];
 const OTHER_KINDS  = ['pd', 'supervision', 'lunch', 'custom'];
 const MAX_NF2F_CLIENTS = 20;
+const MULTI_CLIENT_DIRECT = ['mdt', 'mdu'];
+
+function cleanClients(raw) {
+  if (raw.length > MAX_NF2F_CLIENTS) return { error: `At most ${MAX_NF2F_CLIENTS} clients on one block` };
+  const clients = [];
+  for (const c of raw) {
+    const id = c && c.clientId != null && c.clientId !== '' ? cleanClientId(c.clientId) : null;
+    if (!id) return { error: 'Invalid client' };
+    if (clients.some(x => x.clientId === id)) continue;
+    const name = typeof c.clientName === 'string' ? c.clientName.trim().slice(0, 120) || null : null;
+    clients.push({ clientId: id, clientName: name });
+  }
+  return { clients };
+}
 
 const GROUP_BY_KIND = Object.freeze(Object.assign({},
   ...DIRECT_KINDS.map(k => ({ [k]: 'direct' })),
@@ -85,6 +99,16 @@ function validateBooking(body) {
       clients.push({ clientId: id, clientName: name });
     }
     if (!clients.length) return { ok: true, booking: { kind: b.kind, group, clientId: null, clientName: null } };
+    return { ok: true, booking: { kind: b.kind, group, clientId: clients[0].clientId, clientName: clients[0].clientName, clients } };
+  }
+  if (MULTI_CLIENT_DIRECT.includes(b.kind) && Array.isArray(b.clients) && b.clients.length) {
+    // An MDT / MDU meeting may be about several clients (1 Dec 2026). The
+    // first stays clientId (the event's client link); all ride in `clients`.
+    const parsed = cleanClients(b.clients);
+    if (parsed.error) return { ok: false, error: parsed.error };
+    const clients = parsed.clients;
+    if (clientId && !clients.some(c => c.clientId === clientId)) clients.unshift({ clientId, clientName });
+    if (clients.length > MAX_NF2F_CLIENTS) return { ok: false, error: `At most ${MAX_NF2F_CLIENTS} clients on one block` };
     return { ok: true, booking: { kind: b.kind, group, clientId: clients[0].clientId, clientName: clients[0].clientName, clients } };
   }
   if (FLIGHT_KINDS.includes(b.kind)) {
