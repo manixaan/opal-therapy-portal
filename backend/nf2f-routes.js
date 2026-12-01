@@ -258,18 +258,28 @@ router.post('/api/events/:dbId/nf2f/resolve', requireAuth, safe(async (req, res)
   }
   const v = T.validateResolution(req.body || {}, clients, T.blockSeconds(ev));
   if (!v.ok) return res.status(400).json({ error: v.error });
+  // Full block keeps a split already saved in "Allocate billing" for these
+  // clients rather than overwriting it with an equal one.
+  let nonBillable = 0;
+  if (v.resolution === 'FULL_BLOCK' && existing && Array.isArray(existing.allocation) && existing.allocation.length) {
+    const kept = T.allocationFor(existing, clients);
+    if (kept.clients.every(c => c.percent != null) && existing.allocation.length === clients.length) {
+      v.allocation = kept.clients;
+      nonBillable = kept.nonBillablePercent || 0;
+    }
+  }
   const { rows: [row] } = await db.pool.query(
     `INSERT INTO event_billing_timers (event_id, organisation_id, user_id, status, accumulated_seconds, limit_seconds, stopped_at,
                                        allocation, non_billable_percent, resolution, client_seconds, resolution_note, resolved_by_user_id, resolved_at)
-     VALUES ($1, $2, $3, 'STOPPED', $4, $5, NOW(), $6::jsonb, 0, $7, $8::jsonb, $9, $10, NOW())
+     VALUES ($1, $2, $3, 'STOPPED', $4, $5, NOW(), $6::jsonb, $11, $7, $8::jsonb, $9, $10, NOW())
      ON CONFLICT (event_id) DO UPDATE SET status = 'STOPPED', run_started_at = NULL, accumulated_seconds = EXCLUDED.accumulated_seconds,
-       limit_seconds = EXCLUDED.limit_seconds, stopped_at = NOW(), allocation = EXCLUDED.allocation, non_billable_percent = 0,
+       limit_seconds = EXCLUDED.limit_seconds, stopped_at = NOW(), allocation = EXCLUDED.allocation, non_billable_percent = EXCLUDED.non_billable_percent,
        resolution = EXCLUDED.resolution, client_seconds = EXCLUDED.client_seconds, resolution_note = EXCLUDED.resolution_note,
        resolved_by_user_id = EXCLUDED.resolved_by_user_id, resolved_at = NOW(), updated_at = NOW()
      RETURNING *`,
     [ev.id, ev.organisation_id || ev.owner_org || null, ev.user_id, v.seconds, T.blockSeconds(ev),
      v.allocation ? JSON.stringify(v.allocation) : null, v.resolution,
-     v.clientSeconds ? JSON.stringify(v.clientSeconds) : null, v.note, req.session.userId]);
+     v.clientSeconds ? JSON.stringify(v.clientSeconds) : null, v.note, req.session.userId, nonBillable]);
   if (v.resolution === 'DID_NOT_HAPPEN') await notifyOwnersNotDone(db.pool, ev, req.session.userId, v.note);
   else if (existing && existing.resolution === 'DID_NOT_HAPPEN') await notifyOwnersNotDone(db.pool, ev, req.session.userId, `changed from "not done" to billed (${v.resolution === 'FULL_BLOCK' ? 'full block' : 'minutes per client'})`);
   await flagDrafts(db.pool, ev.id, v.resolution === 'DID_NOT_HAPPEN' ? 'block marked as not done' : 'block time entered');

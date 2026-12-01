@@ -41,6 +41,10 @@ const ISSUE_TYPES = Object.freeze({
   TRIP_ALLOCATION_CHANGED:   { severity: 'BLOCKING', label: 'Trip allocation changed after invoice finalised' },
   ALREADY_BILLED_CONFLICT:   { severity: 'WARNING',  label: 'Already billed conflict' },
   SOURCE_CHANGED_AFTER_FINALISE: { severity: 'BLOCKING', label: 'Source event changed after invoice finalisation' },
+  // Lines the run must not change, flagged instead (1 Dec 2026)
+  CALENDAR_CHANGED_SINCE_EDIT: { severity: 'WARNING',  label: 'Calendar changed since this line was edited' },
+  TRAVEL_NOT_RECOMPUTED:     { severity: 'WARNING',  label: 'Travel could not be recalculated' },
+  INVOICED_LINE_DIFFERS:     { severity: 'BLOCKING', label: 'Invoiced line no longer matches the calendar' },
   // Splose as a billing source (billing/splose-billing-source.js, migration 082)
   SPLOSE_UNAVAILABLE:        { severity: 'WARNING',  label: 'Splose could not be checked' },
   SPLOSE_DOUBLE_BILLED:      { severity: 'BLOCKING', label: 'Invoiced in both Splose and Opal' },

@@ -49,6 +49,57 @@ const { recordAudit } = require('./billing-audit');
 
 const OPEN_STATUSES = ['DRAFT', 'NEEDS_ATTENTION'];
 const RECIPIENT_ISSUES = new Set(['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING']);
+const FINAL_STATUSES = ['READY', 'SENT', 'PART_PAID', 'PAID'];
+const COMPONENT_WORDS = { SESSION: 'session', NF2F: 'non-face-to-face', TRAVEL_LABOUR: 'travel time', TRAVEL_KM: 'travel km' };
+
+/**
+ * What an existing line was last computed as: for an owner-edited line, the
+ * values the first edit replaced (calculation.overrides[0].from); otherwise
+ * the line itself. Null when an edited line has no record of that.
+ */
+function computedBaseline(claim) {
+  if (!claim.is_overridden) return { quantity: claim.quantity, amount: claim.amount };
+  const o = claim.calculation && Array.isArray(claim.calculation.overrides) ? claim.calculation.overrides[0] : null;
+  return o && o.from && o.from.quantity != null && o.from.amount != null ? { quantity: o.from.quantity, amount: o.from.amount } : null;
+}
+
+/** "quantity 0.4000 → 0.5000, amount $77.60 → $97.00", or null when they match. */
+function describeDifference(base, line) {
+  const bits = [];
+  const q0 = M.toQtyE4(base.quantity), a0 = M.toCents(base.amount);
+  if (q0 !== line.quantityE4) bits.push(`quantity ${M.qtyToString(q0)} → ${M.qtyToString(line.quantityE4)}`);
+  if (a0 !== line.amountCents) bits.push(`amount $${M.fromCents(a0)} → $${M.fromCents(line.amountCents)}`);
+  return bits.length ? bits.join(', ') : null;
+}
+
+/**
+ * A line the run must not change — an owner-edited draft line, or a line on a
+ * finalised/sent invoice — whose source the calendar now prices differently
+ * (line) or no longer bills (line = null). Raises an issue; never edits the line.
+ */
+function flagLockedLine(issues, claim, line, who) {
+  if (!claim || claim.line_status !== 'ACTIVE') return;
+  const open = OPEN_STATUSES.includes(claim.invoice_status);
+  if (open && !claim.is_overridden) return;
+  if (!open && !FINAL_STATUSES.includes(claim.invoice_status)) return;
+  let diff;
+  if (line) {
+    const base = computedBaseline(claim);
+    if (!base) return;
+    diff = describeDifference(base, line);
+    if (!diff) return;
+  } else {
+    diff = 'the calendar no longer bills it (cancelled, deleted or marked not billable)';
+  }
+  const what = `${COMPONENT_WORDS[claim.component] || 'line'} line for ${who.clientName || 'the client'} on ${S.displayDate(who.serviceDate)}`;
+  const type = open ? 'CALENDAR_CHANGED_SINCE_EDIT' : 'INVOICED_LINE_DIFFERS';
+  const message = open
+    ? `The edited ${what} was left as edited, but the calendar has changed since: ${diff}. Check the line on the draft.`
+    : `Invoice ${claim.invoice_number || ''} (${String(claim.invoice_status).toLowerCase().replace('_', ' ')}) has a ${what} that no longer matches the calendar: ${diff}. The invoice was not changed; credit or re-bill it if needed.`;
+  issues.raise(type, { eventId: who.eventId, clientId: who.clientId, practitionerId: who.practitionerId, serviceDate: who.serviceDate,
+    invoiceId: claim.invoice_id, extraKey: claim.id, message,
+    fixTarget: { kind: 'invoice', invoiceId: claim.invoice_id, eventId: who.eventId, date: who.serviceDate } });
+}
 
 function ymd(v) {
   if (v == null) return null;
@@ -1208,14 +1259,16 @@ async function runInvoicing(opts) {
           summary.travelAllocations++;
         }
         extra.travelAllocationId = line.component === 'SESSION' ? null : allocationId;
+        const who = { eventId: ev.id, clientId: ev.client_id, clientName: ev.client_name, practitionerId: ev.user_id, serviceDate: ev.local_date };
         if (claim) {
           if (!OPEN_STATUSES.includes(claim.invoice_status)) {
             if (!alreadyCounted.has(ev.id)) { alreadyCounted.add(ev.id); summary.alreadyInvoiced++; }
+            flagLockedLine(issues, claim, line, who); // a sent/finalised line is never changed, only flagged
             continue;
           }
           if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
           book.touch(claim.invoice_id);
-          if (claim.is_overridden) continue; // owner's audited override stands
+          if (claim.is_overridden) { flagLockedLine(issues, claim, line, who); continue; } // owner's audited override stands
           await updateLine(tx, claim.id, line, extra);
           summary.linesUpdated++;
         } else {
@@ -1227,15 +1280,31 @@ async function runInvoicing(opts) {
       }
       // A travel component this run no longer produces (e.g. the day's route now has no km) leaves a draft.
       // (Only when this run could judge travel: a computed day, or a session now marked telehealth.)
+      const travelWho = { eventId: ev.id, clientId: ev.client_id, clientName: ev.client_name, practitionerId: ev.user_id, serviceDate: ev.local_date };
       if (s.travel || s.res.telehealth) {
         for (const comp of ['TRAVEL_LABOUR', 'TRAVEL_KM']) {
           const claim = claims.get(`${ev.id}|${comp}`);
+          if (claim && !plannedComponents.has(comp) && !s.travelByTrip
+              && (claim.is_overridden || !OPEN_STATUSES.includes(claim.invoice_status))) {
+            flagLockedLine(issues, claim, null, travelWho); // edited or finalised: flagged, never voided
+          }
           if (claim && !plannedComponents.has(comp) && OPEN_STATUSES.includes(claim.invoice_status)
               && claim.line_status === 'ACTIVE' && !claim.is_overridden) {
             await tx.query(`UPDATE invoice_lines SET line_status = 'VOIDED', removed_reason = $2, removed_at = NOW(), updated_at = NOW() WHERE id = $1`,
               [claim.id, 'Recalculation produced no claimable amount for this component']);
             book.touch(claim.invoice_id);
           }
+        }
+      } else if (!s.travelByTrip) {
+        // The day's route could not be worked out this run: draft travel lines
+        // from an earlier run are kept, but may be stale — say so.
+        const stale = ['TRAVEL_LABOUR', 'TRAVEL_KM'].map(c => claims.get(`${ev.id}|${c}`))
+          .filter(c => c && c.line_status === 'ACTIVE' && OPEN_STATUSES.includes(c.invoice_status));
+        if (stale.length) {
+          issues.raise('TRAVEL_NOT_RECOMPUTED', { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id, serviceDate: ev.local_date,
+            invoiceId: stale[0].invoice_id, extraKey: 'travel',
+            message: `Travel for ${ev.client_name || 'the client'}'s session on ${S.displayDate(ev.local_date)} could not be recalculated (the day's route was not worked out), so the draft keeps its earlier travel lines. Check the calendar's travel for that day, then reprocess.`,
+            fixTarget: { kind: 'invoice', invoiceId: stale[0].invoice_id, eventId: ev.id, date: ev.local_date } });
         }
       }
     }
@@ -1251,11 +1320,12 @@ async function runInvoicing(opts) {
       const claim = claims.get(claimKey(n.block.id, 'NF2F', clientId));
       const extra = { eventId: n.block.id, clientId, practitionerId: n.block.user_id, taxTreatment: settings.defaultTaxTreatment,
         tripId: null, sortOrder: sortKey(nf2fAnchor(sessions, clientId, n.block), 'NF2F') };
+      const nfWho = { eventId: n.block.id, clientId, clientName: n.part.clientName, practitionerId: n.block.user_id, serviceDate: n.block.local_date };
       if (claim) {
-        if (!OPEN_STATUSES.includes(claim.invoice_status)) { summary.alreadyInvoiced++; continue; }
+        if (!OPEN_STATUSES.includes(claim.invoice_status)) { summary.alreadyInvoiced++; flagLockedLine(issues, claim, line, nfWho); continue; }
         if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
         book.touch(claim.invoice_id);
-        if (claim.is_overridden) continue;
+        if (claim.is_overridden) { flagLockedLine(issues, claim, line, nfWho); continue; }
         await updateLine(tx, claim.id, line, extra);
         summary.linesUpdated++;
       } else {
@@ -1287,6 +1357,19 @@ async function runInvoicing(opts) {
       book.touch(d.invoice_id);
       await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: d.id,
         invoiceId: d.invoice_id, before: { component: 'NF2F', amount: d.amount }, reason: 'Non-face-to-face time no longer billable for this client' });
+    }
+    // Edited draft lines and sent/finalised lines the sweep above may not touch: flagged instead.
+    const { rows: nfLocked } = await tx.query(
+      `SELECT l.*, i.status AS invoice_status, i.invoice_number, to_char(l.service_date,'YYYY-MM-DD') AS sd, bp.participant_name AS client_name
+         FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+         LEFT JOIN billing_profiles bp ON bp.organisation_id = l.organisation_id AND bp.client_id = l.client_id
+        WHERE i.organisation_id = $1 AND l.line_status = 'ACTIVE' AND l.component = 'NF2F' AND l.calendar_event_id IS NOT NULL
+          AND (i.status IN ('READY','SENT','PART_PAID','PAID') OR (i.status IN ('DRAFT','NEEDS_ATTENTION') AND l.is_overridden IS TRUE))
+          AND l.service_date BETWEEN $2::date AND $3::date
+          AND NOT ((l.calendar_event_id::text || '|' || l.client_id) = ANY($4::text[]))${nfScope}`, nfParams);
+    for (const c of nfLocked) {
+      flagLockedLine(issues, c, null, { eventId: c.calendar_event_id, clientId: c.client_id, clientName: c.client_name,
+        practitionerId: c.practitioner_user_id, serviceDate: c.sd });
     }
 
     // A case-noting block booked after a quick-fix case-noting line: the calendar's
@@ -1408,6 +1491,21 @@ async function runInvoicing(opts) {
       book.touch(d.invoice_id);
       await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: d.id,
         invoiceId: d.invoice_id, before: { component: d.component, amount: d.amount }, reason: 'Source calendar event is no longer billable' });
+    }
+    // Edited draft lines and sent/finalised lines whose event no longer bills: flagged, never changed.
+    if (!opts.eventIds || !opts.eventIds.length) {
+      const { rows: locked } = await tx.query(
+        `SELECT l.*, i.status AS invoice_status, i.invoice_number, to_char(l.service_date,'YYYY-MM-DD') AS sd, bp.participant_name AS client_name
+           FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+           LEFT JOIN billing_profiles bp ON bp.organisation_id = l.organisation_id AND bp.client_id = l.client_id
+          WHERE i.organisation_id = $1 AND l.line_status = 'ACTIVE' AND l.component IN ('SESSION','TRAVEL_LABOUR','TRAVEL_KM')
+            AND (i.status IN ('READY','SENT','PART_PAID','PAID') OR (i.status IN ('DRAFT','NEEDS_ATTENTION') AND l.is_overridden IS TRUE))
+            AND l.service_date BETWEEN $2::date AND $3::date
+            AND l.calendar_event_id IS NOT NULL AND NOT (l.calendar_event_id = ANY($4::uuid[]))${dropScope}`, dropParams);
+      for (const c of locked) {
+        flagLockedLine(issues, c, null, { eventId: c.calendar_event_id, clientId: c.client_id, clientName: c.client_name,
+          practitionerId: c.practitioner_user_id, serviceDate: c.sd });
+      }
     }
 
     // Extra phase (trip costs) runs inside the same transaction.

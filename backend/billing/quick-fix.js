@@ -92,13 +92,16 @@ async function addCaseNoteLine(tx, { orgId, userId, eventId, minutes }) {
   const unit = M.toCents(sess.unit_price);
   const amount = M.lineAmount(qE4, unit);
   const gst = S.gstFor(amount, sess.tax_treatment);
-  const description = `Case noting${sess.sd ? ' — ' + S.displayDate(sess.sd) : ''} (${Math.round(mins)} min)`;
+  const description = `${sess.sd ? S.displayDate(sess.sd) + ', ' : ''}${S.minutesText(mins)}, Case noting (Occupational Therapy)`;
+  // Case noting is non-face-to-face: the session's base code with the _NF suffix.
+  const baseCode = sess.item_code ? String(sess.item_code).replace(/_[A-Z]{2}$/, '') : null;
+  const itemCode = S.claimCode(baseCode, 'NON_FACE_TO_FACE');
   const { rows: [l] } = await tx.query(
     `INSERT INTO invoice_lines (invoice_id, organisation_id, component, client_id, practitioner_user_id, service_date, item_code,
         description, duration_minutes, quantity, unit_price, gst_rate, gst_amount, amount, is_overridden, calculation, sort_order, mmm_zone,
         rate_card_id, rate_card_version)
      VALUES ($1,$2,'MANUAL',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE,$14,$15,$16,$17,$18) RETURNING id`,
-    [sess.invoice_id, orgId, sess.client_id, sess.practitioner_user_id, sess.service_date, sess.item_code, description,
+    [sess.invoice_id, orgId, sess.client_id, sess.practitioner_user_id, sess.service_date, itemCode, description,
       Math.round(mins), M.qtyToString(qE4), M.fromCents(unit), gst.rate, M.fromCents(gst.cents), M.fromCents(amount),
       JSON.stringify({ method: 'case_note', caseNoteFor: String(eventId), minutes: Math.round(mins), by: userId, at: new Date().toISOString() }),
       Number(sess.sort_order || 0) + 1, sess.mmm_zone, sess.rate_card_id, sess.rate_card_version]);

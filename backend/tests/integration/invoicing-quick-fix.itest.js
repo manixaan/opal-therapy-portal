@@ -173,6 +173,8 @@ describe('each session carries its case noting', () => {
     const cn = lines[iSess + 1];
     expect(cn.calculation).toMatchObject({ method: 'case_note', caseNoteFor: s1, minutes: 20 });
     expect(Number(cn.quantity)).toBeCloseTo(0.3333, 4);
+    expect(cn.item_code).toBe(`${lines[iSess].item_code.replace(/_[A-Z]{2}$/, '')}_NF`);
+    expect(cn.description).toMatch(/^\d{1,2} [A-Z][a-z]{2} \d{4}, 20 minutes, Case noting \(Occupational Therapy\)$/);
     expect(cn.unit_price).toBe(lines[iSess].unit_price);
     expect((await agent.post(`/api/invoicing/issues/${w1.id}/quick-fix`).send({ minutes: 20 })).status).toBe(409); // never twice
 

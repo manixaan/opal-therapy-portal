@@ -183,6 +183,12 @@ function buildSploseActivityLine({ serviceDate, minutes, rate, mmm, itemCode, se
  * client's MMM zone, same support item, NDIS non-face-to-face claim — with
  * quantity = the client's seconds ÷ 3600 (4 dp) so the face reconciles.
  */
+/** "15 minutes" / "1 minute" — the time on an NF2F or report line's wording. */
+function minutesText(minutes) {
+  const m = Math.round(Number(minutes) || 0);
+  return `${m} minute${m === 1 ? '' : 's'}`;
+}
+
 function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent, timedSeconds, clientsOnBlock, nonBillablePercent, mmmSnapshot = null, claimType = 'NON_FACE_TO_FACE' }) {
   const ndia = claimType === 'NDIA_REPORT';
   const qtyE4 = M.minutesToHoursQty(seconds, 60);
@@ -192,7 +198,7 @@ function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent
   return {
     component: 'NF2F',
     itemCode: claimCode(rate.rule.sessionItemCode, ndia ? 'NDIA_REPORT' : 'NON_FACE_TO_FACE'),
-    description: `${displayDate(serviceDate)}, ${ndia ? 'NDIA Requested Report – ' : ''}${activity || 'Non-Face-to-Face Support'} (Occupational Therapy)`,
+    description: `${displayDate(serviceDate)}, ${minutesText(minutes)}, ${ndia ? 'NDIA Requested Report – ' : ''}${activity || 'Non-Face-to-Face Support'} (Occupational Therapy)`,
     serviceDate,
     durationMinutes: minutes,
     quantityE4: qtyE4,
@@ -322,5 +328,5 @@ function displayStatus(inv, today) {
 
 module.exports = {
   MAX_SESSION_MINUTES, isTelehealth, durationMinutes, evaluateEvent, displayDate, gstFor,
-  CLAIM_SUFFIX, claimCode, buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus,
+  CLAIM_SUFFIX, claimCode, minutesText, buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus,
 };
