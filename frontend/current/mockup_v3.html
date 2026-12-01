@@ -14079,7 +14079,7 @@ function setCalendarHourPx(px, clientY) {
   // Proposed blocks (the drag-to-create ghost and the Smart Booking preview)
   // are positioned in pixels too — re-place them from their minutes, or a
   // pinch left them at the old scale, off the times they show.
-  document.querySelectorAll('#cal-grid .cal-proposed').forEach(el => {
+  if (typeof document.querySelectorAll === 'function') document.querySelectorAll('#cal-grid .cal-proposed').forEach(el => {
     const st = Number(el.dataset.startMin), d = Number(el.dataset.durationMin);
     if (!Number.isFinite(st) || !Number.isFinite(d)) return;
     el.style.top = calMinutesToY(st) + 'px';
@@ -14088,7 +14088,7 @@ function setCalendarHourPx(px, clientY) {
   });
   // Mid-drag, the pointer now sits over a different time: re-read it so the
   // selection follows the pointer, not the old scale.
-  if (dragState.isCreating && dragState.block && dragState.lastClientY != null) {
+  if (typeof dragState !== 'undefined' && dragState.isCreating && dragState.block && dragState.lastClientY != null) {
     handleDragMove({ clientY: dragState.lastClientY });
   }
   try { localStorage.setItem('opal.calendar.hourPx', String(px)); } catch (_) { /* storage unavailable */ }
@@ -17609,7 +17609,8 @@ function commitMove() {
   if (typeof refreshDayOverlays === 'function' && origDay && origDay !== newDay) refreshDayOverlays(origDay);
   // Re-check clashes now: the CONFLICT badge used to stay on a moved or resized
   // tile until the next calendar sync redrew the week.
-  if (!window.OUTLOOK_ONLY && typeof detectAndMarkCalendarConflicts === 'function') {
+  if (typeof window !== 'undefined' && !window.OUTLOOK_ONLY && typeof detectAndMarkCalendarConflicts === 'function'
+      && typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => detectAndMarkCalendarConflicts());
   }
   // Chain: moved to the end of a day → take over where that day was going to end.
