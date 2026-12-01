@@ -26780,6 +26780,10 @@ function detectAndMarkCalendarConflicts() {
     if (!s || !s.element || s.element.classList.contains('cancelled')) return;
     if (s.allDay) return; // all-day chips span the day by definition — not a booking clash
     if (!THERAPY_TYPES.has(s.type || 'outlook')) return;
+    // Only tiles the user can see can clash. Tiles hidden by Settings (Show
+    // Splose / Show Outlook off) are still in SESSIONS — a hidden Splose copy of
+    // the same appointment marked the visible tile CONFLICT against itself.
+    if (!s.element.isConnected || s.element.style.display === 'none') return;
     if (!s.day) return;
     if (!byDay[s.day]) byDay[s.day] = [];
     var startMin = (s.startH || 0) * 60 + (s.startM || 0);
