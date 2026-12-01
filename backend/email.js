@@ -819,13 +819,21 @@ const MAX_ATTACHMENTS = 5;
  * when SMTP is unconfigured, `{ sent: true, messageId }` on success, and a
  * thrown error on failure.
  */
-async function sendTemplated({ to, subject, html, text, attachments }) {
+async function sendTemplated({ to, subject, html, text, attachments, fromName, replyTo }) {
   const transport = getTransporter();
   if (!transport) {
     console.log(`📧  [EMAIL SKIPPED] ${subject} → ${to}`);
     return { skipped: true };
   }
   const message = { from: FROM(), to, subject, html, text };
+  // Invoices go out under the company's name with replies to its invoice
+  // contact. The sending mailbox stays the configured SMTP one (a different
+  // From address would be rejected or land in spam).
+  if (fromName) {
+    const addr = (FROM().match(/<([^>]+)>/) || [])[1] || FROM();
+    message.from = `"${String(fromName).replace(/["\\\r\n<>]/g, '').slice(0, 100)}" <${addr}>`;
+  }
+  if (replyTo && /^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(replyTo)) message.replyTo = replyTo;
 
   // ATTACHMENTS. Deliberately absent from every fixed template above, and the
   // onboarding INVITE keeps that rule: a link into the authenticated portal is

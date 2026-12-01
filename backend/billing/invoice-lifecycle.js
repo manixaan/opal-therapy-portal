@@ -574,6 +574,7 @@ async function emailInvoice({ pool = defaultPool, orgId, userId, invoiceId, to, 
     const link = await D.createViewLink(pool, { orgId, userId, invoiceId });
     const m = D.renderEmail({ subject: subject || draft.subject, body: body || draft.body }, link.url, email.escapeHtml);
     result = await email.sendTemplated({ to: recipient, subject: m.subject, html: m.html, text: m.text,
+      fromName: business.name, replyTo: business.email,
       attachments: [{ filename: pdf.fileName, content: pdf.bytes, contentType: 'application/pdf' }] });
   } catch (e) {
     await sendFailed({ pool, orgId, userId, invoiceId, reason: sendErrorText(e), previous: inv.sent_status });

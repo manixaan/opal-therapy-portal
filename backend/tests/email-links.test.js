@@ -148,3 +148,23 @@ describe('no secrets leak', () => {
     expect(validateEnvironment({ ...base, APP_BASE_URL: 'https://portal.example.test' }).ok).toBe(true);
   });
 });
+
+describe('invoice emails: company name + reply-to', () => {
+  test('fromName keeps the SMTP mailbox address; replyTo goes to the invoice contact', async () => {
+    const email = fresh({ EMAIL_FROM: 'Opal Therapy <mailer@opal.test>' });
+    let captured = null;
+    email._setTransporterForTests({ sendMail: async (o) => { captured = o; return { messageId: 'm' }; } });
+    await email.sendTemplated({ to: 'pm@pm.test', subject: 'Invoice', html: '<p>x</p>', text: 'x',
+      fromName: 'Opal Therapy Pty Ltd', replyTo: 'ann.mathew@opaltherapy.com.au' });
+    expect(captured.from).toBe('"Opal Therapy Pty Ltd" <mailer@opal.test>');
+    expect(captured.replyTo).toBe('ann.mathew@opaltherapy.com.au');
+  });
+  test('a bad reply-to is dropped; no fromName keeps the default From', async () => {
+    const email = fresh({ EMAIL_FROM: 'Opal Therapy <mailer@opal.test>' });
+    let captured = null;
+    email._setTransporterForTests({ sendMail: async (o) => { captured = o; return { messageId: 'm' }; } });
+    await email.sendTemplated({ to: 'pm@pm.test', subject: 'Invoice', html: 'x', text: 'x', replyTo: 'a@b.c\r\nBcc: x@y.z' });
+    expect(captured.from).toBe('Opal Therapy <mailer@opal.test>');
+    expect(captured.replyTo).toBeUndefined();
+  });
+});

@@ -78,8 +78,12 @@ const DEFAULT_PAYMENT_DETAILS = [
   'Please pay by bank transfer',
   'Account name: Opal Therapy Pty Limited',
   'BSB: 067-873    Account number: 24820381',
-  'Contact details: Ann Mary Mathew · 0484 827 212 · ann.matthew@opaltherapy.com.au',
+  'Contact details: Ann Mary Mathew · 0484 827 212 · ann.mathew@opaltherapy.com.au',
 ].join('\n');
+
+/** The company and invoice contact on every invoice and invoice email (owner, 1 Dec 2026). Billing settings can replace them. */
+const DEFAULT_BUSINESS_NAME = 'Opal Therapy Pty Ltd';
+const DEFAULT_BUSINESS_EMAIL = 'ann.mathew@opaltherapy.com.au';
 
 /** Opal Therapy Pty Limited's ABN (owner-confirmed 28 Nov 2026); Billing settings can replace it. */
 const DEFAULT_ABN = '49 699 791 958';
@@ -88,9 +92,9 @@ const DEFAULT_ABN = '49 699 791 958';
 async function businessProfile(q, orgId) {
   const [st, org] = await Promise.all([ensureSettings(q, orgId), loadOrgProfile(q, orgId)]);
   return {
-    name: st.businessName || org.name || 'Opal Therapy',
+    name: st.businessName || DEFAULT_BUSINESS_NAME,
     abn: st.abn || DEFAULT_ABN,
-    email: st.businessEmail || org.businessEmail || null,
+    email: st.businessEmail || DEFAULT_BUSINESS_EMAIL,
     phone: st.businessPhone || org.businessPhone || null,
     address: st.businessAddress || org.businessAddress || null,
     website: org.website || null,
