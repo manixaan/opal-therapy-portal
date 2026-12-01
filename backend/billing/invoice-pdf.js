@@ -203,13 +203,14 @@ async function renderInvoicePdf(vm) {
   // ── Payment details / notes ──
   y -= 10;
   const blocks = [];
-  if (vm.business.paymentDetails) blocks.push(['Payment details', vm.business.paymentDetails]);
+  if (vm.business.paymentDetails) blocks.push(['Additional Information', vm.business.paymentDetails]);
   if (inv.notes) blocks.push(['Notes', inv.notes]);
   for (const [label, body] of blocks) {
     if (y < MARGIN + 80) newPage();
     text(label, MARGIN, y, { font: f.bold, size: 10 });
     y -= 14;
     for (const para of String(body).split('\n')) {
+      if (!para.trim()) { y -= 8; continue; }   // a blank line keeps the owner's grouping
       for (const ln of wrap(para, f.regular, 9, PAGE_W - 2 * MARGIN)) {
         if (y < MARGIN + 40) newPage();
         text(ln, MARGIN, y, { size: 9, color: C.muted }); y -= 12;

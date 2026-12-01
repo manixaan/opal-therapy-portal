@@ -75,10 +75,16 @@ async function loadOrgProfile(q, orgId) {
  * details" blank (the owner's wording, 28 Nov 2026). Editable in Billing settings.
  */
 const DEFAULT_PAYMENT_DETAILS = [
-  'Please pay by bank transfer',
-  'Account name: Opal Therapy Pty Limited',
-  'BSB: 067-873    Account number: 24820381',
-  'Contact details: Ann Mary Mathew · 0484 827 212 · ann.mathew@opaltherapy.com.au',
+  'Please pay via bank transfer',
+  '',
+  'Name: Opal Therapy PTY LTD',
+  'BSB: 067-873',
+  'Account Number: 2482 0381',
+  '',
+  'Contact information',
+  'Ann Mathew',
+  '0484 827 212',
+  'ann.mathew@opaltherapy.com.au',
 ].join('\n');
 
 /** The company and invoice contact on every invoice and invoice email (owner, 1 Dec 2026). Billing settings can replace them. */
