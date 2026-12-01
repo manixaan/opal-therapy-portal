@@ -1106,13 +1106,11 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
   const { rows } = await q.query(
     `SELECT e.id, e.user_id, e.title, e.start_time, e.end_time, e.status, e.custom_metadata,
             to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date, 'YYYY-MM-DD') AS local_date,
-            COALESCE(tp.display_name, u.name) AS practitioner_name, ceb.attendance, d.decision,
-            (nr.event_id IS NOT NULL) AS ndia_requested
+            COALESCE(tp.display_name, u.name) AS practitioner_name, ceb.attendance, d.decision
        FROM events e JOIN users u ON u.id = e.user_id
        LEFT JOIN therapist_profiles tp ON tp.user_id = u.id
        LEFT JOIN calendar_event_billing ceb ON ceb.event_id = e.id
        LEFT JOIN billing_event_decisions d ON d.event_id = e.id
-       LEFT JOIN calendar_event_ndia_report nr ON nr.event_id = e.id
       WHERE ${where.join(' AND ')} ORDER BY e.start_time`, params);
   for (const b of rows) {
     const bk = b.custom_metadata.booking || {};
@@ -1130,8 +1128,9 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
       nf2fParts.push({ ev: { ...b, client_id: clientId, client_name: bk.clientName || null }, block: b,
         part: { clientId, clientName: bk.clientName || null, seconds: secs, percent: 100 }, timed: secs,
         alloc: { nonBillablePercent: 0 }, clientsOnBlock: 1, activity: label,
-        // Requested by the NDIA (migration 099) → the NDIA-requested-report claim (_RR).
-        claimType: b.ndia_requested ? 'NDIA_REPORT' : 'NON_FACE_TO_FACE' });
+        // Every report (FCA, AT, progress report, support letter) bills under the
+        // NDIA-requested-report claim, _RR (owner, 1 Dec 2026).
+        claimType: 'NDIA_REPORT' });
       continue;
     }
     if (eventScoped) continue;
@@ -1192,7 +1191,7 @@ async function checkCaseNotes(q, orgId, sessions, issues, { tz, practitionerIds 
     const end = plusDays(ev.local_date, CASE_NOTE_WINDOW_DAYS);
     if ((noted.get(String(ev.client_id)) || []).some(d => d >= ev.local_date && d <= end)) continue;
     issues.raise('CASE_NOTE_MISSING', { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id, serviceDate: ev.local_date,
-      message: `${ev.client_name || 'Client'}'s session on ${S.displayDate(ev.local_date)} has no case noting in the calendar. Add the case-noting minutes, or leave it off.`,
+      message: `${ev.client_name || 'Client'}'s session on ${S.displayDate(ev.local_date)} has no case noting in the calendar. Book a case-noting block on the calendar, or choose No case noting.`,
       fixTarget: { kind: 'case_note', eventId: ev.id, clientId: ev.client_id, date: ev.local_date } });
   }
 }

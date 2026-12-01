@@ -239,14 +239,12 @@ describe('quick fixes resolve the item and it does not come back', () => {
     await run(agent, day(0), day(4));
     const asks = await openIssues(agent, 'TRAVEL_BLOCK_NOT_INVOICED');
     expect(asks.map(a => a.calendar_event_id)).toEqual([tb]);
+    // A travel block is never added as a line: travel is billed only from the day's route (owner, 1 Dec 2026).
     const qf = await agent.post(`/api/invoicing/issues/${asks[0].id}/quick-fix`).send({ decision: 'BILL' });
-    expect(qf.status).toBe(200);
-    expect((await issueRow(asks[0].id)).status).toBe('RESOLVED');
+    expect(qf.status).toBe(400);
+    expect(qf.body.code).toBe('BILLED_FROM_ROUTE');
     const inv = (await invoices(agent)).find(i => i.client_id === 't1');
-    expect(active((await detail(agent, inv.id)).lines).filter(l => l.calculation && l.calculation.travelBlock === tb)).toHaveLength(1);
-    await run(agent, day(0), day(4));
-    expect(await openIssues(agent, 'TRAVEL_BLOCK_NOT_INVOICED')).toHaveLength(0);
-    expect(active((await detail(agent, inv.id)).lines).filter(l => l.calculation && l.calculation.travelBlock === tb)).toHaveLength(1);
+    expect(active((await detail(agent, inv.id)).lines).filter(l => l.calculation && l.calculation.travelBlock === tb)).toHaveLength(0);
     // Oli's online session carries no travel at all.
     const oli = (await invoices(agent)).find(i => i.client_id === 'o1');
     expect(active((await detail(agent, oli.id)).lines).filter(l => /TRAVEL/.test(l.component) || (l.calculation && l.calculation.travelBlock))).toHaveLength(0);

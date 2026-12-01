@@ -74,49 +74,6 @@ async function applyProfileToDrafts(tx, { orgId, userId, clientId }) {
 }
 
 /** Case-noting minutes for a session that has none: a line after the session, priced like it. */
-async function addCaseNoteLine(tx, { orgId, userId, eventId, minutes }) {
-  const mins = Number(minutes);
-  if (!Number.isFinite(mins) || mins <= 0 || mins > 600) throw err(400, 'Enter the case-noting minutes (1–600)');
-  const { rows: [sess] } = await tx.query(
-    `SELECT l.*, i.status AS invoice_status, i.tax_treatment, to_char(l.service_date,'YYYY-MM-DD') AS sd
-       FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-      WHERE l.organisation_id = $1 AND l.calendar_event_id = $2 AND l.component = 'SESSION' AND l.line_status = 'ACTIVE'
-      ORDER BY l.created_at DESC LIMIT 1 FOR UPDATE OF i`, [orgId, eventId]);
-  if (!sess) throw err(409, 'This session is not on a draft yet. Create drafts for its week first.', 'SESSION_NOT_DRAFTED');
-  if (!EDITABLE.includes(sess.invoice_status)) throw err(409, 'The session is on a finalised invoice, which is locked.', 'INVOICE_LOCKED');
-  const { rows: [dup] } = await tx.query(
-    `SELECT id FROM invoice_lines WHERE organisation_id = $1 AND line_status = 'ACTIVE' AND calculation->>'caseNoteFor' = $2`,
-    [orgId, String(eventId)]);
-  if (dup) throw err(409, 'This session already has a case-noting line.', 'ALREADY_ADDED');
-  const qE4 = M.toQtyE4((mins / 60).toFixed(4));
-  const unit = M.toCents(sess.unit_price);
-  const amount = M.lineAmount(qE4, unit);
-  const gst = S.gstFor(amount, sess.tax_treatment);
-  const description = `${sess.sd ? S.displayDate(sess.sd) + ', ' : ''}${S.minutesText(mins)}, Case noting and documentation (Occupational Therapy)`;
-  // Case noting is non-face-to-face: the session's base code with the _NF suffix.
-  const baseCode = sess.item_code ? String(sess.item_code).replace(/_[A-Z]{2}$/, '') : null;
-  const itemCode = S.claimCode(baseCode, 'NON_FACE_TO_FACE');
-  const { rows: [l] } = await tx.query(
-    `INSERT INTO invoice_lines (invoice_id, organisation_id, component, client_id, practitioner_user_id, service_date, item_code,
-        description, duration_minutes, quantity, unit_price, gst_rate, gst_amount, amount, is_overridden, calculation, sort_order, mmm_zone,
-        rate_card_id, rate_card_version)
-     VALUES ($1,$2,'MANUAL',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE,$14,$15,$16,$17,$18) RETURNING id`,
-    [sess.invoice_id, orgId, sess.client_id, sess.practitioner_user_id, sess.service_date, itemCode, description,
-      Math.round(mins), M.qtyToString(qE4), M.fromCents(unit), gst.rate, M.fromCents(gst.cents), M.fromCents(amount),
-      JSON.stringify({ method: 'case_note', caseNoteFor: String(eventId), minutes: Math.round(mins), by: userId, at: new Date().toISOString() }),
-      Number(sess.sort_order || 0) + 1, sess.mmm_zone, sess.rate_card_id, sess.rate_card_version]);
-  const t = await refreshTotals(tx, sess.invoice_id);
-  await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_added', entityType: 'invoice_line', entityId: l.id,
-    invoiceId: sess.invoice_id, after: { description, quantity: M.qtyToString(qE4), unitPrice: M.fromCents(unit), amount: M.fromCents(amount) },
-    reason: 'Quick fix: case noting for a session' });
-  await tx.query(
-    `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = 'Case-noting line added'
-      WHERE organisation_id = $1 AND calendar_event_id = $2 AND issue_type = 'CASE_NOTE_MISSING' AND status = 'OPEN'`,
-    [orgId, eventId, userId || null]);
-  return { invoiceId: sess.invoice_id, lineId: l.id, total: M.fromCents(t.totalCents) };
-}
-
-/** Remember the owner's answer for a calendar block (migration 096) and close its items. */
 async function decideEvent(tx, { orgId, userId, eventId, decision }) {
   if (!['BILL', 'NOT_BILLABLE'].includes(decision)) throw err(400, 'Choose an answer');
   const { rows: [ev] } = await tx.query(
@@ -140,47 +97,6 @@ async function decideEvent(tx, { orgId, userId, eventId, decision }) {
  * A travel block for a client that is not one of the day's travel legs: bill its
  * minutes at the provider-travel rate for the client's zone, on the client's open draft.
  */
-async function addTravelBlockLine(tx, { orgId, userId, eventId, clientId, rateCards, resolveRule, effectiveMmm }) {
-  const { rows: [ev] } = await tx.query(
-    `SELECT e.id, e.start_time, e.end_time, e.user_id, e.title,
-            to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth'))::date, 'YYYY-MM-DD') AS local_date
-       FROM events e JOIN users u ON u.id = e.user_id LEFT JOIN billing_settings bs ON bs.organisation_id = u.organisation_id
-      WHERE e.id = $1 AND u.organisation_id = $2`, [eventId, orgId]);
-  if (!ev) throw err(404, 'Calendar block not found');
-  const { rows: [inv] } = await tx.query(
-    `SELECT * FROM invoices WHERE organisation_id = $1 AND client_id = $2 AND status = ANY($3::text[])
-      ORDER BY (period_start <= $4::date AND period_end >= $4::date) DESC, created_at DESC LIMIT 1 FOR UPDATE`,
-    [orgId, clientId, EDITABLE, ev.local_date]);
-  if (!inv) throw err(409, 'This client has no open draft. Create drafts for that week first.', 'NO_DRAFT');
-  const { rows: [dup] } = await tx.query(
-    `SELECT 1 FROM invoice_lines WHERE organisation_id = $1 AND line_status = 'ACTIVE' AND calculation->>'travelBlock' = $2`, [orgId, String(eventId)]);
-  if (dup) throw err(409, 'This travel block is already on an invoice.', 'ALREADY_ADDED');
-  const p = await BP.getProfile(tx, orgId, clientId);
-  const mmm = p ? effectiveMmm(p) : null;
-  const rate = resolveRule(rateCards, { serviceDate: ev.local_date, mmm, discipline: 'OT' });
-  if (!rate) throw err(409, "The client's MMM zone or rate card is not set, so travel cannot be priced. Fix the client first.", 'NO_RATE');
-  const mins = Math.max(1, Math.round((new Date(ev.end_time) - new Date(ev.start_time)) / 60000));
-  const qE4 = M.toQtyE4((mins / 60).toFixed(4));
-  const amount = M.lineAmount(qE4, rate.travelRateCents);
-  const gst = S.gstFor(amount, inv.tax_treatment);
-  const description = `${S.displayDate(ev.local_date)}, Provider Travel`;
-  const { rows: [l] } = await tx.query(
-    `INSERT INTO invoice_lines (invoice_id, organisation_id, component, client_id, practitioner_user_id, service_date, item_code,
-        description, duration_minutes, quantity, unit_price, gst_rate, gst_amount, amount, is_overridden, calculation, sort_order, mmm_zone,
-        rate_card_id, rate_card_version)
-     VALUES ($1,$2,'MANUAL',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE,$14,$15,$16,$17,$18) RETURNING id`,
-    [inv.id, orgId, clientId, ev.user_id, ev.local_date, rate.rule.travelItemCode || null, description, mins, M.qtyToString(qE4),
-      M.fromCents(rate.travelRateCents), gst.rate, M.fromCents(gst.cents), M.fromCents(amount),
-      JSON.stringify({ method: 'travel_block', travelBlock: String(eventId), minutes: mins, mmm, by: userId, at: new Date().toISOString() }),
-      (Math.floor(new Date(ev.start_time).getTime() / 60000) % 100000000) * 10 + 3, mmm, rate.card.id, rate.card.version]);
-  const t = await refreshTotals(tx, inv.id);
-  await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_added', entityType: 'invoice_line', entityId: l.id,
-    invoiceId: inv.id, after: { description, amount: M.fromCents(amount) }, reason: 'Quick fix: travel block billed' });
-  await decideEvent(tx, { orgId, userId, eventId, decision: 'BILL' });
-  return { invoiceId: inv.id, lineId: l.id, total: M.fromCents(t.totalCents) };
-}
-
-/** Delete a draft that was never finalised. Its sessions come back on the next run. */
 async function deleteDraft(tx, { orgId, userId, invoiceId }) {
   const { rows: [inv] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
   if (!inv) throw err(404, 'Invoice not found');
@@ -198,4 +114,4 @@ async function deleteDraft(tx, { orgId, userId, invoiceId }) {
   return { ok: true, invoiceNumber: inv.invoice_number };
 }
 
-module.exports = { applyProfileToDrafts, addCaseNoteLine, decideEvent, addTravelBlockLine, deleteDraft, RECIPIENT_ISSUES };
+module.exports = { applyProfileToDrafts, decideEvent, deleteDraft, RECIPIENT_ISSUES };

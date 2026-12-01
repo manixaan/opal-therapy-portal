@@ -204,7 +204,7 @@ function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent
   return {
     component: 'NF2F',
     itemCode: claimCode(rate.rule.sessionItemCode, ndia ? 'NDIA_REPORT' : 'NON_FACE_TO_FACE'),
-    description: `${displayDate(serviceDate)}, ${minutesText(minutes)}, ${ndia ? 'NDIA Requested Report – ' : ''}${activity || 'Non-Face-to-Face Support'} (Occupational Therapy)`,
+    description: `${displayDate(serviceDate)}, ${minutesText(minutes)}, ${activity || 'Non-Face-to-Face Support'} (Occupational Therapy)`,
     serviceDate,
     durationMinutes: minutes,
     quantityE4: qtyE4,

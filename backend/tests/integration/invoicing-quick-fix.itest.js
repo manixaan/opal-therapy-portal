@@ -151,7 +151,7 @@ describe('each session carries its case noting', () => {
     expect(await openIssues(agent, 'CASE_NOTE_MISSING')).toHaveLength(0);
   });
 
-  test('no case noting → a warning; Quick fix adds minutes after the session; "leave it off" is remembered', async () => {
+  test('no case noting → a warning; minutes are never typed in; "leave it off" is remembered', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0), day(1)]);
@@ -164,25 +164,18 @@ describe('each session carries its case noting', () => {
     const [inv] = await invoices(agent);
     expect(inv.status).toBe('DRAFT'); // a warning never holds the invoice
 
+    // Case noting is never typed in: the only answers are "book it on the calendar" or "No case noting".
     const w1 = warn.find(w => w.calendar_event_id === s1);
-    expect((await agent.post(`/api/invoicing/issues/${w1.id}/quick-fix`).send({ minutes: 0 })).status).toBe(400);
-    const add = await agent.post(`/api/invoicing/issues/${w1.id}/quick-fix`).send({ minutes: 20 });
-    expect(add.status).toBe(200);
-    const lines = active((await detail(agent, inv.id)).lines);
-    const iSess = lines.findIndex(l => l.calendar_event_id === s1);
-    const cn = lines[iSess + 1];
-    expect(cn.calculation).toMatchObject({ method: 'case_note', caseNoteFor: s1, minutes: 20 });
-    expect(Number(cn.quantity)).toBeCloseTo(0.3333, 4);
-    expect(cn.item_code).toBe(`${lines[iSess].item_code.replace(/_[A-Z]{2}$/, '')}_NF`);
-    expect(cn.description).toMatch(/^\d{1,2} [A-Z][a-z]{2} \d{4}, 20 minutes, Case noting and documentation \(Occupational Therapy\)$/);
-    expect(cn.unit_price).toBe(lines[iSess].unit_price);
-    expect((await agent.post(`/api/invoicing/issues/${w1.id}/quick-fix`).send({ minutes: 20 })).status).toBe(409); // never twice
+    const typed = await agent.post(`/api/invoicing/issues/${w1.id}/quick-fix`).send({ minutes: 20 });
+    expect(typed.status).toBe(400);
+    expect(typed.body.code).toBe('BOOK_ON_CALENDAR');
+    expect(active((await detail(agent, inv.id)).lines).filter(l => l.component === 'MANUAL')).toHaveLength(0);
 
     const w2 = warn.find(w => w.calendar_event_id === s2);
     expect((await agent.post(`/api/invoicing/issues/${w2.id}/quick-fix`).send({ leaveOff: true })).status).toBe(200);
-    // A fresh run raises neither again.
+    // A fresh run keeps asking about the unanswered session only; "No case noting" is remembered.
     await run(agent, day(0), day(4));
-    expect(await openIssues(agent, 'CASE_NOTE_MISSING')).toHaveLength(0);
+    expect((await openIssues(agent, 'CASE_NOTE_MISSING')).map(w => w.calendar_event_id)).toEqual([s1]);
   });
 });
 
@@ -360,23 +353,6 @@ describe('review fixes', () => {
     const r = await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ payerName: 'Plan Partners', payerType: 'PLAN_MANAGER', reason: 'Edited on the invoice', remember: true });
     expect(r.status).toBe(200);
     expect((await detail(agent, inv.id)).invoice).toMatchObject({ status: 'DRAFT', payer_name: 'Plan Partners' });
-  });
-
-  test('a case-noting block booked after a quick-fix line replaces it — never both', async () => {
-    const app = buildApp(); const org = await seedOrganisation();
-    const { agent } = await login(app, 'owner', org.id);
-    const pr = await practitioner(org.id, [day(0), day(1)]);
-    await profile(agent, 'w1', planManaged('Wen One', 1));
-    const s1 = await session_(pr, { clientId: 'w1', clientName: 'Wen One', date: day(0) });
-    await run(agent, day(0), day(4));
-    const [w] = await openIssues(agent, 'CASE_NOTE_MISSING');
-    expect((await agent.post(`/api/invoicing/issues/${w.id}/quick-fix`).send({ minutes: 15 })).status).toBe(200);
-    await block(pr, { date: day(1), booking: caseNote('w1', 'Wen One'), timerSeconds: 900 });
-    await run(agent, day(0), day(4));
-    const [inv] = await invoices(agent);
-    const lines = active((await detail(agent, inv.id)).lines);
-    expect(lines.filter(l => l.calculation && l.calculation.caseNoteFor === s1)).toHaveLength(0);
-    expect(lines.filter(l => l.component === 'NF2F')).toHaveLength(1);
   });
 });
 

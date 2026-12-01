@@ -293,7 +293,7 @@ async function generateTripInvoices({ pool = defaultPool, orgId, userId, tripId,
           component: 'TRIP_COST',
           itemCode: rate ? (rate.rule.tripCostItemCode || rate.rule.vehicleItemCode) : null,
           // Rule 13 (owner rule book): "Provider Travel – non-labour costs", item 15_799_0128_1_3, in $1 units.
-          description: `Provider Travel – non-labour costs (${trip.name})`,
+          description: `Provider Travel - Non-Labour Costs (${trip.name})`,
           serviceDate: to, durationMinutes: null, quantityE4: a.amountCents * 100, unitCents: 100, amountCents: a.amountCents,
           mmm, rateCardId: rate ? rate.card.id : null, rateCardVersion: rate ? rate.card.version : null,
           calculation: { ...calc, tripId, tripName: trip.name, tripDates: { from, to } },

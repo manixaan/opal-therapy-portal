@@ -145,33 +145,24 @@ describe('non-face-to-face work is always the MM1 rate', () => {
   });
 });
 
-describe('NDIA-requested reports (migration 099)', () => {
-  test('a ticked report bills _RR, an unticked one _NF; only report blocks can be ticked; therapists get 403', async () => {
+describe('reports bill as NDIA reports (_RR)', () => {
+  test('every report type is _RR; resource prep stays _NF', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
     await profile(agent, 'q1', planManaged('Quinn One', 1));
-    const ndia = await block(pr, { date: day(0), start: '09:00', booking: { kind: 'fca', group: 'report', clientId: 'q1', clientName: 'Quinn One' } });
-    const plain = await block(pr, { date: day(0), start: '11:00', booking: { kind: 'progress-report', group: 'report', clientId: 'q1', clientName: 'Quinn One' } });
+    const fca = await block(pr, { date: day(0), start: '09:00', booking: { kind: 'fca', group: 'report', clientId: 'q1', clientName: 'Quinn One' } });
+    const prog = await block(pr, { date: day(0), start: '11:00', booking: { kind: 'progress-report', group: 'report', clientId: 'q1', clientName: 'Quinn One' } });
     const prep = await block(pr, { date: day(0), start: '13:00', booking: nf2f('resource-prep', 'q1', 'Quinn One'), eventType: 'admin' });
-    for (const id of [ndia, plain]) await db.pool.query(`INSERT INTO billing_event_decisions (event_id, organisation_id, decision) VALUES ($1,$2,'BILL')`, [id, org.id]);
-
-    expect((await agent.put(`/api/invoicing/events/${ndia}/ndia-requested`).send({ requested: 'yes' })).status).toBe(400);
-    expect((await agent.put(`/api/invoicing/events/${prep}/ndia-requested`).send({ requested: true })).status).toBe(400);
-    expect((await agent.put(`/api/invoicing/events/${ndia}/ndia-requested`).send({ requested: true })).body).toEqual({ ok: true, requested: true });
-    const links = (await agent.post('/api/invoicing/events/links').send({ eventIds: [ndia] })).body.links;
-    expect(links[ndia].ndiaRequested).toBe(true);
-    const { agent: th } = await login(app, 'therapist', org.id);
-    expect((await th.put(`/api/invoicing/events/${ndia}/ndia-requested`).send({ requested: false })).status).toBe(403);
-
+    await db.pool.query(`INSERT INTO event_billing_timers (event_id, organisation_id, user_id, status, accumulated_seconds, limit_seconds)
+                         VALUES ($1, $2, $3, 'STOPPED', 1800, 3600)`, [prep, org.id, pr.id]);
+    for (const id of [fca, prog]) await db.pool.query(`INSERT INTO billing_event_decisions (event_id, organisation_id, decision) VALUES ($1,$2,'BILL')`, [id, org.id]);
     await run(agent, day(0), day(4));
-    const nf = (await linesFor(agent, 'q1')).filter(l => l.component === 'NF2F');
-    const byEvent = Object.fromEntries(nf.map(l => [l.calendar_event_id, l]));
-    expect(byEvent[ndia].item_code).toBe('15_617_0128_1_3_RR');
-    expect(byEvent[ndia].description).toMatch(/, \d+ minutes?, NDIA Requested Report – FCA report \(Occupational Therapy\)$/);
-    expect(byEvent[plain].item_code).toBe('15_617_0128_1_3_NF');
-    const { rows } = await db.pool.query(`SELECT action FROM billing_audit_events WHERE entity_id = $1`, [ndia]);
-    expect(rows.map(r => r.action)).toContain('event.ndia_requested_marked');
+    const byEvent = Object.fromEntries((await linesFor(agent, 'q1')).filter(l => l.component === 'NF2F').map(l => [l.calendar_event_id, l]));
+    expect(byEvent[fca].item_code).toBe('15_617_0128_1_3_RR');
+    expect(byEvent[fca].description).toMatch(/, 60 minutes, FCA report \(Occupational Therapy\)$/);
+    expect(byEvent[prog].item_code).toBe('15_617_0128_1_3_RR');
+    expect(byEvent[prep].item_code).toBe('15_617_0128_1_3_NF');
   });
 });
 

@@ -748,7 +748,7 @@ describe('J — rural trip', () => {
       const tc = byComp(d.lines, 'TRIP_COST');
       expect(tc).toHaveLength(1);
       expect(tc[0]).toMatchObject({ amount: '400.00', unit_price: '1.00', quantity: '400.0000', item_code: '15_799_0128_1_3' });
-      expect(tc[0].description).toBe('Provider Travel – non-labour costs (East Kimberley – October 2026)');
+      expect(tc[0].description).toBe('Provider Travel - Non-Labour Costs (East Kimberley – October 2026)');
       expect(tc[0].calculation).toMatchObject({ method: 'EQUAL_PER_CLIENT', eligiblePool: '6000.00', clientCount: 15 });
       expect(byComp(d.lines, 'SESSION').every(s => s.unit_price === '290.99')).toBe(true);
       sum += Math.round(Number(tc[0].amount) * 100);

@@ -35,7 +35,7 @@ const ISSUE_TYPES = Object.freeze({
   TRAVEL_MIXED_ZONE_DAY:     { severity: 'WARNING',  label: 'Travel day mixes MMM zones — review' },
   TRAVEL_MINUTES_IMPLAUSIBLE: { severity: 'BLOCKING', label: 'Calendar travel minutes far from the route' },
   TRAVEL_MINUTES_NOT_FROM_CALENDAR: { severity: 'WARNING', label: 'Travel minutes not recorded by the calendar' },
-  TRAVEL_BLOCK_NOT_INVOICED: { severity: 'WARNING',  label: 'Travel block needs adding by hand' },
+  TRAVEL_BLOCK_NOT_INVOICED: { severity: 'WARNING',  label: 'Travel block not billed' },
   WORK_LOCATION_NOT_SET:     { severity: 'WARNING',  label: 'Day work location not set (no start/end travel leg)' },
   TRIP_COST_INCOMPLETE:      { severity: 'BLOCKING', label: 'Trip cost incomplete' },
   TRIP_ALLOCATION_CHANGED:   { severity: 'BLOCKING', label: 'Trip allocation changed after invoice finalised' },

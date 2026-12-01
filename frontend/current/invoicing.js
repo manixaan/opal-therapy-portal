@@ -768,9 +768,9 @@
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Zone' + zoneSelect(t.zones) + '</label></form><div class="inv-dim">Remembered for this address.</div>';
         foot = qfButtons([['save', 'Save']]); break;
       case 'CASE_NOTE_MISSING':
-        title = 'Case-noting minutes — ' + (i.client_name || 'client') + ', ' + dmy(i.service_date || t.date);
-        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Case-noting minutes<input name="minutes" inputmode="numeric" type="number" min="1" max="600" step="1" required></label></form>';
-        foot = qfButtons([['leave', 'No case noting'], ['save', 'Add to invoice']]); break;
+        title = 'No case noting booked — ' + (i.client_name || 'client') + ', ' + dmy(i.service_date || t.date);
+        html = '<div class="inv-dim">Case noting is billed from a case-noting block on the calendar. Book one there and invoicing picks it up.</div>';
+        foot = qfButtons([['leave', 'No case noting'], ['calendar', 'Open calendar']]); break;
       case 'REPORT_NOT_BILLED':
         title = 'Bill ' + (t.minutes || '?') + ' min ' + (t.label || 'report writing') + (t.clientName ? ' — ' + t.clientName : '') + ', ' + dmy(t.date) + '?';
         html = '';
@@ -778,7 +778,8 @@
       case 'TRAVEL_BLOCK_NOT_INVOICED':
         title = 'Bill ' + (t.minutes || '?') + ' min travel' + (t.clientName ? ' — ' + t.clientName : '') + ', ' + dmy(t.date) + '?';
         html = '';
-        foot = qfButtons([['NOT_BILLABLE', 'Already a travel leg'], ['BILL', 'Bill it']]); break;
+        html = '<div class="inv-dim">Travel is billed from the day’s route between sessions, not from travel blocks.</div>';
+        foot = qfButtons([['calendar', 'Open calendar'], ['NOT_BILLABLE', 'Not billable']]); break;
       case 'TRAVEL_BLOCK_NO_CLIENT':
         title = 'Whose travel? ' + (t.minutes || '?') + ' min, ' + dmy(t.date);
         html = '';
@@ -837,7 +838,11 @@
         case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW':
           out = await post('/issues/' + i.id + '/quick-fix', { zone: v('zone') }); break;
         case 'CASE_NOTE_MISSING':
-          out = await post('/issues/' + i.id + '/quick-fix', ans === 'leave' ? { leaveOff: true } : { minutes: v('minutes') }); break;
+          if (ans === 'calendar') { closeModal(); if (typeof window.switchTab === 'function') window.switchTab('calendar'); return; }
+          out = await post('/issues/' + i.id + '/quick-fix', { leaveOff: true }); break;
+        case 'TRAVEL_BLOCK_NOT_INVOICED':
+          if (ans === 'calendar') { closeModal(); if (typeof window.switchTab === 'function') window.switchTab('calendar'); return; }
+          out = await post('/issues/' + i.id + '/quick-fix', { decision: ans }); break;
         case 'TRAVEL_BLOCK_NO_CLIENT':
           if (ans === 'calendar') { closeModal(); if (typeof window.switchTab === 'function') window.switchTab('calendar'); return; }
           out = await post('/issues/' + i.id + '/quick-fix', { decision: ans }); break;
@@ -1399,11 +1404,7 @@
         : '<span class="inv-dim">Not invoiced yet</span>') +
         '<div class="row2"><label class="inv-dim" for="inv-att-sel">Bill this session</label><select id="inv-att-sel" data-event="' + esc(s.dbId) + '" title="' + esc(autoHelp()) + '">' +
         opt('', autoLabel(), l.attendance) + opt('COMPLETED', 'Completed — bill it', l.attendance) + opt('DID_NOT_ATTEND', 'Did not attend', l.attendance) + opt('CANCELLED', 'Cancelled', l.attendance) + opt('NOT_BILLABLE', 'Not billable', l.attendance) + '</select></div>' +
-        '<div class="inv-dim inv-att-help">' + esc(autoHelp()) + '</div>' + mmmRow(s.dbId, l.mmm) +
-        (typeof l.ndiaRequested === 'boolean'
-          ? '<div class="row2"><label class="inv-dim" for="inv-ndia-chk">Requested by NDIA</label><input type="checkbox" id="inv-ndia-chk" data-event="' + esc(s.dbId) + '"' + (l.ndiaRequested ? ' checked' : '') + '></div>' +
-            '<div class="inv-dim inv-att-help">Ticked: bills as an NDIA-requested report (15_617_0128_1_3_RR). Otherwise non-face-to-face (_NF).</div>'
-          : '');
+        '<div class="inv-dim inv-att-help">' + esc(autoHelp()) + '</div>' + mmmRow(s.dbId, l.mmm);
     }).catch(function () { box.remove(); });
   };
 
@@ -1896,12 +1897,6 @@
       put('/events/' + t.dataset.event + '/attendance', { attendance: t.value || null, reason: 'Set from the calendar' })
         .then(function () { toast('Billing mark saved', 'Linked drafts are flagged for regeneration'); })
         .catch(function (err) { toast(err.message); });
-      return;
-    }
-    if (t.id === 'inv-ndia-chk') {
-      put('/events/' + t.dataset.event + '/ndia-requested', { requested: t.checked })
-        .then(function () { toast(t.checked ? 'Marked as requested by the NDIA' : 'No longer marked as NDIA-requested', 'Run invoicing again to update the line'); })
-        .catch(function (err) { t.checked = !t.checked; toast(err.message); });
       return;
     }
     if (t.id === 'inv-mmm-sel') {

@@ -416,8 +416,6 @@ router.post('/api/invoicing/events/links', safe(async (req, res) => {
   if (!ids.length) return res.json({ links: {} });
   const { rows } = await pool.query(
     `SELECT e.id AS event_id, ceb.attendance, e.location, e.manual_location, e.is_teams_meeting, e.event_type,
-            e.custom_metadata->'booking'->>'group' AS booking_group,
-            EXISTS (SELECT 1 FROM calendar_event_ndia_report nr WHERE nr.event_id = e.id) AS ndia_requested,
             cem.mmm_zone AS mmm_set_zone, cem.source AS mmm_set_source, cem.reason AS mmm_set_reason,
             (SELECT json_agg(json_build_object('invoiceId', i.id, 'invoiceNumber', i.invoice_number, 'status', i.status,
                                                'component', l.component, 'lineStatus', l.line_status) ORDER BY i.created_at)
@@ -436,8 +434,6 @@ router.post('/api/invoicing/events/links', safe(async (req, res) => {
     const r = rows[0];
     links[r.event_id] = links[r.event_id] || { attendance: null, invoices: [] };
     links[r.event_id].mmm = mmmFor(r);
-    // Report blocks: requested by the NDIA? (bills as _RR, migration 099)
-    if (r.booking_group === 'report') links[r.event_id].ndiaRequested = !!r.ndia_requested;
   }
   res.json({ links });
 }));
@@ -447,8 +443,7 @@ router.get('/api/invoicing/events/:eventId', uuidParam('eventId'), safe(async (r
     `SELECT e.id, e.title, e.start_time, e.end_time, e.client_id, e.client_name, e.location, e.manual_location, e.status,
             e.event_type, e.is_deleted, e.is_teams_meeting, u.name AS practitioner_name, ceb.attendance, ceb.reason AS attendance_reason,
             cem.mmm_zone AS mmm_set_zone, cem.source AS mmm_set_source, cem.reason AS mmm_set_reason,
-            e.custom_metadata->'booking'->>'group' AS booking_group,
-            EXISTS (SELECT 1 FROM calendar_event_ndia_report nr WHERE nr.event_id = e.id) AS ndia_requested
+            e.custom_metadata->'booking'->>'group' AS booking_group
        FROM events e JOIN users u ON u.id = e.user_id LEFT JOIN calendar_event_billing ceb ON ceb.event_id = e.id
        LEFT JOIN calendar_event_mmm cem ON cem.event_id = e.id
       WHERE e.id = $1 AND u.organisation_id = $2`, [req.params.eventId, orgId(req)]);
@@ -484,32 +479,6 @@ router.put('/api/invoicing/events/:eventId/attendance', uuidParam('eventId'), sa
       entityId: ev.id, before: before || null, after: { attendance: attendance || null }, reason });
   });
   res.json({ ok: true });
-}));
-
-/** Report block requested by the NDIA → bills as 15_617_0128_1_3_RR (migration 099). Body { requested: boolean }. */
-router.put('/api/invoicing/events/:eventId/ndia-requested', uuidParam('eventId'), safe(async (req, res) => {
-  const requested = (req.body || {}).requested;
-  if (typeof requested !== 'boolean') return res.status(400).json({ error: 'requested must be true or false' });
-  const { rows: [ev] } = await pool.query(
-    `SELECT e.id, e.custom_metadata->'booking'->>'group' AS grp FROM events e JOIN users u ON u.id = e.user_id
-      WHERE e.id = $1 AND u.organisation_id = $2`, [req.params.eventId, orgId(req)]);
-  if (!ev) return res.status(404).json({ error: 'Event not found' });
-  if (ev.grp !== 'report') return res.status(400).json({ error: 'Only report blocks can be marked as requested by the NDIA' });
-  await Life.withTx(pool, async tx => {
-    const { rows: [before] } = await tx.query(`SELECT 1 FROM calendar_event_ndia_report WHERE event_id = $1`, [ev.id]);
-    if (requested) {
-      await tx.query(`INSERT INTO calendar_event_ndia_report (event_id, organisation_id, set_by_user_id) VALUES ($1,$2,$3)
-                      ON CONFLICT (event_id) DO UPDATE SET set_by_user_id = EXCLUDED.set_by_user_id, set_at = NOW()`, [ev.id, orgId(req), req.user.id]);
-    } else {
-      await tx.query(`DELETE FROM calendar_event_ndia_report WHERE event_id = $1`, [ev.id]);
-    }
-    if (!!before !== requested) {
-      await tx.query(`SELECT billing_flag_event_change_for($1, $2)`, [ev.id, requested ? 'marked NDIA-requested report' : 'unmarked NDIA-requested report']);
-      await recordAudit(tx, { orgId: orgId(req), actorUserId: req.user.id, action: 'event.ndia_requested_marked', entityType: 'calendar_event',
-        entityId: ev.id, before: { requested: !!before }, after: { requested } });
-    }
-  });
-  res.json({ ok: true, requested });
 }));
 
 function mmmFor(r) {
@@ -599,7 +568,8 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
       });
       return res.json({ ok: true, dismissed: true });
     }
-    return res.json(await Life.withTx(pool, tx => QF.addCaseNoteLine(tx, { orgId: o, userId: u, eventId: it.event_id, minutes: body.minutes })));
+    // Case noting is billed only from a case-noting block on the calendar — never typed in here (owner, 1 Dec 2026).
+    return res.status(400).json({ error: 'Book a case-noting block on the calendar, or choose No case noting', code: 'BOOK_ON_CALENDAR' });
   }
   // One answer for a calendar block (remembered): report writing, travel blocks, flights.
   if (it.issue_type === 'REPORT_NOT_BILLED') {
@@ -610,11 +580,8 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     return res.status(202).json({ ok: true, decision, job: RJ.startRun({ pool, orgId: o, userId: u, from: it.sd, to: it.sd, clientIds: [it.client_id] }) });
   }
   if (it.issue_type === 'TRAVEL_BLOCK_NOT_INVOICED') {
-    if (body.decision === 'BILL') {
-      const cards = await RC.loadRateCards(pool, o);
-      return res.json(await Life.withTx(pool, tx => QF.addTravelBlockLine(tx, { orgId: o, userId: u, eventId: it.event_id, clientId: it.client_id,
-        rateCards: cards, resolveRule: RC.resolveRule, effectiveMmm: MMM.effectiveMmm })));
-    }
+    // Travel is billed only from the day's route — a travel block is never added as a line (owner, 1 Dec 2026).
+    if (body.decision === 'BILL') return res.status(400).json({ error: 'Travel is billed from the day’s route, not from a travel block', code: 'BILLED_FROM_ROUTE' });
     return res.json(await Life.withTx(pool, tx => QF.decideEvent(tx, { orgId: o, userId: u, eventId: it.event_id, decision: 'NOT_BILLABLE' })));
   }
   if (it.issue_type === 'TRAVEL_BLOCK_NO_CLIENT' || it.issue_type === 'FLIGHT_NO_TRIP') {
