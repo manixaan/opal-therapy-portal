@@ -440,3 +440,16 @@ describe('online sessions never bill travel (29 Nov 2026)', () => {
     expect(S.isTelehealth({ custom_metadata: { booking: { kind: 'telehealth_ot' } } })).toBe(true);
   });
 });
+
+describe('NDIS claim-type suffixes (owner price list, 1 Dec 2026)', () => {
+  const S = require('../billing/session-billing');
+  test('direct none, telehealth _TH, cancellation _CA, NF2F _NF; an existing suffix is kept', () => {
+    expect(S.claimCode('15_617_0128_1_3', null)).toBe('15_617_0128_1_3');
+    expect(S.claimCode('15_617_0128_1_3', 'TELEHEALTH')).toBe('15_617_0128_1_3_TH');
+    expect(S.claimCode('15_617_0128_1_3', 'CANCELLATION')).toBe('15_617_0128_1_3_CA');
+    expect(S.claimCode('15_617_0128_1_3', 'NON_FACE_TO_FACE')).toBe('15_617_0128_1_3_NF');
+    expect(S.claimCode('15_617_0128_1_3', 'NDIA_REPORT')).toBe('15_617_0128_1_3_RR');
+    expect(S.claimCode('15_617_0128_1_3_PT', 'TELEHEALTH')).toBe('15_617_0128_1_3_PT');
+    expect(S.claimCode(null, 'TELEHEALTH')).toBeNull();
+  });
+});

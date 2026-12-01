@@ -85,16 +85,32 @@ function gstFor(amountCents, taxTreatment) {
  * @param {number} p.mmm
  * @param {string} p.sessionLabel  e.g. 'Therapy Session'
  */
+/**
+ * NDIS claim-type suffixes on the OT support item, as the owner's price list
+ * and Splose print them (1 Dec 2026): direct service has none; _CA
+ * cancellation, _NF non-face-to-face, _PT provider travel, _RR NDIA-requested
+ * report, _TH telehealth. A code that already carries a suffix is kept.
+ */
+const CLAIM_SUFFIX = { CANCELLATION: 'CA', NON_FACE_TO_FACE: 'NF', PROVIDER_TRAVEL: 'PT', NDIA_REPORT: 'RR', TELEHEALTH: 'TH' };
+function claimCode(base, claimType) {
+  if (!base) return null;
+  const sfx = CLAIM_SUFFIX[claimType];
+  if (!sfx || /_[A-Z]{2}$/.test(base)) return base;
+  return `${base}_${sfx}`;
+}
+
 function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'Therapy Session', telehealth = false, mmmSnapshot = null, cancellation = false }) {
   const qtyE4 = M.minutesToHoursQty(minutes, 1);
   const unitCents = rate.sessionRateCents;
   const amountCents = M.lineAmount(qtyE4, unitCents);
   return {
     component: 'SESSION',
-    itemCode: rate.rule.sessionItemCode || null,
+    itemCode: claimCode(rate.rule.sessionItemCode, cancellation ? 'CANCELLATION' : telehealth ? 'TELEHEALTH' : null),
     description: cancellation
       ? `${displayDate(serviceDate)}, ${minutes} minutes, Short-notice cancellation, ${sessionLabel}`
-      : `${displayDate(serviceDate)}, ${minutes} minutes, ${sessionLabel}${telehealth ? ' (telehealth)' : ''}`,
+      : telehealth
+        ? `${displayDate(serviceDate)}, ${minutes} minutes, Telehealth (Occupational Therapy)`
+        : `${displayDate(serviceDate)}, ${minutes} minutes, ${sessionLabel}`,
     serviceDate,
     durationMinutes: minutes,
     quantityE4: qtyE4,
@@ -174,8 +190,8 @@ function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent
   const minutes = Math.round(seconds / 60);
   return {
     component: 'NF2F',
-    itemCode: rate.rule.sessionItemCode || null,
-    description: `${displayDate(serviceDate)}, ${minutes} minutes, Non-Face-to-Face Support${activity ? ' (' + activity + ')' : ''}`,
+    itemCode: claimCode(rate.rule.sessionItemCode, 'NON_FACE_TO_FACE'),
+    description: `${displayDate(serviceDate)}, ${activity || 'Non-Face-to-Face Support'} (Occupational Therapy)`,
     serviceDate,
     durationMinutes: minutes,
     quantityE4: qtyE4,
@@ -305,5 +321,5 @@ function displayStatus(inv, today) {
 
 module.exports = {
   MAX_SESSION_MINUTES, isTelehealth, durationMinutes, evaluateEvent, displayDate, gstFor,
-  buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus,
+  CLAIM_SUFFIX, claimCode, buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus,
 };

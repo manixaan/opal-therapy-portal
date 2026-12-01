@@ -933,7 +933,8 @@ describe('non-face-to-face billable time (migration 076)', () => {
     const nf = lines.filter(l => l.component === 'NF2F').sort((a, b) => a.client_id.localeCompare(b.client_id));
     expect(nf.map(l => [l.client_id, l.quantity, l.unit_price, l.amount, l.mmm_zone])).toEqual([
       ['n1', '0.4000', '193.99', '77.60', 1], ['n7', '0.4000', '193.99', '77.60', 1]]);
-    expect(nf[0].description).toMatch(/24 minutes, Non-Face-to-Face Support \(Case management\)/);
+    expect(nf[0].description).toMatch(/, Case management \(Occupational Therapy\)$/);
+    expect(nf[0].item_code).toBe('15_617_0128_1_3_NF');
     expect(nf[0].calculation).toMatchObject({ method: 'timed_nf2f_share', timedSeconds: 3600, sharePercent: 40, nonBillablePercent: 20, claimType: 'NON_FACE_TO_FACE' });
 
     // Re-running never duplicates; a new split reprices the drafts in place.
