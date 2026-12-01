@@ -581,8 +581,21 @@ function xeroWebhookHandler(req, res) {
   try {
     const payload = JSON.parse(raw.toString('utf8'));
     log.info('xero webhook received', { events: Array.isArray(payload.events) ? payload.events.length : 0 });
-    // Deferred: enqueue invoice-changed events for incremental re-sync.
+    // Invoice events → read payments from Xero now for every organisation on that tenant
+    // (migration 092 links). Read-only towards Xero; idempotent (the sync compares figures).
+    queueXeroPaymentSync(payload);
   } catch (_) { /* already 200'd */ }
+}
+
+async function queueXeroPaymentSync(payload, { pool = db.pool, RJ = require('./billing/run-jobs') } = {}) {
+  const events = Array.isArray(payload && payload.events) ? payload.events : [];
+  const tenants = [...new Set(events.filter(e => e && e.eventCategory === 'INVOICE' && typeof e.tenantId === 'string').map(e => e.tenantId))];
+  for (const t of tenants) {
+    try {
+      const { rows } = await pool.query(`SELECT DISTINCT organisation_id FROM xero_invoice_links WHERE xero_tenant_id = $1 AND state = 'PUSHED'`, [t]);
+      for (const r of rows) await RJ.syncPaymentsFor(r.organisation_id, { pool, minGapMs: 0 });
+    } catch (e) { log.error('xero webhook payment sync failed', { code: e && e.code }); }
+  }
 }
 
 function escapeHtml(s) {
@@ -592,3 +605,4 @@ function escapeHtml(s) {
 
 module.exports = router;
 module.exports.xeroWebhookHandler = xeroWebhookHandler;
+module.exports.queueXeroPaymentSync = queueXeroPaymentSync;

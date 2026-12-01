@@ -367,6 +367,16 @@ async function syncPayments({ pool, orgId, userId }) {
         if (!inv || inv.status === 'VOID' || !lk || lk.state !== 'PUSHED') return;      // voided meanwhile
         await tx.query(`UPDATE xero_invoice_links SET xero_status = $2, xero_amount_paid = $3, payments_synced_at = NOW(), updated_at = NOW() WHERE invoice_id = $1`,
           [l.invoice_id, x.Status, M.fromCents(paidCents)]);
+        // Manual override (migration 098): kept while Xero still says what it said when it was
+        // set; once Xero reports a different paid figure, Xero wins — audited, never silent.
+        const D = require('./invoice-delivery');
+        if (inv.payment_override) {
+          if (D.overrideStands(inv, paidCents)) return;
+          await tx.query(`UPDATE invoices SET payment_override = NULL, payment_override_xero_paid = NULL, updated_at = NOW() WHERE id = $1`, [l.invoice_id]);
+          await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.payment_override_superseded_by_xero', entityType: 'invoice', entityId: l.invoice_id, invoiceId: l.invoice_id,
+            before: { override: inv.payment_override, overrideAt: inv.payment_override_at, xeroPaidAtOverride: inv.payment_override_xero_paid, amountPaid: inv.amount_paid, status: inv.status },
+            after: { xeroPaid: M.fromCents(paidCents) } });
+        }
         if (M.toCents(inv.amount_paid) === paidCents) return;
         const total = M.toCents(inv.total);
         const status = paidCents >= total ? 'PAID' : paidCents > 0 ? 'PART_PAID' : (inv.sent_status === 'SENT' ? 'SENT' : 'READY');
