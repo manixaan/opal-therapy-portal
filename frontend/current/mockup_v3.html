@@ -12178,8 +12178,12 @@ function handleDragEnd(event) {
   const _dragEndH   = Math.floor(_dragEndMin / 60);
   const _dragEndM   = _dragEndMin % 60;
   const _dragDate   = (typeof DAY_DATES !== 'undefined' && DAY_DATES) ? DAY_DATES[dragState.day] : null;
-  // Remove drag ghost block
-  if (dragState.block && dragState.block.parentElement) dragState.block.remove();
+  // Hand the drag ghost to the preview list instead of removing it: the next
+  // clearPreviewBlocks() takes it away in the same task that draws the real
+  // preview, so the proposed block never vanishes for a frame (drag flash).
+  if (dragState.block && dragState.block.parentElement && typeof _previewBlocks !== 'undefined') {
+    _previewBlocks.push({ el: dragState.block, col: dragState.block.parentElement });
+  } else if (dragState.block && dragState.block.parentElement) dragState.block.remove();
   dragState.block = null;
   if (typeof openBookingPanel === 'function') {
     // A drag while the panel is open re-picks the time and keeps the form.
@@ -24468,7 +24472,10 @@ function _bspApplyTimingPrefill(opts) {
     // saving (ensureDayBase in confirmBooking).
     // Apply prefill to timing fields after panel opens
     if (opts && (opts.startH !== undefined || opts.day)) {
-      setTimeout(() => _bspApplyTimingPrefill(opts), 20);
+      // A grid pick draws its preview in the same frame the panel opens —
+      // a timer here left the calendar with no proposed block for a frame.
+      if (opts.fromDrag) _bspApplyTimingPrefill(opts);
+      else setTimeout(() => _bspApplyTimingPrefill(opts), 20);
     } else if (!(opts && opts.keepState)) {
       // No slot clicked — a fresh form: 9:00, an hour, no day picked. The
       // last booking's day and time are not remembered.
