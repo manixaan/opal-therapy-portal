@@ -17607,6 +17607,11 @@ function commitMove() {
   // Travel + gap overlays need to be refreshed now that the block has moved/resized
   if (typeof refreshDayOverlays === 'function') refreshDayOverlays(newDay);
   if (typeof refreshDayOverlays === 'function' && origDay && origDay !== newDay) refreshDayOverlays(origDay);
+  // Re-check clashes now: the CONFLICT badge used to stay on a moved or resized
+  // tile until the next calendar sync redrew the week.
+  if (!window.OUTLOOK_ONLY && typeof detectAndMarkCalendarConflicts === 'function') {
+    requestAnimationFrame(() => detectAndMarkCalendarConflicts());
+  }
   // Chain: moved to the end of a day → take over where that day was going to end.
   // (An undo replay skips it: the travel the move changed is put back by the same undo step.)
   if (!__calMoveUndoReplaying && typeof travelChainAfterMove === 'function') setTimeout(() => travelChainAfterMove(id), 0);
