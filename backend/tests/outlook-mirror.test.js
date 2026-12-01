@@ -183,13 +183,15 @@ describe('PATCH /api/outlook/events/:dbId — app → Outlook update propagation
     expect(outlookApi.updateOutlookEvent).not.toHaveBeenCalled();
   });
 
-  test('row without an outlook_id (portal-only event) is edited locally, Outlook untouched', async () => {
+  // 1 Dec 2026 (100): an unlinked event is handed to the Outlook push sweep
+  // (which creates it, never updates) — here the sweep cannot run, so 'queued'.
+  test('row without an outlook_id (portal-only event) is edited locally, queued for the push sweep', async () => {
     primePoolQuery({ outlookId: null });
 
     const res = await request(buildApp()).patch(`/api/outlook/events/${DB_ID}`).send(patchBody);
 
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ ok: true, savedToDb: true, savedToOutlook: false, outlookStatus: 'not_linked' });
+    expect(res.body).toMatchObject({ ok: true, savedToDb: true, savedToOutlook: false, outlookStatus: 'queued' });
     expect(db.updateEvent).toHaveBeenCalledTimes(1);
     // Nothing to mirror, so nothing is left waiting for Outlook.
     expect(db.updateEvent.mock.calls[0][1].syncStatus).toBeUndefined();

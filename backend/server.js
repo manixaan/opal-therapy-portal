@@ -1057,6 +1057,15 @@ setTimeout(() => {
   runDeltaSyncForAllUsers();
 }, 5000);
 
+// Outlook push sweep (migration 100): portal-made events whose Outlook create
+// or update failed are retried with backoff. Advisory-locked, so only one app
+// instance pushes at a time; inert while ENABLE_OUTLOOK_WRITE is off.
+setTimeout(() => {
+  const outlookPushSweep = require('./outlook-push-sweep');
+  console.log(`⏱️  Outlook push sweep started (every ${outlookPushSweep.SWEEP_INTERVAL_MS / 60000} minutes)`);
+  outlookPushSweep.startTimer(outlookPushSweep.defaultDeps());
+}, 20000);
+
 // ===== SPLOSE BACKGROUND POLLER =====
 // Extracted to splose-poller.js (dependency-injected, unit-tested). Detects
 // Splose-side cancellations every 15 minutes and converges local + Outlook.

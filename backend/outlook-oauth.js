@@ -296,6 +296,17 @@ async function getOutlookCalendarEvents(accessToken, startDate, endDate) {
   }
 }
 
+// A write failure keeps its HTTP status (and Retry-After) so callers can tell
+// throttling (429) and auth failures (401/403) from everything else.
+function graphError(message, cause) {
+  const err = new Error(message);
+  const status = cause && cause.response && cause.response.status;
+  if (status) err.status = status;
+  const ra = cause && cause.response && cause.response.headers && cause.response.headers['retry-after'];
+  if (ra != null && Number.isFinite(Number(ra))) err.retryAfterSec = Number(ra);
+  return err;
+}
+
 // ===== STEP 6: CREATE EVENT IN OUTLOOK =====
 // Create a new event in user's calendar
 
@@ -322,6 +333,9 @@ async function createOutlookEvent(accessToken, eventData) {
       categories: eventData.categories?.length ? eventData.categories : [],
       isReminderOn: true,
       reminderMinutesBeforeStart: 15,
+      // Graph de-duplicates a retried POST carrying the same transactionId,
+      // so a create that reached Outlook but was never linked is not doubled.
+      ...(eventData.transactionId ? { transactionId: String(eventData.transactionId) } : {}),
       // Note: Graph open extensions cannot be embedded in the POST body —
       // they require a separate POST to /events/{id}/extensions after creation.
       // We track the link between our DB record and Outlook via outlook_id stored
@@ -346,7 +360,7 @@ async function createOutlookEvent(accessToken, eventData) {
     };
   } catch (error) {
     console.error('Error creating Outlook event:', error.response?.data || error.message);
-    throw new Error('Failed to create event in Outlook');
+    throw graphError('Failed to create event in Outlook', error);
   }
 }
 
@@ -387,7 +401,7 @@ async function updateOutlookEvent(accessToken, outlookEventId, eventData) {
     };
   } catch (error) {
     console.error('Error updating Outlook event:', error.response?.data || error.message);
-    throw new Error('Failed to update event in Outlook');
+    throw graphError('Failed to update event in Outlook', error);
   }
 }
 

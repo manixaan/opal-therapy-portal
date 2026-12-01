@@ -32,6 +32,7 @@ function defaultDeps() {
     flags: require('./feature-flags'),
     syncPrefs: require('./sync-preferences'),
     getValidAccessToken: (user) => require('./routes').getValidAccessToken(user),
+    pushSweep: (opts) => require('./outlook-push-sweep').runSweep(opts),
     notifyQueued: (userId) => require('./splose-sync-routes').notifyQueued(userId),
     storeNotification: (userId, payload) => {
       try {
@@ -152,6 +153,25 @@ async function moveEvent(p, deps = defaultDeps()) {
   const splose = (startTime || endTime)
     ? await queueSplose(deps, { dbId, actorId, prefs, title })
     : 'off';
+
+  // Never in Outlook yet (its create failed or was held): an edit is the
+  // moment to try again. The sweep does the create — it alone checks for an
+  // existing copy first and holds the lock, so no duplicate can be made.
+  if (!outlookId && deps.pushSweep && deps.flags.isOutlookWriteEnabled()
+      && deps.syncPrefs.allows(prefs, 'portal_to_outlook', { start: startTime })
+      && await deps.db.getUser(userId).then((u) => !!(u && u.access_token), () => false)) {
+    let outlookStatus = 'queued';
+    try {
+      await deps.db.pool.query(`UPDATE events SET outlook_push_next_at = NULL WHERE id = $1 AND outlook_id IS NULL`, [dbId]);
+      await deps.pushSweep({ userId });
+      const r = await deps.db.pool.query(`SELECT outlook_id FROM events WHERE id = $1`, [dbId]);
+      const linked = r.rows[0] && r.rows[0].outlook_id;
+      if (linked) return { ok: true, outlookId: linked, savedToDb: true, savedToOutlook: true, outlookStatus: 'created', splose };
+    } catch (err) {
+      console.warn('⚠️  Outlook push after edit failed (left for the sweep):', err.message);
+    }
+    return { ok: true, outlookId: null, savedToDb: true, savedToOutlook: false, outlookStatus, splose };
+  }
 
   if (!mirrorToOutlook) {
     return { ok: true, outlookId: outlookId || null, savedToDb: true, savedToOutlook: false,

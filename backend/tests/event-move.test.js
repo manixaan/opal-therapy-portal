@@ -90,3 +90,30 @@ test('a title-only edit never touches the Splose queue', async () => {
   expect(r.splose).toBe('off');
   expect(deps.draftSync.enqueueChange).not.toHaveBeenCalled();
 });
+
+describe('an edit of an event that never reached Outlook (100)', () => {
+  test('portal → Outlook on: the push sweep creates it', async () => {
+    const pushSweep = jest.fn(async () => ({}));
+    const deps = makeDeps({ pushSweep, syncPrefs: { effectiveOrNull: async () => ({}), allowsLinked: () => true, allows: () => true } });
+    deps.db.pool.query.mockImplementation(async (sql) => (/SELECT outlook_id FROM events/.test(sql) ? { rows: [{ outlook_id: 'OL-new' }] } : { rows: [] }));
+    const r = await moveEvent({ userId: 'u1', dbId: 'e1', outlookId: null, fields: FIELDS }, deps);
+    expect(pushSweep).toHaveBeenCalledWith({ userId: 'u1' });
+    expect(r).toMatchObject({ outlookId: 'OL-new', savedToOutlook: true, outlookStatus: 'created' });
+    expect(deps.outlookApi.updateOutlookEvent).not.toHaveBeenCalled();
+  });
+
+  test('portal → Outlook off or manual: nothing is sent', async () => {
+    const pushSweep = jest.fn();
+    const deps = makeDeps({ pushSweep, syncPrefs: { effectiveOrNull: async () => ({}), allowsLinked: () => false, allows: () => false } });
+    const r = await moveEvent({ userId: 'u1', dbId: 'e1', outlookId: null, fields: FIELDS }, deps);
+    expect(pushSweep).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ savedToOutlook: false, outlookStatus: 'not_linked' });
+  });
+
+  test('a sweep failure keeps the edit and reports queued', async () => {
+    const deps = makeDeps({ pushSweep: jest.fn(async () => { throw new Error('x'); }),
+      syncPrefs: { effectiveOrNull: async () => ({}), allowsLinked: () => true, allows: () => true } });
+    const r = await moveEvent({ userId: 'u1', dbId: 'e1', outlookId: null, fields: FIELDS }, deps);
+    expect(r).toMatchObject({ ok: true, savedToOutlook: false, outlookStatus: 'queued' });
+  });
+});

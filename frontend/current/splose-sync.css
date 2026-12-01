@@ -131,3 +131,12 @@
   .ssp-row { grid-template-columns: 24px 1fr; }
   .ssp-row > .ssp-discard { grid-column: 2; justify-self: start; }
 }
+
+/* Not in Outlook (100): Sync › To check list + calendar tile marker */
+.ssp-nio { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #e3c98f; border-radius: 8px; background: #fdf6e7; color: #3b2d0c; }
+.ssp-nio-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ssp-nio-msg { margin-top: 6px; font-size: 12px; }
+.ssp-nio-list { margin: 8px 0 0; padding: 0; list-style: none; max-height: 180px; overflow: auto; font-size: 12px; }
+.ssp-nio-list li { padding: 3px 0; border-top: 1px solid #f0e2c0; }
+.ssp-nio-list .w, .ssp-nio-list .k { color: #7a6431; }
+.nio-tile-mark { position: absolute; right: 2px; bottom: 2px; z-index: 2; padding: 0 4px; border-radius: 3px; background: #fff3d6; color: #6b4e0f; font-size: 9px; line-height: 13px; font-weight: 600; pointer-events: none; white-space: nowrap; }
