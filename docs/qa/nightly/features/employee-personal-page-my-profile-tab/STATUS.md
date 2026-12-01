@@ -20,7 +20,7 @@ No unguarded route found.
 
 ## Tests and results
 - **No `backend/tests/profile-routes.test.js` and no `backend/tests/integration/*profile*.itest.js` exist.** Grepped the whole unit and integration suite for "cpd" and "leave" — every hit is an incidental mention in an unrelated test file, not a profile-routes test.
-- Browser QA row I: "Setup card + profile sections render; no fake-success strings in the served build; disabled features read 'Coming soon'/'Preview only — not saved' — 3/3." This proves the tab renders, but not the leave/CPD approve-reject round trip.
+- Browser QA row I: "Setup card + profile sections render; no fake-success strings in the served build; disabled features read 'Coming soon'/'Preview only — not saved' — 3/3." Per the last audit's own note, this row is dated 2026-08-01 and describes leave/CPD as "Preview only — not saved" — that predates the real feature (`profile.js` now wires real calls), so it is **stale evidence**, not current proof the tab renders correctly today.
 
 ## Open tasks from the tracker
 - **Review Portal Structure** (todo) — "review the portal structure for my profile TAB

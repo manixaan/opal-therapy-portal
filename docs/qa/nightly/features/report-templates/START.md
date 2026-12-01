@@ -1,4 +1,4 @@
-/opal-feature
+/opal-critical
 
 **Idea:** Report Templates
 
