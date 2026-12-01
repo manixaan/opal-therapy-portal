@@ -90,7 +90,7 @@ describe('session pricing by zone (scenarios A–D)', () => {
 
   test('a session line uses actual minutes ÷ 60, no invented rounding', () => {
     const line = S.buildSessionLine({ serviceDate: '2026-09-25', minutes: 30, rate: rateFor(7), mmm: 7 });
-    expect(line.description).toBe('25 Sep 2026, 30 minutes, Therapy Session');
+    expect(line.description).toBe('25 Sep 2026, 30 minutes, Therapy Session (Occupational Therapy)');
     expect(M.qtyToString(line.quantityE4)).toBe('0.5000');
     expect(line.amountCents).toBe(14550);
     expect(line.itemCode).toBe('15_617_0128_1_3');

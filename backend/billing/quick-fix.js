@@ -92,7 +92,7 @@ async function addCaseNoteLine(tx, { orgId, userId, eventId, minutes }) {
   const unit = M.toCents(sess.unit_price);
   const amount = M.lineAmount(qE4, unit);
   const gst = S.gstFor(amount, sess.tax_treatment);
-  const description = `${sess.sd ? S.displayDate(sess.sd) + ', ' : ''}${S.minutesText(mins)}, Case noting (Occupational Therapy)`;
+  const description = `${sess.sd ? S.displayDate(sess.sd) + ', ' : ''}${S.minutesText(mins)}, Case noting and documentation (Occupational Therapy)`;
   // Case noting is non-face-to-face: the session's base code with the _NF suffix.
   const baseCode = sess.item_code ? String(sess.item_code).replace(/_[A-Z]{2}$/, '') : null;
   const itemCode = S.claimCode(baseCode, 'NON_FACE_TO_FACE');
@@ -163,7 +163,7 @@ async function addTravelBlockLine(tx, { orgId, userId, eventId, clientId, rateCa
   const qE4 = M.toQtyE4((mins / 60).toFixed(4));
   const amount = M.lineAmount(qE4, rate.travelRateCents);
   const gst = S.gstFor(amount, inv.tax_treatment);
-  const description = `${S.displayDate(ev.local_date)}, ${mins} minutes, Provider Travel`;
+  const description = `${S.displayDate(ev.local_date)}, Provider Travel`;
   const { rows: [l] } = await tx.query(
     `INSERT INTO invoice_lines (invoice_id, organisation_id, component, client_id, practitioner_user_id, service_date, item_code,
         description, duration_minutes, quantity, unit_price, gst_rate, gst_amount, amount, is_overridden, calculation, sort_order, mmm_zone,

@@ -182,7 +182,7 @@ async function loadNf2fBlocks(q, orgId, { from, to, practitionerIds, eventIds, t
   return rows;
 }
 
-const NF2F_ACTIVITY = { 'case-noting': 'Case noting', 'case-management': 'Case management', 'resource-prep': 'Resource preparation',
+const NF2F_ACTIVITY = { 'case-noting': 'Case noting and documentation', 'case-management': 'Case management', 'resource-prep': 'Resource Preparation',
   emails: 'Emails', 'phone-calls': 'Phone calls' };
 
 /**
@@ -1375,7 +1375,7 @@ async function runInvoicing(opts) {
     // A case-noting block booked after a quick-fix case-noting line: the calendar's
     // block is billed, the typed-in line steps aside (never both).
     for (const n of nf2f) {
-      if (n.blocked || n.activity !== 'Case noting') continue;
+      if (n.blocked || n.activity !== NF2F_ACTIVITY['case-noting']) continue;
       const { rows: replaced } = await tx.query(
         `UPDATE invoice_lines l SET line_status = 'REMOVED', removed_reason = 'Replaced by the calendar case-noting block', removed_at = NOW(), updated_at = NOW()
            FROM invoices i, invoice_lines s

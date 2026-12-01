@@ -99,6 +99,12 @@ function claimCode(base, claimType) {
   return `${base}_${sfx}`;
 }
 
+/** Every OT line names the discipline once: "Therapy Session" → "Therapy Session (Occupational Therapy)". */
+function withDiscipline(label) {
+  const l = String(label || 'Therapy Session').trim();
+  return /\(Occupational Therapy\)$/i.test(l) ? l : `${l} (Occupational Therapy)`;
+}
+
 function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'Therapy Session', telehealth = false, mmmSnapshot = null, cancellation = false }) {
   const qtyE4 = M.minutesToHoursQty(minutes, 1);
   const unitCents = rate.sessionRateCents;
@@ -107,10 +113,10 @@ function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'The
     component: 'SESSION',
     itemCode: claimCode(rate.rule.sessionItemCode, cancellation ? 'CANCELLATION' : telehealth ? 'TELEHEALTH' : null),
     description: cancellation
-      ? `${displayDate(serviceDate)}, ${minutes} minutes, Short-notice cancellation, ${sessionLabel}`
+      ? `${displayDate(serviceDate)}, ${minutes} minutes, Cancellation (Occupational Therapy)`
       : telehealth
         ? `${displayDate(serviceDate)}, ${minutes} minutes, Telehealth (Occupational Therapy)`
-        : `${displayDate(serviceDate)}, ${minutes} minutes, ${sessionLabel}`,
+        : `${displayDate(serviceDate)}, ${minutes} minutes, ${withDiscipline(sessionLabel)}`,
     serviceDate,
     durationMinutes: minutes,
     quantityE4: qtyE4,

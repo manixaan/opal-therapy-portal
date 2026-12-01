@@ -145,11 +145,11 @@ describe('invoicing a cancellation', () => {
       .toMatchObject({ state: 'BILLABLE', minutes: 60, cancellation: true });
   });
 
-  test('its line says Short-notice cancellation, at the normal session rate', () => {
+  test('its line says Cancellation (Occupational Therapy), at the normal session rate', () => {
     const rate = RC.resolveRule([CARD], { serviceDate: '2026-09-25', mmm: 7 });
     const normal = S.buildSessionLine({ serviceDate: '2026-09-25', minutes: 60, rate, mmm: 7 });
     const line = S.buildSessionLine({ serviceDate: '2026-09-25', minutes: 60, rate, mmm: 7, cancellation: true });
-    expect(line.description).toBe('25 Sep 2026, 60 minutes, Short-notice cancellation, Therapy Session');
+    expect(line.description).toBe('25 Sep 2026, 60 minutes, Cancellation (Occupational Therapy)');
     expect(line.amountCents).toBe(normal.amountCents);
     expect(line.calculation.cancellation).toBe(true);
   });
