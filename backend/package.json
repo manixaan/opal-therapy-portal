@@ -62,6 +62,9 @@
   },
   "overrides": {
     "brace-expansion": "5.0.12",
-    "qs": "^6.16.0"
+    "qs": "^6.16.0",
+    "engine.io-client": {
+      "ws": "^8.23.1"
+    }
   }
 }
