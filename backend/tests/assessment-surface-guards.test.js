@@ -795,6 +795,8 @@ describe('changed assets are cache-busted', () => {
       // 1: Calendar → Blocks to review — outside-the-portal blocks classified
       // and settled (migration 086).
       ['block-review.js', 4], ['block-review.css', 4],
+      // 1: calendar-bill-icon is new — billing-status icon on billable tiles.
+      ['calendar-bill-icon.js', 1], ['calendar-bill-icon.css', 1],
       // 2: Opa chat streams — answers arrive over /api/opa/chat/stream as
       // SSE deltas rendered incrementally, with the JSON route kept as the
       // fallback. Stale JS here would post to the old route and lose the
