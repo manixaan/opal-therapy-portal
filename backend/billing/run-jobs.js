@@ -188,6 +188,36 @@ async function changedSince(q, orgId, since, now, tz) {
   return rows.map(r => ({ userId: r.user_id, from: r.from_date, to: r.to_date }));
 }
 
+/**
+ * Refresh the drafts for the weeks these events fall in, for their
+ * practitioner — right after a block review confirm/dismiss (1 Dec 2026), so
+ * Needs attention clears at once instead of on the next live pass. Only for
+ * organisations with auto drafts on (the same switch as the live pass).
+ */
+async function refreshDraftsForEvents(eventIds, { pool = defaultPool, now = new Date(), run = Gen.runInvoicing } = {}) {
+  if (!eventIds || !eventIds.length) return [];
+  const { rows } = await pool.query(
+    `SELECT u.organisation_id, e.user_id,
+            to_char(MIN(date_trunc('week', ((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date), 'YYYY-MM-DD') AS from_date,
+            to_char(MAX(date_trunc('week', ((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date + 6), 'YYYY-MM-DD') AS to_date
+       FROM events e JOIN users u ON u.id = e.user_id
+       JOIN billing_settings bs ON bs.organisation_id = u.organisation_id AND bs.auto_drafts_enabled = TRUE
+      WHERE e.id = ANY($1::uuid[])
+      GROUP BY u.organisation_id, e.user_id`, [eventIds]);
+  const done = [];
+  for (const r of rows) {
+    if ([...jobs.values()].some(j => j.orgId === r.organisation_id && j.state === 'RUNNING')) continue; // a run in progress covers it
+    try {
+      await run({ pool, orgId: r.organisation_id, userId: null, from: r.from_date, to: r.to_date, practitionerIds: [r.user_id], kind: 'NORMAL', now });
+      done.push({ orgId: r.organisation_id, userId: r.user_id, from: r.from_date, to: r.to_date, ok: true });
+    } catch (e) {
+      console.error('invoicing review refresh failed:', e && e.message);
+      done.push({ orgId: r.organisation_id, userId: r.user_id, ok: false });
+    }
+  }
+  return done;
+}
+
 /** One pass over every organisation with auto drafts on. Exposed for tests. */
 async function liveDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.runInvoicing } = {}) {
   const { rows } = await pool.query(
@@ -287,4 +317,4 @@ function startAutoDrafts({ pool = defaultPool } = {}) {
   return true;
 }
 
-module.exports = { liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };
+module.exports = { refreshDraftsForEvents, liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };

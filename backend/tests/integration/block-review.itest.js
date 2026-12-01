@@ -58,6 +58,7 @@ let org, me, app;
 beforeEach(async () => {
   await truncateAll();
   routes._resetForTests();
+  routes._setRefreshForTests(async () => []);
   org = await seedOrganisation();
   me = await seedUser({ role: 'therapist', organisation_id: org.id });
   app = buildApp();
@@ -83,7 +84,7 @@ test('a confident Outlook guess is applied, flagged, and held out of invoicing u
   const ev = await outlookBlock(me.id, { title: 'Assessment – Harper Testwell' });
   const res = await get(me);
   expect(res.status).toBe(200);
-  expect(res.body.counts).toEqual({ guessed: 1, needsInput: 0 });
+  expect(res.body.counts).toEqual({ guessed: 1, needsInput: 0, clientPending: 0 });
   const b = res.body.blocks[0];
   expect(b.guess).toMatchObject({ kind: 'assessment', clientId: '9001', location: '12 Example Street, Applecross WA 6153' });
 
@@ -129,7 +130,7 @@ test('a confident Outlook guess is applied, flagged, and held out of invoicing u
 test('a block with gaps is left untouched until a person fills them', async () => {
   const ev = await outlookBlock(me.id, { title: 'Session' });
   const res = await get(me);
-  expect(res.body.counts).toEqual({ guessed: 0, needsInput: 1 });
+  expect(res.body.counts).toEqual({ guessed: 0, needsInput: 1, clientPending: 0 });
   expect(res.body.blocks[0].guess.missing).toContain('client');
   const after = await eventRow(ev.id);
   expect(after.event_type).toBe('outlook');
@@ -199,17 +200,20 @@ test('a Splose appointment Splose fully describes still waits for a person (befo
   expect(await candidates([ev.id])).toHaveLength(1);
 });
 
-test('confirm-guessed accepts applied guesses only, never one at a place (it needs before/after)', async () => {
+test('confirm-guessed accepts applied guesses only; one at a place takes "as the day runs" travel (1 Dec 2026)', async () => {
   const a = await outlookBlock(me.id, { title: 'Lunch' });
   const b = await outlookBlock(me.id, { title: 'Session' });
   const c = await outlookBlock(me.id, { title: 'Assessment – Harper Testwell' });
   await get(me);
   expect((await reviewRow(c.id)).status).toBe('guessed');
   const r = await post(me, '/api/block-review/confirm-guessed', { eventIds: [a.id, b.id, c.id] });
-  expect(r.body).toEqual({ confirmed: 1, needTravel: 1 });
+  expect(r.body).toEqual({ confirmed: 2, defaultedTravel: 1, needTravel: 0 });
   expect((await reviewRow(a.id)).status).toBe('confirmed');
   expect((await reviewRow(b.id)).status).toBe('needs_input');
-  expect((await reviewRow(c.id)).status).toBe('guessed');
+  expect((await reviewRow(c.id)).status).toBe('confirmed');
+  expect((await eventRow(c.id)).custom_metadata.travel).toEqual({
+    before: { kind: 'route', purpose: 'route', source: 'day_route_default' },
+    after: { kind: 'route', purpose: 'route', source: 'day_route_default' } });
 });
 
 test('a client off the caller’s caseload cannot be attached', async () => {

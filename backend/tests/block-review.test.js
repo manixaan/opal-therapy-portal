@@ -190,3 +190,39 @@ describe('travel answers (before / after)', () => {
     expect(r.spec.lat).toBeUndefined();
   });
 });
+
+describe('intake (1 Dec 2026)', () => {
+  const BR = require('../block-review');
+  test('intakeSkipReason: all-day, free, declined, unanswered invitee; organiser and Splose pass', () => {
+    expect(BR.intakeSkipReason({ origin: 'outlook', outlook_is_all_day: true })).toBe('all_day');
+    expect(BR.intakeSkipReason({ origin: 'outlook', outlook_show_as: 'Free' })).toBe('free');
+    expect(BR.intakeSkipReason({ origin: 'outlook', outlook_response: 'declined' })).toBe('declined');
+    expect(BR.intakeSkipReason({ origin: 'outlook', outlook_is_organizer: false, outlook_response: 'tentativelyAccepted' })).toBe('invitee');
+    expect(BR.intakeSkipReason({ origin: 'outlook', outlook_is_organizer: false, outlook_response: 'accepted' })).toBeNull();
+    expect(BR.intakeSkipReason({ origin: 'outlook', outlook_is_organizer: true, outlook_response: 'organizer' })).toBeNull();
+    expect(BR.intakeSkipReason({ origin: 'splose', outlook_is_all_day: true })).toBeNull();
+  });
+  test('Teams join link → telehealth; Outlook Travel → travel block asking for the route', () => {
+    const t = BR.classifyBlock({ title: 'Session – Ann Example', teams_join_link: 'https://teams.microsoft.com/x' }, { clients: [] });
+    expect(t.kind).toBe('telehealth');
+    const tr = BR.classifyBlock({ title: 'Drive', event_type: 'travel' }, { clients: [] });
+    expect(tr).toMatchObject({ kind: 'travel-block', status: 'needs_input', needsTravel: false });
+    expect(tr.missing).toContain('route');
+    expect(BR.kindFromText('Flight QF123 check in', '')).toBe('flight-checkin');
+  });
+  test('buildBooking goes through validateBooking (route, clients, pending client)', () => {
+    expect(BR.buildBooking('travel-block', null).error).toMatch(/start and an end/);
+    expect(BR.buildBooking('case-noting', null, { clients: [{ id: '1', fullName: 'A' }, { id: '2', fullName: 'B' }] }).booking.clients).toHaveLength(2);
+    expect(BR.buildBooking('therapy', null, { pendingClientName: 'New Person' }).booking).toMatchObject({ clientId: null, pendingClientName: 'New Person' });
+    expect(BR.buildBooking('therapy', null).error).toMatch(/client/);
+  });
+  test('"as the day runs" travel answer resolves to nothing on the day route', () => {
+    const { resolveSpec } = require('../billing/day-route');
+    expect(BR.travelSpecFrom({ mode: 'route' }).spec).toEqual(BR.routeDefault());
+    expect(resolveSpec(BR.routeDefault(), {})).toBeNull();
+  });
+  test('fingerprint changes when the block goes online', () => {
+    const ev = { title: 'x', start_time: '2026-01-01', end_time: '2026-01-01' };
+    expect(BR.fingerprintOf(ev)).not.toBe(BR.fingerprintOf({ ...ev, is_teams_meeting: true }));
+  });
+});

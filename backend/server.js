@@ -902,6 +902,8 @@ async function runDeltaSyncForAllUsers(opts = {}) {
         const BATCH = 20;
         for (let i = 0; i < changed.length; i += BATCH) {
           await Promise.all(changed.slice(i, i + BATCH).map(async ev => {
+            // A recurring series' master is a pattern, not a slot (occurrences carry the times).
+            if (ev.type === 'seriesMaster') return;
             if (ev.isCancelled) {
               const g = await db.softDeleteEventByOutlookId(user.id, ev.outlookId);
               if (g) cancelled++;
@@ -964,6 +966,13 @@ async function runDeltaSyncForAllUsers(opts = {}) {
           }
         }
         if (newToken && !deltaDeletionsBlocked) await db.saveDeltaState(user.id, newToken);
+
+        // Intake (1 Dec 2026): new or changed Outlook blocks are classified now,
+        // not only when someone opens "To check" — so they are held from billing.
+        if (upserted > 0) {
+          const br = await require('./block-review-routes').sweepForUser(user.id, { log: (m) => console.warn(`[block-review] ${m}`) });
+          if (br.classified) io.to(`user:${user.id}`).emit('blockReviewChanged', { classified: br.classified });
+        }
 
         stats.usersProcessed++;
         stats.upserted += upserted;

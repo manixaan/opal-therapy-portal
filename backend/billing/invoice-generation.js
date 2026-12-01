@@ -117,8 +117,21 @@ function validRange(from, to) {
 // (block-review.js, migration 086) is not invoiced until a person confirms it.
 // A block made outside the portal bills only once a person has reviewed it
 // (19 Nov 2026: needs_input is held too — it may carry a Splose client).
+//
+// Intake (1 Dec 2026), precisely: an event is held when
+//   • it has an open review (guessed, needs_input, or client_pending — a
+//     client not yet on the caseload), or
+//   • it was made in Outlook (created_by_source/source 'outlook' and an
+//     outlook_id — a row with no Outlook id never came from Outlook), is not a
+//     Splose appointment (no splose_id), and has no CONFIRMED review — so an
+//     Outlook "Client Appointment" bills only after a person confirms it, even
+//     before the sweep has reached it. Dismissed counts as not confirmed.
+// Portal-made events (source 'app') and Splose-linked events are unaffected
+// by the second rule.
 const HELD_FOR_REVIEW =
-  `NOT EXISTS (SELECT 1 FROM event_block_reviews br WHERE br.event_id = e.id AND br.status IN ('guessed', 'needs_input'))`;
+  `NOT EXISTS (SELECT 1 FROM event_block_reviews br WHERE br.event_id = e.id AND br.status IN ('guessed', 'needs_input', 'client_pending'))
+   AND NOT (COALESCE(e.created_by_source, e.source) = 'outlook' AND e.outlook_id IS NOT NULL AND e.splose_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM event_block_reviews brc WHERE brc.event_id = e.id AND brc.status = 'confirmed'))`;
 
 async function loadCandidateEvents(q, orgId, { from, to, practitionerIds, clientIds, eventIds, tz }) {
   const params = [orgId, from, to, tz];
@@ -733,6 +746,7 @@ async function prepare(q, orgId, opts) {
               COALESCE(tp.display_name, u.name) AS practitioner_name
          FROM events e JOIN users u ON u.id = e.user_id LEFT JOIN therapist_profiles tp ON tp.user_id = u.id
         WHERE u.organisation_id = $1 AND e.event_type = 'travel' AND COALESCE(e.is_deleted, FALSE) = FALSE
+          AND ${HELD_FOR_REVIEW}
           AND LOWER(COALESCE(e.status, '')) <> 'cancelled' AND e.end_time <= NOW()
           AND ((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date BETWEEN $2::date AND $3::date
           AND NOT EXISTS (SELECT 1 FROM billing_event_decisions d WHERE d.event_id = e.id)` + tw, tparams);
@@ -1100,6 +1114,7 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
     'COALESCE(e.is_deleted, FALSE) = FALSE',
     `e.custom_metadata->'booking'->>'group' = 'report'`,
     `e.custom_metadata->'booking'->>'clientId' IS NOT NULL`,
+    HELD_FOR_REVIEW,
   ];
   if (opts.practitionerIds && opts.practitionerIds.length) { params.push(opts.practitionerIds); where.push(`e.user_id = ANY($${params.length}::uuid[])`); }
   if (opts.eventIds && opts.eventIds.length) { params.push(opts.eventIds); where.push(`e.id = ANY($${params.length}::uuid[])`); }

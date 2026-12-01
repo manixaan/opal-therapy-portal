@@ -1009,6 +1009,19 @@ async function upsertOutlookEvent(userId, eventData) {
   const eventType = eventData.eventType || 'meeting';
   // created_by_source records the origin system permanently ('app' or 'outlook')
   const createdBySource = eventData.createdBySource || 'outlook';
+  // Intake facts (migration 101) — absence-preserving like title/location:
+  // undefined/null = Graph said nothing, keep what is stored.
+  const bOrNull = (v) => (v === undefined || v === null ? null : !!v);
+  const onlineKnown = eventData.isTeamsMeeting !== undefined && eventData.isTeamsMeeting !== null;
+  const intake = [
+    onlineKnown ? !!eventData.isTeamsMeeting : null,          // $14 is_teams_meeting
+    onlineKnown ? (eventData.teamsJoinLink || null) : null,   // $15 teams_join_link (only with $14)
+    bOrNull(eventData.isAllDay),                              // $16
+    eventData.showAs || null,                                 // $17
+    eventData.responseStatus || null,                         // $18
+    bOrNull(eventData.isOrganizer),                           // $19
+    eventData.seriesMasterId || null,                         // $20
+  ];
 
   // Cancelled events: mark the local Outlook-sourced record as deleted.
   if (isCancelled) {
@@ -1092,12 +1105,20 @@ async function upsertOutlookEvent(userId, eventData) {
           created_by_source        = COALESCE(created_by_source, $12),
           -- Stamp ownership (only update if not already set — backfill is separate)
           therapist_profile_id     = COALESCE(therapist_profile_id, $10),
-          organisation_id          = COALESCE(organisation_id,      $11)
+          organisation_id          = COALESCE(organisation_id,      $11),
+          is_teams_meeting         = COALESCE($14, is_teams_meeting),
+          teams_join_link          = CASE WHEN $14::boolean IS NULL THEN teams_join_link ELSE $15 END,
+          online_recheck           = CASE WHEN $14::boolean IS NULL THEN online_recheck ELSE FALSE END,
+          outlook_is_all_day       = COALESCE($16, outlook_is_all_day),
+          outlook_show_as          = COALESCE($17, outlook_show_as),
+          outlook_response         = COALESCE($18, outlook_response),
+          outlook_is_organizer     = COALESCE($19, outlook_is_organizer),
+          outlook_series_master_id = COALESCE($20, outlook_series_master_id)
       WHERE id = $9
       RETURNING *
     `, [titleParam, startTime, endTime, locationParam, cats, iCalUId, changeKey, lastModifiedAt,
         existing.rows[0].id, therapistProfileId, organisationId, createdBySource,
-        lastModifiedAt || null]);
+        lastModifiedAt || null, ...intake]);
     return result.rows[0];
   } else {
     const result = await pool.query(`
@@ -1107,17 +1128,20 @@ async function upsertOutlookEvent(userId, eventData) {
         outlook_ical_uid, outlook_change_key, outlook_last_modified_at,
         synced_at, is_deleted,
         therapist_profile_id, organisation_id,
-        created_by_source
+        created_by_source,
+        is_teams_meeting, teams_join_link, outlook_is_all_day, outlook_show_as,
+        outlook_response, outlook_is_organizer, outlook_series_master_id, online_recheck
       )
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
               $14, 'synced', 'outlook', $15,
               $9, $10, $11, CURRENT_TIMESTAMP, FALSE,
               $12, $13,
-              $14)
+              $14,
+              COALESCE($16, FALSE), $17, $18, $19, $20, $21, $22, $16::boolean IS NULL)
       RETURNING *
     `, [userId, titleForInsert, startTime, endTime, locationParam, outlookId, sploseId || null, cats,
         iCalUId, changeKey, lastModifiedAt, therapistProfileId, organisationId,
-        createdBySource, eventType]);
+        createdBySource, eventType, ...intake]);
     return result.rows[0];
   }
 }

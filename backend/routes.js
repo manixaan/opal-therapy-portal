@@ -622,6 +622,14 @@ router.post('/api/sync/outlook-initial', requireAuth, async (req, res) => {
           location:       ev.location || '',
           categories:     ev.categories || [],
           isCancelled:    ev.isCancelled || false,
+          // Intake facts (migration 101): online meeting, all-day, response, series.
+          isTeamsMeeting: !!ev.isTeamsMeeting,
+          teamsJoinLink:  ev.teamsJoinLink || null,
+          isAllDay:       ev.isAllDay,
+          showAs:         ev.showAs,
+          responseStatus: ev.responseStatus,
+          isOrganizer:    ev.isOrganizer,
+          seriesMasterId: ev.seriesMasterId,
           eventType:      classifyEventType(ev.categories || [], ev.isTeamsMeeting || false),
         };
 
@@ -664,6 +672,9 @@ router.post('/api/sync/outlook-initial', requireAuth, async (req, res) => {
     if (deduped.length > 0) {
       console.log(`🔀 Dedup: ${deduped.length} duplicate Outlook records removed`);
     }
+
+    // Intake (1 Dec 2026): classify the synced Outlook blocks for review now.
+    await require('./block-review-routes').sweepForUser(userId);
 
     console.log(`✅ Initial sync done — upserted=${upserted}, cancelled=${cancelled}, pruned=${pruned.length}, dupes=${deduped.length}, errors=${errors}`);
 
@@ -837,6 +848,7 @@ router.post('/api/sync/outlook-delta', requireAuth, async (req, res) => {
     let upserted = 0, cancelled = 0, removed = 0;
 
     for (const ev of changed) {
+      if (ev.type === 'seriesMaster') continue;
       if (ev.isCancelled) {
         // isCancelled = organizer cancelled the meeting — soft-delete locally.
         const gone = await db.softDeleteEventByOutlookId(userId, ev.outlookId);
@@ -849,6 +861,8 @@ router.post('/api/sync/outlook-delta', requireAuth, async (req, res) => {
         upserted++;
       }
     }
+
+    if (upserted > 0) await require('./block-review-routes').sweepForUser(userId);
 
     // @removed = event hard-deleted in Outlook — behind the deletion-volume
     // guard. When blocked, the delta token is NOT saved so the same deletions
@@ -2419,27 +2433,15 @@ async function createBookingCore(req, body) {
   // The booking type and its client (if any) stay on the event. A report or
   // non-face-to-face client lives here, NOT in client_id: client_id marks a
   // Splose appointment, and the reconciler would offer to publish it.
-  if (localDbId && booking) {
-    await db.pool.query(
-      `UPDATE events SET custom_metadata = COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('booking', $2::jsonb) WHERE id = $1`,
-      [localDbId, JSON.stringify(booking)]
-    ).catch(e => console.warn('⚠️  Booking type not stored (non-fatal):', e.message));
-  }
-
-  // The client link belongs to the event whether or not Splose sync is on
-  // (invoicing, case notes and travel all read it).
-  if (body.splose && body.splose.patientId) {
-    await db.pool.query(`UPDATE events SET client_id = $2, client_name = COALESCE(client_name, $3) WHERE id = $1`,
-      [localDbId, String(body.splose.patientId), body.splose.patientName || null]).catch(() => {});
-  }
-
-  // MMM zone picked in the Smart Booking panel — kept only when it is a real
-  // choice (differs from what the session address says). Billing only.
-  if (!dbEventId && body.mmmZone != null) {
-    await require('./billing/session-mmm-store').recordBookingZone(db.pool, {
-      eventId: localDbId, zone: body.mmmZone, address: location || '', userId: req.session.userId, explicit: body.mmmExplicit === true,
-    }).catch(e => console.warn('⚠️  Session MMM zone not stored (non-fatal):', e.message));
-  }
+  // One writer with the block review's confirm (booking-apply.js): booking,
+  // client link and MMM zone, each step non-fatal as before.
+  await require('./booking-apply').applyBooking(db.pool, localDbId, {
+    booking: localDbId ? booking : null,
+    clientLink: body.splose && body.splose.patientId ? { id: String(body.splose.patientId), name: body.splose.patientName || null } : null,
+    mmm: !dbEventId && body.mmmZone != null
+      ? { zone: body.mmmZone, address: location || '', userId: req.session.userId, explicit: body.mmmExplicit === true } : null,
+    tolerant: true,
+  });
 
   // 2. Draft-and-publish (058): a client booking that names its Splose client
   //    is queued for "Sync Splose" — nothing is written to Splose here.
