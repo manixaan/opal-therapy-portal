@@ -35,9 +35,23 @@ describe('money — decimal-safe', () => {
     expect(M.fromCents(19399)).toBe('193.99');
     expect(M.fromCents(-5)).toBe('-0.05');
   });
+  test('quantities are always 2 dp (owner, 2 Dec 2026)', () => {
+    expect(M.minutesToHoursQty(74, 3)).toBe(4100);        // 24.67 min → 0.41 h
+    expect(M.minutesToHoursQty(45)).toBe(7500);
+    expect(M.toQtyE4('0.3333')).toBe(3300);
+    expect(M.toQtyE4('0.335')).toBe(3400);                 // half-up
+    expect(M.qtyToString(6667)).toBe('0.67');
+    expect(M.qtyToString(10000)).toBe('1.00');
+    expect(M.qtyToString(-4150)).toBe('-0.42');
+    // quantity × rate = amount on the face, to the cent
+    const q = M.minutesToHoursQty(40);
+    expect(M.lineAmount(q, 19399)).toBe(Math.round(Number(M.qtyToString(q)) * 19399));
+  });
+
   test('a line amount is quantity × unit, half-up, no accumulation drift', () => {
     expect(M.lineAmount(5000, 29099)).toBe(14550); // 0.5 h × 290.99 = 145.495 → 145.50 (matches the CRM invoice)
-    expect(M.lineAmount(M.minutesToHoursQty(40), 19399)).toBe(12933);
+    // Quantities are 2 dp (owner, 2 Dec 2026): 40 min = 0.67 h, 0.67 × 193.99 = 129.97.
+    expect(M.lineAmount(M.minutesToHoursQty(40), 19399)).toBe(12997);
     let sum = 0; for (let i = 0; i < 1000; i++) sum += M.toCents('0.10');
     expect(sum).toBe(10000);
   });
@@ -91,7 +105,7 @@ describe('session pricing by zone (scenarios A–D)', () => {
   test('a session line uses actual minutes ÷ 60, no invented rounding', () => {
     const line = S.buildSessionLine({ serviceDate: '2026-09-25', minutes: 30, rate: rateFor(7), mmm: 7 });
     expect(line.description).toBe('25 Sep 2026, 30 minutes, Therapy Session (Occupational Therapy)');
-    expect(M.qtyToString(line.quantityE4)).toBe('0.5000');
+    expect(M.qtyToString(line.quantityE4)).toBe('0.50');
     expect(line.amountCents).toBe(14550);
     expect(line.itemCode).toBe('15_617_0128_1_3');
     expect(line.calculation.rateCard.version).toBe(1);
@@ -140,7 +154,7 @@ describe('travel allocation — the owner\'s NDIS rule book (21 Nov 2026)', () =
   test('wheatbelt 255 min, 4 clients → 63.75 each', () => {
     const out = alloc(255, 5, 4);
     expect(mins(out)).toEqual([63.75, 63.75, 63.75, 63.75]);
-    expect(out.allocations[0].hoursQtyE4).toBe(10625);                // 1.0625 h exactly
+    expect(out.allocations[0].hoursQtyE4).toBe(10600);                // 1.0625 h → 1.06 (2 dp)
     expect(out.report.unbilledMinutes).toBe(0);
   });
   test('remote (MMM6–7) 20 h, 20 clients → 1 h each, no cap, at the remote travel rate', () => {

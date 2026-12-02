@@ -101,6 +101,23 @@ function flagLockedLine(issues, claim, line, who) {
     fixTarget: { kind: 'invoice', invoiceId: claim.invoice_id, eventId: who.eventId, date: who.serviceDate } });
 }
 
+/**
+ * Early Intervention Under 9 (2 Dec 2026): booked with the booking panel's EI
+ * switch (booking.earlyIntervention, or a direct `-ei` kind), or named so by
+ * Splose/Outlook. EI work bills under its own NDIS codes, which are not on the
+ * rate card yet — so it is held, never billed under the standard code.
+ */
+const EI_TITLE = /early\s*intervention|under\s*9\b/i;
+function isEarlyIntervention(ev) {
+  const bk = (ev && ev.custom_metadata && ev.custom_metadata.booking) || {};
+  return bk.earlyIntervention === true || /-ei$/.test(String(bk.kind || '')) || EI_TITLE.test(String((ev && ev.title) || ''));
+}
+function raiseEarlyIntervention(issues, ev, clientId) {
+  issues.raise('EARLY_INTERVENTION_CODE_PENDING', { eventId: ev.id, clientId: clientId || null, practitionerId: ev.user_id, serviceDate: ev.local_date,
+    message: `"${ev.title || 'Session'}" on ${S.displayDate(ev.local_date)} is Early Intervention (Under 9). Its NDIS codes are not set up yet, so it is not billed.`,
+    fixTarget: { kind: 'rate_cards' } });
+}
+
 function ymd(v) {
   if (v == null) return null;
   if (typeof v === 'string') return v.slice(0, 10);
@@ -423,6 +440,7 @@ async function prepare(q, orgId, opts) {
     if (res.state === 'SKIP') continue;
     const p = ev.client_id ? profiles.get(ev.client_id) : null;
     const entry = { ev, res, profile: p, blocked: res.state === 'ISSUE', recipientIssues: [] };
+    if (isEarlyIntervention(ev)) { entry.blocked = true; raiseEarlyIntervention(issues, ev, ev.client_id); }
     if (p) {
       // An event already blocked (no location, no client…) is not zoned — its own issue says why.
       const zone = res.state === 'ISSUE' ? { mmm: null } : pricedZone(ev, res, p, sessionZone(ev, res, p, addressZones), whereWorking);
@@ -467,6 +485,7 @@ async function prepare(q, orgId, opts) {
   for (const n of nf2fParts) {
     const p = profiles.get(n.part.clientId);
     const entry = { ...n, profile: p, blocked: false, recipientIssues: [] };
+    if (isEarlyIntervention(n.block)) { entry.blocked = true; raiseEarlyIntervention(issues, n.block, n.part.clientId); }
     // Non-face-to-face: always the MM1 rate ($193.99/h), never a remote rate, never travel.
     const mmm = NF2F_ZONE;
     entry.mmm = mmm;
@@ -1628,4 +1647,5 @@ async function runInvoicing(opts) {
   }
 }
 
-module.exports = { addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+module.exports = {
+  isEarlyIntervention, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

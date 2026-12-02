@@ -46,7 +46,7 @@
   var GROUP_LABEL = { direct: 'Direct services (billable)', report: 'Requested reports (billable)',
     nf2f: 'Non-face-to-face (billable with a client)', travel: 'Travel', other: 'Not billable' };
   var FALLBACK_KINDS = {
-    direct: ['assessment', 'assessment-ei', 'initial', 'initial-ei', 'mdt', 'mdu', 'telehealth', 'telehealth-ei', 'therapy', 'therapy-ei'],
+    direct: ['assessment', 'assessment-ei', 'initial', 'initial-ei', 'mdt', 'telehealth', 'telehealth-ei', 'therapy', 'therapy-ei'],
     report: ['fca', 'at-report', 'progress-report', 'support-letter'],
     nf2f: ['case-noting', 'case-management', 'resource-prep', 'emails', 'phone-calls'],
     travel: ['travel-block'], other: ['pd', 'supervision', 'lunch', 'custom'],
@@ -54,7 +54,7 @@
   // Flights are made from Calendar → Add a flight (flights.js), not a leaf.
   var FLIGHT_KINDS = ['flight', 'flight-checkin'];
   var EXTRA_LABEL = { flight: 'Flight', 'flight-checkin': 'Flight check-in' };
-  var MULTI_CLIENT = { mdt: 1, mdu: 1 };
+  var MULTI_CLIENT = { mdt: 1 };
   function groups() {
     var leaves = window.BOOKING_LEAVES;
     var by = {};
@@ -69,12 +69,12 @@
     for (var i = 0; i < gs.length; i++) if (gs[i].kinds.indexOf(kind) >= 0) return gs[i].key;
     return null;
   }
-  /** Same rule as Smart Booking: a direct service Splose does not name yet (EI, MDU) cannot be booked. */
+  /** Same rule as Smart Booking: a direct service Splose does not name yet (e.g. EI) cannot be booked. */
   function unavailable(kind) {
     var l = window.BOOKING_LEAVES && window.BOOKING_LEAVES[kind];
     return !!(l && l.group === 'direct' && !l.serviceId);
   }
-  var NO_PLACE = { mdt: 1, mdu: 1, telehealth: 1, 'telehealth-ei': 1 };
+  var NO_PLACE = { mdt: 1, telehealth: 1, 'telehealth-ei': 1 };
   var VIRTUAL_PLACE = /\b(teams|zoom|google meet|webex|skype|telehealth|online|virtual|phone)\b|https?:\/\//i;
   var FIELD_LABEL = { kind: 'what it is', client: 'client', location: 'where', before: 'where you were before', after: 'where you went after',
     route: 'from and to', flight: 'flight number and departure' };

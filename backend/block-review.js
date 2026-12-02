@@ -73,8 +73,7 @@ function hasWord(hay, word) {
 function leafForServiceName(name) {
   const t = String(name || '').toLowerCase();
   const ei = /early\s*intervention|under\s*9|\bu9\b/.test(t) ? '-ei' : '';
-  if (/\bmdu\b/.test(t)) return ei ? null : 'mdu';
-  if (/\bmdt\b/.test(t)) return ei ? null : 'mdt';
+  if (/\bmd[tu]\b/.test(t)) return ei ? null : 'mdt';   // MDU retired 2 Dec 2026: an MDT
   if (/telehealth/.test(t)) return 'telehealth' + ei;
   if (/initial/.test(t)) return 'initial' + ei;
   if (/assessment/.test(t)) return 'assessment' + ei;
@@ -99,8 +98,7 @@ const KIND_RULES = [
   [/supervision/, 'supervision'],
   [/\bpd\b|\bcpd\b|professional development|training|webinar|conference/, 'pd'],
   [/\blunch\b/, 'lunch'],
-  [/\bmdu\b/, 'mdu'],
-  [/\bmdt\b|multi ?disciplinary/, 'mdt'],
+  [/\bmd[tu]\b|multi ?disciplinary/, 'mdt'],   // MDU retired 2 Dec 2026
   [/telehealth|video (call|session)/, 'telehealth'],
   [/\binitial\b|\bintake\b/, 'initial'],
   [/assessment|\bwhodas\b/, 'assessment'],

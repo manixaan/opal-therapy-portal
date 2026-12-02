@@ -161,7 +161,7 @@
 <script src="/docpreview.js?v=6" defer></script>
 <script src="/opa.js?v=4" defer></script>
 <script src="/finance.js?v=1" defer></script>
-<script src="/invoicing.js?v=29" defer></script>
+<script src="/invoicing.js?v=30" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
 <script src="/supportpop.js?v=1" defer></script>
 <script src="/casenotes.js?v=6" defer></script>
@@ -230,7 +230,7 @@
 <script src="/sync-settings.js?v=6" defer></script>
 <!-- Calendar → Sync › To check (was its own Blocks to review button): blocks booked straight into Outlook/Splose,
      guessed by the server and settled here (migration 086). -->
-<script src="/block-review.js?v=6" defer></script>
+<script src="/block-review.js?v=7" defer></script>
 <!-- Billing-status icon on billable calendar tiles (grey / orange / green). -->
 <script src="/calendar-bill-icon.js?v=1" defer></script>
 <!-- My Profile: leave, CPD, professional-development documents, credentials,
@@ -4413,6 +4413,18 @@ window.opIcon = function (name, size) {
   .bk-item:hover { background: var(--accent-soft); color: var(--accent-deep); }
   .bk-item.active { background: var(--accent-soft); color: var(--accent-deep); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
   .bk-item[disabled] { opacity: .5; cursor: not-allowed; background: none; }
+  /* Early Intervention Under 9 switch (2 Dec 2026): on, every billable type
+     in the groups below books as Early Intervention and says so. */
+  .bk-ei-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .bk-ei-toggle { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; font-weight: 600;
+    padding: 3px 10px 3px 4px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel);
+    color: var(--muted); cursor: pointer; transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast); }
+  .bk-ei-toggle:hover { border-color: var(--accent); color: var(--accent-deep); }
+  .bk-ei-icon { display: inline-grid; place-items: center; width: 22px; height: 18px; border-radius: 999px;
+    font-size: 10px; letter-spacing: .3px; background: var(--border-soft); color: var(--muted); }
+  .bk-ei-toggle.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-deep); }
+  .bk-ei-toggle.on .bk-ei-icon { background: var(--accent); color: #fff; }
+  .bk-picker.ei-on .bk-group .bk-item::after { content: " · Early Intervention Under 9"; color: var(--accent-deep); font-weight: 500; }
   .bk-client-rule { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
   .bk-client-rule.required #bk-client-rule-text { color: var(--accent-deep); font-weight: 600; }
   .bk-client-none { margin-left: auto; font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface, transparent); color: inherit; cursor: pointer; }
@@ -4962,7 +4974,17 @@ window.opIcon = function (name, size) {
         <!-- Booking category cards -->
         <div class="bk-picker" id="booking-cat-chips" data-help="booking-type-cards">
 
-          <div class="bk-section-label">Billable</div>
+          <!-- Early Intervention Under 9 (2 Dec 2026): one switch instead of an
+               "– Early Intervention Under 9" copy of every type. On, it makes the
+               chosen direct service, requested report or non-face-to-face block
+               an Early Intervention one (its own NDIS code when invoiced). -->
+          <div class="bk-ei-row">
+            <div class="bk-section-label">Billable</div>
+            <button type="button" class="bk-ei-toggle" id="bk-ei-toggle" aria-pressed="false" onclick="toggleBookingEarlyIntervention()"
+                    title="Early Intervention Under 9 — applies to direct services, requested reports and non-face-to-face">
+              <span class="bk-ei-icon" aria-hidden="true">EI</span><span class="bk-ei-text">Under 9</span>
+            </button>
+          </div>
 
           <details class="bk-group" open>
             <summary>Direct services</summary>
@@ -4972,15 +4994,10 @@ window.opIcon = function (name, size) {
                  code. A leaf Splose has no service for stays unavailable. -->
             <div id="bk-direct-services">
               <button class="bk-item" data-leaf="assessment" onclick="selectBookingLeaf('assessment')">Assessment Session</button>
-              <button class="bk-item" data-leaf="assessment-ei" onclick="selectBookingLeaf('assessment-ei')">Assessment Session – Early Intervention Under 9</button>
               <button class="bk-item" data-leaf="initial" onclick="selectBookingLeaf('initial')">Initial Assessment / Consultation</button>
-              <button class="bk-item" data-leaf="initial-ei" onclick="selectBookingLeaf('initial-ei')">Initial Assessment / Consultation – Early Intervention Under 9</button>
               <button class="bk-item" data-leaf="mdt" onclick="selectBookingLeaf('mdt')">MDT Meeting</button>
-              <button class="bk-item" data-leaf="mdu" onclick="selectBookingLeaf('mdu')">MDU Meeting</button>
               <button class="bk-item" data-leaf="telehealth" onclick="selectBookingLeaf('telehealth')">Telehealth Therapy Session</button>
-              <button class="bk-item" data-leaf="telehealth-ei" onclick="selectBookingLeaf('telehealth-ei')">Telehealth Therapy Session – Early Intervention Under 9</button>
               <button class="bk-item" data-leaf="therapy" onclick="selectBookingLeaf('therapy')">Therapy Session</button>
-              <button class="bk-item" data-leaf="therapy-ei" onclick="selectBookingLeaf('therapy-ei')">Therapy Session – Early Intervention Under 9</button>
             </div>
           </details>
 
@@ -12938,8 +12955,10 @@ var BOOKING_LEAVES = {
   // (colour, duration, clustering) and a match for its Splose service; the
   // service id is filled from Splose at boot (loadSploseServices). The ids
   // here are the known services, kept as the offline fallback; a leaf with
-  // none (the Early Intervention variants, MDU) is unavailable until Splose
-  // names it. `noDefaultAddress`: never pre-fill the client's address — a
+  // none is unavailable until Splose names it. The `-ei` leaves have no button
+  // (2 Dec 2026): the Early Intervention switch turns a plain leaf into its
+  // `-ei` kind at save, and these entries only name it (drawer, block review).
+  // `noDefaultAddress`: never pre-fill the client's address — a
   // telehealth or MDT can happen from anywhere, and no address means "where
   // I already am" (travel.js).
   'assessment':      { cat: 'client', group: 'direct', client: 'required', label: 'Assessment Session', type: 'assessment', serviceId: 131003 },
@@ -12947,7 +12966,6 @@ var BOOKING_LEAVES = {
   'initial':         { cat: 'client', group: 'direct', client: 'required', label: 'Initial Assessment / Consultation', type: 'initial', serviceId: 125821 },
   'initial-ei':      { cat: 'client', group: 'direct', client: 'required', label: 'Initial Assessment / Consultation – Early Intervention Under 9', type: 'initial', serviceId: null, ei: true },
   'mdt':             { cat: 'client', group: 'direct', client: 'required', label: 'MDT Meeting', type: 'mdt', serviceId: 166733, noDefaultAddress: true },
-  'mdu':             { cat: 'client', group: 'direct', client: 'required', label: 'MDU Meeting', type: 'mdt', serviceId: null, noDefaultAddress: true },
   'telehealth':      { cat: 'client', group: 'direct', client: 'required', label: 'Telehealth Therapy Session', type: 'therapy', serviceId: 487597, noDefaultAddress: true },
   'telehealth-ei':   { cat: 'client', group: 'direct', client: 'required', label: 'Telehealth Therapy Session – Early Intervention Under 9', type: 'therapy', serviceId: null, ei: true, noDefaultAddress: true },
   'therapy':         { cat: 'client', group: 'direct', client: 'required', label: 'Therapy Session', type: 'therapy', serviceId: 125320 },
@@ -12990,8 +13008,7 @@ function sploseServiceType(title) {
 function directLeafForService(title) {
   var t = String(title || '').toLowerCase();
   var ei = /early\s*intervention|under\s*9|\bu9\b/.test(t) ? '-ei' : '';
-  if (/\bmdu\b/.test(t)) return ei ? null : 'mdu';
-  if (/\bmdt\b/.test(t)) return ei ? null : 'mdt';
+  if (/\bmd[tu]\b/.test(t)) return ei ? null : 'mdt';
   if (/telehealth/.test(t)) return 'telehealth' + ei;
   if (/initial/.test(t)) return 'initial' + ei;
   if (/assessment/.test(t)) return 'assessment' + ei;
@@ -13053,7 +13070,37 @@ function refreshDirectServiceAvailability() {
 }
 document.addEventListener('DOMContentLoaded', function () { try { refreshDirectServiceAvailability(); } catch (e) { /* booking panel not on this page */ } });
 
+/* ── Early Intervention Under 9 switch (2 Dec 2026) ── */
+var EI_GROUPS = { direct: 1, report: 1, nf2f: 1 };
+var EI_SUFFIX = ' – Early Intervention Under 9';
+function setBookingEarlyIntervention(on) {
+  BOOKING_STATE.earlyIntervention = !!on;
+  var b = document.getElementById('bk-ei-toggle');
+  if (b) { b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', !!on); }
+  var picker = document.getElementById('booking-cat-chips');
+  if (picker) picker.classList.toggle('ei-on', !!on);
+  var leaf = currentBookingLeaf();
+  if (leaf) BOOKING_STATE.serviceLabel = leaf.label + (on && EI_GROUPS[leaf.group] ? EI_SUFFIX : '');
+}
+function toggleBookingEarlyIntervention() { setBookingEarlyIntervention(!BOOKING_STATE.earlyIntervention); }
+/* Does the switch apply to the chosen type? Travel and non-billable never are EI. */
+function bookingIsEarlyIntervention() {
+  var leaf = currentBookingLeaf();
+  return !!(BOOKING_STATE && BOOKING_STATE.earlyIntervention && leaf && EI_GROUPS[leaf.group]);
+}
+/* The kind a booking is saved as: a direct service with the switch on is its `-ei` kind. */
+function bookingKindForSave() {
+  var st = BOOKING_STATE && BOOKING_STATE.serviceType;
+  var leaf = currentBookingLeaf();
+  if (st && leaf && leaf.group === 'direct' && bookingIsEarlyIntervention() && !/-ei$/.test(st) && BOOKING_LEAVES[st + '-ei']) return st + '-ei';
+  return st;
+}
+function bookingEiFields() { return bookingIsEarlyIntervention() ? { earlyIntervention: true } : {}; }
+
 function selectBookingLeaf(id) {
+  // An `-ei` kind (a swap or a prefill of an Early Intervention booking) is its
+  // plain type with the switch on.
+  if (/-ei$/.test(id) && BOOKING_LEAVES[id.slice(0, -3)]) { setBookingEarlyIntervention(true); id = id.slice(0, -3); }
   var leaf = BOOKING_LEAVES[id]; if (!leaf) return;
   if (leaf.group === 'direct' && !leaf.serviceId) {
     showToast('Not set up in Splose', leaf.label + ' has no Splose service yet, so it cannot be billed.', 'warn');
@@ -13065,7 +13112,7 @@ function selectBookingLeaf(id) {
   var grp = chosen && chosen.closest('details.bk-group'); if (grp) grp.open = true;
   var prev = BOOKING_STATE.serviceType && BOOKING_LEAVES[BOOKING_STATE.serviceType];
   BOOKING_STATE.serviceType = id;
-  BOOKING_STATE.serviceLabel = leaf.label;
+  BOOKING_STATE.serviceLabel = leaf.label + (BOOKING_STATE.earlyIntervention && EI_GROUPS[leaf.group] ? EI_SUFFIX : '');
   selectBookingCat(leaf.cat);
   if (leaf.prefill) {
     // The name follows the leaf: a name another leaf filled in is replaced (a
@@ -13536,9 +13583,9 @@ async function confirmBooking() {
             // Scheduling Assistant's handoff), like a client booking does.
             ...(_travelRoute && _bspSelectedTherapist && _bspSelectedTherapist.userId ? { targetTherapistUserId: _bspSelectedTherapist.userId } : {}),
             ...(_leaf ? { booking: _nfClients
-              ? { kind: BOOKING_STATE.serviceType, clients: _nfClients }
-              : { kind: BOOKING_STATE.serviceType, clientId: _client ? String(_client.id) : null, clientName: _clientName || null,
-                  ...(_travelRoute ? { route: _travelRoute } : {}) } } : {}),
+              ? { kind: bookingKindForSave(), clients: _nfClients, ...bookingEiFields() }
+              : { kind: bookingKindForSave(), clientId: _client ? String(_client.id) : null, clientName: _clientName || null,
+                  ...(_travelRoute ? { route: _travelRoute } : {}), ...bookingEiFields() } } : {}),
             ...(BOOKING_STATE.requestId ? { requestId: BOOKING_STATE.requestId } : {}),
           }),
         });
@@ -13587,8 +13634,8 @@ async function confirmBooking() {
           // "Report writing"; a nf2f block's clients, not none).
           ...(_travelRoute ? { booking: { kind: 'travel-block', group: 'travel', route: _travelRoute } }
             : _leaf ? { booking: _nfClients
-              ? { kind: BOOKING_STATE.serviceType, group: 'nf2f', clients: _nfClients }
-              : { kind: BOOKING_STATE.serviceType, group: _leaf.group, clientId: _client ? String(_client.id) : null, clientName: _clientName || null } }
+              ? { kind: bookingKindForSave(), group: 'nf2f', clients: _nfClients, ...bookingEiFields() }
+              : { kind: bookingKindForSave(), group: _leaf.group, clientId: _client ? String(_client.id) : null, clientName: _clientName || null, ...bookingEiFields() } }
             : {}),
           startTimeIso: new Date(t.startISO).toISOString(), endTimeIso: new Date(t.endISO).toISOString(),
         });
@@ -13733,7 +13780,7 @@ async function confirmBooking() {
           ...(_outlookCategory         ? { categories: [_outlookCategory] }                     : {}),
           ...(_outlookTherapistUserId  ? { targetTherapistUserId: _outlookTherapistUserId }     : {}),
           // Booking type + client: the server enforces the client rule and stores both.
-          ...(BOOKING_LEAVES[BOOKING_STATE.serviceType] ? { booking: { kind: BOOKING_STATE.serviceType, clientId: patient?.id != null ? String(patient.id) : null, clientName: _patName || null } } : {}),
+          ...(BOOKING_LEAVES[BOOKING_STATE.serviceType] ? { booking: { kind: bookingKindForSave(), clientId: patient?.id != null ? String(patient.id) : null, clientName: _patName || null, ...bookingEiFields() } } : {}),
           ...(BOOKING_STATE.requestId ? { requestId: BOOKING_STATE.requestId } : {}),
           ...(_mmmZone ? { mmmZone: _mmmZone, mmmExplicit: true } : {}),
           // Draft-and-publish (058): a client session names its Splose client
@@ -13829,7 +13876,7 @@ async function confirmBooking() {
         // client's suburb (a telehealth from the car is not a home visit).
         suburb: _outlookLocation ? (patient?.suburb || '') : '',
         locationUnknown: !_outlookLocation,
-        booking: BOOKING_LEAVES[BOOKING_STATE.serviceType] ? { kind: BOOKING_STATE.serviceType, group: BOOKING_LEAVES[BOOKING_STATE.serviceType].group, clientId: patient?.id != null ? String(patient.id) : null, clientName: _patName || null } : null,
+        booking: BOOKING_LEAVES[BOOKING_STATE.serviceType] ? { kind: bookingKindForSave(), group: BOOKING_LEAVES[BOOKING_STATE.serviceType].group, clientId: patient?.id != null ? String(patient.id) : null, clientName: _patName || null, ...bookingEiFields() } : null,
         dbId: newDbId, outlookId,
         address: _outlookLocation || null, location: _outlookLocation || null,
         startTimeIso: new Date(startISO).toISOString(), endTimeIso: new Date(endISO).toISOString(),
@@ -13910,6 +13957,7 @@ function resetWizard() {
   BOOKING_STATE.serviceType = null;
   BOOKING_STATE.serviceLabel = null;
   BOOKING_STATE.formData = {};
+  setBookingEarlyIntervention(false);   // each booking chooses Early Intervention afresh
   document.querySelectorAll('.bk-item.active').forEach(b => b.classList.remove('active'));
   ['custom-name', 'custom-notes', 'email-title', 'email-notes', 'admin-notes', 'bulk-noting-notes'].forEach(id => {
     const el = document.getElementById(id); if (el) el.value = '';
@@ -15706,7 +15754,9 @@ async function performDeleteEvent(id, cascadeIds) {
 function sessionKindLabel(s) {
   const k = s && s.booking && s.booking.kind;
   const leaf = k && typeof BOOKING_LEAVES === 'object' ? BOOKING_LEAVES[k] : null;
-  if (leaf && leaf.label) return leaf.label;
+  // A report or non-face-to-face block booked as Early Intervention says so
+  // (a direct service's `-ei` leaf already names it).
+  if (leaf && leaf.label) return leaf.label + (s.booking.earlyIntervention && !/Early Intervention/.test(leaf.label) ? ' – Early Intervention Under 9' : '');
   // Flights are booked by flights.js, not from the leaf catalogue; their
   // category is Travel, but a flight is not "Travel (billable)" (20 Nov 2026).
   if (k === 'flight') return 'Flight';

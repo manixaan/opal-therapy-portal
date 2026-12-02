@@ -104,7 +104,7 @@ async function fixtureWeek(org, user) {
 beforeEach(async () => { await truncateAll(); require('../../auth')._resetLoginRateLimit(); });
 afterAll(closePool);
 
-test('parity: snapshot billable = the invoice lines a real run writes, per component, to 4 dp', async () => {
+test('parity: snapshot billable = the invoice lines a real run writes, per component, to 2 dp', async () => {
   const app = buildApp();
   const org = await seedOrganisation();
   const { agent, user } = await agentFor(app, { organisation_id: org.id, role: 'therapist' });
@@ -139,12 +139,12 @@ test('parity: snapshot billable = the invoice lines a real run writes, per compo
   expect(q.total).toBe(inv.sessions + inv.nf2f + inv.reports + inv.travel);
 
   // And the absolute figures: 60 + 90 + 45 tele + 50 charged cancellation; NF2F 60 (70/30) + 30; report 120; travel 20.
-  expect(b.billable.sessions.hours).toBe('4.0833');
+  expect(b.billable.sessions.hours).toBe('4.08');
   expect(b.billable.sessions).toMatchObject({ count: 4, telehealth: 1, chargedCancellations: 1 });
-  expect(b.billable.nf2f.hours).toBe('1.5000');
+  expect(b.billable.nf2f.hours).toBe('1.50');
   expect(b.billable.nf2f.count).toBe(3);                        // c1 + c2 shares of one block, no double count
-  expect(b.billable.reports.hours).toBe('2.0000');
-  expect(b.billable.travel.hours).toBe('0.3334');   // two clients × 0.1667 h — the lines, not 20/60
+  expect(b.billable.reports.hours).toBe('2.00');
+  expect(b.billable.travel.hours).toBe('0.34');     // two clients × 0.17 h (2 dp) — the lines, not 20/60
 
   // Not counted yet, each with a reason.
   expect(b.notCounted.heldForReview).toMatchObject({ count: 1, minutes: 60 });
@@ -163,7 +163,7 @@ test('booked: a future session is booked, not billable; week snaps to the Perth 
   const res = await agent.get('/api/snapshot/billable-hours?date=2099-01-08');
   expect(res.status).toBe(200);
   expect([res.body.from, res.body.to]).toEqual(['2099-01-05', '2099-01-11']);
-  expect(res.body.billable.total.hours).toBe('0.0000');
+  expect(res.body.billable.total.hours).toBe('0.00');
   expect(res.body.booked.sessions).toMatchObject({ count: 1, minutes: 60 });
 });
 

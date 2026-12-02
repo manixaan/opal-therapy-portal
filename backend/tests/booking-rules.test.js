@@ -58,6 +58,29 @@ beforeEach(() => {
   db.createEvent.mockImplementation(async () => ({ id: 'row-' + (++m) }));
 });
 
+describe('validateBooking — Early Intervention Under 9 switch (2 Dec 2026)', () => {
+  test('a direct service with the switch on is its -ei kind, flagged', () => {
+    const r = rules.validateBooking({ booking: { kind: 'therapy', clientId: '501', earlyIntervention: true } });
+    expect(r.booking).toMatchObject({ kind: 'therapy-ei', group: 'direct', earlyIntervention: true });
+    expect(rules.validateBooking({ booking: { kind: 'telehealth-ei', clientId: '501' } }).booking.earlyIntervention).toBe(true);
+  });
+  test('reports and non-face-to-face keep their kind and carry the flag', () => {
+    expect(rules.validateBooking({ booking: { kind: 'progress-report', clientId: '501', earlyIntervention: true } }).booking)
+      .toMatchObject({ kind: 'progress-report', group: 'report', earlyIntervention: true });
+    expect(rules.validateBooking({ booking: { kind: 'case-noting', clients: [{ clientId: '7' }], earlyIntervention: true } }).booking)
+      .toMatchObject({ kind: 'case-noting', group: 'nf2f', earlyIntervention: true });
+  });
+  test('never on travel or non-billable, never without the switch, never a truthy non-boolean', () => {
+    expect(rules.validateBooking({ booking: { kind: 'lunch', earlyIntervention: true } }).booking.earlyIntervention).toBeUndefined();
+    expect(rules.validateBooking({ booking: { kind: 'therapy', clientId: '501' } }).booking).toMatchObject({ kind: 'therapy' });
+    expect(rules.validateBooking({ booking: { kind: 'therapy', clientId: '501' } }).booking.earlyIntervention).toBeUndefined();
+    expect(rules.validateBooking({ booking: { kind: 'therapy', clientId: '501', earlyIntervention: 'yes' } }).booking.kind).toBe('therapy');
+  });
+  test('still enforces the client rule', () => {
+    expect(rules.validateBooking({ booking: { kind: 'therapy', earlyIntervention: true } }).ok).toBe(false);
+  });
+});
+
 describe('validateBooking — the client rule per group', () => {
   test('direct services and reports need a client', () => {
     for (const kind of ['therapy', 'therapy-ei', 'telehealth', 'mdt', 'mdu', 'fca', 'support-letter']) {

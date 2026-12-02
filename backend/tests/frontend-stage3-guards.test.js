@@ -978,15 +978,19 @@ describe('grouped booking-type picker', () => {
     // Provider travel is not a booking type (4 Oct 2026): travel comes from
     // the day's physical appointments and is moved on the calendar.
     expect(HTML).not.toContain('<summary>Provider travel</summary>');
-    for (const leaf of ['Assessment Session', 'Assessment Session – Early Intervention Under 9',
-      'Initial Assessment / Consultation', 'Initial Assessment / Consultation – Early Intervention Under 9',
-      'MDT Meeting', 'MDU Meeting', 'Telehealth Therapy Session', 'Telehealth Therapy Session – Early Intervention Under 9',
-      'Therapy Session', 'Therapy Session – Early Intervention Under 9',
+    for (const leaf of ['Assessment Session', 'Initial Assessment / Consultation',
+      'MDT Meeting', 'Telehealth Therapy Session', 'Therapy Session',
       'Functional Capacity Assessment (FCA)', 'Assistive Technology (AT)', 'Progress Report', 'Support Letter',
       'Case Noting', 'Resource Preparation', 'Emails', 'Phone Calls',
       'Professional development', 'Supervision', 'Lunch']) {
       expect(HTML).toContain('>' + leaf + '</button>');
     }
+    // One Early Intervention switch, not an "– Early Intervention Under 9" copy
+    // of each type; MDU Meeting is gone (2 Dec 2026).
+    expect(HTML).not.toContain('Early Intervention Under 9</button>');
+    expect(HTML).not.toContain('>MDU Meeting<');
+    expect(HTML).toContain('id="bk-ei-toggle"');
+    expect(HTML).toContain('onclick="toggleBookingEarlyIntervention()"');
     expect(HTML).toContain('function selectBookingLeaf');
     expect(HTML).toContain('selectBookingCat(leaf.cat)'); // rides the existing category plumbing
   });
@@ -995,7 +999,8 @@ describe('grouped booking-type picker', () => {
     const start = HTML.indexOf('var BOOKING_LEAVES = {');
     const leaves = HTML.slice(start, HTML.indexOf('\n};', start));
     const rule = (id) => (leaves.match(new RegExp("'" + id + "':\\s*\\{[^}]*client: '(\\w+)'")) || [])[1];
-    for (const id of ['assessment', 'assessment-ei', 'initial', 'initial-ei', 'mdt', 'mdu', 'telehealth', 'telehealth-ei', 'therapy', 'therapy-ei',
+    expect(rule('mdu')).toBeUndefined();
+    for (const id of ['assessment', 'assessment-ei', 'initial', 'initial-ei', 'mdt', 'telehealth', 'telehealth-ei', 'therapy', 'therapy-ei',
       'fca', 'at-report', 'progress-report', 'support-letter']) expect(rule(id)).toBe('required');
     for (const id of ['case-noting', 'resource-prep', 'emails', 'phone-calls']) expect(rule(id)).toBe('optional');
     for (const id of ['pd', 'supervision', 'lunch']) expect(rule(id)).toBe('none');
@@ -1129,7 +1134,7 @@ describe('grouped booking-type picker', () => {
     expect(directLeafForService('Initial Assessment - Early Intervention')).toBe('initial-ei');
     expect(directLeafForService('Assessment Session')).toBe('assessment');
     expect(directLeafForService('MDT Meeting')).toBe('mdt');
-    expect(directLeafForService('MDU Meeting')).toBe('mdu');
+    expect(directLeafForService('MDU Meeting')).toBe('mdt');
     expect(directLeafForService('Provider Travel')).toBeNull();
   });
 

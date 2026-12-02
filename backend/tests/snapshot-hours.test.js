@@ -34,7 +34,7 @@ describe('summarisePlan buckets', () => {
       notYet: [{ block: ev('b'), group: 'nf2f' }], skippedBlocks: [],
     };
     const s = SH.summarisePlan(plan, { userId: U, from: '2026-11-16', to: '2026-11-22', eventMinutes: new Map([['h', 60], ['r', 45]]) });
-    expect(s.billable.total.hours).toBe('0.0000');
+    expect(s.billable.total.hours).toBe('0.00');
     expect(s.booked.sessions).toMatchObject({ count: 1, minutes: 60 });
     expect(s.booked.blocks).toMatchObject({ count: 1, minutes: 60 });
     expect(s.notCounted.cancelled).toMatchObject({ count: 1, minutes: 60 });

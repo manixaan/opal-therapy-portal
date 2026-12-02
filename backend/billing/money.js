@@ -4,15 +4,25 @@
  * MONEY — decimal-safe arithmetic for invoicing.
  *
  * Every monetary value inside the billing engine is an integer number of
- * cents; every quantity is an integer number of ten-thousandths (4 dp). No
- * float is ever accumulated. Rounding is half-up (away from zero), applied
+ * cents; every quantity is an integer number of ten-thousandths, always a
+ * whole number of hundredths — quantities are 2 dp on every invoice (owner,
+ * 2 Dec 2026), so quantity × rate = amount on the face. No float is ever
+ * accumulated. Rounding is half-up (away from zero), applied
  * once, at the point a value becomes an invoice figure.
  *
  * Strings/numbers from the database (NUMERIC arrives as a string from `pg`)
  * are parsed without going through binary floating point.
  */
 
-const QTY_SCALE = 10000n; // quantities carry 4 decimal places
+const QTY_SCALE = 10000n; // quantities are held in ten-thousandths…
+const QTY_STEP = 100n;    // …but always rounded to hundredths (2 dp)
+
+/** Round integer ten-thousandths half-up (away from zero) to whole hundredths. */
+function to2dp(qtyE4) {
+  const q = BigInt(qtyE4), neg = q < 0n, a = neg ? -q : q;
+  const r = ((a + QTY_STEP / 2n) / QTY_STEP) * QTY_STEP;
+  return Number(neg ? -r : r);
+}
 
 /** Parse "193.99" | 193.99 | "-5" into integer cents (half-up beyond 2 dp). */
 function toCents(value) {
@@ -37,7 +47,7 @@ function fromCents(cents) {
   return neg ? `-${s}` : s;
 }
 
-/** Parse a quantity into integer ten-thousandths ("0.4111" → 4111). */
+/** Parse a quantity into integer ten-thousandths, rounded to 2 dp ("0.4151" → 4200). */
 function toQtyE4(value) {
   const s = String(typeof value === 'number' ? value.toFixed(8) : value).trim();
   const m = /^(-)?(\d*)(?:\.(\d*))?$/.exec(s);
@@ -45,12 +55,13 @@ function toQtyE4(value) {
   const frac = (m[3] || '').padEnd(5, '0');
   let q = BigInt(m[2] || '0') * QTY_SCALE + BigInt(frac.slice(0, 4));
   if (Number(frac[4]) >= 5) q += 1n;
-  return Number(m[1] ? -q : q);
+  return to2dp(m[1] ? -q : q);
 }
 
+/** Quantity → "0.67" (always two decimals). */
 function qtyToString(qtyE4) {
-  const abs = Math.abs(qtyE4);
-  const s = `${Math.floor(abs / 10000)}.${String(abs % 10000).padStart(4, '0')}`;
+  const abs = Math.abs(to2dp(qtyE4));
+  const s = `${Math.floor(abs / 10000)}.${String((abs % 10000) / 100).padStart(2, '0')}`;
   return qtyE4 < 0 ? `-${s}` : s;
 }
 
@@ -64,11 +75,11 @@ function divRound(num, den) {
 }
 
 /**
- * A rational number of minutes {num, den} → hours as a 4-dp quantity.
- * 74 min shared by 3 → {num:74, den:3} → 0.4111 h.
+ * A rational number of minutes {num, den} → hours as a 2-dp quantity (in
+ * ten-thousandths). 74 min shared by 3 → {num:74, den:3} → 0.41 h (4100).
  */
 function minutesToHoursQty(num, den = 1) {
-  return Number(divRound(BigInt(num) * QTY_SCALE, BigInt(den) * 60n));
+  return Number(divRound(BigInt(num) * (QTY_SCALE / QTY_STEP), BigInt(den) * 60n) * QTY_STEP);
 }
 
 /** Round a rational to `dp` decimals and return a Number (for display/storage). */
@@ -116,7 +127,7 @@ function formatAud(cents) {
 }
 
 module.exports = {
-  QTY_SCALE, toCents, fromCents, toQtyE4, qtyToString, divRound,
+  QTY_SCALE, to2dp, toCents, fromCents, toQtyE4, qtyToString, divRound,
   minutesToHoursQty, rationalToFixed, lineAmount, rationalTimesCents,
   sumCents, allocateCents, formatAud,
 };

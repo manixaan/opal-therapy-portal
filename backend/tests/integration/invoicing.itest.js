@@ -251,7 +251,7 @@ describe('normal invoicing', () => {
     await run(agent, d, d);
     let [inv] = await invoices(agent);
     let lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
-    expect(lab.quantity).toBe('0.4667');                                 // 18 out + 10 home = 28 ≤ 30
+    expect(lab.quantity).toBe('0.4700');   // 2 dp (2 Dec 2026)                                 // 18 out + 10 home = 28 ≤ 30
     const iss = (await agent.get('/api/invoicing/issues')).body.issues || [];
     expect(iss.some((i) => i.issue_type === 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toBe(true);
 
@@ -262,8 +262,8 @@ describe('normal invoicing', () => {
     await run(agent, d, d);
     [inv] = await invoices(agent);
     lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
-    expect(lab.quantity).toBe('0.5833');                                 // 25 + 10 = 35 > 30: 30 + return 5
-    expect(lab.amount).toBe('56.58');   // 0.5833 h x $97.00
+    expect(lab.quantity).toBe('0.5800');                                 // 25 + 10 = 35 > 30: 30 + return 5
+    expect(lab.amount).toBe('56.26');   // 0.58 h (2 dp) x $97.00
 
     // A later redraw of the past day with other minutes is not taken.
     const again = await CTM.recordDays(db.pool, pr.id, [{ date: d, legs: [{ ...leg, minutes: 40 }] }]);
@@ -356,11 +356,11 @@ describe('normal invoicing', () => {
     }
     expect(got.z4.s.unit_price).toBe('193.99');
     // MMM4: T = 75 + 10 home = 85 > 60 → 60 + return 25 = 85 min.
-    expect(got.z4.t).toMatchObject({ unit_price: '97.00', amount: '137.42' });
+    expect(got.z4.t).toMatchObject({ unit_price: '97.00', amount: '137.74' });   // 1.42 h (2 dp) × 97.00
     expect(got.z4.t.calculation).toMatchObject({ capMinutes: 60, capApplied: true, cappedMinutes: 60, returnMinutes: 25, claimableMinutes: 85 });
     // MMM6–7: no cap (rule 11) — 160 and 210 min, remote travel rates.
     expect(got.z6.s.unit_price).toBe('271.59');
-    expect(got.z6.t).toMatchObject({ unit_price: '135.80', amount: '362.14' });
+    expect(got.z6.t).toMatchObject({ unit_price: '135.80', amount: '362.59' });   // 2.67 h (2 dp)
     expect(got.z6.t.calculation.capMinutes).toBeNull();
     expect(got.z7.s.unit_price).toBe('290.99');
     expect(got.z7.t).toMatchObject({ unit_price: '145.50', amount: '509.25' });
@@ -480,6 +480,30 @@ describe('normal invoicing', () => {
     const [after] = await invoices(agent);
     expect(after.id).toBe(inv.id);
     expect(after).toMatchObject({ status: 'DRAFT', payer_name: '24 Seven Plan Management' });
+  });
+
+  test('Early Intervention work is held until its codes exist; quantities are 2 dp (2 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'ei', planManaged('Early', 1));
+    await profile(agent, 'std', planManaged('Plain', 1));
+    const eiId = await event(pr, { clientId: 'ei', clientName: 'Early', date: day(0) });
+    await db.pool.query(`UPDATE events SET custom_metadata = $2 WHERE id = $1`,
+      [eiId, JSON.stringify({ booking: { kind: 'therapy-ei', group: 'direct', clientId: 'ei', earlyIntervention: true } })]);
+    await event(pr, { clientId: 'std', clientName: 'Plain', date: day(1), minutes: 40 });
+    await run(agent, day(0), day(1));
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues;
+    const ei = issues.find(i => i.issue_type === 'EARLY_INTERVENTION_CODE_PENDING');
+    expect(ei).toBeTruthy();
+    expect(ei.severity).toBe('BLOCKING');
+    const list = await invoices(agent);
+    expect(list.map(i => i.client_id)).toEqual(['std']);       // never billed under the standard code
+    const d = await detail(agent, list[0].id);
+    const [line] = byComp(d.lines, 'SESSION');
+    expect(Number(line.quantity)).toBe(0.67);                   // 40 min → 0.67, not 0.6667
+    expect(Math.round(Number(line.quantity) * Number(line.unit_price) * 100)).toBe(Math.round(Number(line.amount) * 100));
   });
 
   test('unresolvable inputs are queued, not billed: no MMM, no location, failed route', async () => {
@@ -1004,7 +1028,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     const issues = (await agent.get('/api/invoicing/issues')).body.issues;
     const changed = issues.find(i => i.issue_type === 'CALENDAR_CHANGED_SINCE_EDIT');
     expect(changed).toBeTruthy();
-    expect(changed.message).toMatch(/quantity 1\.0000 → 0\.7500/);
+    expect(changed.message).toMatch(/quantity 1\.00 → 0\.75/);
     expect(changed.fix_target).toMatchObject({ kind: 'invoice', invoiceId: edit.id });
     const differs = issues.find(i => i.issue_type === 'INVOICED_LINE_DIFFERS');
     expect(differs).toBeTruthy();
@@ -1191,7 +1215,7 @@ describe('Xero copy — same number, AUTHORISED, exactly once (migration 092)', 
     expect(X.invoices).toHaveLength(1);                      // adopted by number, not created twice
     const p = X.posts[0];
     expect(p).toMatchObject({ Type: 'ACCREC', Status: 'AUTHORISED', InvoiceNumber: inv.invoice_number, LineAmountTypes: 'Exclusive', Contact: { ContactID: 'c-alpha' } });
-    expect(p.LineItems[0]).toMatchObject({ AccountCode: '200', TaxType: 'EXEMPTOUTPUT', Quantity: 0.8333, UnitAmount: 193.99, LineAmount: 161.65 });
+    expect(p.LineItems[0]).toMatchObject({ AccountCode: '200', TaxType: 'EXEMPTOUTPUT', Quantity: 0.83, UnitAmount: 193.99, LineAmount: 161.01 });   // 2 dp (2 Dec 2026)
     expect(new Set(X.keys).size).toBe(1);                    // one idempotency key for the invoice
 
     // Sending again (deliberate resend) does not touch Xero again.

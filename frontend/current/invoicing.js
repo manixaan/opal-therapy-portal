@@ -418,7 +418,7 @@
         else {
           var n = parseNum(text);
           var cur = Number(f === 'quantity' ? l.quantity : l.unit_price);
-          if (!Number.isFinite(n) || n < 0 || (f === 'quantity' && n <= 0)) { saveState('Enter a number above zero', true); el.textContent = f === 'quantity' ? l.quantity : Number(l.unit_price).toFixed(2); return; }
+          if (!Number.isFinite(n) || n < 0 || (f === 'quantity' && n <= 0)) { saveState('Enter a number above zero', true); el.textContent = f === 'quantity' ? Number(l.quantity).toFixed(2) : Number(l.unit_price).toFixed(2); return; }
           if (n === cur) return;
           body[f] = String(n); body.reason = EDIT_REASON;
         }
@@ -642,7 +642,7 @@
         return ce ? '<span class="inv-ce' + (numeric ? ' num' : '') + '" contenteditable="true" spellcheck="' + !numeric + '" data-line="' + esc(l.id) + '" data-field="' + field + '"' + (numeric ? ' inputmode="decimal"' : '') + '>' + esc(text) + '</span>' : esc(text);
       };
       // At least 2 dp, never rounded below the stored 4 dp (0.4000 → 0.40, 0.3333 → 0.3333).
-      var qty = Number(l.quantity).toFixed(4).replace(/(\.\d\d\d*?)0+$/, '$1');
+      var qty = Number(l.quantity).toFixed(2);   // always 2 dp (owner, 2 Dec 2026)
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td><div class="code">' + esc(l.item_code || '') + '</div><div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
         '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') + '</td>' +
         '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + '</td>' +
