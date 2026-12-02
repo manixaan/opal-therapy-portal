@@ -32,6 +32,7 @@
 const { pool: defaultPool } = require('../database');
 const M = require('./money');
 const S = require('./session-billing');
+const NIC = require('./ndis-item-codes');
 const RC = require('./rate-cards');
 const BP = require('./billing-profiles');
 const MMM = require('./mmm-classification');
@@ -104,18 +105,18 @@ function flagLockedLine(issues, claim, line, who) {
 /**
  * Early Intervention Under 9 (2 Dec 2026): booked with the booking panel's EI
  * switch (booking.earlyIntervention, or a direct `-ei` kind), or named so by
- * Splose/Outlook. EI work bills under its own NDIS codes, which are not on the
- * rate card yet — so it is held, never billed under the standard code.
+ * Splose/Outlook. EI work bills the same rates under the Early Childhood
+ * codes (registration group 0118 in place of 0128, same claim suffix) — see
+ * ndis-item-codes.js. Owner, 3 Dec 2026.
  */
 const EI_TITLE = /early\s*intervention|under\s*9\b/i;
 function isEarlyIntervention(ev) {
   const bk = (ev && ev.custom_metadata && ev.custom_metadata.booking) || {};
   return bk.earlyIntervention === true || /-ei$/.test(String(bk.kind || '')) || EI_TITLE.test(String((ev && ev.title) || ''));
 }
-function raiseEarlyIntervention(issues, ev, clientId) {
-  issues.raise('EARLY_INTERVENTION_CODE_PENDING', { eventId: ev.id, clientId: clientId || null, practitionerId: ev.user_id, serviceDate: ev.local_date,
-    message: `"${ev.title || 'Session'}" on ${S.displayDate(ev.local_date)} is Early Intervention (Under 9). Its NDIS codes are not set up yet, so it is not billed.`,
-    fixTarget: { kind: 'rate_cards' } });
+/** A planned line's EI version: same quantity and price, Early Childhood item code. */
+function asEarlyIntervention(line) {
+  return { ...line, itemCode: NIC.earlyInterventionCode(line.itemCode), calculation: { ...(line.calculation || {}), earlyIntervention: true } };
 }
 
 function ymd(v) {
@@ -440,7 +441,6 @@ async function prepare(q, orgId, opts) {
     if (res.state === 'SKIP') continue;
     const p = ev.client_id ? profiles.get(ev.client_id) : null;
     const entry = { ev, res, profile: p, blocked: res.state === 'ISSUE', recipientIssues: [] };
-    if (isEarlyIntervention(ev)) { entry.blocked = true; raiseEarlyIntervention(issues, ev, ev.client_id); }
     if (p) {
       // An event already blocked (no location, no client…) is not zoned — its own issue says why.
       const zone = res.state === 'ISSUE' ? { mmm: null } : pricedZone(ev, res, p, sessionZone(ev, res, p, addressZones), whereWorking);
@@ -485,7 +485,6 @@ async function prepare(q, orgId, opts) {
   for (const n of nf2fParts) {
     const p = profiles.get(n.part.clientId);
     const entry = { ...n, profile: p, blocked: false, recipientIssues: [] };
-    if (isEarlyIntervention(n.block)) { entry.blocked = true; raiseEarlyIntervention(issues, n.block, n.part.clientId); }
     // Non-face-to-face: always the MM1 rate ($193.99/h), never a remote rate, never travel.
     const mmm = NF2F_ZONE;
     entry.mmm = mmm;
@@ -1276,14 +1275,15 @@ function sessionPlannedLines(s, settings) {
     planned.push(...S.buildTravelLines({ serviceDate: ev.local_date, allocation: s.travel.allocation, rate: s.rate,
       practitionerName: ev.practitioner_name, legs: s.travel.legs }));
   }
-  return planned;
+  return isEarlyIntervention(ev) ? planned.map(asEarlyIntervention) : planned;
 }
 
 /** The one NF2F (or report, claimType NDIA_REPORT) line for a client's share of a block. */
 function nf2fPlannedLine(n) {
-  return S.buildNf2fLine({ serviceDate: n.block.local_date, seconds: n.part.seconds, rate: n.rate, mmm: n.mmm,
+  const line = S.buildNf2fLine({ serviceDate: n.block.local_date, seconds: n.part.seconds, rate: n.rate, mmm: n.mmm,
     activity: n.activity, sharePercent: n.part.percent, timedSeconds: n.timed, clientsOnBlock: n.clientsOnBlock,
     nonBillablePercent: n.alloc.nonBillablePercent, mmmSnapshot: n.mmmSnapshot, claimType: n.claimType });
+  return isEarlyIntervention(n.block) ? asEarlyIntervention(line) : line;
 }
 
 /**

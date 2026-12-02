@@ -482,7 +482,7 @@ describe('normal invoicing', () => {
     expect(after).toMatchObject({ status: 'DRAFT', payer_name: '24 Seven Plan Management' });
   });
 
-  test('Early Intervention work is held until its codes exist; quantities are 2 dp (2 Dec 2026)', async () => {
+  test('Early Intervention bills under the Early Childhood codes; quantities are 2 dp; item code is picked from the list (3 Dec 2026)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -495,15 +495,42 @@ describe('normal invoicing', () => {
     await event(pr, { clientId: 'std', clientName: 'Plain', date: day(1), minutes: 40 });
     await run(agent, day(0), day(1));
     const issues = (await agent.get('/api/invoicing/issues')).body.issues;
-    const ei = issues.find(i => i.issue_type === 'EARLY_INTERVENTION_CODE_PENDING');
-    expect(ei).toBeTruthy();
-    expect(ei.severity).toBe('BLOCKING');
+    expect(issues.find(i => i.issue_type === 'EARLY_INTERVENTION_CODE_PENDING')).toBeUndefined();
     const list = await invoices(agent);
-    expect(list.map(i => i.client_id)).toEqual(['std']);       // never billed under the standard code
-    const d = await detail(agent, list[0].id);
+    const eiInv = list.find(i => i.client_id === 'ei'), stdInv = list.find(i => i.client_id === 'std');
+    expect(eiInv && stdInv).toBeTruthy();
+
+    // EI: same rate, Early Childhood (0118) codes on every line, travel included.
+    const eiD = await detail(agent, eiInv.id);
+    const [eiLine] = byComp(eiD.lines, 'SESSION');
+    expect(eiLine.item_code).toBe('15_617_0118_1_3');
+    expect(Number(eiLine.unit_price)).toBe(193.99);
+    for (const l of eiD.lines.filter(l => l.item_code)) expect(l.item_code).toMatch(/_0118_/);
+
+    // Standard: 0128, 2 dp quantity, quantity × price = amount.
+    const d = await detail(agent, stdInv.id);
     const [line] = byComp(d.lines, 'SESSION');
+    expect(line.item_code).toBe('15_617_0128_1_3');
     expect(Number(line.quantity)).toBe(0.67);                   // 40 min → 0.67, not 0.6667
     expect(Math.round(Number(line.quantity) * Number(line.unit_price) * 100)).toBe(Math.round(Number(line.amount) * 100));
+
+    // The editor's list: both groups, every claim type.
+    const codes = await agent.get('/api/invoicing/item-codes');
+    expect(codes.status).toBe(200);
+    const all = codes.body.groups.flatMap(g => g.items.map(i => i.code));
+    for (const c of ['15_617_0128_1_3_TH', '15_617_0128_1_3_RR', '15_617_0118_1_3_NF', '15_617_0118_1_3_PT', '15_617_0118_1_3_CA']) expect(all).toContain(c);
+
+    // A code off the list is refused; one on it is saved, audited and kept as an override.
+    const bad = await agent.patch(`/api/invoicing/invoices/${stdInv.id}/lines/${line.id}`).send({ itemCode: '99_999_9999_9_9', reason: 'Edited on the invoice' });
+    expect(bad.status).toBe(400);
+    const ok = await agent.patch(`/api/invoicing/invoices/${stdInv.id}/lines/${line.id}`).send({ itemCode: '15_617_0128_1_3_TH', reason: 'Edited on the invoice' });
+    expect(ok.status).toBe(200);
+    const [edited] = byComp((await detail(agent, stdInv.id)).lines, 'SESSION');
+    expect(edited.item_code).toBe('15_617_0128_1_3_TH');
+    expect(edited.is_overridden).toBe(true);
+    expect(Number(edited.amount)).toBe(Number(line.amount));
+    const { rows: audit } = await db.pool.query(`SELECT action FROM billing_audit_events WHERE entity_id = $1`, [line.id]);
+    expect(audit.map(a => a.action)).toContain('invoice.line_overridden');
   });
 
   test('unresolvable inputs are queued, not billed: no MMM, no location, failed route', async () => {

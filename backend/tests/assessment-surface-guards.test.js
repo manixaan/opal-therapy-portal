@@ -794,7 +794,7 @@ describe('changed assets are cache-busted', () => {
       ['sync-settings.js', 6], ['sync-settings.css', 3],
       // 1: Calendar → Blocks to review — outside-the-portal blocks classified
       // and settled (migration 086).
-      ['block-review.js', 7], ['block-review.css', 5],
+      ['block-review.js', 8], ['block-review.css', 5],
       // 1: calendar-bill-icon is new — billing-status icon on billable tiles.
       ['calendar-bill-icon.js', 1], ['calendar-bill-icon.css', 1],
       // 2: Opa chat streams — answers arrive over /api/opa/chat/stream as
@@ -807,7 +807,7 @@ describe('changed assets are cache-busted', () => {
       // 1: Invoicing — calendar-driven NDIS invoices, travel and rural trip billing.
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
-      ['invoicing.js', 30], ['invoicing.css', 12],
+      ['invoicing.js', 31], ['invoicing.css', 13],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],
       // js 5: two-step editor panel, contents-mirroring outline with
       // drag-to-reorder, multi-article A4 pagination fix. css 5: the

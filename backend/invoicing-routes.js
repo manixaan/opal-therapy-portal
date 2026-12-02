@@ -390,6 +390,11 @@ router.get('/api/invoicing/invoices/:id/audit', uuidParam('id'), safe(async (req
   res.json({ events: await listAudit(pool, orgId(req), { invoiceId: req.params.id }) });
 }));
 
+/** The NDIS support items the line editor offers (standard and Early Intervention, every claim type). */
+router.get('/api/invoicing/item-codes', (req, res) => {
+  res.json({ groups: require('./billing/ndis-item-codes').ITEM_CODE_GROUPS });
+});
+
 router.patch('/api/invoicing/invoices/:id/lines/:lineId', uuidParam('id', 'lineId'), safe(async (req, res) => {
   res.json(await Life.editLine({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, lineId: req.params.lineId, patch: req.body || {} }));
 }));

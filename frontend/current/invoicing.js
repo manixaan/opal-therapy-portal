@@ -383,6 +383,39 @@
 
   // ── Invoice detail ───────────────────────────────────────────────────────
   var COMPONENT_LABEL = { SESSION: 'Session', TRAVEL_LABOUR: 'Provider travel', TRAVEL_KM: 'Vehicle / non-labour', TRIP_COST: 'Trip cost', MANUAL: 'Added by hand', NF2F: 'Non-face-to-face', SPLOSE_ACTIVITY: 'Splose support activity' };
+  // ── Item code dropdown (owner, 3 Dec 2026) ─────────────────────────────
+  // Every NDIS support item an OT claims, standard and Early Intervention,
+  // grouped as the price guide groups them. The server's list is the only one.
+  var itemCodeGroups = null;
+  async function loadItemCodes() {
+    if (itemCodeGroups) return itemCodeGroups;
+    try { itemCodeGroups = (await get('/item-codes')).groups || []; } catch (_) { itemCodeGroups = []; }
+    return itemCodeGroups;
+  }
+  function codeSelect(current, attrs) {
+    var known = false;
+    var groups = (itemCodeGroups || []).map(function (g) {
+      return '<optgroup label="' + esc(g.label) + '">' + g.items.map(function (it) {
+        if (it.code === current) known = true;
+        var short = it.name.replace(/^.*Occupational Therapist - /, '');
+        return '<option value="' + esc(it.code) + '"' + (it.code === current ? ' selected' : '') + '>' + esc(it.code + ' · ' + short) + '</option>';
+      }).join('') + '</optgroup>';
+    }).join('');
+    var lead = current && !known ? '<option value="' + esc(current) + '" selected>' + esc(current) + ' (not on the list)</option>'
+      : (!current ? '<option value="" selected>Choose item code</option>' : '');
+    return '<select class="inv-code-sel" aria-label="Item code" ' + attrs + '>' + lead + groups + '</select>';
+  }
+  document.addEventListener('change', function (e) {
+    var sel = e.target;
+    if (!sel || !sel.matches || !sel.matches('#inv-root select.inv-code-sel[data-line]')) return;
+    var inv = state.detail && state.detail.invoice;
+    var l = lineById(sel.dataset.line);
+    if (!inv || !l || !sel.value || sel.value === l.item_code) return;
+    saveState('Saving…');
+    patch('/invoices/' + inv.id + '/lines/' + l.id, { itemCode: sel.value, reason: EDIT_REASON })
+      .then(function () { saveState('Saved'); softRefresh(); })
+      .catch(function (err) { saveState(err.message, true); sel.value = l.item_code || ''; });
+  });
   /** The small grey label under a line's item code: what kind of charge it is. */
   function lineLabel(l) {
     var c = l.calculation || {};
@@ -459,7 +492,7 @@
   }
   async function saveNewLine(row) {
     var inv = state.detail && state.detail.invoice;
-    var val = function (n) { var c = row.querySelector('[data-new="' + n + '"]'); return c ? c.textContent.replace(/ /g, ' ').trim() : ''; };
+    var val = function (n) { var c = row.querySelector('[data-new="' + n + '"]'); return !c ? '' : (c.tagName === 'SELECT' ? c.value : c.textContent.replace(/ /g, ' ').trim()); };
     var desc = val('description'), price = parseNum(val('unitPrice')), qty = parseNum(val('quantity') || '1');
     if (!desc || !Number.isFinite(price)) return; // not finished yet
     if (!(qty > 0) || price < 0) { saveState('Quantity must be above zero and price not negative', true); return; }
@@ -476,7 +509,7 @@
     var empty = tb.querySelector('.inv-empty'); if (empty) empty.parentElement.remove();
     var tr = document.createElement('tr');
     tr.className = 'inv-new-line';
-    tr.innerHTML = '<td><span class="inv-ce" contenteditable="true" data-new="itemCode" data-ph="Item code"></span></td>' +
+    tr.innerHTML = '<td>' + codeSelect('', 'data-new="itemCode"') + '</td>' +
       '<td><span class="inv-ce" contenteditable="true" data-new="description" data-ph="Description"></span></td>' +
       '<td class="num">$<span class="inv-ce num" contenteditable="true" inputmode="decimal" data-new="unitPrice" data-ph="0.00"></span></td>' +
       '<td class="num"><span class="inv-ce num" contenteditable="true" inputmode="decimal" data-new="quantity" data-ph="1">1</span></td><td class="num"></td><td class="num"></td>' +
@@ -579,6 +612,7 @@
     // No "regenerate": drafts are refreshed by the background runs.
     if (state.editId !== inv.id) state.editMode = false;
     var editing = editable && state.editMode;
+    if (editing && !itemCodeGroups) await loadItemCodes();
     var actions = [];
     actions.push('<button class="btn" data-inv="back">← All invoices</button>');
     if (editable) {
@@ -643,7 +677,7 @@
       };
       // At least 2 dp, never rounded below the stored 4 dp (0.4000 → 0.40, 0.3333 → 0.3333).
       var qty = Number(l.quantity).toFixed(2);   // always 2 dp (owner, 2 Dec 2026)
-      return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td><div class="code">' + esc(l.item_code || '') + '</div><div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
+      return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
         '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') + '</td>' +
         '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + '</td>' +
         '<td class="num">' + Math.round(Number(l.gst_rate) * 100) + '%</td><td class="num"><b>' + money(l.amount) + '</b></td>' +
@@ -1695,7 +1729,8 @@
           refreshDetail(); break;
         }
         case 'add-line': {
-          modal('Add line', '<form class="inv-form" id="inv-add-form"><label class="wide">Description<input name="description"></label><label>Item code<input name="itemCode"></label><label>Service date<input type="date" name="serviceDate"></label><label>Quantity<input name="quantity" value="1"></label><label>Unit price<input name="unitPrice"></label><label class="wide">Reason<input name="reason"></label></form><div id="inv-add-msg"></div>',
+          await loadItemCodes();
+          modal('Add line', '<form class="inv-form" id="inv-add-form"><label class="wide">Description<input name="description"></label><label>Item code' + codeSelect('', 'name="itemCode"') + '</label><label>Service date<input type="date" name="serviceDate"></label><label>Quantity<input name="quantity" value="1"></label><label>Unit price<input name="unitPrice"></label><label class="wide">Reason<input name="reason"></label></form><div id="inv-add-msg"></div>',
             '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="save-add-line">Add</button>');
           break;
         }

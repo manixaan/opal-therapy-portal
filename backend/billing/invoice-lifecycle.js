@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const { pool: defaultPool } = require('../database');
 const M = require('./money');
 const S = require('./session-billing');
+const NIC = require('./ndis-item-codes');
 const BP = require('./billing-profiles');
 const Settings = require('./billing-settings');
 const { recordAudit } = require('./billing-audit');
@@ -199,9 +200,15 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
     if (!EDITABLE_STATUSES.includes(inv.status)) throw err(409, 'Only a draft invoice can be edited', 'INVOICE_LOCKED');
     const { rows: [line] } = await tx.query(`SELECT * FROM invoice_lines WHERE id = $1 AND invoice_id = $2 FOR UPDATE`, [lineId, invoiceId]);
     if (!line) throw err(404, 'Line not found');
-    const before = { description: line.description, quantity: line.quantity, unit_price: line.unit_price, amount: line.amount };
+    const before = { description: line.description, item_code: line.item_code, quantity: line.quantity, unit_price: line.unit_price, amount: line.amount };
     const next = { ...before };
-    const financial = patch.quantity != null || patch.unitPrice != null;
+    // A different support item changes what the NDIS is claimed for, so it is audited like a price change.
+    const financial = patch.quantity != null || patch.unitPrice != null || patch.itemCode != null;
+    if (patch.itemCode != null) {
+      const code = String(patch.itemCode).trim();
+      if (!NIC.isKnownItemCode(code)) throw err(400, 'Choose an item code from the list');
+      next.item_code = code;
+    }
     if (patch.description != null) {
       const d = String(patch.description).trim();
       if (!d) throw err(400, 'Description cannot be empty');
@@ -226,9 +233,9 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
     overrides.push({ at: new Date().toISOString(), by: userId, reason, from: before, to: next });
     await tx.query(
       `UPDATE invoice_lines SET description = $2, quantity = $3, unit_price = $4, amount = $5, gst_amount = $6,
-              is_overridden = is_overridden OR $7, calculation = $8, updated_at = NOW() WHERE id = $1`,
+              is_overridden = is_overridden OR $7, calculation = $8, item_code = $9, updated_at = NOW() WHERE id = $1`,
       [lineId, next.description, next.quantity, next.unit_price, next.amount, M.fromCents(gst.cents), financial,
-        JSON.stringify({ ...calc, overrides })]);
+        JSON.stringify({ ...calc, overrides }), next.item_code]);
     const t = await refreshTotals(tx, invoiceId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: financial ? 'invoice.line_overridden' : 'invoice.line_edited',
       entityType: 'invoice_line', entityId: lineId, invoiceId, before, after: next, reason });
@@ -269,13 +276,14 @@ async function addManualLine({ pool = defaultPool, orgId, userId, invoiceId, inp
     try { qE4 = M.toQtyE4(input.quantity ?? 1); unit = M.toCents(input.unitPrice); } catch (_) { throw err(400, 'Quantity or unit price is invalid'); }
     if (!(qE4 > 0) || !(unit >= 0)) throw err(400, 'Quantity must be positive and unit price not negative');
     if (input.serviceDate && !/^\d{4}-\d{2}-\d{2}$/.test(input.serviceDate)) throw err(400, 'serviceDate must be YYYY-MM-DD');
+    if (input.itemCode && !NIC.isKnownItemCode(String(input.itemCode).trim())) throw err(400, 'Choose an item code from the list');
     const amount = M.lineAmount(qE4, unit);
     const gst = S.gstFor(amount, inv.tax_treatment);
     const { rows: [l] } = await tx.query(
       `INSERT INTO invoice_lines (invoice_id, organisation_id, component, client_id, service_date, item_code, description,
           quantity, unit_price, gst_rate, gst_amount, amount, is_overridden, calculation, sort_order)
        VALUES ($1,$2,'MANUAL',$3,$4,$5,$6,$7,$8,$9,$10,$11,TRUE,$12,2100000000) RETURNING id`,
-      [invoiceId, orgId, inv.client_id, input.serviceDate || null, input.itemCode ? String(input.itemCode).slice(0, 40) : null,
+      [invoiceId, orgId, inv.client_id, input.serviceDate || null, input.itemCode ? String(input.itemCode).trim() : null,
         description.slice(0, 500), M.qtyToString(qE4), M.fromCents(unit), gst.rate, M.fromCents(gst.cents), M.fromCents(amount),
         JSON.stringify({ method: 'manual', reason: why, by: userId, at: new Date().toISOString() })]);
     const t = await refreshTotals(tx, invoiceId);

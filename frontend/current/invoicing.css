@@ -100,6 +100,9 @@
 .inv-paper tr.removed td { color: #99a2a5; text-decoration: line-through; }
 .inv-paper tr.removed td.acts { text-decoration: none; }
 .inv-paper .code { font-size: 11px; color: #5d6b70; word-break: break-all; }
+.inv-code-sel { font: inherit; font-size: 11px; max-width: 190px; padding: 3px 4px; border: 1px dashed #b8c4c8; border-radius: 6px; background: transparent; color: inherit; }
+.inv-code-sel:focus { outline: 2px solid #5b8a96; outline-offset: 1px; border-style: solid; }
+.inv-form .inv-code-sel { max-width: none; width: 100%; font-size: 13px; padding: 6px; }
 .inv-paper .totals { margin-left: auto; width: 290px; margin-top: 12px; font-size: 13px; }
 .inv-paper .totals div { display: flex; justify-content: space-between; padding: 3px 0; }
 .inv-paper .totals .strong { font-weight: 700; font-size: 14px; border-top: 1px solid #e2e6e6; padding-top: 6px; }

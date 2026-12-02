@@ -972,7 +972,7 @@ describe('grouped booking-type picker', () => {
   test('billable + non-billable sections with collapsible groups', () => {
     expect(HTML).toContain('class="bk-section-label">Billable<');
     expect(HTML).toContain('>Non-billable<');
-    for (const g of ['Direct services', 'Requested reports', 'Non-face-to-face']) {
+    for (const g of ['Direct services', 'Telehealth', 'NDIA Requested Reports', 'Non-face-to-face']) {
       expect(HTML).toContain('<summary>' + g + '</summary>');
     }
     // Provider travel is not a booking type (4 Oct 2026): travel comes from
@@ -990,6 +990,13 @@ describe('grouped booking-type picker', () => {
     expect(HTML).not.toContain('Early Intervention Under 9</button>');
     expect(HTML).not.toContain('>MDU Meeting<');
     expect(HTML).toContain('id="bk-ei-toggle"');
+    // Telehealth is its own group; reports are "NDIA Requested Reports" (3 Dec 2026).
+    expect(HTML).toContain('<summary>Telehealth</summary>');
+    expect(HTML).toContain('<summary>NDIA Requested Reports</summary>');
+    expect(HTML).not.toContain('<summary>Requested reports</summary>');
+    const tele = HTML.indexOf('id="bk-telehealth-services"');
+    expect(HTML.indexOf("data-leaf=\"telehealth\"", tele)).toBeGreaterThan(tele);
+    expect(HTML.slice(HTML.indexOf('id="bk-direct-services"'), tele)).not.toContain('data-leaf="telehealth"');
     expect(HTML).toContain('onclick="toggleBookingEarlyIntervention()"');
     expect(HTML).toContain('function selectBookingLeaf');
     expect(HTML).toContain('selectBookingCat(leaf.cat)'); // rides the existing category plumbing

@@ -43,7 +43,7 @@
   // way the booking panel shows it — read from the shell, not a second copy.
   // The fallback is only for a page without the shell's list.
   var GROUP_ORDER = ['direct', 'report', 'nf2f', 'travel', 'other'];
-  var GROUP_LABEL = { direct: 'Direct services (billable)', report: 'Requested reports (billable)',
+  var GROUP_LABEL = { direct: 'Direct services (billable)', report: 'NDIA Requested Reports (billable)',
     nf2f: 'Non-face-to-face (billable with a client)', travel: 'Travel', other: 'Not billable' };
   var FALLBACK_KINDS = {
     direct: ['assessment', 'assessment-ei', 'initial', 'initial-ei', 'mdt', 'telehealth', 'telehealth-ei', 'therapy', 'therapy-ei'],
