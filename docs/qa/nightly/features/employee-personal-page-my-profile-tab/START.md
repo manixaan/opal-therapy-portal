@@ -1,34 +1,46 @@
-/opal-feature
+/opal-critical
 
 **Idea:** Employee Personal Page (My Profile Tab)
-**Why:** (not yet written in the tracker)
-**Who uses it:** (not yet written in the tracker)
-**What they see:** (not yet written in the tracker)
-**What should happen:** (not yet written in the tracker)
-**Outcome:** (not yet written in the tracker)
-**Decisions:** (none recorded yet)
 
-**From the "Review Portal Structure" task's own notes (verbatim):**
-> I want you to review the portal structure for my profile TAB in the portal what the
-> features are if they all the buttons and all the things are operational and use a
-> friendly and I laid out in a very [...]
+**Why:** (not yet written in the tracker)
+
+**Who uses it:** (not yet written in the tracker)
+
+**What they see:** (not yet written in the tracker)
+
+**What should happen:** (not yet written in the tracker)
+
+**Outcome:** (not yet written in the tracker)
+
+**Decisions:** (not yet written in the tracker)
 
 ## Where it lives today
-`backend/profile-routes.js` (leave, CPD, documents, credential reminders),
-`backend/credential-reminder.js`, `frontend/current/profile.js`.
+
+- Tab markup: `frontend/current/mockup_v3.html` lines 4676–4952 (PROFILE TAB).
+- Frontend logic: `frontend/current/profile.js`.
+- Backend: `backend/profile-routes.js`, mounted in `backend/server.js`.
+- Permissions: `backend/permissions.js` (`requireAuth`, `requirePermission`).
 
 ## Start here
-Open `backend/profile-routes.js` and walk every route it exposes against the My Profile
-tab in `mockup_v3.html` to produce the "what the features are" review the task asks for —
-this is a review task, not a rebuild. While there, add
-`backend/tests/profile-routes.test.js` covering the leave and CPD submit → approve →
-reject round trip, following the `safe()`/supertest pattern in
-`backend/tests/case-note-routes.test.js` — this is the one real automated-test gap found
-tonight.
+
+Do the hands-on pass the tracker's "Review Portal Structure" task asks for:
+log in as a therapist and click through every pf-card (Personal Details, Work
+Locations, Leave, CPD, PD Documents, Credentials, Notifications), then as
+owner approve/reject one leave request and one CPD activity the therapist
+submitted, and confirm the therapist's view updates. While there, add an
+integration test for leave/CPD submit+approve+reject in
+`backend/tests/integration/` — copy the pattern in `documents.itest.js` (agent
+login, cross-user checks, owner-only actions). Separately, consider replacing
+the inline `canApprove(user) { return user?.role === 'owner'; }` in
+`profile-routes.js` with a registered permission (e.g. `approve_leave`) in
+`permissions.js`, matching the `view_all_travel` route in the same file.
 
 ## Done means
-A short review of the My Profile tab's buttons/features exists (wherever the team keeps
-such reviews), and `backend/tests/profile-routes.test.js` passes, exercising at least one
-full leave and one full CPD approve/reject cycle.
+
+A new `tests/integration/profile-leave-cpd.itest.js` (or similar) passes,
+covering submit → owner approve → therapist sees "approved", and submit →
+owner reject → therapist sees "rejected" with the reason. Evidence label
+should then move to `proven` once that integration test exists alongside a
+recorded browser pass of the same click-through.
 
 Tracker: 83bb9988-52ba-4f8c-85ba-7b65aca189b2

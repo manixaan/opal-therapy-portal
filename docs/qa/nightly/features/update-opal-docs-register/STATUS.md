@@ -1,29 +1,21 @@
-UNTOUCHED — not a coding task
-
-# Update Opal Docs Register
-
-- Tracker stage: idea
-- Tracker environment: none
-- Evidence label: **untouched**
-- Addressed this window: n/a
-- Created: no.
+Feature: Update Opal Docs Register
+Tracker stage: idea
+Tracker environment: none
+Evidence label: untouched
+Addressed this window: no
+Created (any located code): no
 
 ## Located files
-None. Grepped the entire repository for "docs register", "document register" and
-"documentation register" — no matches.
+None. Searched `backend/`, `frontend/current/` (excluding archive) for "document register" / "docs register" and related terms — no match.
 
-## Guard check
-N/A — no code.
+## Tests
+Not applicable — no code exists for this feature.
 
-## Tests and results
-N/A — no code to test.
+## Open tasks from tracker
+- "Update Excel Sheet to include all documentation required" (todo) — an Excel/SharePoint organising job, not a coding task.
 
-## Open tasks from the tracker
-- **Update Excel Sheet to include all documentation required** (todo) — "we have an
-  excel document register which includes all documents necessary for the business. this
-  includes protocols, policies, contracts etc. etc. we need to update the register to
-  include all of thes[e]."
+## Commits in window that touched it
+None.
 
 ## Disagreement
-None — this is a SharePoint/Excel document-register job. Nothing in the portal's
-codebase matches it, and nothing should.
+None. Tracker stage (`idea`) and the evidence (`untouched`) agree — this was never meant to be code.

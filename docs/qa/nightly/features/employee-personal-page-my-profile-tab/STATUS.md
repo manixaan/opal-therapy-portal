@@ -1,33 +1,95 @@
 # Employee Personal Page (My Profile Tab)
 
-- Tracker stage: idea
-- Tracker environment: none
-- Evidence label: **built-untested**
-- Addressed since the last audit (**2026-11-30**, commit `db75b44`): **no** — not touched.
-- Created: yes.
+Tracker stage: idea · Tracker environment: none · Evidence label: **needs-refinement**
+Addressed in change window (2026-11-18 to 2026-12-02): no — no commits touched the
+located files in that period.
+Created at all: yes — this is a fully built, largely guarded feature, far ahead of
+the tracker's "idea" stage.
 
 ## Located files
-- `backend/profile-routes.js` — leave requests, CPD activities, documents, credential
-  reminders, notification preferences.
-- `backend/credential-reminder.js` — the "finish your credentials" nudge shown on this tab.
-- Frontend: `frontend/current/profile.js`, the `PROFILE`/My Profile block in `mockup_v3.html`.
+
+- Frontend tab: `frontend/current/mockup_v3.html` lines 4676–4952 (`<!-- ============
+  PROFILE TAB ============ -->`), covering Personal Details, Work Locations
+  (incl. the "set your work locations" alarm banner), Leave, Professional
+  Development (CPD), Professional Development Documents, Credentials, and
+  Notifications.
+- Frontend logic: `frontend/current/profile.js` (1909 lines, pinned `?v=13` in
+  the shell at line 239).
+- Backend: `backend/profile-routes.js` (1351 lines) — leave, CPD, documents,
+  credentials, work-schedule, notification-prefs, setup-status endpoints.
+  Mounted at `backend/server.js:516-517`.
 
 ## Guard check
-- `profile-routes.js:61` — `GET /api/profile/leave` behind `requireAuth`.
-- `profile-routes.js:261,282` — approve/reject behind `requireAuth` + inline `canApprove(req.user)` (owner/admin only per the file's own RBAC comment at line 13).
-- `profile-routes.js:303` — `DELETE /api/profile/cpd/:id` restricted to the draft's own author in the handler body.
-No unguarded route found.
 
-## Tests and results
-- **No `backend/tests/profile-routes.test.js` and no `backend/tests/integration/*profile*.itest.js` exist.** Grepped the whole unit and integration suite for "cpd" and "leave" — every hit is an incidental mention in an unrelated test file, not a profile-routes test.
-- Browser QA row I: "Setup card + profile sections render; no fake-success strings in the served build; disabled features read 'Coming soon'/'Preview only — not saved' — 3/3." Per the last audit's own note, this row is dated 2026-08-01 and describes leave/CPD as "Preview only — not saved" — that predates the real feature (`profile.js` now wires real calls), so it is **stale evidence**, not current proof the tab renders correctly today.
+Every route has `requireAuth`. Leave/CPD approve+reject and credential verify
+(5 routes) use an inline helper `canApprove(user) { return user?.role ===
+'owner'; }` instead of `requirePermission(...)`/`requireRole('owner')`.
+**Verified this is functionally equivalent, not a gap**: the check runs first
+in every one of the 5 handlers, before any data is touched, and returns the
+same 403 shape as the standard middleware. It is a *style* deviation from the
+`backend-api.md` convention ("adding a permission means adding it there, not
+checking a role inline") — there is no registered `approve_leave`/`approve_cpd`
+permission in `permissions.js`, so this can't be delegated or audited the same
+way as other owner-only actions. Not a security defect; worth normalising.
+`view_all_travel` route at line 1155 correctly uses `requirePermission`.
 
-## Open tasks from the tracker
-- **Review Portal Structure** (todo) — "review the portal structure for my profile TAB
-  ... what the features are if they all the buttons and all the things are operational
-  and [laid] out in a very [user-friendly way]."
+## Tests
 
-## Disagreement
-Tracker stage `idea` is close to right here — the code is real and correctly guarded,
-but there is genuinely zero automated test coverage of the leave/CPD approval round
-trip, which is a real gap worth flagging on its own regardless of the tracker stage.
+- Unit (ran): `smart-route-backend.test.js`, `credential-surface-guards.test.js`,
+  `frontend-stage2-guards.test.js`, `frontend-stage3-guards.test.js` — **351/351
+  passed**. Covers work-schedule cross-user guard, credential route shape,
+  setup-status surface, documents download link.
+- Integration (attempted): `documents.itest.js`, `credential-scans.itest.js`,
+  `readonly-and-hardening.itest.js` exist and by inspection cover document
+  upload/download/cross-user-403/delete, owner-only credential verify, and
+  read-only hardening. Could not get a clean run tonight — `pg_stat_activity`
+  showed a second, concurrent process truncating the same
+  `therapy_scheduler_audit_test` database mid-run (deadlocks, FK violations,
+  spurious login 401s), matching the known concurrent-session risk in
+  `tests.md`. Not attributed to the code; re-run alone to confirm.
+- **No test anywhere** (unit, integration, or e2e) exercises leave request
+  submission/approval/rejection or CPD activity submission/approval/rejection —
+  the exact cross-portal workflow the tracker task asks to verify. No test
+  covers `notification-prefs`.
+- Browser QA: `docs/qa/BROWSER_QA_RESULTS.md` row "I — Leave/CPD/documents"
+  (✅ 3/3) exists but only checks that sections render and show no fake-success
+  strings — it does not click Approve/Reject or submit a leave/CPD request.
+  No Playwright e2e spec exists for the Profile tab.
+
+## Open tasks (tracker)
+
+- "Review Portal Structure" — status: **todo**. Notes ask for hands-on
+  click-through testing of every button/workflow, not a report. This STATUS.md
+  exists because the nightly audit writes one for every feature regardless;
+  it does not replace the hands-on pass the task asks for.
+
+## Commits in window
+
+None touched `profile-routes.js`, `profile.js`, or `permissions.js` since
+2026-11-18.
+
+## Disagreement with tracker
+
+Yes. Tracker stage is `idea` (why/who/what/outcome all empty), but the feature
+is fully built, mostly guarded, and partially tested — the tracker has not
+caught up to the code.
+
+## Correction — audit window
+This file's Recency section above was computed against an incorrect 14-day
+lookback (the orchestrating session mistakenly treated 2026-12-02 as this
+audit's first-ever run, because it checked `docs/qa/nightly/` only on a
+`develop`-based checkout, not on `origin/claude/nightly-audit` where the
+real dated-brief history actually lives). The real since-last-audit window
+is `2df7d32..47a0dc2` (2026-12-01 -> 2026-12-02): one commit, an unrelated
+`ws`/`engine.io` dependency security fix that touches no feature's files.
+None of the commits listed in Recency above are new since last night's
+audit — they were already covered then. Full incident writeup:
+docs/qa/nightly/2026-12-02.md section 7.
+
+## Label-flip note
+Last night's audit (2026-12-01) classified this feature `built-untested`.
+Tonight it is `needs-refinement`. No code changed in between — both the
+"no test coverage" condition (built-untested) and the "task still todo"
+condition (needs-refinement) are true simultaneously, and the rubric in
+scripts/nightly-audit/PROMPT.md doesn't say which one takes precedence
+when both apply. See docs/qa/nightly/2026-12-02.md section 5.

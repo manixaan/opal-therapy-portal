@@ -1,24 +1,26 @@
-# Feature folders — index
+# Feature folders index — nightly audit
 
-One row per tracker idea. "Addressed" means a commit since the last audit (**2026-11-30**,
-commit `db75b44`) touched the folder's located files by name. Full detail is in each folder's
-`STATUS.md`; a ready-to-paste prompt (unless the feature is already `proven`) is in its `START.md`.
+One row per tracker idea. Rewritten nightly. "Addressed" = commits since
+the **last audit** (not a fixed lookback — see `docs/qa/nightly/LATEST.md`
+§1/§7 if this ever again shows a 14-day window by mistake) touched the
+feature's located files. Link goes to START.md (the starter prompt, or a
+two-line "proven" note).
 
-| Feature | Tracker stage | Evidence label | Addressed this window | Folder |
+Tonight (2026-12-02) the real since-last-audit window was `2df7d32..47a0dc2`
+— one unrelated dependency commit — so every row below is "no."
+
+| Feature | Tracker stage | Evidence label | Addressed this window | Start |
 |---|---|---|---|---|
-| Opa Mobile Companion | idea | needs-refinement | lightly (NF2F billing-wording fix only) | [opa-mobile-companion](opa-mobile-companion/START.md) |
-| Portal - Splose - Outlook \| Integration Works | idea | needs-refinement | yes | [portal-splose-outlook-integration-works](portal-splose-outlook-integration-works/START.md) |
-| Automated Reminders | idea | needs-refinement | yes (Snapshot half only) | [automated-reminders](automated-reminders/START.md) |
-| Portal Onboarding Workflow | idea | needs-refinement | no | [portal-onboarding-workflow](portal-onboarding-workflow/START.md) |
-| Clinical resources | idea | **proven** | no | [clinical-resources](clinical-resources/START.md) |
-| Inductions | idea | needs-refinement | no | [inductions](inductions/START.md) |
-| Professional Development | idea | built-untested | no | [professional-development](professional-development/START.md) |
-| Employee Personal Page (My Profile Tab) | idea | built-untested | no | [employee-personal-page-my-profile-tab](employee-personal-page-my-profile-tab/START.md) |
-| Interactive Assessments | idea | tab-unproven | no | [interactive-assessments](interactive-assessments/START.md) |
-| Password Master Document | idea | untouched (not a coding task) | n/a | [password-master-document](password-master-document/START.md) |
-| Report Templates | idea | tab-unproven | no | [report-templates](report-templates/START.md) |
-| Update Opal Docs Register | idea | untouched (not a coding task) | n/a | [update-opal-docs-register](update-opal-docs-register/START.md) |
-| Xero Integration Works | idea | needs-refinement | yes | [xero-integration-works](xero-integration-works/START.md) |
-
-See `docs/qa/nightly/LATEST.md` for the full morning brief, including "Do this first" and the
-per-feature test results.
+| Xero Integration Works | idea | needs-refinement | no | [START](xero-integration-works/START.md) |
+| Update Opal Docs Register | idea | untouched | no | [START](update-opal-docs-register/START.md) |
+| Report Templates | idea | tab-unproven | no | [START](report-templates/START.md) |
+| Password Master Document | idea | untouched | no | [START](password-master-document/START.md) |
+| Interactive Assessments | idea | tab-unproven | no | [START](interactive-assessments/START.md) |
+| Employee Personal Page (My Profile Tab) | idea | needs-refinement | no | [START](employee-personal-page-my-profile-tab/START.md) |
+| Professional Development | idea | built-untested | no | [START](professional-development/START.md) |
+| Inductions | idea | needs-refinement | no | [START](inductions/START.md) |
+| Clinical resources | idea | proven | no | [START](clinical-resources/START.md) |
+| Portal Onboarding Workflow | idea | needs-refinement | no | [START](portal-onboarding-workflow/START.md) |
+| Automated Reminders | idea | needs-refinement | no | [START](automated-reminders/START.md) |
+| Portal - Splose - Outlook \| Integration Works | idea | tab-unproven | no | [START](portal-splose-outlook-integration-works/START.md) |
+| Opa Mobile Companion | idea | needs-refinement | no | [START](opa-mobile-companion/START.md) |

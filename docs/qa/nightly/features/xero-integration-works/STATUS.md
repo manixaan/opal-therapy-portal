@@ -1,71 +1,133 @@
-# Xero Integration Works
+Feature: Xero Integration Works
+Tracker stage: idea | Tracker environment: none
+Evidence label: needs-refinement
+Addressed in change window (2026-11-18 to 2026-12-02): yes
+Created (any located code): yes — substantial
 
-- Tracker stage: `idea`
-- Tracker environment: `none`
-- Evidence label: **needs-refinement**
-- Addressed since the last audit (**2026-11-30**, commit `db75b44`): **yes** — one new commit
-- Created (any located code): **yes**
-- **CRITICAL-level area** (accounting/Xero) per `.claude/rules/backend-api.md`.
+## Located
 
-## Located files
+Backend:
+- `backend/accounting-routes.js`, `backend/accounting-db.js`, `backend/accounting-exceptions.js`
+  — Xero OAuth connect/callback/disconnect, sync, candidate review, draft-invoice
+  creation (fail-closed flags), reconciliation, pricing rules, service mappings,
+  contact mapping. Mounted in `backend/server.js` at line ~668.
+- `backend/xero-api.js`, `backend/xero-sync.js` — low-level Xero API client/token refresh.
+- `backend/finance-routes.js`, `backend/finance-db.js`, `backend/finance-flags.js`
+  — owner-only, read-only finance portal: `/api/finance/status`,
+  `/api/finance/dashboard` (the "Financial Dashboard" task), `/api/finance/payroll/overview`,
+  `/api/finance/payroll/pay-runs/:id`, `/api/finance/invoicing/summary`. Mounted
+  in `server.js` at line ~672.
+- `backend/xero-payroll-api.js`, `backend/xero-payroll-connection.js`,
+  `backend/xero-payroll-sync.js`, `backend/xero-payroll-mapping.js`,
+  `backend/xero-payroll-db.js` — Xero Payroll AU custom connection, pay-run sync,
+  mapping (the "Payroll Automation" task's Xero side).
+- `backend/onboarding-payroll.js`, `backend/onboarding-payroll-routes.js`
+  — gathers payroll data from onboarding records, approves/syncs it to Xero
+  payroll (sync, retry, duplicate resolution, manual actions). This is most of
+  task 2's "gathering data from documents … transferring it to Xero via API".
+- Related but not this feature's core: `backend/invoicing-routes.js`,
+  `backend/event-billing-status-routes.js` (NDIS/Splose invoicing, separately
+  tracked billing surface that also writes to Xero).
 
-Routes: `backend/accounting-routes.js` (`/api/accounting/*` — Xero OAuth connect/callback/
-disconnect/refresh/sync, dashboard, invoice candidates), `backend/finance-routes.js`
-(owner-only finance dashboard, per its own header: "every route: requireAuth + requireRole('owner')").
-Supporting: `backend/xero-api.js`, `backend/xero-sync.js`, `backend/xero-payroll-api.js`,
-`backend/xero-payroll-connection.js`, `backend/xero-payroll-db.js`, `backend/xero-payroll-mapping.js`,
-`backend/xero-payroll-sync.js`, `backend/accounting-db.js`, `backend/finance-db.js`,
-`backend/finance-flags.js`. Onboarding payroll bridge: `backend/onboarding-payroll-routes.js`.
+Frontend:
+- `frontend/current/finance.js`, `frontend/current/finance.css`
+- `frontend/current/mockup_v3.html` — nav button `data-tab="finance"
+  data-owner-only="1"` (~line 4629); `<!-- ============ FINANCE TAB (owner-only)
+  ============ -->` (~line 5881); feature-flag display block (~line 9392).
+
+Tests found:
+- Unit: `tests/finance-routes.test.js`, `tests/finance-flags.test.js`,
+  `tests/xero-payroll-api.test.js`, `tests/xero-scopes.test.js`,
+  `tests/xero-payroll-mapping.test.js`, `tests/xero-payroll-sync.test.js`,
+  `tests/onboarding-payroll.test.js`.
+- Integration: `tests/integration/finance-routes.itest.js`,
+  `tests/integration/accounting-routes.itest.js`,
+  `tests/integration/accounting-phase2.itest.js`,
+  `tests/integration/onboarding-payroll-xero.itest.js`.
+- Browser QA: `docs/qa/BROWSER_QA_RESULTS.md` §"Accounting/Xero extraction
+  status" (item H, 9/9) — owner-gated tab visible, therapist/read-only sees tab
+  hidden and gets 403 from `/api/accounting/*`; connection left untouched, no
+  write exercised.
 
 ## Guard check
 
-`accounting-routes.js:62` — `ownerOnly = [requireAuth, requireRole('owner')]`, applied to every
-route except the OAuth callback (`/api/accounting/xero/callback`, line 102), which instead checks
-`req.user?.role !== 'owner'` inline at the top of the handler, before any token exchange — correctly
-guarded, with its own comment flagging the deliberate exception ("Owner-only, even though this is a
-redirect target"). `finance-routes.js` applies the same `ownerOnly` pattern throughout. No unguarded
-route found.
+Every accounting/finance/payroll route checked is `requireAuth` +
+`requireRole('owner')` (accounting-routes.js, finance-routes.js) or
+`requireAuth` + `requirePermission('onboarding.payroll')`
+(onboarding-payroll-routes.js). The Xero OAuth callback uses `requireAuth`
+alone at the route declaration but does its own inline owner check before any
+token exchange (confirmed by test "callback with wrong role is 403"). No
+unguarded route found. Frontend hide (`data-owner-only="1"`) is cosmetic only,
+per repo convention — the enforcement is server-side.
 
-## Tests and results (re-run tonight by the orchestrating session itself, CRITICAL-level area)
+## Tests run
 
-Unit: `tests/finance-flags.test.js`, `tests/finance-routes.test.js`, `tests/xero-payroll-api.test.js`,
-`tests/xero-payroll-mapping.test.js`, `tests/xero-payroll-sync.test.js`, `tests/xero-scopes.test.js`
-— all pass (**72/72** across two runs: the 5 xero files inside the 95-suite unit batch, plus
-`finance-flags`/`finance-routes` run separately, 20/20). No dedicated unit file for
-`accounting-routes.js`/`xero-api.js`'s OAuth plumbing itself — that is covered at the integration
-level instead.
+Unit (from `backend/`): `npx jest tests/finance-routes.test.js
+tests/finance-flags.test.js tests/xero-payroll-api.test.js
+tests/xero-scopes.test.js tests/xero-payroll-mapping.test.js
+tests/xero-payroll-sync.test.js tests/onboarding-payroll.test.js`
+→ **7 suites, 79 tests, all passed.**
 
-Integration: `accounting-phase2`, `accounting-routes`, `onboarding-payroll-xero`, `finance-routes`
-— **39/39 passed**, confirmed twice: once inside the 59-file batch run, and again in an isolated
-re-run of just these four files (36/36 + 3/3) to rule out any batching artefact for this
-CRITICAL-level area. `node --check` clean on every located file; no TODO/FIXME found.
+Integration: `DB_NAME=<isolated>_test DB_PASSWORD=audit npx jest --config
+jest.integration.config.js tests/integration/finance-routes.itest.js
+tests/integration/accounting-routes.itest.js
+tests/integration/accounting-phase2.itest.js
+tests/integration/onboarding-payroll-xero.itest.js --runInBand`
+→ **4 suites, 39 tests, all passed.**
 
-Browser: `docs/qa/BROWSER_QA_RESULTS.md` row H ("Accounting extraction status") confirms the Accounting
-tab is owner-only and correctly hidden/403'd for other roles, and reports `xeroConnected:false` —
-but explicitly notes "no Xero connection attempted, no write action exercised." Nobody has completed
-a real (or sandbox) Xero OAuth connection and confirmed it stays connected.
+Note: the first two runs against the shared `therapy_scheduler_audit` test
+database (as given in the task's example command) showed 401s on login,
+foreign-key violations and a Postgres deadlock, with different tests failing
+each run — classic cross-session corruption on a shared `_test` database per
+`.claude/rules/tests.md`, not an application defect (other nightly-audit
+workers were very likely running integration tests against the same DB name
+concurrently). Re-run against a session-private database name came back fully
+green with no code changes. `node --check` passed on all 16 located backend
+files.
 
-## Open tasks from the tracker
+## Open tasks (from tracker)
 
-- **Financial Dashboard** (todo) — income/expenses/revenue/outstanding/late invoices/tax, combining
-  Xero with internal invoicing, owner-only.
-- **Payroll Automation** (todo) — send payroll data from the portal to Xero via its API,
-  understanding what Xero's connection guide requires and automating what can be automated.
+1. Financial Dashboard — status: todo
+2. Payroll Automation — status: todo
 
-## Commits in the window that touched it
+Both tasks are marked `todo` in the tracker even though the dashboard route,
+payroll overview/pay-run routes, and most of the payroll-sync pipeline already
+exist, are guarded, and pass their tests.
 
-Only one commit lands strictly after the last audit's boundary (`db75b44`, 2026-11-30):
-`feat(invoicing): invoice lifecycle — revert, email with view link, SMS (off), bulk send, manual
-paid/cancel, Xero precedence, calendar status` (touches `accounting-routes.js` and
-`backend/billing/xero-invoice-push.js`). The OAuth granular-scopes fix and the "every sent
-invoice copied to Xero once" change were both already in place *before* `db75b44` — they were
-real but are not new this window; an earlier draft of this file wrongly counted them as "in the
-window" against a 14-day lookback that reached past the last audit's boundary.
+## Commits in window (2026-11-18 to 2026-12-02)
+
+- `d33d845` feat(invoicing): invoice lifecycle — revert, email with view link,
+  SMS (off), bulk send, manual paid/cancel, Xero precedence, calendar status
+- `3d63d14` fix(xero): request granular OAuth scopes — new Xero apps reject
+  accounting.transactions / reports.read
+- `79ab915` feat(invoicing): every sent invoice is copied to Xero once, with
+  the same number
+- `c4a4156` feat(calendar): three-tab Sync popup, outside-event quality
+  control, night mode
 
 ## Disagreement
 
-Tracker stage `idea` understates this: the OAuth client, scope handling and payroll plumbing are
-built and pass 72 unit + 39 integration tests (re-run tonight), and the granular OAuth scope fix
-(prior to this window) is exactly the kind of refinement an `idea`-stage card wouldn't normally
-have behind it. The real, and only, gap matches the tracker's own task: nobody has completed a
-live Xero connection yet.
+Yes — significant. The tracker lists the whole idea at stage `idea` with
+empty why/who/what/outcome and both tasks `todo`, as if nothing exists yet.
+The code shows a mature, guarded, well-tested Xero integration: OAuth
+connect/disconnect/refresh, a read-only owner finance dashboard, payroll
+overview and pay-run detail, invoicing summary, candidate review and
+reconciliation workflows, and a payroll-sync/approve/retry pipeline feeding
+Xero from onboarding records — plus a passing browser QA entry for the tab's
+access control. The gap is not "does the code exist" but "is every piece of
+it finished and wired to real production data" (several write paths are
+deliberately fail-closed behind flags, e.g. `ENABLE_XERO_WRITE`,
+`ENABLE_XERO_DRAFT_INVOICE_CREATE`), which is why this lands on
+`needs-refinement` rather than `proven`, not `untouched`/`idea`.
+
+## Correction — audit window
+This file's Recency section above was computed against an incorrect 14-day
+lookback (the orchestrating session mistakenly treated 2026-12-02 as this
+audit's first-ever run, because it checked `docs/qa/nightly/` only on a
+`develop`-based checkout, not on `origin/claude/nightly-audit` where the
+real dated-brief history actually lives). The real since-last-audit window
+is `2df7d32..47a0dc2` (2026-12-01 -> 2026-12-02): one commit, an unrelated
+`ws`/`engine.io` dependency security fix that touches no feature's files.
+None of the commits listed in Recency above are new since last night's
+audit — they were already covered then. Full incident writeup:
+docs/qa/nightly/2026-12-02.md section 7.

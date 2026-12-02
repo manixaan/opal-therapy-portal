@@ -1,42 +1,72 @@
-/opal-feature
+/opal-critical
 
-**Idea:** 24Hr Automatic Client Appt Reminders
-**Why:** (not yet written in the tracker)
-**Who uses it:** (not yet written in the tracker)
-**What they see:** (not yet written in the tracker)
-**What should happen:** (not yet written in the tracker)
-**Outcome:** (not yet written in the tracker)
-**Decisions:** (none recorded yet)
+**Idea**
+24Hr Automatic Client Appt Reminders
 
-**From the "Automated Client Appt Reminders" task's own notes (verbatim):**
-> Want to create some sort of way to send a message to the clients 24hrs beforehand
-> regarding their session to prompt them to confirm before rocking up to them not being
-> there. Investigate how can this [be done]
+**Why**
+(not yet written in the tracker)
 
-**From the "Therapist Snapshot" task's own notes (verbatim):**
-> Already is a snapshot built into the portal - want to refine and test how this looks
-> like. One key metric is utilisation index for the week and also their daily sessions
-> and where to go etc. This is j[ust need testing]
+**Who uses it**
+(not yet written in the tracker)
+
+**What they see**
+(not yet written in the tracker)
+
+**What should happen**
+(not yet written in the tracker)
+
+**Outcome**
+(not yet written in the tracker)
+
+**Decisions**
+(not yet written in the tracker)
+
+**Task: Automated Client Appt Reminders (todo)**
+"Want to create some way to send a message to clients 24hrs beforehand
+regarding their session to prompt them to confirm, before rocking up to them
+not being there. Investigate how this can be safely done. The 24hr should be
+editable to a user-created time."
+
+**Task: Therapist Snapshot (todo)**
+"Already a snapshot built into the portal — want to refine and test how this
+looks. One key metric is utilisation index for the week and also daily
+sessions and where to go. Investigate what has been built and whether the UI
+can be improved."
+Checklist: "Create minimise function on snapshot" (done); "Add animation
+minimising window towards top right" (not done).
 
 ## Where it lives today
-Client reminders: nothing yet. Therapist Snapshot: `backend/snapshot-routes.js`,
-`backend/billing/snapshot-hours.js`, the report panel in `mockup_v3.html`, and
-`frontend/current/reports.js`.
+
+Appt reminders: nothing — no SMS/email scheduling, no confirmation-token
+route, no cron-like job anywhere in `backend/`.
+Therapist Snapshot: `backend/snapshot-routes.js`, `backend/billing/snapshot-hours.js`
+(rebuilt 2026-12-01 on top of `backend/billing/invoice-generation.js`'s own
+plan), `frontend/current/reports.js` (the panel, opened from the header
+calendar icon). See STATUS.md in this folder for the full file list and test
+results.
 
 ## Start here
-This card is two separate pieces of work; split it in the tracker before building.
-For the client-reminder half: this needs an SMS/email provider decision first (none
-exists in the repo — check `backend/email.js` for the existing email-send pattern to
-reuse, and decide whether SMS is in scope before writing code).
-For the Snapshot half: no new code is needed — open the "Daily & Weekly Snapshot" panel
-as a therapist in staging and check the utilisation index and daily list against real
-data; file any discrepancy against `backend/billing/snapshot-hours.js`.
+
+This is two unrelated pieces of work under one card — treat them separately.
+For reminders, this is a from-scratch build that touches real client contact
+details and appointment-confirmation compliance (new public confirmation
+link, SMS/email provider, consent) — start with the "safely" question in the
+notes before writing code: who the message goes to (Splose contact field),
+what happens if nobody confirms, and whether a confirmation link needs to be
+unauthenticated (if so, token expiry and no-enumeration matter). Follow
+`backend/billing/invoice-delivery.js`'s `sendSms`/provider-injection pattern
+for the send side. For the Snapshot, the only unchecked task is the
+top-right minimise animation in `reportPanelGenie()`
+(`frontend/current/reports.js` ~line 99) — a small, isolated CSS/JS change.
 
 ## Done means
-Client reminders: a decision is recorded on the channel (SMS/email) and
-`backend/tests/snapshot-hours.test.js`-style coverage exists for the new send logic.
-Snapshot: a browser QA entry is added to `docs/qa/BROWSER_QA_RESULTS.md` confirming the
-panel's numbers match real data, keeping `backend/tests/integration/snapshot.itest.js`
-and `snapshot-billable-hours.itest.js` passing.
+
+Reminders: a new integration test exercising the 24hr-before send and the
+confirm/no-confirm paths passes, and the feature is registered wherever
+compliance/consent is tracked. Snapshot: `npx jest tests/snapshot-hours.test.js`
+and `DB_NAME=<your_session>_test DB_PASSWORD=audit npx jest --config
+jest.integration.config.js tests/integration/snapshot-billable-hours.itest.js
+--runInBand` both pass (already true tonight, run in isolation), and the
+top-right animation checklist item is ticked.
 
 Tracker: 398a0b36-a12f-4190-83e4-b3a8932b3b46

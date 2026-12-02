@@ -1,42 +1,67 @@
-/opal-feature
+/opal-critical
 
 **Idea:** Portal Onboarding Workflow
+
 **Why:** (not yet written in the tracker)
+
 **Who uses it:** (not yet written in the tracker)
+
 **What they see:** (not yet written in the tracker)
+
 **What should happen:** (not yet written in the tracker)
+
 **Outcome:** (not yet written in the tracker)
-**Decisions:** (none recorded yet)
 
-**From the "Stage 1" task's own notes (verbatim):**
-> will have the letter of offer as the key requirement so let a rougher in the PDF doc
-> and it should be editable preview that is exactly the same as the preview version and
-> how the the dock looks like
+**Decisions:** (not yet written in the tracker)
 
-**From the "Stage 2" task's own notes (verbatim):**
-> Add finish the templated documents and upload to sharepoint as well as portal default
-> packages under the edit onboarding tab
-> ---
-> documents in stage 2 need to be finalised and uploaded both to the shar[ePoint]
+**Task — Stage 1 (Letter of Offer):** "one master version that looks
+identical whether edited, previewed, or downloaded as PDF/document.
+Editable on the portal, then send by email with the document attached."
+Checklist — done: confirming what exists, deciding wording, creating the
+master template. Not done: adding an editable preview, making
+preview/PDF/doc identical, adding a Send-by-email button, testing
+end-to-end.
 
-**From the "stage 3" task's own notes:** (not yet written in the tracker — empty)
+**Task — Stage 2:** "Finalise onboarding documents and store them in both
+SharePoint and the portal (under default categories on the Edit Onboarding
+tab). Check the Stage 1→Stage 2 flow and every document button
+(preview/edit/download/replace/remove). Simplify UI. Make the employee
+contract dynamic like the Letter of Offer — read the Letter of Offer and
+auto-fill details like remuneration." Checklist — done: show documents in
+the portal under the default categories. Not done: finalising + SharePoint
+storage, checking the Stage1→2 flow/buttons, simplifying layout, deciding
+fixed-vs-dynamic contract parts, making the contract dynamic.
+
+**Task — Stage 3:** (no explanation or checklist recorded)
 
 ## Where it lives today
-`backend/onboarding-offer-letter.js`/`-docx.js`/`-pdf.js`, `backend/onboarding-contract-docx.js`,
-`backend/onboarding-starter-pack.js`, `backend/onboarding-package-docs-routes.js`,
-`backend/onboarding-journey.js`/`-routes.js`, `backend/onboarding-workflow-routes.js`.
-No SharePoint upload code exists anywhere in the repo.
+
+`backend/onboarding-journey-routes.js` (all three stages),
+`onboarding-offer-letter.js`/`-docx.js`/`-pdf.js` (Stage 1),
+`onboarding-defaults-routes.js`/`onboarding-package-docs-routes.js`/
+`onboarding-contract-docx.js` (Stage 2), `onboarding-learning-bridge.js`
+(Stage 3, points at the `inductions` feature's Learning system).
+`frontend/current/onboarding-journey.js`.
 
 ## Start here
-Stage 1 and Stage 3 are built and tested — don't rebuild them; use the tracker checklist
-to confirm them live instead. The one real gap is Stage 2's SharePoint upload: look at
-how `backend/onboarding-pack.js` already "publishes" a shipped file for a pack document,
-and decide whether SharePoint needs a Microsoft Graph client (there's already a Graph
-pattern in `backend/graph-mail.js` for Outlook — follow that shape for auth).
+
+Most of Stage 1 and the contract half of Stage 2 are further along than the
+tracker checklist admits — re-verify the checklist against the actual UI
+(`openRecordLetterEditor`, `createDraft` in `onboarding-journey.js`) before
+assigning new work, so effort doesn't go into something already built.
+SharePoint storage genuinely does not exist: it needs a scoped design
+decision first (which Graph/SharePoint API, which site/library) before any
+code — do that before touching `onboarding-package-docs-routes.js`. For UI
+simplification, start from `drawDefaults`/`defaultsTable` in
+`onboarding-journey.js`, the densest screen in Stage 2.
 
 ## Done means
-A document created or edited in Stage 2 lands in the practice's SharePoint folder, with
-a new integration test alongside `backend/tests/integration/onboarding-workflow.itest.js`
-proving it, and `backend/tests/onboarding-contract-docx.test.js` keeps passing.
+
+An integration test added to `tests/integration/onboarding-journey.itest.js`
+that exercises the Outlook-draft send step and the contract auto-fill
+end-to-end, run clean against a session's own test database (not the shared
+`therapy_scheduler_audit_test`), moves Stage 1 and the contract half of
+Stage 2 to `proven`. SharePoint storage stays `untouched` until a design
+decision is recorded in the tracker.
 
 Tracker: 32b768b1-8bf3-40a6-9669-a8908922aa21

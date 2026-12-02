@@ -1,4 +1,4 @@
-/opal-critical
+/opal-feature
 
 **Idea:** Report Templates
 
@@ -12,26 +12,27 @@
 
 **Outcome:** (not yet written in the tracker)
 
-(No decisions recorded; task notes for FCA, Progress Letter and Client Agreement Form are all empty.)
+No decisions recorded.
 
-## Where it lives today
+**Where it lives today:** `backend/fca-routes.js` + `backend/fca/` (FCA,
+`/api/fca`), `backend/letter-routes.js` (Progress Letter, `/api/letters`),
+`backend/templates-routes.js` + `backend/templates/service-agreement-map.js`
+(Client Agreement Form, `/api/templates`). Frontend: `frontend/current/fca.js`,
+`letter.js`, `templates.js`.
 
-FCA: `backend/fca-routes.js`. Progress Letter: `backend/letter-routes.js`. Client Agreement Form:
-`backend/templates-routes.js` + `backend/templates/service-agreement-map.js`. All three pass every
-targeted unit and integration test re-run tonight, with zero failures; the gap is entirely human
-proof, not code.
+**Start here:** The API and generation code for all three is already built,
+guarded and unit/integration tested — this is a proof gap, not a build gap.
+Follow the pattern in `docs/qa/BROWSER_QA_RESULTS.md` Flow G/H: log in as a
+therapist, generate one FCA report, one progress letter and one Client
+Agreement Form end-to-end, download each file, and add a Flow entry to that
+doc (or a Playwright spec under `e2e/tests/`) recording the real downloaded
+bytes. No backend change is expected to be needed.
 
-## Start here
-
-No new code is needed. As an owner/admin in a browser (staging or local), run each flow through to
-a real downloaded file: generate an FCA report and download it, generate a progress letter and
-download it, generate a Client/Service Agreement via `/api/templates/documents/:id/export.docx` and
-`.../export.pdf` and open both. Record pass/fail for each as a new row in
-`docs/qa/BROWSER_QA_RESULTS.md`.
-
-## Done means
-
-Three new `docs/qa/BROWSER_QA_RESULTS.md` rows (FCA, Progress Letter, Client Agreement Form), all
-pass. Evidence label moves from `tab-unproven` to `proven`.
+**Done means:** a recorded browser/E2E pass for each of the three flows (or
+a passing new E2E spec), after which the label moves from `tab-unproven` to
+`proven`. Backend proof already in place: `npx jest tests/fca-docx-engine.test.js
+tests/letter-docx-engine.test.js tests/templates-routes.test.js` plus
+`tests/integration/fca-reports.itest.js`, `progress-note-letters.itest.js`,
+`templates.itest.js` (all pass on a clean run).
 
 Tracker: 91ae30e7-9cda-4198-956f-8b9cdf043003

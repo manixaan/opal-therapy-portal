@@ -1,43 +1,68 @@
 /opal-critical
 
-**Idea:** Opa Mobile Companion
-**Why:** (not yet written in the tracker)
-**Who uses it:** (not yet written in the tracker)
-**What they see:** (not yet written in the tracker)
-**What should happen:** (not yet written in the tracker)
-**Outcome:** (not yet written in the tracker)
-**Decisions:** (none recorded yet)
+**Idea**
+Opa Mobile Companion
 
-**From the "Case Noting" task's own notes (verbatim):**
-> at the moment we have created a series of little icons in the mobile application
-> which is now on the testing device noting the other one is the calendar [...]
-> now the case noting uses artificial Intelligence where it follows a strict
-> clinical pathway as its dealing with sensitive data. Currently the pilot
-> project is built. But rigerous testing is required to understand the case
-> noting summarisation capability and its organisation and linking to the
-> portal once the user is finished with their case note. [...] there will be
-> no listing of what any sorts it'll just be testing so verifying the
-> operation so no one will be doing any manual listing or writing down what's
-> functional [...] no note taking it's just testing
+**Why**
+(not yet written in the tracker)
+
+**Who uses it**
+(not yet written in the tracker)
+
+**What they see**
+(not yet written in the tracker)
+
+**What should happen**
+(not yet written in the tracker)
+
+**Outcome**
+(not yet written in the tracker)
+
+**Decisions**
+(not yet written in the tracker)
+
+**Task: Case Noting (todo)**
+"The case noting tool already exists as a pilot in the mobile app. It lets
+staff dictate notes, then uses AI to follow a strict clinical pathway for
+sensitive information. This task is about testing and verifying that pilot
+works — no manual listing or note-taking, just testing. Reuse the current
+pilot and mobile icons already on the test device."
+
+**Task: Calendar View (todo)**
+(no notes recorded — described only as a mobile calendar with quick-look
+travel/navigation to the next destination)
 
 ## Where it lives today
-`backend/case-note-routes.js` (AI case-note drafts, user-scoped), `backend/mobile-routes.js`,
-`backend/mobile-calendar.js`, `backend/mobile-event-edit.js`, `backend/mobile-move.js`,
-`backend/push/push-jobs.js`. The phone app's own UI is outside this repository.
+
+`backend/mobile-routes.js` (calendar/travel/appointments/voice notes),
+`backend/case-note-routes.js` + `backend/clinical-note-provider.js` (dictate
+→ AI → draft, through `backend/ai/ai-gateway.js` only, policy
+`clinical_note_generation` in `backend/ai/ai-policy.js`). See STATUS.md in
+this folder for the full file list and test results — both tasks already
+have real, tested backend support.
 
 ## Start here
-This is AI + clinical data, so treat it as CRITICAL. Open `backend/case-note-routes.js`
-and trace one full generation: transcript in → `clinical-note-provider.js` → structured
-narrative → `case-note-pdf.js`. Then, on the test device, walk the Case Noting checklist
-in the tracker task (dictate → AI summary → save) and record pass/fail against each
-checklist item there — this card explicitly asks for verification, not new code, unless
-the walkthrough turns up a defect.
+
+This is a *verify*, not a *build* task for Case Noting — do not write new
+case-noting code without first confirming the gap. On the pilot test device:
+dictate a short synthetic note, confirm the draft reaches
+`GET /api/mobile/case-note-drafts`, matches the "WHAT IS TRANSMITTED" list at
+the top of `clinical-note-provider.js` (no client name/address/DOB/event id
+sent to the model), and that `CLINICAL_NOTE_AI_ENABLED` is actually on
+wherever the device points. For Calendar View, open
+`backend/mobile-routes.js`'s `/api/mobile/calendar` and `/api/mobile/travel`
+handlers (the `nextTrip` field already computes "next destination") and
+confirm the device's UI consumes it — if there is no calendar screen on the
+device yet, that is the real remaining work, not the API.
 
 ## Done means
-The tracker's own checklist items for "Case Noting" are ticked (dictation, AI summary
-accuracy, save-to-portal), and the two open decisions ("what makes a note good enough",
-"what happens when the AI is unsure") are answered and recorded as tracker Decisions.
-Automated evidence: `backend/tests/case-note-routes.test.js` and
-`backend/tests/integration/case-note-workspace.itest.js` keep passing.
+
+For Case Noting: a completed on-device test pass, recorded in
+`docs/qa/BROWSER_QA_RESULTS.md` or an equivalent manual QA log, plus
+`npx jest tests/case-note-routes.test.js` and the case-note `.itest.js` files
+(see STATUS.md) still passing. For Calendar View: a device screen that calls
+`/api/mobile/calendar` + `/api/mobile/travel` and shows `nextTrip`, with
+`npx jest tests/mobile-calendar.test.js` passing. Either moves this task from
+`needs-refinement` to `proven`.
 
 Tracker: e786d774-43bf-4a8b-826d-94bcb97a9613

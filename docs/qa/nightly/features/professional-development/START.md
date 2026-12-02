@@ -1,32 +1,45 @@
-/opal-feature
+/opal-critical
 
-**Idea:** (not yet written in the tracker)
+**Idea:** Professional Development
+
 **Why:** (not yet written in the tracker)
-**Who uses it:** (not yet written in the tracker)
-**What they see:** (not yet written in the tracker)
-**What should happen:** (not yet written in the tracker)
-**Outcome:** (not yet written in the tracker)
-**Decisions:** (none recorded yet)
 
-This card has no idea/why/who text and no tasks in the tracker — there's nothing human-written
-to quote yet. Please fill in what "Professional Development" means in the tracker before
-a Claude Code session builds anything here; see the disagreement note in STATUS.md for
-why it currently maps to two different, unrelated pieces of code.
+**Who uses it:** (not yet written in the tracker)
+
+**What they see:** (not yet written in the tracker)
+
+**What should happen:** (not yet written in the tracker)
+
+**Outcome:** (not yet written in the tracker)
+
+**Decisions:** (not yet written in the tracker)
 
 ## Where it lives today
-Candidate A — CPD approval: `backend/profile-routes.js` (`/api/profile/cpd*`).
-Candidate B — PD content catalogue: `backend/resource-hub-r2-routes.js` /
-`frontend/current/resourcehub.js` (already proven — see the "Clinical resources" folder).
+
+Two separate candidates — see STATUS.md for full detail:
+- CPD approval in My Profile: `backend/profile-routes.js` (`/api/profile/cpd*`).
+- PD events + personal CPD tracker in Resource Hub:
+  `backend/resource-hub-r2-routes.js` (`/api/rh2/pd*`, `/api/rh2/cpd*`),
+  `frontend/current/resourcehub.js` (`pd` view).
 
 ## Start here
-Don't write code yet. First get the card's `idea`/`why`/`who_uses_it` filled in by
-whoever raised it, so it's clear whether this is about the CPD approval workflow (which
-has zero automated tests today) or the content catalogue (already proven elsewhere). If
-it's the CPD workflow: add `backend/tests/profile-routes.test.js` covering submit →
-approve → reject, following the pattern in `backend/tests/case-note-routes.test.js`.
+
+First, get the tracker card disambiguated — ask the practice which
+"professional development" this is about; the two candidates are unrelated
+code with no link between them. Then:
+- If it's the My Profile CPD approval: add an integration test file
+  (`backend/tests/integration/`) covering submit → owner approve/reject,
+  copying the RBAC/own-scoping pattern already used in
+  `resource-hub-r2.itest.js`'s "CPD tracker" block.
+- If it's the Resource Hub PD catalogue/tracker: it is already well tested at
+  the API level; the gap is a browser or e2e check that the `pd` view in
+  `resourcehub.js` actually renders and that `RH2.nav('pd')` works — add a row
+  to `docs/qa/BROWSER_QA_RESULTS.md` or an e2e spec under `e2e/tests/`.
 
 ## Done means
-The card has real idea/why/who text, and if it's the CPD workflow, a new
-`backend/tests/profile-routes.test.js` passes exercising the full approve/reject round trip.
+
+For Candidate A: a passing integration test exercising CPD submit/approve/
+reject moves it to `proven`. For Candidate B: a recorded browser or e2e pass
+of the PD/CPD screens moves it to `proven` (API evidence already exists).
 
 Tracker: 37f4e057-ae96-4a9e-a576-5f808b7dc8fb
