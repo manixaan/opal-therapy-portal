@@ -98,7 +98,7 @@
   // Only Invoices and Needs attention are shown (29 Nov 2026). The Trips, Client
   // billing, Payers, Runs and Billing settings renderers stay below, unlinked,
   // so a tab can be brought back by adding it here.
-  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention']];
+  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention'], ['voided', 'Voided']];
 
   function renderShell() {
     var el = root();
@@ -192,12 +192,32 @@
     var el = section();
     if (!el) return;
     el.innerHTML = skel(6);
-    var fn = { invoices: renderInvoices, attention: renderAttention, trips: renderTrips, clients: renderClients, payers: renderPayers, runs: renderRuns, settings: renderSettings }[sec];
+    var fn = { invoices: renderInvoices, attention: renderAttention, voided: renderVoided, trips: renderTrips, clients: renderClients, payers: renderPayers, runs: renderRuns, settings: renderSettings }[sec];
     Promise.resolve(fn(el)).catch(function (e) { denied(el, e); });
   }
 
+  // ── Voided (owner, 3 Dec 2026) ───────────────────────────────────────────
+  // A voided invoice leaves the Invoices list and is kept here as the record:
+  // who voided it, when and why. Restore brings it back as a draft (refused
+  // when its work is already on another invoice — the message names it).
+  async function renderVoided(el) {
+    var r = await get('/invoices?status=VOID&sort=issue&dir=desc&limit=500');
+    var rows = r.invoices || [];
+    if (!rows.length) { el.innerHTML = '<div class="inv-panel inv-empty">No voided invoices.</div>'; return; }
+    el.innerHTML = '<p class="inv-dim">Voided invoices are kept here as a record. Restore brings one back as a draft to check and finalise again.</p>' +
+      '<div class="inv-table-wrap"><table class="inv-table"><thead><tr><th>Invoice #</th><th>Client</th><th>To</th><th class="num">Amount</th><th>Voided</th><th>Reason</th><th></th></tr></thead><tbody>' +
+      rows.map(function (i) {
+        var replaced = i.replaced_by_number ? '<div class="inv-dim">Replaced by ' + esc(i.replaced_by_number) + '</div>' : '';
+        return '<tr><td><button type="button" class="inv-link" data-inv="open" data-id="' + esc(i.id) + '">' + esc(i.invoice_number) + '</button></td>' +
+          '<td>' + esc(i.client_name || '—') + '</td><td>' + esc(i.payer_name || '—') + '</td><td class="num">' + money(i.total) + '</td>' +
+          '<td>' + (i.voided_at ? dt(i.voided_at) : '—') + (i.voided_by_name ? '<div class="inv-dim">' + esc(i.voided_by_name) + '</div>' : '') + '</td>' +
+          '<td>' + esc(i.void_reason || '') + replaced + '</td>' +
+          '<td class="acts">' + (i.trip_id ? '' : '<button type="button" class="btn btn-xs" data-inv="restore" data-id="' + esc(i.id) + '">Restore</button>') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
   // ── Invoices list ────────────────────────────────────────────────────────
-  var FILTER_CHIPS = [['', 'All'], ['DRAFT', 'Draft'], ['NEEDS_ATTENTION', 'Needs attention'], ['READY', 'Ready'], ['SENT', 'Sent'], ['PART_PAID', 'Part paid'], ['PAID', 'Paid'], ['OVERDUE', 'Overdue'], ['VOID', 'Void']];
+  var FILTER_CHIPS = [['', 'All'], ['DRAFT', 'Draft'], ['NEEDS_ATTENTION', 'Needs attention'], ['READY', 'Ready'], ['SENT', 'Sent'], ['PART_PAID', 'Part paid'], ['PAID', 'Paid'], ['OVERDUE', 'Overdue']];
 
   async function renderInvoices(el) {
     if (state.invoiceId) return renderInvoiceDetail(el, state.invoiceId);
@@ -642,22 +662,16 @@
       if (inv.status === 'SENT' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="mark-paid" data-id="' + esc(inv.id) + '">Mark as paid</button>');
       if (inv.status === 'PAID' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="cancel-payment" data-id="' + esc(inv.id) + '">Cancel payment</button>');
       if (inv.payment_override) actions.push('<span class="inv-sent-note" title="' + esc(inv.payment_override_reason || '') + '">Manual: ' + (inv.payment_override === 'PAID' ? 'marked paid' : 'payment cancelled') + ' — Xero takes over when it reports a new payment</span>');
-      if (!wasSent && inv.sent_status !== 'SENT') actions.push('<button class="btn" data-inv="mark-sent" data-id="' + esc(inv.id) + '">Mark sent</button>');
-      if (inv.xero_state !== 'PUSHED' && inv.xero_state !== 'VOIDED') actions.push('<button class="btn" data-inv="xero-push" data-id="' + esc(inv.id) + '" title="Copy this invoice to Xero with the same number">Copy to Xero</button>');
     }
     if (inv.status !== 'VOID') {
       actions.push('<button class="btn" data-inv="void" data-id="' + esc(inv.id) + '">Void</button>');
-      if (finalised) actions.push('<button class="btn" data-inv="reissue" data-id="' + esc(inv.id) + '">Void &amp; reissue</button>');
     }
     if (editable && !inv.finalised_at) actions.push('<button class="btn danger" data-inv="delete-draft" data-id="' + esc(inv.id) + '">Delete</button>');
+    if (inv.status === 'VOID') actions.push('<button class="btn primary" data-inv="restore" data-id="' + esc(inv.id) + '">Restore</button>');
 
     var banners = '';
     if (inv.is_stale) banners += '<div class="inv-warn">⚠ ' + esc(inv.stale_reason || 'A source calendar event changed.') + ' <button class="btn btn-xs" data-inv="refresh-draft" data-id="' + esc(inv.id) + '">Update from calendar</button> (runs in the background)</div>';
     if (editing) banners += '<div class="inv-note inv-edit-hint">Editing: click any text on the invoice and type. Changes save when you click away. <b>✕</b> removes a line; <b>+ Add line</b> adds one.</div>';
-    // Reviewer notes from the travel calculation: here only — never on the PDF or in Xero.
-    var notes = [];
-    (d.lines || []).forEach(function (l) { if (l.line_status === 'ACTIVE' && l.calculation && Array.isArray(l.calculation.reviewNotes)) l.calculation.reviewNotes.forEach(function (n) { if (notes.indexOf(n) < 0) notes.push(n); }); });
-    if (notes.length) banners += '<div class="inv-note inv-review-notes"><b>For the reviewer — how travel was worked out</b> (not on the invoice)<ul>' + notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul></div>';
     if (inv.source_changed_after_finalise) banners += '<div class="inv-error">Source event changed after invoice finalisation. This invoice has not been altered — use <strong>Void &amp; reissue</strong> to correct it, or dismiss the attention item if no correction is needed.</div>';
     if (inv.status === 'VOID') banners += '<div class="inv-note">Voided ' + dt(inv.voided_at) + (inv.voided_by_name ? ' by ' + esc(inv.voided_by_name) : '') + ': ' + esc(inv.void_reason || '') + (inv.reissued_as_id ? ' · Reissued as <button class="inv-link" data-inv="open" data-id="' + esc(inv.reissued_as_id) + '">' + esc(inv.reissued_as_number) + '</button>' : '') + '</div>';
     if (inv.reissue_of_number) banners += '<div class="inv-note">Reissue of ' + esc(inv.reissue_of_number) + '.</div>';
@@ -1581,7 +1595,13 @@
         case 'void': {
           var why = await ask('Reason for voiding this invoice (recorded in the audit trail):');
           if (!why) return;
-          await post('/invoices/' + id + '/void', { reason: why }); toast('Invoice voided', 'Its sessions can be invoiced again'); refreshDetail(); break;
+          await post('/invoices/' + id + '/void', { reason: why }); toast('Invoice voided', 'Moved to Voided — restore it from there if needed'); state.invoiceId = null; loadOverview(); go('invoices'); break;
+        }
+        case 'restore': {
+          if (!(await confirmIt('Restore this invoice? It comes back as a draft to check and finalise again.'))) return;
+          var rs = await post('/invoices/' + id + '/restore', {});
+          toast('Invoice restored', rs.invoiceNumber + ' is a draft again');
+          loadOverview(); go('invoices'); openInvoice(id); break;
         }
         case 'reissue': {
           var why2 = await ask('Reason for voiding and reissuing (recorded in the audit trail):');

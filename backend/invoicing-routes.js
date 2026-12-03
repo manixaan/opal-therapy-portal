@@ -292,6 +292,11 @@ router.post('/api/invoicing/invoices/:id/void', uuidParam('id'), safe(async (req
   res.json({ status: r.status });
 }));
 
+// Restore a voided invoice as a draft (owner, 3 Dec 2026). Audited.
+router.post('/api/invoicing/invoices/:id/restore', uuidParam('id'), safe(async (req, res) => {
+  res.json(await Life.restoreVoided({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason }));
+}));
+
 router.post('/api/invoicing/invoices/:id/reissue', uuidParam('id'), safe(async (req, res) => {
   await voidInXeroFirst(req);
   res.json(await Life.voidAndReissue({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason }));

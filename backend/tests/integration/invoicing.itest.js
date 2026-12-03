@@ -616,6 +616,53 @@ describe('normal invoicing', () => {
 });
 
 describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', () => {
+  test('a voided invoice leaves the list, is kept under Voided, and restores as a draft unless its work was re-billed (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'v', planManaged('Vera Void', 1, '24 Seven Plan Management'));
+    await event(pr, { clientId: 'v', clientName: 'Vera Void', date: day(0), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    const total = (await detail(agent, inv.id)).invoice.total;
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong client' })).status).toBe(200);
+
+    // Gone from the list; kept under Voided with who/when/why.
+    expect((await invoices(agent)).map(i => i.id)).not.toContain(inv.id);
+    const [v] = await invoices(agent, '?status=VOID');
+    expect(v).toMatchObject({ id: inv.id, void_reason: 'Wrong client' });
+    expect(v.voided_at).toBeTruthy();
+
+    // A run re-bills the freed session on a new draft → restore is refused, naming it.
+    await run(agent, day(0), day(0));
+    const fresh = (await invoices(agent)).find(i => i.id !== inv.id);
+    expect(fresh).toBeTruthy();
+    const refused = await agent.post(`/api/invoicing/invoices/${inv.id}/restore`);
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('RESTORE_CLAIMED');
+    expect(refused.body.error).toContain(fresh.invoice_number);
+
+    // Delete that draft → restore works: a draft again, same lines and total, audited.
+    expect((await agent.delete(`/api/invoicing/invoices/${fresh.id}`).send({ reason: 'Restoring the original' })).status).toBeLessThan(300);
+    const ok = await agent.post(`/api/invoicing/invoices/${inv.id}/restore`);
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ status: 'DRAFT', invoiceNumber: inv.invoice_number });
+    const d = await detail(agent, inv.id);
+    expect(d.invoice).toMatchObject({ status: 'DRAFT', void_reason: null, total });
+    expect(byComp(d.lines, 'SESSION')[0].line_status).toBe('ACTIVE');
+    expect((await invoices(agent)).map(i => i.id)).toContain(inv.id);
+    const audit = (await agent.get(`/api/invoicing/invoices/${inv.id}/audit`)).body.events;
+    expect(audit.find(a => a.action === 'invoice.restored')).toBeTruthy();
+    // It finalises again with exactly one final PDF.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    const { rows: docs } = await db.pool.query(`SELECT 1 FROM invoice_documents WHERE invoice_id = $1 AND is_final`, [inv.id]);
+    expect(docs).toHaveLength(1);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/restore`)).status).toBe(409);   // not void
+  });
+
   test('Undo walks back hand edits one at a time; a failed finalise names its step and leaves a draft (3 Dec 2026)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
@@ -746,8 +793,9 @@ describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', (
     const re = await agent.post(`/api/invoicing/invoices/${inv.id}/reissue`).send({ reason: 'Plan manager changed' });
     expect(re.status).toBe(200);
     expect(re.body.reissued.invoice_number).not.toBe(inv.invoice_number);
-    const list = await invoices(agent);
-    expect(list.find(i => i.id === inv.id).status).toBe('VOID');
+    // Voided invoices leave the list (3 Dec 2026); they are listed under status=VOID.
+    expect((await invoices(agent)).find(i => i.id === inv.id)).toBeUndefined();
+    expect((await invoices(agent, '?status=VOID')).find(i => i.id === inv.id).status).toBe('VOID');
     const fresh = await detail(agent, re.body.reissued.id);
     expect(fresh.invoice.reissue_of_invoice_id).toBe(inv.id);
     expect(byComp(fresh.lines, 'SESSION')).toHaveLength(1);

@@ -65,6 +65,8 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
   const where = ['i.organisation_id = $1'];
   const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
   const today = S.todayInTz(tz);
+  // Voided invoices leave the list (owner, 3 Dec 2026); the Voided tab asks for status=VOID.
+  if (!f.status) where.push(`i.status <> 'VOID'`);
   if (f.status) {
     const statuses = String(f.status).split(',').filter(Boolean);
     const clauses = [];
@@ -98,7 +100,9 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             i.practitioner_names, to_char(i.issue_date,'YYYY-MM-DD') AS issue_date, to_char(i.due_date,'YYYY-MM-DD') AS due_date,
             to_char(i.period_start,'YYYY-MM-DD') AS period_start, to_char(i.period_end,'YYYY-MM-DD') AS period_end,
             i.total, i.amount_paid, (i.total - i.amount_paid) AS outstanding, i.status, i.sent_status, i.is_stale,
-            i.payer_email, i.email_last_error,
+            i.payer_email, i.email_last_error, i.voided_at, i.void_reason,
+            (SELECT u.name FROM users u WHERE u.id = i.voided_by_user_id) AS voided_by_name,
+            (SELECT r.invoice_number FROM invoices r WHERE r.reissue_of_invoice_id = i.id AND r.status <> 'VOID' ORDER BY r.created_at DESC LIMIT 1) AS replaced_by_number,
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
@@ -798,6 +802,57 @@ async function voidInvoice({ pool = defaultPool, orgId, userId, invoiceId, reaso
 }
 
 /**
+ * Restore a voided invoice (owner, 3 Dec 2026): it comes back as a DRAFT with
+ * its own lines, to be checked and finalised again. Refused when its work has
+ * since been billed on another invoice (the claims were freed by the void) —
+ * that invoice must be voided or deleted first — and for rural-trip invoices,
+ * which are reissued from the trip. An invoice that had a Xero copy (voided
+ * there) takes a new number, since Xero keeps the old one.
+ */
+async function restoreVoided({ pool = defaultPool, orgId, userId, invoiceId, reason }) {
+  return withTx(pool, async tx => {
+    const inv = await lockInvoice(tx, orgId, invoiceId);
+    if (inv.status !== 'VOID') throw err(409, 'Only a voided invoice can be restored', 'NOT_VOID');
+    if (inv.trip_id) throw err(409, 'A rural trip invoice is reissued from its trip, not restored', 'TRIP_INVOICE');
+    const { rows: clash } = await tx.query(
+      `SELECT DISTINCT o.invoice_number
+         FROM invoice_lines l
+         JOIN invoice_lines ol ON ol.invoice_id <> l.invoice_id AND ol.line_status IN ('ACTIVE','REMOVED') AND (
+               (l.calendar_event_id IS NOT NULL AND ol.calendar_event_id = l.calendar_event_id AND ol.component = l.component
+                 AND (l.component <> 'NF2F' OR ol.client_id IS NOT DISTINCT FROM l.client_id))
+            OR (l.splose_activity_id IS NOT NULL AND ol.splose_activity_id = l.splose_activity_id))
+         JOIN invoices o ON o.id = ol.invoice_id
+        WHERE l.invoice_id = $1 AND l.line_status = 'VOIDED'
+        ORDER BY o.invoice_number`, [invoiceId]);
+    if (clash.length) {
+      const nums = clash.map(r => r.invoice_number).join(', ');
+      throw err(409, `This work is now billed on ${nums}. Void or delete ${clash.length > 1 ? 'those' : 'that'} first, then restore.`, 'RESTORE_CLAIMED');
+    }
+    // A Xero copy was voided in Xero, and Xero keeps that number: a new one here.
+    const { rows: [xl] } = await tx.query(`SELECT * FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
+    let number = inv.invoice_number;
+    if (xl) {
+      number = await Settings.allocateInvoiceNumber(tx, orgId);
+      await tx.query(`DELETE FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
+    }
+    await tx.query(
+      `UPDATE invoice_lines SET line_status = CASE WHEN removed_at IS NOT NULL THEN 'REMOVED' ELSE 'ACTIVE' END, updated_at = NOW()
+        WHERE invoice_id = $1 AND line_status = 'VOIDED'`, [invoiceId]);
+    await tx.query(
+      `UPDATE invoices SET status = 'DRAFT', invoice_number = $2, voided_at = NULL, voided_by_user_id = NULL, void_reason = NULL,
+              finalised_at = NULL, finalised_by_user_id = NULL, sent_status = 'NOT_SENT', email_last_error = NULL,
+              sms_status = 'NOT_SENT', sms_last_error = NULL, updated_at = NOW() WHERE id = $1`, [invoiceId, number]);
+    // An old final PDF stays as history; finalising again stores a new one.
+    await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
+    const t = await refreshTotals(tx, invoiceId);
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.restored', entityType: 'invoice', entityId: invoiceId, invoiceId,
+      before: { status: 'VOID', invoiceNumber: inv.invoice_number, voidReason: inv.void_reason, xeroLink: xl ? { state: xl.state, xeroInvoiceId: xl.xero_invoice_id || null } : null },
+      after: { status: 'DRAFT', invoiceNumber: number }, reason: reason ? String(reason).slice(0, 500) : 'Restored from Voided' });
+    return { status: 'DRAFT', invoiceNumber: number, total: M.fromCents(t.totalCents) };
+  });
+}
+
+/**
  * Void & reissue: void the invoice (freeing its claims) and regenerate a new
  * draft from the same sources with today's calendar and profile data. The new
  * draft records which invoice it replaces.
@@ -827,5 +882,5 @@ module.exports = {
   voidAndReissue,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
-  voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo,
+  voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided,
 };
