@@ -152,6 +152,23 @@ router.get('/api/invoicing/live', safe(async (req, res) => {
   res.json(RJ.livePushes(orgId(req), req.query.after == null ? -1 : req.query.after));
 }));
 
+// Adjust travel (migration 106): one day — its calendar, its invoices, and the
+// owner's split of the day's billable travel across its clients.
+const TA = require('./billing/travel-adjust');
+router.get('/api/invoicing/travel-day', safe(async (req, res) => {
+  res.json(await TA.getDay(pool, orgId(req), req.query.date, { tz: await tz(req) }));
+}));
+router.put('/api/invoicing/travel-day', safe(async (req, res) => {
+  const b = req.body || {};
+  res.json(await TA.saveSplit({ pool, orgId: orgId(req), userId: req.user.id, date: b.date, practitionerId: b.practitionerId,
+    clientMinutes: b.clientMinutes, reason: b.reason, run: Gen.runInvoicing, tz: await tz(req) }));
+}));
+router.delete('/api/invoicing/travel-day', safe(async (req, res) => {
+  const b = req.body && Object.keys(req.body).length ? req.body : req.query;
+  res.json(await TA.clearSplit({ pool, orgId: orgId(req), userId: req.user.id, date: b.date, practitionerId: b.practitionerId,
+    run: Gen.runInvoicing, tz: await tz(req) }));
+}));
+
 async function practitionersFor(org) {
   const { rows } = await pool.query(
     `SELECT u.id, COALESCE(tp.display_name, u.name, u.email) AS name

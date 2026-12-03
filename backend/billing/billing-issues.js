@@ -28,6 +28,7 @@ const ISSUE_TYPES = Object.freeze({
   EVENT_NO_LOCATION:         { severity: 'BLOCKING', label: 'Event has no location' },
   EVENT_NO_SERVICE_TYPE:     { severity: 'BLOCKING', label: 'Event has no service type' },
   TRAVEL_MIXED_ZONE_DAY:     { severity: 'WARNING',  label: 'Travel day mixes MMM zones — review' },
+  TRAVEL_SPLIT_OUTDATED:     { severity: 'BLOCKING', label: 'Adjusted travel no longer fits the day' },
   TRAVEL_MINUTES_IMPLAUSIBLE: { severity: 'BLOCKING', label: 'Calendar travel minutes far from the route' },
   TRAVEL_BLOCK_NOT_INVOICED: { severity: 'WARNING',  label: 'Travel block not billed' },
   WORK_LOCATION_NOT_SET:     { severity: 'WARNING',  label: 'Day work location not set (no start/end travel leg)' },

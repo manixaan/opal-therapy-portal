@@ -381,8 +381,10 @@ async function dirtyTick({ pool = defaultPool, now = new Date(), run = Gen.runIn
           AND b.issue_type IN ('INVOICED_LINE_DIFFERS', 'CALENDAR_CHANGED_SINCE_EDIT')`, [g.events]);
     const item = { orgId: g.orgId, userId: g.userId, weeks: [...g.weeks].sort(), ok, invoices, flagged };
     liveStatus.set(g.orgId, { at: now, ok, updated: invoices.length });
+    // Every finished re-price is a notice — even one that changed no invoice
+    // can clear a Needs attention item (a fix), which the list must show at once.
+    if (ok) recordPush(g.orgId, { practitionerId: g.userId, invoices, flagged, events: g.events });
     if (invoices.length || flagged.length) {
-      recordPush(g.orgId, { practitionerId: g.userId, invoices, flagged });
       if (tell) { try { await tell({ orgId: g.orgId, practitionerId: g.userId, invoices, flagged }); } catch (_) { /* a listener's failure is not a failed sync */ } }
     }
     done.push(item);

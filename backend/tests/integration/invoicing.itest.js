@@ -235,6 +235,73 @@ describe('normal invoicing', () => {
     }
   });
 
+  test('Adjust travel: the day\'s 114 min re-split by hand within the pool and each cap; a re-sync keeps it; outdated → flagged; rule book again on request (4 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const d = day(0);
+    const pr = await practitioner(org.id, 'Ann Mary Mathew', 'Base Rd, Canning Vale', [d]);
+    for (const [id, name] of [['c1', 'Trevor Sampi'], ['c2', 'Rosemary Carey'], ['c3', 'Dorothy Cox']]) await profile(agent, id, planManaged(name, 1));
+    route('Base Rd, Canning Vale', 'A home, Perth WA 6000', 30, 20);
+    route('A home, Perth WA 6000', 'B home, Perth WA 6000', 20, 12);
+    route('B home, Perth WA 6000', 'C home, Perth WA 6000', 24, 9.2);
+    route('C home, Perth WA 6000', 'Base Rd, Canning Vale', 40, 30);
+    route('A home, Perth WA 6000', 'Base Rd, Canning Vale', 30, 22); route('Base Rd, Canning Vale', 'B home, Perth WA 6000', 30, 22);
+    route('B home, Perth WA 6000', 'Base Rd, Canning Vale', 30, 22); route('Base Rd, Canning Vale', 'C home, Perth WA 6000', 30, 22);
+    await event(pr, { clientId: 'c1', clientName: 'Trevor Sampi', date: d, start: '09:00', location: 'A home, Perth WA 6000' });
+    await event(pr, { clientId: 'c2', clientName: 'Rosemary Carey', date: d, start: '11:00', location: 'B home, Perth WA 6000' });
+    const e3 = await event(pr, { clientId: 'c3', clientName: 'Dorothy Cox', date: d, start: '13:00', location: 'C home, Perth WA 6000' });
+    await run(agent, d, d);
+    const travelOf = async () => {
+      const out = {};
+      for (const inv of await invoices(agent)) for (const l of byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')) out[l.client_id] = [Number(l.duration_minutes), l.amount];
+      return out;
+    };
+
+    // The day as Adjust travel shows it: 114 min travelled, 114 billable, rule book 30/30/54, each at most 60 (30 each way).
+    let day0 = (await agent.get(`/api/invoicing/travel-day?date=${d}`)).body;
+    const p = day0.practitioners.find(x => x.userId === pr.id);
+    expect(p.events).toHaveLength(3);
+    expect(p.travel).toMatchObject({ totalMinutes: 114, poolMinutes: 114, cap: 30 });
+    expect(p.travel.clients.map(c => [c.clientId, c.ruleBookMinutes, c.minutes, c.maxMinutes])).toEqual([['c1', 30, 30, 60], ['c2', 30, 30, 60], ['c3', 54, 54, 60]]);
+    expect(p.invoices).toHaveLength(3);
+    expect(p.invoices.every(i => i.lines.some(l => l.travel))).toBe(true);
+
+    // Limits: more than the day, or more than a client's cap, is refused.
+    let r = await agent.put('/api/invoicing/travel-day').send({ date: d, practitionerId: pr.id, clientMinutes: { c1: 60, c2: 60, c3: 0 } });
+    expect(r.status).toBe(400); expect(r.body.code).toBe('OVER_DAY_POOL');
+    r = await agent.put('/api/invoicing/travel-day').send({ date: d, practitionerId: pr.id, clientMinutes: { c1: 0, c2: 53, c3: 61 } });
+    expect(r.status).toBe(400); expect(r.body.code).toBe('OVER_CLIENT_CAP');
+
+    // Rosemary's funding is low: move her travel to Trevor. Applied at once, priced from exact minutes.
+    r = await agent.put('/api/invoicing/travel-day').send({ date: d, practitionerId: pr.id, clientMinutes: { c1: 60, c2: 0, c3: 54 }, reason: 'Rosemary is low on funding' });
+    expect(r.status).toBe(200);
+    expect(r.body.practitioners[0].adjustment).toMatchObject({ clientMinutes: { c1: 60, c2: 0, c3: 54 }, reason: 'Rosemary is low on funding' });
+    expect(await travelOf()).toEqual({ c1: [60, '97.00'], c3: [54, '87.30'] });   // no travel line for Rosemary
+    // A re-sync never puts the rule book's split back.
+    await run(agent, d, d);
+    expect(await travelOf()).toEqual({ c1: [60, '97.00'], c3: [54, '87.30'] });
+    const { rows: [aud] } = await db.pool.query(`SELECT reason FROM billing_audit_events WHERE action = 'invoice.travel_adjusted'`);
+    expect(aud.reason).toBe('Rosemary is low on funding');
+    // Guarded like the rest of invoicing.
+    const ther = await login(app, 'therapist', org.id);
+    expect((await ther.agent.get(`/api/invoicing/travel-day?date=${d}`)).status).toBe(403);
+
+    // The day changes (Dorothy's visit is deleted): the split no longer fits → rule book, flagged.
+    await db.pool.query(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [e3]);
+    await run(agent, d, d);
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues.filter(i => i.issue_type === 'TRAVEL_SPLIT_OUTDATED');
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toMatch(/clients seen that day have changed/);
+    // Back to the rule book on request: the saved split is gone and the item clears on that run.
+    await db.pool.query(`UPDATE events SET is_deleted = FALSE WHERE id = $1`, [e3]);
+    r = await agent.delete(`/api/invoicing/travel-day?date=${d}&practitionerId=${pr.id}`);
+    expect(r.status).toBe(200);
+    expect(r.body.practitioners[0].adjustment).toBeNull();
+    expect(await travelOf()).toEqual({ c1: [30, '48.50'], c2: [30, '48.50'], c3: [54, '87.30'] });
+    expect((await agent.get('/api/invoicing/issues')).body.issues.filter(i => i.issue_type === 'TRAVEL_SPLIT_OUTDATED')).toHaveLength(0);
+  });
+
   // 19 Nov 2026: a trip home in between is billed only when chosen (travel.next 'home'), as the calendar draws it.
   test('travel bills the minutes the calendar recorded, not the route lookup; a past day stays as first recorded', async () => {
     const CTM = require('../../billing/calendar-travel-minutes');
@@ -672,6 +739,10 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
       expect(live.body.pushes.map(p => p.invoices[0].id)).toEqual([inv.id]);
       const ther = await login(app, 'therapist', org.id);
       expect((await ther.agent.get('/api/invoicing/live')).status).toBe(403);
+      // The split screen's calendar click: which invoice carries this event (guarded the same way).
+      expect((await agent.get(`/api/invoicing/invoices?eventId=${ev}`)).body.invoices.map(i => i.id)).toEqual([inv.id]);
+      expect((await agent.get('/api/invoicing/invoices?eventId=not-a-uuid')).body.invoices).toEqual([]);
+      expect((await ther.agent.get(`/api/invoicing/invoices?eventId=${ev}`)).status).toBe(403);
 
       // Lengthen it to 60 min → re-priced at once.
       await db.pool.query(`UPDATE events SET end_time = start_time + interval '60 minutes' WHERE id = $1`, [ev]);
@@ -707,6 +778,19 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
       expect(await RJ.dirtyTick({ pool: db.pool, now: later() })).toEqual([]);
       expect(await queued()).toEqual([]);
     } finally { RJ.setNotifier(null); }
+  });
+
+  test('a fix made outside the events table (a case-noting timer, attendance) queues its event too (migration 106)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    const ev = await event(pr, { clientId: 't', clientName: 'Tim Timer', date: day(0), location: 'Base, Perth WA 6000', minutes: 30 });
+    await db.pool.query(`DELETE FROM invoicing_dirty_events`);
+    await db.pool.query(
+      `INSERT INTO event_billing_timers (event_id, organisation_id, user_id, limit_seconds, allocation, non_billable_percent)
+       VALUES ($1,$2,$3,1800,'[]'::jsonb,0)`, [ev, org.id, pr.id]);
+    expect((await queued()).map(r => r.event_id)).toEqual([ev]);
   });
 
   test('a run that fails keeps the change queued and counts the attempt', async () => {

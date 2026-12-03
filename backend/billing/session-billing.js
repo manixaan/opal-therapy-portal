@@ -255,6 +255,10 @@ function buildTravelLines({ serviceDate, allocation, rate, practitionerName, leg
     returnMinutes: allocation.returnMinutes ?? null,
     clientsInDay: allocation.clientsInDay ?? null,
     rule: allocation.rule || null,
+    // Adjust travel (4 Dec 2026): the owner's split for the day, and what the rule book would give.
+    manualSplit: !!allocation.manualSplit,
+    ruleBookMinutes: allocation.ruleBookMinutes ?? null,
+    maxMinutes: allocation.maxMinutes ?? null,
     dayReport: allocation.dayReport || null,
     reviewNotes: allocation.reviewNotes || [],      // for the reviewer only: never printed, never sent to Xero
     legs: (legs || []).map(l => ({ id: l.id, kind: l.kind, included: l.included, reason: l.reason,

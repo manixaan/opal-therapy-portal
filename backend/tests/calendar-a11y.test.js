@@ -48,7 +48,7 @@ describe('sheets are dialogs that hold and return focus (Q-06)', () => {
   });
 
   test('openBlockDetail tells the manager which tile it shows (switching tiles retargets the return)', () => {
-    expect(fnSrc('function openBlockDetail(id) {')).toContain('window.__sheetFocus.showing(s.element)');
+    expect(fnSrc('function openBlockDetail(id, opts) {')).toContain('window.__sheetFocus.showing(s.element)');
   });
 
   test('hovering the grid no longer pulls focus off a tile or control', () => {

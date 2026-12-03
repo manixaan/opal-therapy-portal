@@ -611,6 +611,15 @@ async function prepare(q, orgId, opts) {
   }
   const dayPlans = [];
   const pairs = [];
+  // Adjust travel (migration 106): the owner's own split for a practitioner-day.
+  const manualSplits = new Map();   // `${userId}|${date}` → { clientMinutes, poolMinutes }
+  if (days.size) {
+    const { rows: adj } = await q.query(
+      `SELECT practitioner_user_id::text AS uid, to_char(service_date, 'YYYY-MM-DD') AS d, client_minutes, pool_minutes
+         FROM travel_day_adjustments WHERE organisation_id = $1 AND service_date BETWEEN $2::date AND $3::date`,
+      [orgId, opts.from, opts.to]);
+    for (const a of adj) manualSplits.set(`${a.uid}|${a.d}`, { clientMinutes: a.client_minutes || {}, poolMinutes: a.pool_minutes != null ? Number(a.pool_minutes) : null });
+  }
   // Desk work the therapist chose to do "at home" (travel.desk = 'home') is a mid-day detour.
   const deskHome = new Map();
   if (days.size) {
@@ -723,6 +732,7 @@ async function prepare(q, orgId, opts) {
     const inOrder = [...d.list].sort((a, b) => new Date(a.ev.start_time) - new Date(b.ev.start_time));
     d.allocation = T.allocateDay({
       practitionerId: d.userId, date: d.date, legs: d.route.legs,
+      manualSplit: manualSplits.get(`${d.userId}|${d.date}`) || null,
       sessions: inOrder.map(s => ({ eventId: s.ev.id, clientId: s.ev.client_id, clientName: s.ev.client_name || null, mmm: s.mmm, address: DR.eventAddress(s.ev),
         commuteMinutes: d.route.base && d.route.base.address && !d.route.base.remote ? minsOf(d.route.base.address, DR.eventAddress(s.ev)) : null,
         commuteHomeMinutes: d.route.base && d.route.base.address && !d.route.base.remote ? minsOf(DR.eventAddress(s.ev), d.route.base.address) : null, rule: {
@@ -739,6 +749,13 @@ async function prepare(q, orgId, opts) {
     for (const s of d.list) if (!s.travel) s.travel = { allocation: null, legs: d.allocation.legs, dayPlan: d };
     const rep = d.allocation.report;
     summary.travelUnbilledMinutes = (summary.travelUnbilledMinutes || 0) + Number(rep.unbilledMinutes || 0);
+    if (rep.manualSplit && !rep.manualSplit.applied) {
+      const why = { clients_changed: 'the clients seen that day have changed', over_day_pool: `the day's billable travel is now ${rep.manualSplit.poolMinutes} min, less than the split`,
+        over_client_cap: 'a client is now over their travel cap', invalid_minutes: 'it holds an invalid number' }[rep.manualSplit.reason] || 'the day has changed';
+      issues.raise('TRAVEL_SPLIT_OUTDATED', { eventId: d.list[0].ev.id, practitionerId: d.userId, serviceDate: d.date, extraKey: `${d.userId}|${d.date}`,
+        message: `Your adjusted travel for ${S.displayDate(d.date)} (${d.list[0].ev.practitioner_name}) no longer fits the day — ${why} — so the rule book's split is used for now. Adjust travel for that day again.`,
+        fixTarget: { kind: 'travel_day', date: d.date, practitionerId: d.userId } });
+    }
     if (rep.mixedZones) {
       // Rule 10 (owner decision): draft it, but leave it for review with a note.
       for (const s of d.list) {

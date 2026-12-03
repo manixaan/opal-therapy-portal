@@ -229,7 +229,7 @@ describe('compact calendar week view', () => {
   });
 
   test('the event detail panel is decluttered (14 Nov 2026)', () => {
-    const fn = HTML.slice(HTML.indexOf('function openBlockDetail(id)'), HTML.indexOf('function bdClientNames(s)'));
+    const fn = HTML.slice(HTML.indexOf('function openBlockDetail(id, opts)'), HTML.indexOf('function bdClientNames(s)'));
     expect(fn).not.toContain('Billable · full rate');
     expect(fn).not.toContain('No fixed location required');
     expect(fn).not.toContain("'Splose resource'");

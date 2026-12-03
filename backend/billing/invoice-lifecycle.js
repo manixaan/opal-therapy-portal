@@ -91,6 +91,11 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
   }
   if (f.practitionerId) add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.practitioner_user_id = ?::uuid)`, f.practitionerId);
   if (f.clientId) add('i.client_id = ?', f.clientId);
+  // The invoice(s) carrying a calendar event (the split screen's calendar click, 4 Dec 2026).
+  if (f.eventId) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(f.eventId))) where.push('FALSE');
+    else add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.calendar_event_id = ?::uuid AND l.line_status <> 'VOIDED')`, f.eventId);
+  }
   if (f.payer) add('LOWER(i.payer_name) LIKE ?', `%${String(f.payer).toLowerCase()}%`);
   if (f.from) add('i.issue_date >= ?::date', f.from);
   if (f.to) add('i.issue_date <= ?::date', f.to);

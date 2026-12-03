@@ -108,7 +108,7 @@ describe('one title for tile and drawer', () => {
     const add = fnSrc('addSession');
     expect(add).toContain('sessionTitleText(opts)');
     expect(add).toContain(': escapeHtml(typeFirstTitle(opts.title));');
-    const open = HTML.slice(HTML.indexOf('function openBlockDetail(id)'), HTML.indexOf('function bdClientNames(s)'));
+    const open = HTML.slice(HTML.indexOf('function openBlockDetail(id, opts)'), HTML.indexOf('function bdClientNames(s)'));
     expect(open).toContain("document.getElementById('bd-title').textContent = sessionDrawerTitle(s);");
     expect(open).not.toContain('_titleWho');
   });
@@ -132,7 +132,7 @@ describe('time and day', () => {
     expect(F.sessionDateLabel({ day: 'mon', startTimeIso: '2026-11-23T01:00:00.000Z' })).toMatch(/23 Nov/);
     expect(F.sessionDateLabel({ day: 'mon', startTimeIso: '2026-11-08T17:00:00.000Z' })).toMatch(/9 Nov/); // Perth is +8
     expect(F.sessionDateLabel({ day: 'tue' })).toBe('Tue 17 Nov');
-    const open = HTML.slice(HTML.indexOf('function openBlockDetail(id)'), HTML.indexOf('function bdClientNames(s)'));
+    const open = HTML.slice(HTML.indexOf('function openBlockDetail(id, opts)'), HTML.indexOf('function bdClientNames(s)'));
     expect(open).toContain("sessionDateLabel(s)");
     expect(open).not.toContain('DAY_LABEL[s.day]');
   });
