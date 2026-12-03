@@ -472,16 +472,29 @@ async function prepare(q, orgId, opts) {
     sessions.push(entry);
   }
 
-  // 3b. Non-face-to-face shares: always the MM1 session rate, the client's payer.
+  // 3b. Non-face-to-face shares, the client's payer. Never travel.
+  //     Case noting and case management: the client's own zone (owner, 3 Dec 2026).
+  //     Everything else (reports, resource preparation, emails, phone calls): MM1.
   const nf2f = [];
   for (const n of nf2fParts) {
     const p = profiles.get(n.part.clientId);
     const entry = { ...n, profile: p, blocked: false, recipientIssues: [] };
-    // Non-face-to-face: always the MM1 rate ($193.99/h), never a remote rate, never travel.
-    const mmm = NF2F_ZONE;
+    const kind = ((n.block && n.block.custom_metadata && n.block.custom_metadata.booking) || {}).kind;
+    let mmm = NF2F_ZONE;
+    entry.mmmSnapshot = { zone: mmm, source: 'non-face-to-face work — MM1 rate' };
+    if (CLIENT_ZONE_NF2F.has(kind) && !n.claimType) {
+      const cz = MMM.effectiveMmm(p);
+      if (cz == null) {
+        entry.blocked = true;
+        const type = !(p && p.service_address) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
+        issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p), fixTarget: { kind: 'client', clientId: n.part.clientId } });
+      } else {
+        mmm = cz;
+        entry.mmmSnapshot = { ...MMM.mmmSnapshot(p), zone: cz, source: `${NF2F_ACTIVITY[kind] || 'case work'} — the client's own zone (MM${cz})` };
+      }
+    }
     entry.mmm = mmm;
-    entry.mmmSnapshot = { zone: mmm, source: 'non-face-to-face work — always the MM1 rate' };
-    {
+    if (!entry.blocked) {
       entry.rate = RC.resolveRule(cards, { serviceDate: n.block.local_date, mmm, discipline: 'OT' });
       if (!entry.rate) {
         entry.blocked = true;
@@ -848,6 +861,8 @@ function sessionZone(ev, res, profile, addressZones = new Map()) {
 }
 
 const NF2F_ZONE = 1;
+/** Non-face-to-face kinds billed at the client's own MMM zone (owner, 3 Dec 2026). */
+const CLIENT_ZONE_NF2F = new Set(['case-noting', 'case-management']);
 /** Splose support activities are not a source of billable work (the portal is the master). */
 const SPLOSE_ACTIVITIES_BILLED = false;
 

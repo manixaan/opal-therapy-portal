@@ -131,17 +131,18 @@ describe('non-face-to-face work is always the MM1 rate', () => {
     expect(await openIssues(agent, 'MMM_UNRESOLVED')).toHaveLength(0);
   });
 
-  test('non-face-to-face work needs no client address or zone', async () => {
+  test('resource preparation needs no client address; case management asks for it (3 Dec 2026)', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
     await profile(agent, 'nz', { ...planManaged('No Zone', 1), serviceAddress: null });
-    await block(pr, { date: day(0), booking: nf2f('case-management', 'nz', 'No Zone'), eventType: 'admin' });
+    await block(pr, { date: day(0), booking: nf2f('resource-prep', 'nz', 'No Zone'), eventType: 'admin' });
+    await block(pr, { date: day(0), start: '15:00', booking: nf2f('case-management', 'nz', 'No Zone'), eventType: 'admin' });
     await db.pool.query(`INSERT INTO event_billing_timers (event_id, organisation_id, user_id, status, accumulated_seconds, limit_seconds)
                          SELECT id, $1, $2, 'STOPPED', 1800, 3600 FROM events WHERE user_id = $2`, [org.id, pr.id]);
     await run(agent, day(0), day(4));
-    expect(zoneOf(await linesFor(agent, 'nz'), 'NF2F')).toEqual([1]);
-    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
+    expect(zoneOf(await linesFor(agent, 'nz'), 'NF2F')).toEqual([1]);                    // resource prep only
+    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(1);           // case management waits
   });
 });
 

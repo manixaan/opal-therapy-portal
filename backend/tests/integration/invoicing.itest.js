@@ -1099,10 +1099,10 @@ describe('session MMM zone — where the session is delivered (migration 074)', 
 });
 
 describe('non-face-to-face billable time (migration 076)', () => {
-  async function nf2fBlock(user, { date, start = '13:00', minutes = 60, clients, timer }) {
+  async function nf2fBlock(user, { date, start = '13:00', minutes = 60, clients, timer, kind = 'case-management' }) {
     const startIso = utc(date, start);
     const endIso = new Date(Date.parse(startIso) + minutes * 60000).toISOString();
-    const booking = { kind: 'case-management', group: 'nf2f', clientId: clients[0] ? clients[0].clientId : null,
+    const booking = { kind, group: 'nf2f', clientId: clients[0] ? clients[0].clientId : null,
       clientName: clients[0] ? clients[0].clientName : null, clients };
     const { rows: [e] } = await db.pool.query(
       `INSERT INTO events (user_id, title, start_time, end_time, location, event_type, status, organisation_id, custom_metadata, categories)
@@ -1118,7 +1118,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     return e.id;
   }
 
-  test('timed work is split across the block\'s clients and priced at the MM1 rate whatever the client\'s zone', async () => {
+  test('timed work is split across the block\'s clients; case management is priced at each client\'s own zone (3 Dec 2026)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -1133,7 +1133,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     for (const inv of await invoices(agent)) lines.push(...active((await detail(agent, inv.id)).lines));
     const nf = lines.filter(l => l.component === 'NF2F').sort((a, b) => a.client_id.localeCompare(b.client_id));
     expect(nf.map(l => [l.client_id, l.quantity, l.unit_price, l.amount, l.mmm_zone])).toEqual([
-      ['n1', '0.4000', '193.99', '77.60', 1], ['n7', '0.4000', '193.99', '77.60', 1]]);
+      ['n1', '0.4000', '193.99', '77.60', 1], ['n7', '0.4000', '290.99', '116.40', 7]]);
     expect(nf[0].description).toMatch(/, 24 minutes, Case management \(Occupational Therapy\)$/);
     expect(nf[0].item_code).toBe('15_617_0128_1_3_NF');
     expect(nf[0].calculation).toMatchObject({ method: 'timed_nf2f_share', timedSeconds: 3600, sharePercent: 40, nonBillablePercent: 20, claimType: 'NON_FACE_TO_FACE' });
@@ -1146,6 +1146,27 @@ describe('non-face-to-face billable time (migration 076)', () => {
     for (const inv of await invoices(agent)) after.push(...active((await detail(agent, inv.id)).lines));
     const nf2 = after.filter(l => l.component === 'NF2F');
     expect(nf2.map(l => [l.client_id, l.amount])).toEqual([['n1', '193.99']]);   // n7's 0% share left its draft
+  });
+
+  test('case noting follows the client zone; resource preparation stays MM1; no client zone holds case noting for the address (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'z6', planManaged('Zed Six', 6));
+    await profile(agent, 'zn', { ...planManaged('Zoe None', 1), serviceAddress: null });
+    const one = (id, name) => [{ clientId: id, clientName: name }];
+    const full = { seconds: 3600, allocation: null };
+    await nf2fBlock(pr, { date: day(0), start: '08:00', kind: 'case-noting', clients: one('z6', 'Zed Six'), timer: { ...full, allocation: [{ clientId: 'z6', percent: 100 }] } });
+    await nf2fBlock(pr, { date: day(0), start: '10:00', kind: 'resource-prep', clients: one('z6', 'Zed Six'), timer: { ...full, allocation: [{ clientId: 'z6', percent: 100 }] } });
+    await nf2fBlock(pr, { date: day(0), start: '12:00', kind: 'case-noting', clients: one('zn', 'Zoe None'), timer: { ...full, allocation: [{ clientId: 'zn', percent: 100 }] } });
+    await run(agent, day(0), day(0));
+    const lines = [];
+    for (const inv of await invoices(agent)) lines.push(...active((await detail(agent, inv.id)).lines));
+    const nf = lines.filter(l => l.component === 'NF2F').sort((a, b) => Number(b.unit_price) - Number(a.unit_price));
+    expect(nf.map(l => [l.client_id, l.unit_price, l.mmm_zone])).toEqual([['z6', '271.59', 6], ['z6', '193.99', 1]]);
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues;
+    expect(issues.filter(i => i.issue_type === 'CLIENT_ADDRESS_MISSING').map(i => i.client_id)).toEqual(['zn']);
   });
 
   test('full block bills by the saved allocation; a new allocation reprices the draft', async () => {

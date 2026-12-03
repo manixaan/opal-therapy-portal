@@ -313,12 +313,11 @@ describe('non-face-to-face blocks', () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
-    await profile(agent, 'a1', { ...planManaged('Ann One', 7), serviceAddress: null });
+    await profile(agent, 'a1', planManaged('Ann One', 7));
     const b = await block(pr, { date: day(0), minutes: 60, booking: caseNote('a1', 'Ann One'), eventType: 'admin' });
     await run(agent, day(0), day(4));
     const [u] = await openIssues(agent, 'NF2F_UNTIMED');
     expect(u).toMatchObject({ severity: 'BLOCKING', calendar_event_id: b });
-    // Never a zone / address question for non-face-to-face work.
     expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
     await db.pool.query(
       `INSERT INTO event_billing_timers (event_id, organisation_id, user_id, limit_seconds, allocation, non_billable_percent)
@@ -328,7 +327,7 @@ describe('non-face-to-face blocks', () => {
     expect((await issueRow(u.id)).status).toBe('RESOLVED');
     const { rows: [l] } = await db.pool.query(`SELECT quantity, mmm_zone FROM invoice_lines WHERE calendar_event_id = $1 AND component = 'NF2F' AND line_status = 'ACTIVE'`, [b]);
     expect(Number(l.quantity)).toBeCloseTo(1, 4);
-    expect(Number(l.mmm_zone)).toBe(1);
+    expect(Number(l.mmm_zone)).toBe(7);   // case noting: the client's own zone (3 Dec 2026)
   });
 
   test('timer still running → NF2F_TIMER_RUNNING (warning); stopping it bills the time and the item resolves', async () => {

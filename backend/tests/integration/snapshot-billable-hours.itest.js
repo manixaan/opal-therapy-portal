@@ -80,6 +80,11 @@ async function fixtureWeek(org, user) {
   await db.pool.query(`INSERT INTO calendar_event_billing (event_id, organisation_id, attendance) VALUES ($1,$2,'DID_NOT_ATTEND')`, [dna.id, org.id]);
   // Multi-client NF2F, FULL_BLOCK with a 70/30 split, 60 min.
   const nfFull = await ev(user.id, { title: 'Case noting C1+C2', start: '15:00', end: '16:00', type: 'admin', meta: nf2fMeta('case-noting', ['c1', 'c2']) });
+  // Case noting bills at the client's own zone (3 Dec 2026), so these clients have one.
+  for (const c of ['c1', 'c2']) {
+    await db.pool.query(`INSERT INTO billing_profiles (organisation_id, client_id, participant_name, mmm_manual_override) VALUES ($1,$2,$3,1)
+                         ON CONFLICT (organisation_id, client_id) DO UPDATE SET mmm_manual_override = 1`, [org.id, c, `Client ${c}`]);
+  }
   await timer(nfFull.id, org.id, user.id, { status: 'STOPPED', accumulated_seconds: 0, limit_seconds: 3600, resolution: 'FULL_BLOCK',
     allocation: [{ clientId: 'c1', clientName: 'Client c1', percent: 70 }, { clientId: 'c2', clientName: 'Client c2', percent: 30 }] });
   // Allocated but never timed, 30 min, one client.
