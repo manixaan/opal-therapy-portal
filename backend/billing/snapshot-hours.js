@@ -42,7 +42,7 @@ function perthWeek(date, now = new Date()) {
 }
 
 const mins = e4 => Math.round(e4 * 60 / 100) / 100;      // qty (4 dp hours) → minutes, 2 dp
-const hours = e4 => M.qtyToString(e4);
+const hours = e4 => M.qtyDisplay(e4);
 const blockMinutes = b => Math.max(0, Math.round((new Date(b.end_time) - new Date(b.start_time)) / 60000)) || 0;
 const r2 = n => Math.round(n * 100) / 100;
 

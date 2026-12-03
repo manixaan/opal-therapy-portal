@@ -250,3 +250,5 @@ svg.inv-ico { display: block; }
 .inv-return-chip:focus-visible { outline: 3px solid var(--accent-soft, #cfe5df); outline-offset: 2px; }
 /* Source links on Needs attention items (table rows and invoice banners). */
 .inv-table .src, .inv-warn .src, .inv-note .src { font-size: 12px; margin-top: 4px; }
+/* The minutes a time line is priced from, under its 2 dp quantity (4 Dec 2026). */
+.inv-qty-min { font-size: 11px; font-weight: 400; }

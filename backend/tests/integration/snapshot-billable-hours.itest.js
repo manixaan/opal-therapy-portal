@@ -149,7 +149,7 @@ test('parity: snapshot billable = the invoice lines a real run writes, per compo
   expect(b.billable.nf2f.hours).toBe('1.50');
   expect(b.billable.nf2f.count).toBe(3);                        // c1 + c2 shares of one block, no double count
   expect(b.billable.reports.hours).toBe('2.00');
-  expect(b.billable.travel.hours).toBe('0.34');     // two clients × 0.17 h (2 dp) — the lines, not 20/60
+  expect(b.billable.travel.hours).toBe('0.33');     // two clients × 10 min, exact (4 Dec 2026): 20/60
 
   // Not counted yet, each with a reason.
   expect(b.notCounted.heldForReview).toMatchObject({ count: 1, minutes: 60 });

@@ -214,7 +214,7 @@ function allocateDay(day) {
     const s = c.first;
     const r = s.rule || {};
     const hoursQtyE4 = M.minutesToHoursQty(mins.n, mins.d);
-    const labourCents = r.travelRateCents != null ? M.lineAmount(hoursQtyE4, r.travelRateCents) : null;
+    const labourCents = r.travelRateCents != null ? M.timeAmount(mins.n, mins.d, r.travelRateCents) : null;   // exact minutes
     allocations.push({
       eventId: s.eventId,                      // the client's first session that day carries the line
       clientId: c.clientId,

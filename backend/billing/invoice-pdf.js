@@ -40,11 +40,9 @@ function money(v) {
 function qty(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return String(v);
-  // 2 dp (owner, 2 Dec 2026): new quantities are stored at 2 dp, so
-  // quantity x rate = amount on the face. A finalised line drafted before
-  // then keeps its 4 dp (0.1667), never shown as 0.17 beside $32.34.
-  const e4 = Math.round(n * 10000);
-  return e4 % 100 === 0 ? n.toFixed(2) : String(Number((e4 / 10000).toFixed(4)));
+  // Always 2 dp (owner, 4 Dec 2026). Time is billed from exact minutes, which
+  // each line's description states ("10 minutes"), so the amount is exact.
+  return n.toFixed(2);
 }
 
 function wrap(text, font, size, maxWidth) {

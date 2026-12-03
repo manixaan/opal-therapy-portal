@@ -463,13 +463,17 @@
     if (s) { s.textContent = text; s.className = bad ? 'inv-save-bad' : 'inv-dim'; }
   }
   function parseNum(t) { var n = Number(String(t || '').replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : NaN; }
-  /* A quantity as stored, so quantity × unit price = amount on the face:
-     2 dp (owner, 2 Dec 2026), or the 4 dp a finalised line drafted before
-     then still holds (0.1667 — never shown as 0.17 beside $32.34). */
+  /* Quantities show at 2 dp (owner, 4 Dec 2026). Time is billed exactly —
+     10 min at $193.99/h is $32.33 — so a time line also shows its minutes,
+     which is what its amount is priced from (0.17 h × $193.99 would be $32.98). */
   function qtyText(v) {
-    var n = Number(v); if (!Number.isFinite(n)) return String(v);
-    var e4 = Math.round(n * 10000);
-    return e4 % 100 === 0 ? n.toFixed(2) : String(Number((e4 / 10000).toFixed(4)));
+    var n = Number(v); return Number.isFinite(n) ? n.toFixed(2) : String(v);
+  }
+  function minutesNote(l) {
+    var m = Number(l && l.duration_minutes);
+    if (!(m > 0) || l.component === 'TRAVEL_KM' || l.component === 'TRIP_COST') return '';
+    var r = Math.round(m * 100) / 100;
+    return '<div class="inv-dim inv-qty-min">' + r + ' min</div>';
   }
   window.InvoicingQtyText = qtyText;
   async function saveInline(el) {
@@ -485,8 +489,8 @@
           var n = parseNum(text);
           var cur = Number(f === 'quantity' ? l.quantity : l.unit_price);
           if (!Number.isFinite(n) || n < 0 || (f === 'quantity' && n <= 0)) { saveState('Enter a number above zero', true); el.textContent = f === 'quantity' ? qtyText(l.quantity) : Number(l.unit_price).toFixed(2); return; }
-          // Unchanged as shown is no edit — tabbing through a field never re-prices a line.
-          if (f === 'quantity' ? Math.round(n * 10000) === Math.round(cur * 10000) : Math.round(n * 100) === Math.round(cur * 100)) return;
+          // Unchanged as shown (2 dp) is no edit — tabbing through a field never re-prices a line.
+          if (Math.round(n * 100) === Math.round(cur * 100)) return;
           body[f] = String(n); body.reason = EDIT_REASON;
         }
         saveState('Saving…');
@@ -705,11 +709,10 @@
       var ed = function (field, text, numeric) {
         return ce ? '<span class="inv-ce' + (numeric ? ' num' : '') + '" contenteditable="true" spellcheck="' + !numeric + '" data-line="' + esc(l.id) + '" data-field="' + field + '"' + (numeric ? ' inputmode="decimal"' : '') + '>' + esc(text) + '</span>' : esc(text);
       };
-      // The stored quantity: 2 dp, or a pre-2 Dec line's 4 dp, so qty × price = amount as shown.
-      var qty = qtyText(l.quantity);
+      var qty = qtyText(l.quantity);   // 2 dp; the minutes beneath are what a time line is priced from
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
         '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') + '</td>' +
-        '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + '</td>' +
+        '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + minutesNote(l) + '</td>' +
         '<td class="num">' + Math.round(Number(l.gst_rate) * 100) + '%</td><td class="num"><b>' + money(l.amount) + '</b></td>' +
         '<td class="acts">' + acts + '</td></tr>' +
         '<tr class="calc-row" id="calc-' + esc(l.id) + '" hidden><td colspan="7">' + calcHtml(l) + '</td></tr>';

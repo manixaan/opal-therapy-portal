@@ -35,39 +35,41 @@ describe('money — decimal-safe', () => {
     expect(M.fromCents(19399)).toBe('193.99');
     expect(M.fromCents(-5)).toBe('-0.05');
   });
-  test('quantities are always 2 dp (owner, 2 Dec 2026)', () => {
-    expect(M.minutesToHoursQty(74, 3)).toBe(4100);        // 24.67 min → 0.41 h
+  test('time is billed exactly: quantity 4 dp for reference, amount from exact minutes, rounded once (owner, 4 Dec 2026)', () => {
+    expect(M.minutesToHoursQty(74, 3)).toBe(4111);        // 24.67 min → 0.4111 h
     expect(M.minutesToHoursQty(45)).toBe(7500);
-    expect(M.toQtyE4('0.3333')).toBe(3300);
-    expect(M.toQtyE4('0.335')).toBe(3400);                 // half-up
-    expect(M.qtyToString(6667)).toBe('0.67');
-    expect(M.qtyToString(10000)).toBe('1.00');
-    expect(M.qtyToString(-4150)).toBe('-0.42');
-    // quantity × rate = amount on the face, to the cent
-    const q = M.minutesToHoursQty(40);
-    expect(M.lineAmount(q, 19399)).toBe(Math.round(Number(M.qtyToString(q)) * 19399));
+    expect(M.minutesToHoursQty(10)).toBe(1667);
+    expect(M.toQtyE4('0.3333')).toBe(3333);                // typed quantities are kept, not rounded to 2 dp
+    expect(M.toQtyE4('0.33335')).toBe(3334);               // half-up beyond 4 dp
+    expect(M.qtyToString(1667)).toBe('0.1667');
+    expect(M.qtyDisplay(1667)).toBe('0.17');               // shown at 2 dp
+    expect(M.qtyDisplay(10000)).toBe('1.00');
+    expect(M.qtyDisplay(-4150)).toBe('-0.42');
+    // The screenshot lines: 10 min and 50 min at $193.99/h.
+    expect(M.timeAmount(10, 1, 19399)).toBe(3233);         // $32.33 — not 0.17 h ($32.98) nor 0.1667 h ($32.34)
+    expect(M.timeAmount(50, 1, 19399)).toBe(16166);        // $161.66 — not 0.83 h ($161.01)
+    expect(M.timeAmount(40, 1, 19399)).toBe(12933);        // $129.33
+    expect(M.timeAmount(600, 60, 19399)).toBe(3233);       // 600 s = 10 min
+    expect(M.timeAmount(74, 3, 19399)).toBe(7975);         // 24⅔ min shared: 79.7514 → $79.75
   });
 
-  test('a stored quantity is read as stored for checks; Xero refuses a line that does not multiply out (3 Dec 2026)', () => {
-    expect(M.storedQtyE4('0.1667')).toBe(1667);              // not rounded to 0.17
-    expect(M.storedQtyE4('0.8300')).toBe(8300);
-    expect(M.toQtyE4('0.1667')).toBe(1700);
+  test('Xero gets each line as quantity 1 at its exact amount, the hours and rate in the words (4 Dec 2026)', () => {
     const XP = require('../billing/xero-invoice-push');
-    const inv = { invoice_number: 'INV-9', tax_treatment: 'GST_FREE', issue_date: '2026-12-03' };
+    const inv = { invoice_number: 'INV-9', tax_treatment: 'GST_FREE', issue_date: '2026-12-04' };
     const settings = { xeroSalesAccountCode: '200', xeroTaxTypeGstFree: 'EXEMPTOUTPUT' };
-    // A pre-2 Dec line, consistent in itself, goes as stored.
-    const ok = XP.buildXeroInvoice(inv, [{ quantity: '0.1667', unit_price: '193.99', amount: '32.34' }], settings, 'c');
-    expect(ok.LineItems[0]).toMatchObject({ Quantity: 0.1667, UnitAmount: 193.99, LineAmount: 32.34 });
-    expect(XP.buildXeroInvoice(inv, [{ quantity: '0.1700', unit_price: '193.99', amount: '32.98' }], settings, 'c').LineItems[0].LineAmount).toBe(32.98);
-    // 0.1667 kept beside an amount priced at 0.17: Xero would total it differently.
-    expect(() => XP.buildXeroInvoice(inv, [{ quantity: '0.1667', unit_price: '193.99', amount: '32.98' }], settings, 'c'))
-      .toThrow(expect.objectContaining({ code: 'LINE_AMOUNT_MISMATCH', status: 409 }));
+    const p = XP.buildXeroInvoice(inv, [
+      { item_code: '15_617_0128_1_3_NF', description: '25 Nov 2026, 10 minutes, Case noting', quantity: '0.1667', unit_price: '193.99', amount: '32.33', duration_minutes: '10.00' },
+      { item_code: 'X', description: 'Trip', quantity: '1.0000', unit_price: '50.00', amount: '50.00', duration_minutes: null },
+    ], settings, 'c');
+    expect(p.LineItems[0]).toMatchObject({ Quantity: 1, UnitAmount: 32.33, LineAmount: 32.33 });
+    expect(p.LineItems[0].Description).toBe('15_617_0128_1_3_NF — 25 Nov 2026, 10 minutes, Case noting — 0.17 h × $193.99/h');
+    expect(p.LineItems[1]).toMatchObject({ Quantity: 1, UnitAmount: 50, LineAmount: 50, Description: 'X — Trip' });
+    // Whatever a line holds, Xero's Quantity × UnitAmount is its amount.
+    for (const l of p.LineItems) expect(l.Quantity * l.UnitAmount).toBe(l.LineAmount);
   });
 
   test('a line amount is quantity × unit, half-up, no accumulation drift', () => {
     expect(M.lineAmount(5000, 29099)).toBe(14550); // 0.5 h × 290.99 = 145.495 → 145.50 (matches the CRM invoice)
-    // Quantities are 2 dp (owner, 2 Dec 2026): 40 min = 0.67 h, 0.67 × 193.99 = 129.97.
-    expect(M.lineAmount(M.minutesToHoursQty(40), 19399)).toBe(12997);
     let sum = 0; for (let i = 0; i < 1000; i++) sum += M.toCents('0.10');
     expect(sum).toBe(10000);
   });
@@ -121,7 +123,7 @@ describe('session pricing by zone (scenarios A–D)', () => {
   test('a session line uses actual minutes ÷ 60, no invented rounding', () => {
     const line = S.buildSessionLine({ serviceDate: '2026-09-25', minutes: 30, rate: rateFor(7), mmm: 7 });
     expect(line.description).toBe('25 Sep 2026, 30 minutes, Therapy Session (Occupational Therapy)');
-    expect(M.qtyToString(line.quantityE4)).toBe('0.50');
+    expect(M.qtyToString(line.quantityE4)).toBe('0.5000');
     expect(line.amountCents).toBe(14550);
     expect(line.itemCode).toBe('15_617_0128_1_3');
     expect(line.calculation.rateCard.version).toBe(1);
@@ -170,7 +172,8 @@ describe('travel allocation — the owner\'s NDIS rule book (21 Nov 2026)', () =
   test('wheatbelt 255 min, 4 clients → 63.75 each', () => {
     const out = alloc(255, 5, 4);
     expect(mins(out)).toEqual([63.75, 63.75, 63.75, 63.75]);
-    expect(out.allocations[0].hoursQtyE4).toBe(10600);                // 1.0625 h → 1.06 (2 dp)
+    expect(out.allocations[0].hoursQtyE4).toBe(10625);                // 1.0625 h, exact
+    expect(out.allocations[0].labourCents).toBe(M.timeAmount(6375, 100, out.allocations[0].travelRateCents));   // 63.75 min, priced exactly
     expect(out.report.unbilledMinutes).toBe(0);
   });
   test('remote (MMM6–7) 20 h, 20 clients → 1 h each, no cap, at the remote travel rate', () => {

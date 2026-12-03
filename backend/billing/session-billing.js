@@ -109,7 +109,7 @@ function withDiscipline(label) {
 function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'Therapy Session', telehealth = false, mmmSnapshot = null, cancellation = false }) {
   const qtyE4 = M.minutesToHoursQty(minutes, 1);
   const unitCents = rate.sessionRateCents;
-  const amountCents = M.lineAmount(qtyE4, unitCents);
+  const amountCents = M.timeAmount(minutes, 1, unitCents);   // exact minutes (owner, 4 Dec 2026)
   return {
     component: 'SESSION',
     itemCode: claimCode(rate.rule.sessionItemCode, cancellation ? 'CANCELLATION' : telehealth ? 'TELEHEALTH' : null),
@@ -153,7 +153,7 @@ function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'The
 function buildSploseActivityLine({ serviceDate, minutes, rate, mmm, itemCode, serviceTitle, sploseActivityId, splosePricing = null, mmmSnapshot = null }) {
   const qtyE4 = M.minutesToHoursQty(minutes, 1);
   const unitCents = rate.sessionRateCents;
-  const amountCents = M.lineAmount(qtyE4, unitCents);
+  const amountCents = M.timeAmount(minutes, 1, unitCents);
   return {
     component: 'SPLOSE_ACTIVITY',
     itemCode: itemCode || rate.rule.sessionItemCode || null,
@@ -200,7 +200,7 @@ function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent
   const ndia = claimType === 'NDIA_REPORT';
   const qtyE4 = M.minutesToHoursQty(seconds, 60);
   const unitCents = rate.sessionRateCents;
-  const amountCents = M.lineAmount(qtyE4, unitCents);
+  const amountCents = M.timeAmount(seconds, 60, unitCents);   // exact seconds
   const minutes = Math.round(seconds / 60);
   return {
     component: 'NF2F',

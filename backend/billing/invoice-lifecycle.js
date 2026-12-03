@@ -239,11 +239,11 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
       next.unit_price = M.fromCents(c);
     }
     const reason = financial ? requireReason(patch.reason) : (patch.reason ? String(patch.reason).slice(0, 1000) : null);
-    // The quantity saved is the 2 dp one the amount is worked out from — also
-    // when only the description or code changed (a pre-2 Dec 0.1667 is never
-    // kept beside an amount priced at 0.17).
-    next.quantity = M.qtyToString(M.toQtyE4(next.quantity));
-    const amountCents = M.lineAmount(M.toQtyE4(next.quantity), M.toCents(next.unit_price));
+    // A typed quantity or price re-prices the line (typed quantity × price,
+    // rounded once). Anything else keeps the amount as it is: an engine line is
+    // priced from exact minutes, which its 4 dp quantity only approximates.
+    const repriced = patch.quantity != null || patch.unitPrice != null;
+    const amountCents = repriced ? M.lineAmount(M.toQtyE4(next.quantity), M.toCents(next.unit_price)) : M.toCents(line.amount);
     next.amount = M.fromCents(amountCents);
     const gst = S.gstFor(amountCents, inv.tax_treatment);
     const calc = line.calculation || {};
@@ -359,10 +359,11 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
       const { rows: [line] } = await tx.query(`SELECT * FROM invoice_lines WHERE id = $1 AND invoice_id = $2 FOR UPDATE`, [ev.entity_id, invoiceId]);
       if (!line) throw err(409, 'That line no longer exists, so its change cannot be undone', 'UNDO_GONE');
       if (ev.action === 'invoice.line_edited' || ev.action === 'invoice.line_overridden') {
-        // Restored at 2 dp, the precision its amount is worked out at.
-        const qty = M.qtyToString(M.toQtyE4(before.quantity != null ? before.quantity : line.quantity));
+        // Back exactly as it was — its amount included (an engine line's
+        // amount is priced from exact minutes, not from its 4 dp quantity).
+        const qty = before.quantity != null ? before.quantity : line.quantity;
         const unit = before.unit_price != null ? before.unit_price : line.unit_price;
-        const amountCents = M.lineAmount(M.toQtyE4(qty), M.toCents(unit));
+        const amountCents = before.amount != null ? M.toCents(before.amount) : M.lineAmount(M.toQtyE4(qty), M.toCents(unit));
         const gst = S.gstFor(amountCents, inv.tax_treatment);
         await tx.query(
           `UPDATE invoice_lines SET description = $2, quantity = $3, unit_price = $4, amount = $5, gst_amount = $6,

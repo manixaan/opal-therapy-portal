@@ -68,10 +68,11 @@ function computedBaseline(claim) {
 function describeDifference(base, line) {
   const bits = [];
   const q0 = M.toQtyE4(base.quantity), a0 = M.toCents(base.amount);
-  // A line drafted before 2 Dec 2026 holds its quantity at 4 dp (0.1667) and
-  // its amount priced from that. When the time is the same at 2 dp, only the
-  // rounding rule changed, not the calendar — nothing to raise.
-  if (q0 === line.quantityE4 && M.storedQtyE4(base.quantity) !== q0) return null;
+  // Lines made under an earlier rounding rule (2 dp hours, 2–3 Dec 2026) hold
+  // a quantity within half a hundredth of an hour of the exact one. Same time,
+  // only the rule changed — not the calendar — so nothing to raise. A real
+  // change is a minute or more (0.0167 h).
+  if (Math.abs(q0 - line.quantityE4) <= 50) return null;
   if (q0 !== line.quantityE4) bits.push(`quantity ${M.qtyToString(q0)} → ${M.qtyToString(line.quantityE4)}`);
   if (a0 !== line.amountCents) bits.push(`amount $${M.fromCents(a0)} → $${M.fromCents(line.amountCents)}`);
   return bits.length ? bits.join(', ') : null;

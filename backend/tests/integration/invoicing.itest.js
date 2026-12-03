@@ -251,7 +251,7 @@ describe('normal invoicing', () => {
     await run(agent, d, d);
     let [inv] = await invoices(agent);
     let lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
-    expect(lab.quantity).toBe('0.4700');   // 2 dp (2 Dec 2026)                                 // 18 out + 10 home = 28 ≤ 30
+    expect(lab.quantity).toBe('0.4667');   // exact time (4 Dec 2026)                           // 18 out + 10 home = 28 ≤ 30
     const iss = (await agent.get('/api/invoicing/issues')).body.issues || [];
     expect(iss.some((i) => i.issue_type === 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toBe(false);
 
@@ -262,8 +262,8 @@ describe('normal invoicing', () => {
     await run(agent, d, d);
     [inv] = await invoices(agent);
     lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
-    expect(lab.quantity).toBe('0.5800');                                 // 25 + 10 = 35 > 30: 30 + return 5
-    expect(lab.amount).toBe('56.26');   // 0.58 h (2 dp) x $97.00
+    expect(lab.quantity).toBe('0.5833');                                 // 25 + 10 = 35 > 30: 30 + return 5
+    expect(lab.amount).toBe('56.58');   // 35/60 × $97.00 = 56.5833, exact time
 
     // A later redraw of the past day with other minutes is not taken.
     const again = await CTM.recordDays(db.pool, pr.id, [{ date: d, legs: [{ ...leg, minutes: 40 }] }]);
@@ -381,11 +381,11 @@ describe('normal invoicing', () => {
     }
     expect(got.z4.s.unit_price).toBe('193.99');
     // MMM4: T = 75 + 10 home = 85 > 60 → 60 + return 25 = 85 min.
-    expect(got.z4.t).toMatchObject({ unit_price: '97.00', amount: '137.74' });   // 1.42 h (2 dp) × 97.00
+    expect(got.z4.t).toMatchObject({ unit_price: '97.00', amount: '137.42' });   // 85/60 × 97.00 = 137.4167, exact time
     expect(got.z4.t.calculation).toMatchObject({ capMinutes: 60, capApplied: true, cappedMinutes: 60, returnMinutes: 25, claimableMinutes: 85 });
     // MMM6–7: no cap (rule 11) — 160 and 210 min, remote travel rates.
     expect(got.z6.s.unit_price).toBe('271.59');
-    expect(got.z6.t).toMatchObject({ unit_price: '135.80', amount: '362.59' });   // 2.67 h (2 dp)
+    expect(got.z6.t).toMatchObject({ unit_price: '135.80', amount: '362.13' });   // 160/60 × 135.80 = 362.1333, exact time
     expect(got.z6.t.calculation.capMinutes).toBeNull();
     expect(got.z7.s.unit_price).toBe('290.99');
     expect(got.z7.t).toMatchObject({ unit_price: '145.50', amount: '509.25' });
@@ -507,7 +507,7 @@ describe('normal invoicing', () => {
     expect(after).toMatchObject({ status: 'DRAFT', payer_name: '24 Seven Plan Management' });
   });
 
-  test('Early Intervention bills under the Early Childhood codes; quantities are 2 dp; item code is picked from the list (3 Dec 2026)', async () => {
+  test('Early Intervention bills under the Early Childhood codes; time is exact; item code is picked from the list (3 Dec 2026)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -532,12 +532,12 @@ describe('normal invoicing', () => {
     expect(Number(eiLine.unit_price)).toBe(193.99);
     for (const l of eiD.lines.filter(l => l.item_code)) expect(l.item_code).toMatch(/_0118_/);
 
-    // Standard: 0128, 2 dp quantity, quantity × price = amount.
+    // Standard: 0128, priced from exact minutes (4 Dec 2026).
     const d = await detail(agent, stdInv.id);
     const [line] = byComp(d.lines, 'SESSION');
     expect(line.item_code).toBe('15_617_0128_1_3');
-    expect(Number(line.quantity)).toBe(0.67);                   // 40 min → 0.67, not 0.6667
-    expect(Math.round(Number(line.quantity) * Number(line.unit_price) * 100)).toBe(Math.round(Number(line.amount) * 100));
+    expect(line.quantity).toBe('0.6667');                       // 40 min, 4 dp for reference
+    expect(line.amount).toBe('129.33');                         // 40/60 × 193.99 = 129.3267 (0.67 h would be 129.97)
 
     // The editor's list: both groups, every claim type.
     const codes = await agent.get('/api/invoicing/item-codes');
@@ -743,7 +743,7 @@ describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', (
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/restore`)).status).toBe(409);   // not void
   });
 
-  test('2 dp everywhere: a pre-2 Dec 4 dp line is saved at 2 dp by any edit or undo, and migration 103 fixes open drafts only (3 Dec 2026)', async () => {
+  test('exact time: 50 min = $161.66; only a typed quantity or price re-prices; undo restores exactly; migration 103 re-prices open drafts only (4 Dec 2026)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -752,48 +752,53 @@ describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', (
     await event(pr, { clientId: 'q', clientName: 'Quinn Qty', date: day(0), location: 'Base, Perth WA 6000', minutes: 50 });
     await run(agent, day(0), day(0));
     const [inv] = await invoices(agent);
-    let line = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
-    expect(line).toMatchObject({ quantity: '0.8300', unit_price: '193.99', amount: '161.01' });
-    // As a line drafted before 2 Dec was stored: 50 min = 0.8333 h, $161.65.
-    const legacy = async (invoiceId, lineId) => {
-      await db.pool.query(`UPDATE invoice_lines SET quantity = 0.8333, amount = 161.65 WHERE id = $1`, [lineId]);
-      await db.pool.query(`UPDATE invoices SET subtotal = 161.65, total = 161.65 WHERE id = $1`, [invoiceId]);
-    };
+    const line = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    // 50/60 × $193.99 = $161.658 → $161.66 (not 0.83 h = $161.01).
+    expect(line).toMatchObject({ quantity: '0.8333', unit_price: '193.99', amount: '161.66', duration_minutes: '50.00' });
 
-    // A description-only edit never keeps 0.8333 beside an amount priced at 0.83.
-    await legacy(inv.id, line.id);
+    // A description-only edit keeps the exact amount (0.8333 × 193.99 would be $161.65).
     expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ description: 'Therapy Session' })).status).toBe(200);
     let d = await detail(agent, inv.id);
-    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8300', amount: '161.01' });
-    expect(d.invoice.total).toBe('161.01');
-    // Undo restores the 2 dp quantity and the amount priced from it.
-    await legacy(inv.id, line.id);
-    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ itemCode: '15_617_0128_1_3_TH', reason: 'Edited on the invoice' });
+    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.66' });
+    // A typed quantity re-prices: 0.5 × $193.99 = $97.00 (96.995 half-up).
+    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '0.5', reason: 'Edited on the invoice' });
+    d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.5000', amount: '97.00' });
+    expect(d.invoice.total).toBe('97.00');
+    // Undo is exact: back to 0.8333 and $161.66.
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/undo`)).status).toBe(200);
-    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8300', amount: '161.01' });
+    d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.66' });
+    expect(d.invoice.total).toBe('161.66');
 
-    // Migration 103: the open draft is rounded and re-totalled; a finalised invoice keeps what it was issued with.
+    // Migration 103: lines priced under the 2 dp rule (2–3 Dec) on an open draft are re-priced by
+    // the next run; a finalised invoice keeps what it was issued with.
+    const legacy = async (invoiceId, lineId) => {
+      // An engine line priced under the 2 dp rule (not a hand edit).
+      await db.pool.query(`UPDATE invoice_lines SET quantity = 0.83, amount = 161.01, is_overridden = FALSE WHERE id = $1`, [lineId]);
+      await db.pool.query(`UPDATE invoices SET subtotal = 161.01, total = 161.01 WHERE id = $1`, [invoiceId]);
+    };
     await legacy(inv.id, line.id);
-    // A second client's invoice, finalised with a pre-2 Dec line.
     await profile(agent, 'q2', planManaged('Quinn Two', 1, '24 Seven Plan Management'));
     await event(pr, { clientId: 'q2', clientName: 'Quinn Two', date: day(1), location: 'Base, Perth WA 6000', minutes: 50 });
     await run(agent, day(1), day(1));
     const other = (await invoices(agent)).find(i => i.id !== inv.id);
-    expect(other).toBeTruthy();
     const finLine = byComp((await detail(agent, other.id)).lines, 'SESSION')[0];
     await legacy(other.id, finLine.id);
     await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
     expect((await agent.post(`/api/invoicing/invoices/${other.id}/finalise`)).status).toBe(200);
-    const sql = require('fs').readFileSync(require('path').join(__dirname, '../../migrations/103_invoice_lines_2dp_quantities.sql'), 'utf8');
+    const sql = require('fs').readFileSync(require('path').join(__dirname, '../../migrations/103_reprice_open_drafts_exact_time.sql'), 'utf8');
     await db.pool.query(sql);
     await db.pool.query(sql);                                    // re-runnable
+    const { rows: st } = await db.pool.query(`SELECT id, is_stale FROM invoices WHERE id = ANY($1::uuid[])`, [[inv.id, other.id]]);
+    expect(Object.fromEntries(st.map(r => [r.id, r.is_stale]))).toEqual({ [inv.id]: true, [other.id]: false });
+    await run(agent, day(0), day(0));                            // what the live pass does for a stale draft
     d = await detail(agent, inv.id);
-    expect(byComp(d.lines, 'SESSION').find(l => l.id === line.id)).toMatchObject({ quantity: '0.8300', amount: '161.01' });
-    expect(d.invoice.total).toBe('161.01');
+    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.66' });
+    expect(d.invoice).toMatchObject({ total: '161.66', is_stale: false });
     const f = await detail(agent, other.id);
     expect(f.invoice.status).toBe('READY');
-    expect(byComp(f.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.65' });
-    expect(f.invoice.total).toBe('161.65');
+    expect(byComp(f.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8300', amount: '161.01' });
   });
 
   test('Undo walks back hand edits one at a time; a failed finalise names its step and leaves a draft (3 Dec 2026)', async () => {
@@ -1333,7 +1338,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     const issues = (await agent.get('/api/invoicing/issues')).body.issues;
     const changed = issues.find(i => i.issue_type === 'CALENDAR_CHANGED_SINCE_EDIT');
     expect(changed).toBeTruthy();
-    expect(changed.message).toMatch(/quantity 1\.00 → 0\.75/);
+    expect(changed.message).toMatch(/quantity 1\.0000 → 0\.7500/);
     expect(changed.fix_target).toMatchObject({ kind: 'invoice', invoiceId: edit.id });
     const differs = issues.find(i => i.issue_type === 'INVOICED_LINE_DIFFERS');
     expect(differs).toBeTruthy();
@@ -1520,7 +1525,8 @@ describe('Xero copy — same number, AUTHORISED, exactly once (migration 092)', 
     expect(X.invoices).toHaveLength(1);                      // adopted by number, not created twice
     const p = X.posts[0];
     expect(p).toMatchObject({ Type: 'ACCREC', Status: 'AUTHORISED', InvoiceNumber: inv.invoice_number, LineAmountTypes: 'Exclusive', Contact: { ContactID: 'c-alpha' } });
-    expect(p.LineItems[0]).toMatchObject({ AccountCode: '200', TaxType: 'EXEMPTOUTPUT', Quantity: 0.83, UnitAmount: 193.99, LineAmount: 161.01 });   // 2 dp (2 Dec 2026)
+    expect(p.LineItems[0]).toMatchObject({ AccountCode: '200', TaxType: 'EXEMPTOUTPUT', Quantity: 1, UnitAmount: 161.66, LineAmount: 161.66 });   // exact time, qty 1 (4 Dec 2026)
+    expect(p.LineItems[0].Description).toMatch(/0\.83 h × \$193\.99\/h$/);
     expect(new Set(X.keys).size).toBe(1);                    // one idempotency key for the invoice
 
     // Sending again (deliberate resend) does not touch Xero again.
@@ -1530,28 +1536,16 @@ describe('Xero copy — same number, AUTHORISED, exactly once (migration 092)', 
     expect(link).toEqual({ state: 'PUSHED', xero_invoice_id: 'x-1' });
   });
 
-  test('a finalised pre-2 Dec 4 dp line goes to Xero as stored (3 Dec 2026)', async () => {
+  test('a line from an earlier rounding rule still goes to Xero as quantity 1 at its own amount, so the totals match (4 Dec 2026)', async () => {
     const X = fakeXero();
     const { agent, inv } = await oneDraft();
     const line = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
-    await db.pool.query(`UPDATE invoice_lines SET quantity = 0.8333, amount = 161.65 WHERE id = $1`, [line.id]);
-    await db.pool.query(`UPDATE invoices SET subtotal = 161.65, total = 161.65 WHERE id = $1`, [inv.id]);
+    await db.pool.query(`UPDATE invoice_lines SET quantity = 0.83, amount = 161.01 WHERE id = $1`, [line.id]);
+    await db.pool.query(`UPDATE invoices SET subtotal = 161.01, total = 161.01 WHERE id = $1`, [inv.id]);
     const r = await agent.post('/api/invoicing/invoices/send-batch').send({ ids: [inv.id] });
     expect(r.body).toMatchObject({ sent: 1 });
-    expect(X.posts[0].LineItems[0]).toMatchObject({ Quantity: 0.8333, UnitAmount: 193.99, LineAmount: 161.65 });
-  });
-
-  test('a line whose quantity × price is not its amount is refused before anything reaches Xero (3 Dec 2026)', async () => {
-    const Y = fakeXero();
-    const b = await oneDraft();
-    const bl = byComp((await detail(b.agent, b.inv.id)).lines, 'SESSION')[0];
-    expect((await b.agent.post(`/api/invoicing/invoices/${b.inv.id}/finalise`)).status).toBe(200);
-    await db.pool.query(`UPDATE invoice_lines SET quantity = 0.8333 WHERE id = $1`, [bl.id]);   // 0.8333 beside $161.01
-    const r = await b.agent.post('/api/invoicing/invoices/send-batch').send({ ids: [b.inv.id] });
-    expect(r.body.results[0]).toMatchObject({ outcome: 'failed', code: 'LINE_AMOUNT_MISMATCH' });
-    expect(Y.posts).toHaveLength(0);
-    expect(MAIL.sent).toHaveLength(0);
+    expect(X.posts[0].LineItems[0]).toMatchObject({ Quantity: 1, UnitAmount: 161.01, LineAmount: 161.01 });
   });
 
   test('a number Xero already uses for something else stops the send', async () => {
