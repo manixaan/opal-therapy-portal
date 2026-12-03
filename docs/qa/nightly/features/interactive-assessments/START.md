@@ -1,45 +1,37 @@
-/opal-feature
+/opal-critical
 
-**Idea:** Interactive Assessments
+## Idea
+Interactive Assessments
 
-**Why:** (not yet written in the tracker)
+## Why
+(not yet written in the tracker)
 
-**Who uses it:** (not yet written in the tracker)
+## Who uses it
+(not yet written in the tracker)
 
-**What they see:** (not yet written in the tracker)
+## What they see
+(not yet written in the tracker)
 
-**What should happen:** (not yet written in the tracker)
+## What should happen
+(not yet written in the tracker)
 
-**Outcome:** (not yet written in the tracker)
+## Outcome
+(not yet written in the tracker)
 
-No decisions recorded.
+## Decisions
+(not yet written in the tracker)
 
-Task "Assessment Review" notes, quoted verbatim: "We've created a series of
-assessments inside the Assessment tab, of which WHODAS 2.0 is the only one
-that has actually been currently configured. There are heaps of other
-assessments that are pending or to be confirmed. It is Ann's job to analyse
-which ones to remove, and to find the originals for the ones that we need to
-include, and to provide those originals for Anthony or Pauly to add into the
-portal as an interactive workflow."
+## Task notes (verbatim, from the tracker)
+### Assessment Review
+we've created a series of  assessments  inside the assessment TAB of which hudas 2.0  is the only one that has actually been currently configured  there are heaps and heaps and heaps of other assessments that are pending or to be confirmed it is Anne's job to analyze and understand which ones to remove   and to find the originals for the ones that we need to include and to try and  provide those Originals intuition point for then Anthony or Pauly to then added into the portal as an interactive workflow
 
-**Where it lives today:** `backend/whodas-routes.js` + `backend/whodas/`
-(`/api/whodas`, flag-gated by `ENABLE_WHODAS_ASSESSMENT`),
-`backend/assessments-routes.js` + `backend/assessments/` (`/api/assessments`,
-the catalogue). Frontend: `frontend/current/whodas.js`,
-`frontend/current/assessment.js`, mounted per-client (no standalone tab).
+## Where it lives today
+- Assessment Review: backend/fca-routes.js, backend/whodas-routes.js, backend/letter-routes.js, backend/templates-routes.js, backend/assessments-routes.js, backend/fca/, backend/whodas/, backend/service-agreements/, frontend fca.js/css, whodas.js/css, letter.js/css, templates.js/css, assessment.js/css (overlays inside the Case Notes tab, no dedicated tab banner)
 
-**Start here:** The curation half of this card (choosing which other
-instruments to keep, sourcing originals) is Ann's job, not a coding task —
-skip it here. The coding-relevant half, WHODAS 2.0 itself, is already built,
-guarded and tested; the only gap is proof. Follow `docs/qa/BROWSER_QA_RESULTS.md`'s
-existing Flow pattern: log in as a therapist, open a client, complete a real
-WHODAS 2.0 assessment end-to-end, generate its document, and record the flow
-(or add a Playwright spec under `e2e/tests/`). No backend change is expected.
+## Start here
+This is a security fix, not a feature build. Open backend/splose-caseload.js's exempt() function and backend/fca-routes.js, whodas-routes.js, letter-routes.js, templates-routes.js, assessments-routes.js. Each file's own header comment says admin should have NO ACCESS to this clinical data, but none of them call requirePermission/requireRole to enforce it — only requireAuth + the caseload check, which treats admin as practice-wide. Add the missing role check (follow the pattern in backend/accounting-routes.js's ownerOnly) and add a regression test asserting admin gets 403 on each of these five route files.
 
-**Done means:** a recorded browser/E2E pass of a completed WHODAS 2.0
-assessment, moving the label from `tab-unproven` to `proven`. Backend proof
-already in place: `npx jest tests/whodas-scoring.test.js
-tests/whodas-templates.test.js` plus `tests/integration/whodas.itest.js`
-(53/53 pass).
+## Done means
+A new permission test asserts admin is refused on FCA/WHODAS/letters/templates/assessments, and it passes.
 
 Tracker: f0210ee7-ed35-4228-a28c-d5d4c83da371

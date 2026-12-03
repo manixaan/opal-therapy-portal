@@ -1,21 +1,23 @@
-Feature: Update Opal Docs Register
-Tracker stage: idea
-Tracker environment: none
-Evidence label: untouched
-Addressed this window: no
-Created (any located code): no
+# Update Opal Docs Register
 
-## Located files
-None. Searched `backend/`, `frontend/current/` (excluding archive) for "document register" / "docs register" and related terms — no match.
+- Tracker stage: `idea`
+- Tracker environment: `none`
+- Evidence label: **untouched**
+- Addressed since the last audit (2026-12-02, commit 47a0dc2 — commits touching its located files): no
+- Created at all (any located code): no
 
-## Tests
-Not applicable — no code exists for this feature.
+## Task: Update Excel Sheet to include all documentation required
+- Classification: **untouched** — This is a pure spreadsheet/organisational task. A repo-wide search (excluding node_modules and the frontend archive) found no document-register or SharePoint-Excel code.
+- Located files:
+  - nothing located
+- Guard check: n/a
+- Tests:
+  - no test exists
+- Recency: n/a
 
-## Open tasks from tracker
-- "Update Excel Sheet to include all documentation required" (todo) — an Excel/SharePoint organising job, not a coding task.
+## Tracker tasks and status
+- Update Excel Sheet to include all documentation required — status: `todo`
 
-## Commits in window that touched it
-None.
+## Decisions recorded in the tracker
+- (none recorded)
 
-## Disagreement
-None. Tracker stage (`idea`) and the evidence (`untouched`) agree — this was never meant to be code.

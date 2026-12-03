@@ -1,26 +1,19 @@
-# Feature folders index — nightly audit
+# Nightly audit — feature folder index
 
-One row per tracker idea. Rewritten nightly. "Addressed" = commits since
-the **last audit** (not a fixed lookback — see `docs/qa/nightly/LATEST.md`
-§1/§7 if this ever again shows a 14-day window by mistake) touched the
-feature's located files. Link goes to START.md (the starter prompt, or a
-two-line "proven" note).
+Last rewritten: 2026-12-03
 
-Tonight (2026-12-02) the real since-last-audit window was `2df7d32..47a0dc2`
-— one unrelated dependency commit — so every row below is "no."
-
-| Feature | Tracker stage | Evidence label | Addressed this window | Start |
+| Folder | Stage | Evidence | Addressed this window | START.md |
 |---|---|---|---|---|
-| Xero Integration Works | idea | needs-refinement | no | [START](xero-integration-works/START.md) |
-| Update Opal Docs Register | idea | untouched | no | [START](update-opal-docs-register/START.md) |
-| Report Templates | idea | tab-unproven | no | [START](report-templates/START.md) |
-| Password Master Document | idea | untouched | no | [START](password-master-document/START.md) |
-| Interactive Assessments | idea | tab-unproven | no | [START](interactive-assessments/START.md) |
-| Employee Personal Page (My Profile Tab) | idea | needs-refinement | no | [START](employee-personal-page-my-profile-tab/START.md) |
-| Professional Development | idea | built-untested | no | [START](professional-development/START.md) |
-| Inductions | idea | needs-refinement | no | [START](inductions/START.md) |
-| Clinical resources | idea | proven | no | [START](clinical-resources/START.md) |
-| Portal Onboarding Workflow | idea | needs-refinement | no | [START](portal-onboarding-workflow/START.md) |
-| Automated Reminders | idea | needs-refinement | no | [START](automated-reminders/START.md) |
-| Portal - Splose - Outlook \| Integration Works | idea | tab-unproven | no | [START](portal-splose-outlook-integration-works/START.md) |
-| Opa Mobile Companion | idea | needs-refinement | no | [START](opa-mobile-companion/START.md) |
+| [opa-mobile-companion](./opa-mobile-companion/STATUS.md) — Opa Mobile Companion | idea | needs-refinement | no | [START.md](./opa-mobile-companion/START.md) |
+| [portal-splose-outlook-integration-works](./portal-splose-outlook-integration-works/STATUS.md) — Portal - Splose - Outlook \| Integration Works | idea | tab-unproven | yes | [START.md](./portal-splose-outlook-integration-works/START.md) |
+| [automated-reminders](./automated-reminders/STATUS.md) — Automated Reminders | idea | needs-refinement | no | [START.md](./automated-reminders/START.md) |
+| [portal-onboarding-workflow](./portal-onboarding-workflow/STATUS.md) — Portal Onboarding Workflow | idea | needs-refinement | no | [START.md](./portal-onboarding-workflow/START.md) |
+| [clinical-resources](./clinical-resources/STATUS.md) — Clinical resources | idea | proven | no | [START.md](./clinical-resources/START.md) |
+| [inductions](./inductions/STATUS.md) — Inductions | idea | needs-refinement | no | [START.md](./inductions/START.md) |
+| [professional-development](./professional-development/STATUS.md) — Professional Development | idea | built-untested | no | [START.md](./professional-development/START.md) |
+| [employee-personal-page-my-profile-tab](./employee-personal-page-my-profile-tab/STATUS.md) — Employee Personal Page (My Profile Tab) | idea | needs-refinement | no | [START.md](./employee-personal-page-my-profile-tab/START.md) |
+| [interactive-assessments](./interactive-assessments/STATUS.md) — Interactive Assessments | idea | broken | yes | [START.md](./interactive-assessments/START.md) |
+| [password-master-document](./password-master-document/STATUS.md) — Password Master Document | idea | untouched | no | [START.md](./password-master-document/START.md) |
+| [report-templates](./report-templates/STATUS.md) — Report Templates | idea | broken | yes | [START.md](./report-templates/START.md) |
+| [update-opal-docs-register](./update-opal-docs-register/STATUS.md) — Update Opal Docs Register | idea | untouched | no | [START.md](./update-opal-docs-register/START.md) |
+| [xero-integration-works](./xero-integration-works/STATUS.md) — Xero Integration Works | idea | needs-refinement | no | [START.md](./xero-integration-works/START.md) |

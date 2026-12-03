@@ -1,21 +1,23 @@
-Feature: Password Master Document
-Tracker stage: idea
-Tracker environment: none
-Evidence label: untouched
-Addressed this window: no
-Created (any located code): no
+# Password Master Document
 
-## Located files
-None. Searched `backend/`, `frontend/current/` (excluding archive) for "password master" / "login details" and related terms. One incidental match (`backend/onboarding-induction.js`, a generic "keep your login details confidential" sentence in an induction document) is unrelated to this feature and is not a located implementation.
+- Tracker stage: `idea`
+- Tracker environment: `none`
+- Evidence label: **untouched**
+- Addressed since the last audit (2026-12-02, commit 47a0dc2 — commits touching its located files): no
+- Created at all (any located code): no
 
-## Tests
-Not applicable — no code exists for this feature.
+## Task: (no tracker task)
+- Classification: **untouched** — This is explicitly a OneDrive document task, not a portal feature. A repo-wide search for any password-vault or credential-register code found nothing relevant.
+- Located files:
+  - nothing located
+- Guard check: n/a
+- Tests:
+  - no test exists
+- Recency: n/a
 
-## Open tasks from tracker
-None recorded.
+## Tracker tasks and status
+- (no tasks recorded in the tracker)
 
-## Commits in window that touched it
-None.
+## Decisions recorded in the tracker
+- (none recorded)
 
-## Disagreement
-None. Tracker stage (`idea`) and the evidence (`untouched`) agree — this is explicitly a OneDrive document, not a portal feature.

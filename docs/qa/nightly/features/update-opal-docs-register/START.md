@@ -1,4 +1,4 @@
-Not a coding task — no skill applies.
+/opal-feature
 
 ## Idea
 Update Opal Docs Register
@@ -19,15 +19,21 @@ Update Opal Docs Register
 (not yet written in the tracker)
 
 ## Decisions
-(none recorded)
+(not yet written in the tracker)
+
+## Task notes (verbatim, from the tracker)
+### Update Excel Sheet to include all documentation required
+we have an excel document register which includes all documents necessary for the business. this includes protocols, policies, contracts etc. etc. we need to update the register to include all of these types of documents. we need to identify what documents we have already and what need to be created. we need to identify what is relevant for the business. we need to identify what is relevant for onboarding process. we need to format all relevant docs in accordance with opal therapy standard formatting.
+---
+we also need to create the links of these documents on our exisitng sharepoint, and attach the relevant docs to the sharepoint
 
 ## Where it lives today
-Nothing — this is a SharePoint/Excel document-register job, not a codebase feature.
+nothing yet
 
 ## Start here
-Open the existing Excel document register (outside the portal) and add the missing document categories: protocols, policies, contracts. Add columns for exists/needed, relevant-to-business, relevant-to-onboarding, formatting status, and SharePoint link. No Claude Code session or repository change is needed for this.
+Nothing in the codebase matches this idea yet. Confirm scope with the owner before writing any code.
 
 ## Done means
-The register is updated directly by a person; there is no test or evidence label this folder can confirm.
+A scope decision is recorded in the tracker.
 
 Tracker: 45c66127-e21b-47c5-be70-6c9c61952126

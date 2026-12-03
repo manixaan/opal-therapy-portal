@@ -1,68 +1,40 @@
 /opal-critical
 
-**Idea**
+## Idea
 Opa Mobile Companion
 
-**Why**
+## Why
 (not yet written in the tracker)
 
-**Who uses it**
+## Who uses it
 (not yet written in the tracker)
 
-**What they see**
+## What they see
 (not yet written in the tracker)
 
-**What should happen**
+## What should happen
 (not yet written in the tracker)
 
-**Outcome**
+## Outcome
 (not yet written in the tracker)
 
-**Decisions**
+## Decisions
 (not yet written in the tracker)
 
-**Task: Case Noting (todo)**
-"The case noting tool already exists as a pilot in the mobile app. It lets
-staff dictate notes, then uses AI to follow a strict clinical pathway for
-sensitive information. This task is about testing and verifying that pilot
-works — no manual listing or note-taking, just testing. Reuse the current
-pilot and mobile icons already on the test device."
-
-**Task: Calendar View (todo)**
-(no notes recorded — described only as a mobile calendar with quick-look
-travel/navigation to the next destination)
+## Task notes (verbatim, from the tracker)
+### Case Noting
+at the moment we have created a series of  little  icons in the mobile application which is now on the testing device noting the other one is the calendar  that someone can see in which case they can access events and quick look at which opens up the travel and with a click they can access and navigate via Google Maps to the next destination now  the case noting users artificial Intelligence where it follows a strict clinical pathway as its dealing with sensitive data. Currently the pilot project is built. But rigerous testing is required to understand the case noting summarisation capability and its organisation and linking to the portal once the user is finsihed with their case note. The case noting in the app is designed as a dictation tool. Please build to do lists based on this
+---
+there will be no  listing of what any sorts it'll just be testing so verifying the operation so no one will be doing any manual listing or writing down what's functional functional no note taking it's just testing
 
 ## Where it lives today
-
-`backend/mobile-routes.js` (calendar/travel/appointments/voice notes),
-`backend/case-note-routes.js` + `backend/clinical-note-provider.js` (dictate
-→ AI → draft, through `backend/ai/ai-gateway.js` only, policy
-`clinical_note_generation` in `backend/ai/ai-policy.js`). See STATUS.md in
-this folder for the full file list and test results — both tasks already
-have real, tested backend support.
+- Case Noting: backend/mobile-routes.js, backend/ai/ai-policy.js (feature key 'clinical_note_generation': classification CLINICAL, region australia, mandatory de-identification, human review via the CLINICAL_DOCUMENT output type), backend/tests/mobile-routes.test.js, backend/tests/case-note-routes.test.js, backend/tests/integration/mobile-crm.itest.js, mobile-event-edit.itest.js, mobile-move.itest.js
+- Calendar View: backend/mobile-routes.js (GET /api/mobile/calendar?date=&range=day|week), backend/tests/mobile-calendar.test.js
 
 ## Start here
-
-This is a *verify*, not a *build* task for Case Noting — do not write new
-case-noting code without first confirming the gap. On the pilot test device:
-dictate a short synthetic note, confirm the draft reaches
-`GET /api/mobile/case-note-drafts`, matches the "WHAT IS TRANSMITTED" list at
-the top of `clinical-note-provider.js` (no client name/address/DOB/event id
-sent to the model), and that `CLINICAL_NOTE_AI_ENABLED` is actually on
-wherever the device points. For Calendar View, open
-`backend/mobile-routes.js`'s `/api/mobile/calendar` and `/api/mobile/travel`
-handlers (the `nextTrip` field already computes "next destination") and
-confirm the device's UI consumes it — if there is no calendar screen on the
-device yet, that is the real remaining work, not the API.
+Open backend/mobile-routes.js and backend/ai/ai-policy.js's 'clinical_note_generation' entry side by side. There is no mobile-app client code in this repo, so the pilot's dictation screen cannot be verified here — confirm with the team where that client code actually lives before writing any test for it. For the backend side, add an integration test (copy the pattern in tests/integration/mobile-crm.itest.js) that posts a dictated note through the AI gateway and asserts the clinical pathway + audit entry it produces.
 
 ## Done means
-
-For Case Noting: a completed on-device test pass, recorded in
-`docs/qa/BROWSER_QA_RESULTS.md` or an equivalent manual QA log, plus
-`npx jest tests/case-note-routes.test.js` and the case-note `.itest.js` files
-(see STATUS.md) still passing. For Calendar View: a device screen that calls
-`/api/mobile/calendar` + `/api/mobile/travel` and shows `nextTrip`, with
-`npx jest tests/mobile-calendar.test.js` passing. Either moves this task from
-`needs-refinement` to `proven`.
+A new integration test exercising the AI clinical pathway passes, and the evidence label reaches proven for the API side.
 
 Tracker: e786d774-43bf-4a8b-826d-94bcb97a9613

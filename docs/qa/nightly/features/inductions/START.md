@@ -1,65 +1,41 @@
-/opal-critical
+/opal-feature
 
-**Idea:** Inductions
+## Idea
+Inductions
 
-**Why:** (not yet written in the tracker)
+## Why
+(not yet written in the tracker)
 
-**Who uses it:** (not yet written in the tracker)
+## Who uses it
+(not yet written in the tracker)
 
-**What they see:** (not yet written in the tracker)
+## What they see
+(not yet written in the tracker)
 
-**What should happen:** (not yet written in the tracker)
+## What should happen
+(not yet written in the tracker)
 
-**Outcome:** (not yet written in the tracker)
+## Outcome
+(not yet written in the tracker)
 
-**Decisions:** (not yet written in the tracker)
+## Decisions
+(not yet written in the tracker)
 
-**Task — Induction Playground:** "Induction playground exists in the owner's
-portal and it is meant to be a very user-friendly way to create engaging
-interactive inductions that allow a user to be fully inducted in the
-company's philosophy and operational procedures. Should be of utmost
-simplicity, similar to an iOS/mobile app. A lot of the skeleton is already
-built but further refinement in terms of usability and engagement is needed
-— being able to visually edit and make more engaging inductions, add photos,
-directions, quiz steps, hold points. It can also have an AI integrator that
-will help when creating these inductions — AI should be very much integrated.
-For the AI helper there will be a requirement to access an API from
-Anthropic or OpenAI, and it should be very careful that it only interacts
-with this part of the program as the rest has clinical sensitive data."
-
-**Task — Portal Inductions:** (no notes recorded)
-
-**Task — Splose Inductions:** (no notes recorded)
+## Task notes (verbatim, from the tracker)
+### Induction Playground
+induction playground exists in the owners portal and it is meant to be a very user-friendly way to create engaging interactive inductions that allow a user to be fully inducted in verse in the companies philosophy in the companies operational procedures how to create those inductions should be of utmost Simplicity similar to how an iOS or mobile kind of phone as software is very intuitive a lot of the skeleton is already built but further refinement in terms of usability and  engagement in terms of creating these inductions and having someone be able to visually edit and make more engaging it should be quite user-friendly and very very easy to use the interactive capability of each induction should allow the use it to be able to make an induction as engaging as possible and photos or add directions or add little quiz steps so hold points and so forth it all be fairly straightforward to create a very complex induction with a few very few steps  it can also have an AI integrator that will help when it comes to creating these inductions so I want AI to be very much integrated in these part of the portal
+---
+for the AI helper in this program there will be a requirement to access an API from that AI whether it's anthropic or open AI but that should be a key step to integrate that AI and alter to be very careful that it only interacts with this part of the program as the rest has clinical sensitive data
 
 ## Where it lives today
-
-- Owner builder + AI co-author: `backend/learning-routes.js`,
-  `backend/learning-content.js`, `backend/induction-assistant-routes.js`,
-  `frontend/current/resourcehub.js` (`RH2.laEdit`), `frontend/current/induction-assistant.js`,
-  AI policy entry `induction_assistant` in `backend/ai/ai-policy.js`.
-- Learner-facing player: `backend/tutorial-routes.js`,
-  `backend/walkthrough-routes.js`, `frontend/current/induction.js`,
-  `frontend/current/induction-modules.js`.
-- Splose Inductions: nothing.
+- Induction Playground: backend/learning-routes.js, backend/induction-assistant-routes.js, frontend/current/induction.js, induction-assistant.js, induction-modules.js
+- Portal Inductions: Same files as Induction Playground
+- Splose Inductions: frontend/current/induction-modules.js (catalogue includes a 9-lesson group:'splose' set, e.g. 'Splose at Opal: The Big Picture'), e2e/tests/tutorials.spec.js (asserts #ind-dash-h-splose and the card title render)
 
 ## Start here
-
-The skeleton (workflow CRUD, quiz items, AI assistant with tool calls) is
-solid and tested — this is refinement, not a rebuild. Open
-`backend/learning-content.js`'s `ITEM_TYPES` and add the new item shapes
-(`photo`, `hold_point`, or fold "directions" into `content` with a media
-field) the same way `quiz`/`task` were added, then extend `laEdit`'s editor
-in `frontend/current/resourcehub.js` to render them. For the visual/engaging
-redesign, treat it as a frontend-only task against the existing API — copy
-the pattern of an existing visually-rich Resource Hub screen rather than the
-current form editor. Leave Splose Inductions for a separate, scoped task
-once the tracker says what it should actually do.
+Code, tests and an E2E spec already exist for all three induction tasks, including the Splose induction group — the remaining work is simply to mark the three tracker tasks done (or say what's still missing) rather than to write new code. Walk the learner dashboard in e2e/tests/tutorials.spec.js's own flow to confirm the Splose group renders as expected before closing out 'Splose Inductions'.
 
 ## Done means
-
-A unit test in `backend/tests/learning-content.test.js` proving the new
-item type(s) validate and round-trip, plus the existing
-`induction-assistant.test.js` still green, moves the Induction Playground
-sub-task to `proven`.
+The three tracker tasks move off todo, with the Splose Inductions note corrected to reflect the existing content.
 
 Tracker: 21c90e45-6bc2-4bb9-9022-520338c00eb8

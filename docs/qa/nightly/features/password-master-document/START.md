@@ -1,4 +1,4 @@
-Not a coding task — no skill applies.
+/opal-feature
 
 ## Idea
 A master doc that exists on onedrive with all accounts login details for all portals in use.
@@ -19,15 +19,15 @@ Owner/Admin
 All login details will be contained in one area accessed by relevant parties.
 
 ## Decisions
-(none recorded)
+(not yet written in the tracker)
 
 ## Where it lives today
-Nothing — this is a OneDrive document, not a codebase feature.
+nothing yet
 
 ## Start here
-Create or update the master login-details document directly on OneDrive, scoped to Owner/Admin access. No Claude Code session or repository change is needed for this.
+Nothing in the codebase matches this idea yet. Confirm scope with the owner before writing any code.
 
 ## Done means
-The document exists on OneDrive and is accessible to the owner/admin; there is no test or evidence label this folder can confirm.
+A scope decision is recorded in the tracker.
 
 Tracker: f1e01029-71d9-46fa-acc1-1c955cd86da2
