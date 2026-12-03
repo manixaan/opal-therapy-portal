@@ -536,7 +536,7 @@ const FINALISE_STEPS = {
 async function finaliseStep(step, fn) {
   try { return await fn(); } catch (e) {
     if (e && e.status && e.status < 500) throw e;
-    const out = err(500, `Finalise failed while ${FINALISE_STEPS[step]}. Nothing was changed — the invoice is still a draft. Try again; if it fails again, tell Claude: finalise step "${step}".`, 'FINALISE_FAILED');
+    const out = err(500, `Finalise failed while ${FINALISE_STEPS[step]}. Nothing was changed — the invoice is still a draft. Try again; if it fails again, tell support: finalise step "${step}".`, 'FINALISE_FAILED');
     out.cause = e; out.finaliseStep = step;
     log.error('finalise failed', { step, error: e });
     throw out;
