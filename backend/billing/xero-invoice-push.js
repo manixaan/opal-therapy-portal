@@ -125,6 +125,14 @@ function asOwn(e, fallbackCode = 'XERO_PUSH_FAILED') {
 /* ── Pure: the Xero invoice for an Opal invoice ─────────────────────────── */
 
 function buildXeroInvoice(inv, lines, settings, contactId) {
+  // Xero prices each line as Quantity x UnitAmount. A line whose own figures
+  // do not give its amount would make Xero's total differ from ours, so it
+  // is refused here, before anything reaches Xero.
+  for (const l of lines) {
+    if (M.lineAmount(M.storedQtyE4(l.quantity), M.toCents(l.unit_price)) !== M.toCents(l.amount)) {
+      throw err(409, `A line on invoice ${inv.invoice_number || ''} does not add up (${Number(l.quantity)} x $${l.unit_price} is not $${l.amount}). Nothing was copied to Xero. Revert it to a draft, re-enter that line's quantity, finalise and send again.`, 'LINE_AMOUNT_MISMATCH');
+    }
+  }
   const taxType = inv.tax_treatment === 'GST_10_EXCLUSIVE' ? settings.xeroTaxTypeGst : settings.xeroTaxTypeGstFree;
   // Dates arrive as 'YYYY-MM-DD' text (to_char in the query) — never through a Date, which shifts a day outside UTC.
   const ymd = v => String(v).slice(0, 10);

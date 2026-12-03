@@ -48,6 +48,22 @@ describe('money — decimal-safe', () => {
     expect(M.lineAmount(q, 19399)).toBe(Math.round(Number(M.qtyToString(q)) * 19399));
   });
 
+  test('a stored quantity is read as stored for checks; Xero refuses a line that does not multiply out (3 Dec 2026)', () => {
+    expect(M.storedQtyE4('0.1667')).toBe(1667);              // not rounded to 0.17
+    expect(M.storedQtyE4('0.8300')).toBe(8300);
+    expect(M.toQtyE4('0.1667')).toBe(1700);
+    const XP = require('../billing/xero-invoice-push');
+    const inv = { invoice_number: 'INV-9', tax_treatment: 'GST_FREE', issue_date: '2026-12-03' };
+    const settings = { xeroSalesAccountCode: '200', xeroTaxTypeGstFree: 'EXEMPTOUTPUT' };
+    // A pre-2 Dec line, consistent in itself, goes as stored.
+    const ok = XP.buildXeroInvoice(inv, [{ quantity: '0.1667', unit_price: '193.99', amount: '32.34' }], settings, 'c');
+    expect(ok.LineItems[0]).toMatchObject({ Quantity: 0.1667, UnitAmount: 193.99, LineAmount: 32.34 });
+    expect(XP.buildXeroInvoice(inv, [{ quantity: '0.1700', unit_price: '193.99', amount: '32.98' }], settings, 'c').LineItems[0].LineAmount).toBe(32.98);
+    // 0.1667 kept beside an amount priced at 0.17: Xero would total it differently.
+    expect(() => XP.buildXeroInvoice(inv, [{ quantity: '0.1667', unit_price: '193.99', amount: '32.98' }], settings, 'c'))
+      .toThrow(expect.objectContaining({ code: 'LINE_AMOUNT_MISMATCH', status: 409 }));
+  });
+
   test('a line amount is quantity × unit, half-up, no accumulation drift', () => {
     expect(M.lineAmount(5000, 29099)).toBe(14550); // 0.5 h × 290.99 = 145.495 → 145.50 (matches the CRM invoice)
     // Quantities are 2 dp (owner, 2 Dec 2026): 40 min = 0.67 h, 0.67 × 193.99 = 129.97.

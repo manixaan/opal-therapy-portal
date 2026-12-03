@@ -463,6 +463,15 @@
     if (s) { s.textContent = text; s.className = bad ? 'inv-save-bad' : 'inv-dim'; }
   }
   function parseNum(t) { var n = Number(String(t || '').replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : NaN; }
+  /* A quantity as stored, so quantity × unit price = amount on the face:
+     2 dp (owner, 2 Dec 2026), or the 4 dp a finalised line drafted before
+     then still holds (0.1667 — never shown as 0.17 beside $32.34). */
+  function qtyText(v) {
+    var n = Number(v); if (!Number.isFinite(n)) return String(v);
+    var e4 = Math.round(n * 10000);
+    return e4 % 100 === 0 ? n.toFixed(2) : String(Number((e4 / 10000).toFixed(4)));
+  }
+  window.InvoicingQtyText = qtyText;
   async function saveInline(el) {
     var inv = state.detail && state.detail.invoice;
     if (!inv || !state.editMode) return;
@@ -475,8 +484,9 @@
         else {
           var n = parseNum(text);
           var cur = Number(f === 'quantity' ? l.quantity : l.unit_price);
-          if (!Number.isFinite(n) || n < 0 || (f === 'quantity' && n <= 0)) { saveState('Enter a number above zero', true); el.textContent = f === 'quantity' ? Number(l.quantity).toFixed(2) : Number(l.unit_price).toFixed(2); return; }
-          if (n === cur) return;
+          if (!Number.isFinite(n) || n < 0 || (f === 'quantity' && n <= 0)) { saveState('Enter a number above zero', true); el.textContent = f === 'quantity' ? qtyText(l.quantity) : Number(l.unit_price).toFixed(2); return; }
+          // Unchanged as shown is no edit — tabbing through a field never re-prices a line.
+          if (f === 'quantity' ? Math.round(n * 10000) === Math.round(cur * 10000) : Math.round(n * 100) === Math.round(cur * 100)) return;
           body[f] = String(n); body.reason = EDIT_REASON;
         }
         saveState('Saving…');
@@ -695,8 +705,8 @@
       var ed = function (field, text, numeric) {
         return ce ? '<span class="inv-ce' + (numeric ? ' num' : '') + '" contenteditable="true" spellcheck="' + !numeric + '" data-line="' + esc(l.id) + '" data-field="' + field + '"' + (numeric ? ' inputmode="decimal"' : '') + '>' + esc(text) + '</span>' : esc(text);
       };
-      // At least 2 dp, never rounded below the stored 4 dp (0.4000 → 0.40, 0.3333 → 0.3333).
-      var qty = Number(l.quantity).toFixed(2);   // always 2 dp (owner, 2 Dec 2026)
+      // The stored quantity: 2 dp, or a pre-2 Dec line's 4 dp, so qty × price = amount as shown.
+      var qty = qtyText(l.quantity);
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
         '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') + '</td>' +
         '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + '</td>' +

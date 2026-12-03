@@ -58,6 +58,21 @@ function toQtyE4(value) {
   return to2dp(m[1] ? -q : q);
 }
 
+/**
+ * A stored quantity as it is, in ten-thousandths — NOT rounded to 2 dp. Only
+ * for checking a stored line against itself (Xero push, recalc diffs): a line
+ * drafted before 2 Dec 2026 can still hold 0.1667 on a finalised invoice.
+ */
+function storedQtyE4(value) {
+  const s = String(typeof value === 'number' ? value.toFixed(8) : value).trim();
+  const m = /^(-)?(\d*)(?:\.(\d*))?$/.exec(s);
+  if (!m) throw new Error(`Not a quantity: ${value}`);
+  const frac = (m[3] || '').padEnd(5, '0');
+  let q = BigInt(m[2] || '0') * QTY_SCALE + BigInt(frac.slice(0, 4));
+  if (Number(frac[4]) >= 5) q += 1n;
+  return Number(m[1] ? -q : q);
+}
+
 /** Quantity → "0.67" (always two decimals). */
 function qtyToString(qtyE4) {
   const abs = Math.abs(to2dp(qtyE4));
@@ -127,7 +142,7 @@ function formatAud(cents) {
 }
 
 module.exports = {
-  QTY_SCALE, to2dp, toCents, fromCents, toQtyE4, qtyToString, divRound,
+  QTY_SCALE, to2dp, toCents, fromCents, toQtyE4, storedQtyE4, qtyToString, divRound,
   minutesToHoursQty, rationalToFixed, lineAmount, rationalTimesCents,
   sumCents, allocateCents, formatAud,
 };
