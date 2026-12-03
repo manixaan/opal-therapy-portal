@@ -1649,12 +1649,25 @@
         if (!list.length) {
           state.invoiceId = null;
           var el = section();
-          if (el) el.innerHTML = '<div class="inv-panel inv-empty"><b>' + esc((typeof window.sessionDrawerTitle === 'function' ? window.sessionDrawerTitle(s) : s.title) || 'This event') + '</b> is not on an invoice.' +
-            ' <span class="inv-dim">It may not be billable yet (not finished, untimed or held for review), or not billable at all — see Needs attention.</span>' +
+          var name = esc((typeof window.sessionDrawerTitle === 'function' ? window.sessionDrawerTitle(s) : s.title) || 'This event');
+          if (el) el.innerHTML = '<div class="inv-panel inv-empty" id="inv-split-none"><b>' + name + '</b> is not on an invoice.' +
+            '<div id="inv-split-why" class="inv-dim" style="margin:6px 0">Checking why…</div>' +
             ' <button type="button" class="btn btn-xs" data-inv="split-details" data-session="' + esc(sessionId) + '">Open event details</button>' +
             ' <button type="button" class="btn btn-xs" data-inv="back">← All invoices</button></div>';
+          // Why not: its open Needs attention items, if any (e.g. a report not billed yet, an untimed block).
+          get('/issues').then(function (ri) {
+            if (!on || pickedEvent !== eventId) return;
+            var mine = ((ri && ri.issues) || []).filter(function (i) { return String(i.event_id || i.calendar_event_id || '') === eventId; });
+            var why = document.getElementById('inv-split-why'); if (!why) return;
+            why.innerHTML = mine.length
+              ? mine.map(function (i) { state.issueCache[i.id] = i; return '<div class="inv-split-issue"><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span> ' + esc(i.message) + '</div>'; }).join('') +
+                '<div style="margin-top:6px">Right-click the event → Open details to fix it; this updates within seconds.</div>'
+              : 'Nothing is holding it up: it is not billable (not finished, cancelled, non-billable or not a client session), or it has not been drafted yet.';
+          }).catch(function () { var why = document.getElementById('inv-split-why'); if (why) why.textContent = 'It may not be billable yet (not finished, untimed or held for review), or not billable at all — see Needs attention.'; });
           return;
         }
+        // More than a handful for one event means the filter was not applied (an old server): say so, guess nothing.
+        if (list.length > 4) { toast('Could not find its invoice', 'The server did not filter by event — restart it, then click the event again.'); return; }
         // Prefer an open draft, then the latest.
         var pick = list.find(function (i) { return i.status === 'DRAFT' || i.status === 'NEEDS_ATTENTION'; }) || list[0];
         openInvoice(pick.id, { eventId: eventId, quiet: true });
@@ -1669,6 +1682,12 @@
       var withEvent = lines.filter(function (l) { return l.calendar_event_id && l.line_status !== 'VOIDED'; });
       var target = eventId ? withEvent.find(function (l) { return String(l.calendar_event_id) === String(eventId); }) : withEvent[0];
       document.querySelectorAll('#inv-section tr.inv-line-pick').forEach(function (x) { x.classList.remove('inv-line-pick'); });
+      if (eventId && !target && lines.length && !document.getElementById('inv-split-mismatch')) {
+        var sec = section(), warn = document.createElement('div');
+        warn.id = 'inv-split-mismatch'; warn.className = 'inv-warn';
+        warn.textContent = 'This invoice does not carry the event you clicked. The server may be out of date — restart it, then click the event again.';
+        if (sec) sec.insertBefore(warn, sec.firstChild);
+      }
       if (!target) return;
       document.querySelectorAll('#inv-section [data-inv="open-event"][data-event="' + String(target.calendar_event_id).replace(/"/g, '') + '"]').forEach(function (b) {
         var tr = b.closest('tr'); if (tr) tr.classList.add('inv-line-pick');
