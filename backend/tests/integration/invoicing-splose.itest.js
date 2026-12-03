@@ -282,6 +282,68 @@ describe('sessions synced from Splose that Splose has already invoiced', () => {
   });
 });
 
+describe('2b — interim: work Splose has already invoiced is left off drafts (setting, 4 Dec 2026)', () => {
+  async function caseNoting(user, { clientId, clientName, date, start = '15:00', minutes = 30 }) {
+    const s = utc(date, start);
+    const booking = { kind: 'case-noting', group: 'nf2f', clientId, clientName, clients: [{ clientId, clientName }] };
+    const { rows: [e] } = await db.pool.query(
+      `INSERT INTO events (user_id, title, start_time, end_time, location, event_type, status, organisation_id, custom_metadata)
+       VALUES ($1,'Case Noting',$2,$3,'','admin','confirmed',$4,$5) RETURNING id`,
+      [user.id, s, new Date(Date.parse(s) + minutes * 60000).toISOString(), user.organisation_id, JSON.stringify({ booking })]);
+    await db.pool.query(
+      `INSERT INTO event_billing_timers (event_id, organisation_id, user_id, limit_seconds, allocation, non_billable_percent)
+       VALUES ($1,$2,$3,$4,$5::jsonb,0)`, [e.id, user.organisation_id, user.id, minutes * 60, JSON.stringify([{ clientId, clientName, percent: 100 }])]);
+    return e.id;
+  }
+
+  test('matched by appointment, by client and day, and by support activity; drafted lines leave with the Splose number; off = billed', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann', [day(0), day(1), day(2)]);
+    fake.patients = [ROBERT]; fake.contacts = [NDSP];
+    const cid = String(ROBERT.id);
+    // Splose's appointments: A5 (linked to a portal event), A6 (a portal-only booking the same day).
+    fake.appointments = [
+      { id: 'A5', start: utc(day(0), '09:00'), patients: [{ patientId: ROBERT.id, invoiceId: null, doNotInvoice: false }] },
+      { id: 'A6', start: utc(day(1), '10:00'), patients: [{ patientId: ROBERT.id, invoiceId: null, doNotInvoice: false }] }];
+    fake.activities = [activity('S1', { date: day(2), itemCode: '15_617_0128_1_3_NF' })];
+    await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(0), sploseId: 'A5' });
+    await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(1), start: '10:00' });     // no Splose link
+    await caseNoting(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(2) });
+    // Case noting bills at the client's own zone: give Robert one (no MMM dataset here).
+    await db.pool.query(`INSERT INTO billing_profiles (organisation_id, client_id, participant_name, mmm_manual_override) VALUES ($1,$2,'Robert Weaver',1)
+                         ON CONFLICT (organisation_id, client_id) DO UPDATE SET mmm_manual_override = 1`, [org.id, cid]);
+
+    // Nothing invoiced in Splose yet (a draft Splose invoice does not count): all three are drafted.
+    fake.invoices = [{ ...sploseInvoice(10, 'INV-2080', ROBERT.id, NDSP.id, '2026-11-29T16:00:00.000Z'), status: 'Draft',
+      invoiceItems: [{ type: 'appointment', typeId: 'A5' }] }];
+    await run(agent, day(0), day(2));
+    let lines = await allLines(agent);
+    expect(live(lines, 'SESSION')).toHaveLength(2);
+    expect(live(lines, 'NF2F')).toHaveLength(1);
+
+    // Splose issues INV-2075 for both appointments and the case-noting activity.
+    fake.invoices = [{ ...sploseInvoice(11, 'INV-2075', ROBERT.id, NDSP.id, '2026-11-29T16:00:00.000Z'), status: 'Paid',
+      invoiceItems: [{ type: 'appointment', typeId: 'A5' }, { type: 'appointment', typeId: 'A6' }, { type: 'supportActivity', typeId: 'S1', code: '15_617_0128_1_3_NF' }] }];
+    const s = await run(agent, day(0), day(2));
+    expect(s.invoicedInSplose).toBe(3);
+    lines = await allLines(agent);
+    expect(live(lines)).toHaveLength(0);
+    const voided = lines.filter(l => l.line_status === 'VOIDED' && ['SESSION', 'NF2F'].includes(l.component));
+    expect(voided).toHaveLength(3);
+    for (const l of voided) expect(l.removed_reason).toBe('Invoiced in Splose (INV-2075)');
+
+    // Switched off (the portal is the only invoicer): the same work is billed again.
+    expect((await agent.put('/api/invoicing/settings').send({ sploseInvoiceCheck: false })).status).toBe(200);
+    expect((await agent.get('/api/invoicing/settings')).body.settings).toMatchObject({ sploseInvoiceCheck: false });
+    await run(agent, day(0), day(2));
+    lines = await allLines(agent);
+    expect(live(lines, 'SESSION')).toHaveLength(2);
+    expect(live(lines, 'NF2F')).toHaveLength(1);
+  });
+});
+
 describe('3 — numbering continues after Splose', () => {
   test('the first Opal number follows Splose\'s highest; a number Splose used since is replaced at finalise; unreadable → refused', async () => {
     const app = buildApp();

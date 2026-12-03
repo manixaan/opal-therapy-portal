@@ -337,17 +337,29 @@ async function prepare(q, orgId, opts) {
 
   // 1. Event-level eligibility
   const evaluated = events.map(ev => ({ ev, res: S.evaluateEvent(ev, { now, completionRule: settings.completionRule, hasLocation: !!DR.eventAddress(ev) }) }));
-  // 1a. A session synced from Splose that Splose has already invoiced (or marked
-  //     do-not-invoice) is Splose's; Opal skips it. Unknown → drafted (warning).
+  // 1a. Interim (owner, 4 Dec 2026; Billing settings → "Skip work Splose has
+  //     already invoiced"): a session Splose has issued an invoice for is
+  //     Splose's; Opal skips it, and a draft line for it leaves the draft.
+  //     Matched by its Splose appointment when it has one, else by client and
+  //     day. Unknown (Splose unreadable) → drafted, with a warning.
+  const sploseCheck = settings.sploseInvoiceCheck !== false;
+  const sploseWork = sploseCheck && splose.status === 'OK' ? SB.invoicedWork(splose, { tz }) : null;
+  const sploseMatches = [];   // { eventId, clientId|null, number } — lines voided off open drafts
   for (const item of evaluated) {
     const { ev, res } = item;
-    if (res.state === 'SKIP' || !ev.splose_id || !ev.client_id) continue;
+    if (!sploseCheck || res.state === 'SKIP' || !ev.client_id) continue;
     // Splose unreadable: the portal still drafts the session (it is the invoicer);
     // a double claim with an old Splose invoice is flagged once Splose is readable.
-    if (sploseHeld) { if (splose.status === 'UNAVAILABLE') raiseSploseUnavailable(); continue; }
-    const pt = splose.apptPatients.get(`${ev.splose_id}|${ev.client_id}`);
-    if (pt && pt.invoiceId) { item.res = { state: 'SKIP', reason: 'invoiced_in_splose' }; sploseInvoicedEventIds.push(ev.id); summary.invoicedInSplose++; }
-    else if (pt && pt.doNotInvoice) item.res = { state: 'SKIP', reason: 'splose_do_not_invoice' };
+    if (sploseHeld) { if (ev.splose_id && splose.status === 'UNAVAILABLE') raiseSploseUnavailable(); continue; }
+    const pt = ev.splose_id ? splose.apptPatients.get(`${ev.splose_id}|${ev.client_id}`) : null;
+    const number = ev.splose_id
+      ? sploseWork.byAppointment.get(`${ev.splose_id}|${ev.client_id}`) || (pt && pt.invoiceId ? `Splose invoice ${pt.invoiceId}` : null)
+      : sploseWork.byClientDay.get(`${ev.client_id}|${ev.local_date}|direct`);
+    if (number) {
+      item.res = { state: 'SKIP', reason: 'invoiced_in_splose' };
+      sploseInvoicedEventIds.push(ev.id); summary.invoicedInSplose++;
+      sploseMatches.push({ eventId: ev.id, clientId: null, number });
+    } else if (pt && pt.doNotInvoice) item.res = { state: 'SKIP', reason: 'splose_do_not_invoice' };
   }
   for (const { ev, res } of evaluated) {
     if (res.state === 'SKIP') skip(res.reason);
@@ -402,6 +414,18 @@ async function prepare(q, orgId, opts) {
   //     within a week) is asked about once — bill it here, not billable, or Splose
   //     bills it — and the answer is remembered (billing_event_decisions, mig 096).
   await collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf2fParts, eventScoped, notYet, skippedBlocks });
+  // Interim: case noting / report time Splose invoiced for that client that day (a support activity) is Splose's.
+  if (sploseWork) {
+    for (let i = nf2fParts.length - 1; i >= 0; i--) {
+      const n = nf2fParts[i];
+      const kind = n.claimType === 'NDIA_REPORT' ? 'report' : 'nf2f';
+      const number = sploseWork.byClientDay.get(`${n.part.clientId}|${n.block.local_date}|${kind}`);
+      if (!number) continue;
+      nf2fParts.splice(i, 1);
+      skip('invoiced_in_splose'); summary.invoicedInSplose++;
+      sploseMatches.push({ eventId: n.block.id, clientId: n.part.clientId, number });
+    }
+  }
 
   // 2. Profiles (stub on first sight). Only a telehealth session with no zone set
   //    falls back to the client's own address, so only those profiles are classified (may geocode).
@@ -806,7 +830,7 @@ async function prepare(q, orgId, opts) {
 
   const skippedEvents = evaluated.filter(x => x.res.state === 'SKIP').map(x => ({ ev: x.ev, reason: x.res.reason }));
   return { settings, tz, now, sessions, nf2f, activities, issues, summary, profiles, dayPlans, skippedEvents, notYet, skippedBlocks, deferredDays: [...days.keys()].filter(k => !dayPlans.some(d => `${d.userId}|${d.date}` === k)),
-    splose: { status: splose.status, invoicedEventIds: sploseInvoicedEventIds, invoicedActivityIds: sploseInvoicedActivityIds,
+    splose: { status: splose.status, invoicedEventIds: sploseInvoicedEventIds, invoicedActivityIds: sploseInvoicedActivityIds, matches: sploseMatches,
       activitiesJudged: SPLOSE_ACTIVITIES_BILLED ? splose.status === 'OK' && !eventScoped : !eventScoped } };
 }
 
@@ -1349,6 +1373,25 @@ async function runInvoicing(opts) {
         opts.practitionerIds && opts.practitionerIds.length === 1 ? opts.practitionerIds[0] : null, userId || null]);
     const runId = run.id;
     const book = new DraftBook(tx, orgId, userId, runId, plan);
+    // Interim: work Splose has issued an invoice for leaves an open draft, saying
+    // which Splose invoice has it — every line of that session (its travel too),
+    // or that client's share of a case-noting / report block. Hand-edited lines
+    // stay (and are flagged below if finalised); nothing sent is touched.
+    for (const m of plan.splose.matches || []) {
+      const { rows: gone } = await tx.query(
+        `UPDATE invoice_lines l SET line_status = 'VOIDED', removed_reason = $3, removed_at = NOW(), updated_at = NOW()
+           FROM invoices i
+          WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
+            AND l.calendar_event_id = $2 AND l.line_status = 'ACTIVE' AND l.is_overridden IS NOT TRUE
+            AND ($4::text IS NULL OR l.client_id = $4::text)
+        RETURNING l.invoice_id, l.id, l.component, l.amount`, [orgId, m.eventId, `Invoiced in Splose (${m.number})`, m.clientId]);
+      for (const d of gone) {
+        book.touch(d.invoice_id);
+        await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: d.id,
+          invoiceId: d.invoice_id, before: { component: d.component, amount: d.amount }, reason: `Invoiced in Splose (${m.number})` });
+      }
+    }
+
     const claims = await loadClaims(tx, [...new Set(sessions.map(s => s.ev.id).concat(nf2f.map(n => n.block.id)))]);
     const alreadyCounted = new Set();
     const clientRecipient = new Map(); // clientId → {profile, payer, recipientIssues}

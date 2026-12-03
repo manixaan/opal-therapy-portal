@@ -1393,6 +1393,8 @@
       '<label>Completion rule<select name="completionRule">' + opt('PAST_CONFIRMED', 'Past confirmed sessions are delivered', s.completionRule) + opt('EXPLICIT_ONLY', 'Only sessions marked Completed', s.completionRule) + '</select></label>' +
       '<label>Timezone<input name="timezone" value="' + esc(s.timezone) + '"></label>' +
       '<label class="wide inv-check"><input type="checkbox" name="autoDraftsEnabled"' + (s.autoDraftsEnabled !== false ? ' checked' : '') + '> Keep drafts up to date automatically — within minutes of calendar changes, plus a full check each night</label>' +
+      // Interim, while Splose still invoices (4 Dec 2026): untick once the portal is the only invoicer.
+      '<label class="wide inv-check"><input type="checkbox" name="sploseInvoiceCheck"' + (s.sploseInvoiceCheck !== false ? ' checked' : '') + '> Skip work Splose has already invoiced — while both Splose and the portal invoice. Sessions, case noting and reports on an issued Splose invoice (same appointment, or same client and day) are left off drafts. Untick once you invoice only from the portal.</label>' +
       '<label>Xero sales account code<input name="xeroSalesAccountCode" value="' + esc(s.xeroSalesAccountCode || '') + '" placeholder="e.g. 200" title="The revenue account in Xero these invoices post to. Blank = nothing is copied to Xero."></label>' +
       '<label>Xero tax type — GST-free<input name="xeroTaxTypeGstFree" value="' + esc(s.xeroTaxTypeGstFree || 'EXEMPTOUTPUT') + '"></label>' +
       '<label>Xero tax type — GST 10%<input name="xeroTaxTypeGst" value="' + esc(s.xeroTaxTypeGst || 'OUTPUT') + '"></label>' +

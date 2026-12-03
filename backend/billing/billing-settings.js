@@ -31,6 +31,7 @@ const SETTINGS_FIELDS = {
   xeroTaxTypeGstFree: 'xero_tax_type_gst_free',
   xeroTaxTypeGst: 'xero_tax_type_gst',
   autoDraftsEnabled: 'auto_drafts_enabled',
+  sploseInvoiceCheck: 'splose_invoice_check',
 };
 
 function rowToSettings(r) {
@@ -131,6 +132,7 @@ function validateSettingsPatch(patch) {
         break;
       case 'returnTravelPayable':
       case 'autoDraftsEnabled':
+      case 'sploseInvoiceCheck':
         out[k] = v === true || v === 'true';
         break;
       case 'defaultTaxTreatment':

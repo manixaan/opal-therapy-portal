@@ -487,3 +487,29 @@ describe('NDIS claim-type suffixes (owner price list, 1 Dec 2026)', () => {
     expect(S.claimCode(null, 'TELEHEALTH')).toBeNull();
   });
 });
+
+describe('interim: what Splose has already invoiced (4 Dec 2026)', () => {
+  const SB = require('../billing/splose-billing-source');
+  const tz = 'Australia/Perth';
+  test('issued invoices count (draft, void, archived do not); appointments by id and client-day; activities by kind', () => {
+    const w = SB.invoicedWork({
+      invoices: [
+        { id: 1, invoiceNumber: 'INV-2075', patientId: 5, status: 'Paid', invoiceItems: [{ type: 'appointment', typeId: 'A9' }, { type: 'supportActivity', typeId: 'S1', code: '15_617_0128_1_3_RR' }] },
+        { id: 2, invoiceNumber: 'INV-2076', patientId: 5, status: 'Draft', invoiceItems: [{ type: 'appointment', typeId: 'A8' }] },
+        { id: 3, invoiceNumber: 'INV-2077', patientId: 5, status: 'Voided', invoiceItems: [{ type: 'appointment', typeId: 'A7' }] },
+        { id: 4, invoiceNumber: 'INV-2078', patientId: 5, status: 'Awaiting Payment', isArchived: true, invoiceItems: [{ type: 'appointment', typeId: 'A6' }] },
+      ],
+      appointmentList: [
+        { id: 'A9', start: '2026-11-29T01:00:00Z', patients: [{ patientId: 5 }] },
+        { id: 'A8', start: '2026-11-30T01:00:00Z', patients: [{ patientId: 5, invoiceId: 2 }] },   // only a Splose draft
+        { id: 'A5', start: '2026-12-01T01:00:00Z', patients: [{ patientId: 6, invoiceId: 99 }] },  // invoice not in the list: Splose says invoiced
+      ],
+      activities: [{ id: 'S1', patientId: 5, start: '2026-11-26T05:00:00Z' }, { id: 'S2', patientId: 5, start: '2026-11-27T05:00:00Z', invoiceId: 1 }],
+    }, { tz });
+    expect(Object.fromEntries(w.byAppointment)).toEqual({ 'A9|5': 'INV-2075', 'A5|6': 'Splose invoice 99' });
+    expect(Object.fromEntries(w.byClientDay)).toEqual({
+      '5|2026-11-29|direct': 'INV-2075', '6|2026-12-01|direct': 'Splose invoice 99',
+      '5|2026-11-26|report': 'INV-2075', '5|2026-11-27|nf2f': 'INV-2075',
+    });
+  });
+});

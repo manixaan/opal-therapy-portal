@@ -107,6 +107,7 @@ async function loadForRun({ from, to }) {
       services: new Map((services || []).map(s => [String(s.id), s])),
       activities,
       apptPatients,
+      appointmentList: appointments,
       invoiceNumbers: new Set(invoices.map(i => i.invoiceNumber).filter(Boolean)),
     };
   } catch (_) {
@@ -258,6 +259,62 @@ function activitiesInRange(data, { from, to, tz }) {
   return out;
 }
 
+/* ── Interim: work Splose has already invoiced (owner, 4 Dec 2026) ──────────
+   While both systems invoice (until the owner switches the check off in
+   Billing settings), a run never drafts work Splose has issued an invoice
+   for. An invoice counts once it is issued: not a draft, void, cancelled or
+   archived one. */
+const NOT_ISSUED = /draft|void|cancel|delet/i;
+function issued(inv) { return !!inv && !inv.isArchived && !NOT_ISSUED.test(String(inv.status || '')); }
+
+/**
+ * PURE — what Splose has invoiced, keyed for the portal's work:
+ *   byAppointment  `${apptId}|${patientId}` → Splose invoice number
+ *   byClientDay    `${patientId}|${YYYY-MM-DD}|direct|report|nf2f` → number
+ * From the invoices' own lines (invoiceItems: appointment / supportActivity),
+ * and from the appointment and activity records' invoiceId.
+ */
+function invoicedWork(data, { tz } = {}) {
+  const invoices = Array.isArray(data && data.invoices) ? data.invoices : [];
+  const byId = new Map(invoices.map(i => [String(i.id), i]));
+  const numberOf = inv => inv.invoiceNumber || `Splose invoice ${inv.id}`;
+  const apptItems = new Map(), actItems = new Map();
+  for (const inv of invoices) {
+    if (!issued(inv)) continue;
+    for (const it of Array.isArray(inv.invoiceItems) ? inv.invoiceItems : []) {
+      if (!it || it.typeId == null) continue;
+      const t = String(it.type || '').toLowerCase().replace(/[^a-z]/g, '');
+      if (t === 'appointment') apptItems.set(`${it.typeId}|${inv.patientId}`, numberOf(inv));
+      else if (t === 'supportactivity') actItems.set(String(it.typeId), { number: numberOf(inv), code: it.code || null });
+    }
+  }
+  // An invoiceId on a record counts when that invoice is issued (or is not in the list: Splose says it is invoiced).
+  const viaId = id => { if (id == null) return null; const inv = byId.get(String(id)); return inv ? (issued(inv) ? numberOf(inv) : null) : `Splose invoice ${id}`; };
+  const byAppointment = new Map(), byClientDay = new Map();
+  for (const ap of Array.isArray(data && data.appointmentList) ? data.appointmentList : []) {
+    if (!ap) continue;
+    const date = ap.start ? localDate(ap.start, tz) : null;
+    for (const pt of ap.patients || []) {
+      if (!pt || pt.patientId == null) continue;
+      const number = apptItems.get(`${ap.id}|${pt.patientId}`) || viaId(pt.invoiceId);
+      if (!number) continue;
+      byAppointment.set(`${ap.id}|${pt.patientId}`, number);
+      if (date) byClientDay.set(`${pt.patientId}|${date}|direct`, number);
+    }
+  }
+  // An invoiced appointment outside the appointments read (wider than the run) still counts by id.
+  for (const [k, number] of apptItems) if (!byAppointment.has(k)) byAppointment.set(k, number);
+  for (const a of Array.isArray(data && data.activities) ? data.activities : []) {
+    if (!a || a.patientId == null || !a.start || a.archived || a.deletedAt) continue;
+    const item = actItems.get(String(a.id));
+    const number = item ? item.number : viaId(a.invoiceId);
+    if (!number) continue;
+    const kind = /_RR$/.test(String((item && item.code) || a.itemCode || '').trim()) ? 'report' : 'nf2f';
+    byClientDay.set(`${a.patientId}|${localDate(a.start, tz)}|${kind}`, number);
+  }
+  return { byAppointment, byClientDay };
+}
+
 /** Splose practitioner id → portal user, from Users & Roles (therapist_profiles.splose_practitioner_id). */
 async function practitionerMap(q, orgId) {
   const { rows } = await q.query(
@@ -293,6 +350,7 @@ async function checkNumber(q, orgId, number, prefix) {
 }
 
 module.exports = {
+  invoicedWork,
   setSploseSource, isConnected, loadForRun, loadForClient, loadDirectorySource, managementFromFund, sploseProfileFill,
   fillProfile, needsFill, activitiesInRange, serviceLabel, baseItemCode, practitionerMap, highestNumber, recordSploseHigh,
   checkNumber, localDate, latestInvoices,
