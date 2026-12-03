@@ -1953,6 +1953,9 @@ router.post('/api/splose/appointments', requireAuth, denySploseToReadOnly, scope
         required: ['start', 'end', 'serviceId', 'locationId', 'practitionerId', 'patientId', 'caseId'],
       });
     }
+    // Her own caseload only (spec 3 Dec 2026, B2). Owner/admin practice-wide.
+    const refused = await require('./splose-caseload').refuseOutsideCaseload(req, [patientId]);
+    if (refused) return res.status(refused.status).json({ error: refused.error, code: refused.code });
     const appointment = await sploseApi.createAppointment(req.body);
     console.log(`✅ Appointment created in Splose: ${appointment.id}`);
     res.status(201).json(appointment);
@@ -2391,6 +2394,19 @@ async function createBookingCore(req, body) {
   }
   if (req.user?.role === 'read_only' || req.user?.role === 'pre_employee') {
     return { status: 403, body: { error: 'Your account cannot create bookings' } };
+  }
+
+  // A therapist books only under clients on her own Splose caseload (spec
+  // 3 Dec 2026, B2). Owner/admin are practice-wide. Fail-closed.
+  {
+    const ids = [];
+    if (booking) {
+      if (booking.clientId) ids.push(booking.clientId);
+      for (const c of booking.clients || []) ids.push(c.clientId);
+    }
+    if (body.splose && body.splose.patientId != null) ids.push(body.splose.patientId);
+    const refused = await require('./splose-caseload').refuseOutsideCaseload(req, ids);
+    if (refused) return { status: refused.status, body: { error: refused.error, code: refused.code } };
   }
 
   // Whose calendar the event belongs to

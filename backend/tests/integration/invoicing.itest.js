@@ -334,6 +334,31 @@ describe('normal invoicing', () => {
     expect(await invoices(agent)).toHaveLength(1);
   });
 
+  test('two therapists see one client in the same week → ONE invoice listing both therapists\' sessions (contractor spec §7, 3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const ann = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    const hui = await practitioner(org.id, 'Hui Hui Lim', 'Base, Perth WA 6000', [day(2)]);
+    await profile(agent, 'cShared', planManaged('Shared Client', 1));
+    const e1 = await event(ann, { clientId: 'cShared', clientName: 'Shared Client', date: day(0), location: 'S home, Perth WA 6000' });
+    const e2 = await event(hui, { clientId: 'cShared', clientName: 'Shared Client', date: day(2), location: 'S home, Perth WA 6000' });
+
+    const first = await run(agent, day(0), day(6));
+    expect(first).toMatchObject({ invoicesCreated: 1, sessionsIncluded: 2 });
+    const list = await invoices(agent);
+    expect(list).toHaveLength(1);
+    const d = await detail(agent, list[0].id);
+    const sessions = byComp(d.lines, 'SESSION');
+    expect(sessions.map(l => l.calendar_event_id).sort()).toEqual([e1, e2].sort());
+    expect(sessions.map(l => l.practitioner_user_id).sort()).toEqual([ann.id, hui.id].sort());
+
+    // Running again (or for one therapist at a time) never adds a second invoice for the client and week.
+    await run(agent, day(0), day(6), hui.id);
+    await run(agent, day(0), day(6));
+    expect(await invoices(agent)).toHaveLength(1);
+  });
+
   test('B/C/D — MM4 base rates with 60-min cap; MM6 and MM7 remote rates, uncapped', async () => {
     const app = buildApp();
     const org = await seedOrganisation();

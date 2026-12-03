@@ -499,6 +499,7 @@ app.use('/', require('./series-routes'));
 app.use('/', require('./event-cancel-routes'));   // Cancel vs Delete (29 Nov 2026)
 // Non-face-to-face billable time: the block's timer and its client allocation (076)
 app.use('/', require('./nf2f-routes'));
+app.use('/', require('./timesheet-routes'));
 
 // Multi-therapist calendar routes: therapist profiles + master calendar API
 const calendarRoutes = require('./calendar-routes');

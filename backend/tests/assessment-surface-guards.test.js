@@ -652,7 +652,7 @@ describe('changed assets are cache-busted', () => {
       // people 1: Settings → Users & Roles redesigned — one row per person
       // (accounts + open invites from /api/admin/people), a side panel per
       // person, and the Splose practitioner chosen from a dropdown of names.
-      ['people.js', 2], ['people.css', 3],
+      ['people.js', 3], ['people.css', 3],
       // 2: the dashboard renders one card per module group (portal, then
       // Splose), and every step screenshot links to its full-size image. The
       // CSS carries the figure link and the stacked-card spacing.
@@ -696,7 +696,7 @@ describe('changed assets are cache-busted', () => {
       // 14: bootRestore lifts the boot cloak once the start screen is settled.
       // 15: the no-hash landing waits (bounded) for settings before lifting the cloak.
       // 16: '#resources/library/<folder-id>' — a Library folder is an address.
-      ['navigation.js', 17],
+      ['navigation.js', 18],
       // 9: the Owner surface consolidated to Packages / Start Onboarding /
       // Track Onboarding, with the old tabs folded in. The CSS stays at 8 —
       // the consolidation reuses the existing ob-* styles unchanged.
@@ -808,6 +808,8 @@ describe('changed assets are cache-busted', () => {
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
       ['invoicing.js', 33], ['invoicing.css', 15],
+      // 1: Timesheets — contractor weekly hours + owner review (migration 102).
+      ['timesheets.js', 1], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],
       // js 5: two-step editor panel, contents-mirroring outline with
       // drag-to-reorder, multi-article A4 pagination fix. css 5: the

@@ -6,7 +6,10 @@
  * by the same path, linked to the series, keeping the clock time.
  */
 
-jest.mock('../../splose-api', () => ({ getPatients: jest.fn(async () => []), fetchAllCases: jest.fn(async () => []) }));
+// Every therapist here is linked to a Splose practitioner holding client
+// 90001: a therapist books only her own caseload (3 Dec 2026).
+const mockLinked = [];
+jest.mock('../../splose-api', () => ({ getPatients: jest.fn(async () => []), fetchAllCases: jest.fn(async () => mockLinked.map(p => ({ patientId: 90001, practitionerId: p, isOpen: true }))) }));
 jest.mock('../../outlook-oauth', () => ({ MICROSOFT_OAUTH_CONFIG: { scopes: [] }, getAuthorizationUrl: jest.fn(), getAccessToken: jest.fn(), getMicrosoftUser: jest.fn(), refreshAccessToken: jest.fn() }));
 
 const express = require('express');
@@ -32,6 +35,12 @@ function buildApp() {
 async function agentFor(app, role, orgId) {
   const hash = await bcrypt.hash(PASSWORD, 4);
   const user = await seedUser({ password_hash: hash, role, organisation_id: orgId || null });
+  if (role === 'therapist') {
+    const pid = 'P-' + user.id.slice(0, 8);
+    await db.pool.query(`INSERT INTO therapist_profiles (organisation_id, user_id, display_name, splose_practitioner_id) VALUES ($1,$2,'T',$3)
+                         ON CONFLICT (user_id) DO UPDATE SET splose_practitioner_id = EXCLUDED.splose_practitioner_id`, [orgId || null, user.id, pid]);
+    mockLinked.push(pid);
+  }
   const agent = request.agent(app);
   expect((await agent.post('/api/auth/login').send({ email: user.email, password: PASSWORD })).status).toBe(200);
   return { agent, user };

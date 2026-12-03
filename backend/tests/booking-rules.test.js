@@ -17,7 +17,9 @@ jest.mock('../database', () => ({
   updateEventWriteError: jest.fn(),
 }));
 jest.mock('../outlook-oauth', () => ({ createOutlookEvent: jest.fn() }));
-jest.mock('../splose-api', () => ({}));
+// A therapist books only clients on her own Splose caseload (3 Dec 2026):
+// practitioner P1 holds an open case for client 501 and nothing else.
+jest.mock('../splose-api', () => ({ fetchAllCases: async () => [{ patientId: 501, practitionerId: 'P1', isOpen: true }] }));
 jest.mock('../permissions', () => {
   const actual = jest.requireActual('../permissions');
   return {
@@ -36,7 +38,7 @@ const outlook = require('../outlook-oauth');
 const rules = require('../booking-rules');
 
 const ME = 'aaaaaaaa-1111-4111-8111-111111111111';
-const as = (role) => { mockUser = { id: ME, role, organisation_id: null }; };
+const as = (role) => { mockUser = { id: ME, role, organisation_id: null, tp_splose_practitioner_id: role === 'therapist' ? 'P1' : null }; };
 function app() {
   const a = express();
   a.use(express.json());
@@ -257,6 +259,14 @@ describe('POST /api/outlook/events', () => {
     const r = await request(app()).post('/api/outlook/events').send({ title: 'Telehealth', ...SLOT, booking: { kind: 'telehealth', clientId: '501' } });
     expect(r.status).toBe(201);
     expect(outlook.createOutlookEvent.mock.calls[0][1].location).toBe('');
+  });
+
+  test('a therapist cannot book a client outside her Splose caseload; nothing is written (3 Dec 2026)', async () => {
+    as('therapist');
+    const r = await request(app()).post('/api/outlook/events').send({ title: 'Therapy', ...SLOT, booking: { kind: 'therapy', clientId: '777' } });
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe('client_not_in_caseload');
+    expect(db.createEvent).not.toHaveBeenCalled();
   });
 
   test('a double click (same requestId) makes one booking and answers both', async () => {

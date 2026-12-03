@@ -1,0 +1,213 @@
+'use strict';
+
+/**
+ * CONTRACTOR TIMESHEETS — routes (migration 102, 3 Dec 2026). See timesheets.js.
+ *
+ * Therapist (her own sheets only; the Contractor / Full time switch decides access):
+ *   GET    /api/timesheets/me                       { access, timesheets[] }
+ *   GET    /api/timesheets/me/week?date=YYYY-MM-DD  open (create + refill) that week — Contractor only
+ *   GET    /api/timesheets/:id                      one sheet (hers; the owner may open any)
+ *   PUT    /api/timesheets/:id/lines/:lineId/days/:day   { hours }
+ *   POST   /api/timesheets/:id/lines                { clientId|null, activity }
+ *   DELETE /api/timesheets/:id/lines/:lineId        a line she added
+ *   POST   /api/timesheets/:id/submit | /revoke
+ *
+ * Owner:
+ *   GET    /api/timesheets/review                   everything submitted (revoked included, greyed in the UI)
+ *   GET    /api/timesheets/user/:userId             one person's full history, before and after the switch
+ *   POST   /api/timesheets/:id/approve | /reject { comment? } | /unapprove
+ *   PATCH  /api/admin/users/:id/employment-type     { employmentType: 'contractor' | 'full_time' }
+ *
+ * Only the therapist may submit or revoke her own sheet — not even the owner.
+ * Only the owner may approve, reject or unapprove. Every transition is audited
+ * (ids and statuses only — never hours or comments).
+ */
+
+const express = require('express');
+const router = express.Router();
+const db = require('./database');
+const { requireAuth, requireRole } = require('./permissions');
+const TS = require('./timesheets');
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+router.use('/api/timesheets', requireAuth);
+
+const safe = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch(err => {
+  console.error('Timesheet error:', err.message);
+  if (!res.headersSent) res.status(500).json({ error: 'Could not load the timesheet' });
+});
+
+const isOwner = req => req.user && req.user.role === 'owner';
+
+async function inTx(fn) {
+  const client = await db.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const out = await fn(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+function audit(req, action, sheet, extra = {}) {
+  return db.logAuditEvent({
+    actorUserId: req.user.id, action: `timesheet.${action}`, targetType: 'timesheet', targetId: sheet.id,
+    ipAddress: req.ip, metadata: { userId: sheet.user_id, weekStart: String(sheet.week_start).slice(0, 10), ...extra },
+  }).catch(() => {});
+}
+
+/**
+ * May the caller see this sheet? The owner: always. The therapist: only her
+ * own, and only while the switch allows it (Full time with nothing pending →
+ * no access at all; Full time with something pending → only pending sheets).
+ */
+async function gate(req, sheet) {
+  if (!sheet) return { status: 404, error: 'Timesheet not found' };
+  if (isOwner(req)) {
+    if (req.user.organisation_id && sheet.organisation_id && String(sheet.organisation_id) !== String(req.user.organisation_id)) {
+      return { status: 404, error: 'Timesheet not found' };
+    }
+    return { ok: true, owner: true };
+  }
+  if (String(sheet.user_id) !== String(req.user.id)) return { status: 404, error: 'Timesheet not found' };
+  const me = await TS.loadPerson(db.pool, req.user.id);
+  if (!me || me.access === 'none') return { status: 403, error: 'Timesheets are not available for your account' };
+  if (me.access === 'pending-only' && sheet.status !== 'pending') return { status: 403, error: 'Timesheets are not available for your account' };
+  return { ok: true, owner: false, me };
+}
+
+const fail = (res, r) => res.status(r.status).json({ error: r.error });
+
+// ── Therapist ────────────────────────────────────────────────────────────────
+
+router.get('/api/timesheets/me', safe(async (req, res) => {
+  const me = await TS.loadPerson(db.pool, req.user.id);
+  if (!me || me.access === 'none') return res.json({ access: 'none', timesheets: [] });
+  const timesheets = await TS.listForUser(db.pool, me.id, me.access === 'pending-only' ? { statuses: ['pending'] } : {});
+  res.json({ access: me.access, activities: TS.ACTIVITIES, overheadActivities: TS.OVERHEAD_ACTIVITIES, timesheets });
+}));
+
+router.get('/api/timesheets/me/week', safe(async (req, res) => {
+  const me = await TS.loadPerson(db.pool, req.user.id);
+  if (!me || me.access === 'none') return res.status(403).json({ error: 'Timesheets are not available for your account' });
+  const weekStart = TS.weekStartOf(req.query.date);
+  if (!weekStart) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  if (me.access !== 'full') {
+    // Full time with something still pending: only an existing pending sheet opens.
+    const { rows: [s] } = await db.pool.query(`SELECT id FROM timesheets WHERE user_id = $1 AND week_start = $2 AND status = 'pending'`, [me.id, weekStart]);
+    if (!s) return res.status(403).json({ error: 'Timesheets are not available for your account' });
+    return res.json({ timesheet: await TS.shaped(db.pool, await TS.sheetById(db.pool, s.id)) });
+  }
+  const timesheet = await inTx(c => TS.openWeek(c, me, weekStart));
+  res.json({ timesheet });
+}));
+
+// ── Owner (declared before /:id so the literal paths win) ────────────────────
+
+router.get('/api/timesheets/review', requireRole('owner'), safe(async (req, res) => {
+  res.json({ timesheets: await TS.listForReview(db.pool, req.user.organisation_id) });
+}));
+
+router.get('/api/timesheets/user/:userId', requireRole('owner'), safe(async (req, res) => {
+  if (!UUID_RE.test(String(req.params.userId))) return res.status(404).json({ error: 'Not found' });
+  const person = await TS.loadPerson(db.pool, req.params.userId);
+  if (!person || (req.user.organisation_id && person.organisation_id && String(person.organisation_id) !== String(req.user.organisation_id))) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  res.json({
+    user: { id: person.id, name: person.name, employmentType: person.employment_type },
+    timesheets: await TS.listForUser(db.pool, person.id),
+  });
+}));
+
+// ── One sheet ────────────────────────────────────────────────────────────────
+
+router.get('/api/timesheets/:id', safe(async (req, res) => {
+  const sheet = await TS.sheetById(db.pool, req.params.id);
+  const g = await gate(req, sheet);
+  if (!g.ok) return fail(res, g);
+  // Her own editable sheet follows the calendar; the owner's view never rewrites it.
+  const timesheet = g.owner ? await TS.shaped(db.pool, sheet)
+    : await inTx(async c => TS.refreshIfEditable(c, await TS.sheetById(c, sheet.id, { forUpdate: true })));
+  res.json({ timesheet });
+}));
+
+/** Therapist-only edit wrapper: her own sheet, inside one transaction holding the sheet's row lock. */
+function ownEdit(fn) {
+  return safe(async (req, res) => {
+    const pre = await TS.sheetById(db.pool, req.params.id);
+    const g = await gate(req, pre);
+    if (!g.ok) return fail(res, g);
+    if (g.owner) return res.status(403).json({ error: 'Only the therapist can change her own timesheet' });
+    const out = await inTx(async c => {
+      const sheet = await TS.sheetById(c, pre.id, { forUpdate: true });
+      const r = await fn(c, sheet, req);
+      if (!r.ok) return r;
+      return { ...r, timesheet: await TS.shaped(c, await TS.sheetById(c, sheet.id)), sheet };
+    });
+    if (!out.ok) return fail(res, out);
+    if (out.audit) await audit(req, out.audit, out.sheet, { status: out.status });
+    res.json({ ok: true, timesheet: out.timesheet, ...(out.lineId ? { lineId: out.lineId } : {}) });
+  });
+}
+
+router.put('/api/timesheets/:id/lines/:lineId/days/:day', ownEdit((c, sheet, req) =>
+  TS.setCell(c, sheet, req.params.lineId, req.params.day, req.body && req.body.hours)));
+
+router.post('/api/timesheets/:id/lines', ownEdit((c, sheet, req) => TS.addLine(c, sheet, req.body || {})));
+
+router.delete('/api/timesheets/:id/lines/:lineId', ownEdit((c, sheet, req) => TS.deleteLine(c, sheet, req.params.lineId)));
+
+router.post('/api/timesheets/:id/submit', ownEdit(async (c, sheet, req) => {
+  const r = await TS.transition(c, sheet, 'submit', req.user.id);
+  return r.ok ? { ...r, audit: 'submitted' } : r;
+}));
+
+router.post('/api/timesheets/:id/revoke', ownEdit(async (c, sheet, req) => {
+  const r = await TS.transition(c, sheet, 'revoke', req.user.id);
+  return r.ok ? { ...r, audit: 'revoked' } : r;
+}));
+
+for (const action of ['approve', 'reject', 'unapprove']) {
+  router.post(`/api/timesheets/:id/${action}`, requireRole('owner'), safe(async (req, res) => {
+    const pre = await TS.sheetById(db.pool, req.params.id);
+    const g = await gate(req, pre);
+    if (!g.ok) return fail(res, g);
+    const out = await inTx(async c => {
+      const sheet = await TS.sheetById(c, pre.id, { forUpdate: true });
+      const r = await TS.transition(c, sheet, action, req.user.id, { comment: req.body && req.body.comment });
+      if (!r.ok) return r;
+      return { ...r, sheet, timesheet: await TS.shaped(c, await TS.sheetById(c, sheet.id)) };
+    });
+    if (!out.ok) return fail(res, out);
+    await audit(req, { approve: 'approved', reject: 'rejected', unapprove: 'unapproved' }[action], out.sheet, { status: out.status });
+    res.json({ ok: true, timesheet: out.timesheet });
+  }));
+}
+
+// ── The Contractor / Full time switch ────────────────────────────────────────
+
+router.patch('/api/admin/users/:id/employment-type', requireAuth, requireRole('owner'), safe(async (req, res) => {
+  const { id } = req.params;
+  const type = req.body && req.body.employmentType;
+  if (!UUID_RE.test(String(id))) return res.status(404).json({ error: 'User not found' });
+  if (!['contractor', 'full_time'].includes(type)) return res.status(400).json({ error: 'employmentType must be contractor or full_time' });
+  const { rows: [u] } = await db.pool.query(
+    `UPDATE users SET employment_type = $1, updated_at = NOW()
+      WHERE id = $2 AND role <> 'owner' AND ($3::uuid IS NULL OR organisation_id = $3)
+      RETURNING id, employment_type`, [type, id, req.user.organisation_id || null]);
+  if (!u) return res.status(404).json({ error: 'User not found' });
+  await db.logAuditEvent({
+    actorUserId: req.user.id, action: 'user.employment_type_changed', targetType: 'user', targetId: id,
+    ipAddress: req.ip, metadata: { employmentType: type },
+  }).catch(() => {});
+  res.json({ ok: true, user: { id: u.id, employmentType: u.employment_type } });
+}));
+
+module.exports = router;

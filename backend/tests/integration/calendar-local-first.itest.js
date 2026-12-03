@@ -121,7 +121,11 @@ describe('POST /api/outlook/events — local-first', () => {
     process.env.ENABLE_SPLOSE_DRAFT_SYNC = 'false';
     try {
       const app = buildApp();
-      const { agent } = await agentFor(app, 'therapist');
+      const org = await seedOrganisation();
+      const { agent, user } = await agentFor(app, 'therapist', org.id);
+      // A therapist books only clients on her own Splose caseload (3 Dec 2026).
+      await db.pool.query(`INSERT INTO therapist_profiles (organisation_id, user_id, display_name, splose_practitioner_id) VALUES ($1,$2,'T','P1')`, [org.id, user.id]);
+      require('../../splose-api').fetchAllCases.mockResolvedValueOnce([{ patientId: 90001, practitionerId: 'P1', isOpen: true }]);
       const res = await agent.post('/api/outlook/events').send({ ...booking, splose: { patientId: 90001, patientName: 'Harper Testwell' } });
       expect(res.status).toBe(201);
       expect(res.body.sploseQueued).toBeNull();
