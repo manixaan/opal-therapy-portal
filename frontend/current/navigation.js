@@ -78,6 +78,7 @@
     'calendar', 'profile', 'casenotes', 'resources', 'book',
     'contacts', 'activity', 'billing', 'ndis', 'dormant',
     'travel', 'logbook', 'accounting', 'finance', 'invoicing', 'settings', 'support', 'purchases',
+    'timesheets',
     // Interview Preparation. A normal tab that may carry a record id, the same
     // shape as 'casenotes': '#interviews' is the library, and
     // '#interviews/record/<id>' is one interview. It is NOT a PAGE_TAB — an

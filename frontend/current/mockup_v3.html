@@ -120,6 +120,7 @@
 <link rel="stylesheet" href="/opa.css?v=5" />
 <link rel="stylesheet" href="/finance.css?v=2" />
 <link rel="stylesheet" href="/invoicing.css?v=15" />
+<link rel="stylesheet" href="/timesheets.css?v=1" />
 <link rel="stylesheet" href="/induction-assistant.css?v=4" />
 <link rel="stylesheet" href="/supportpop.css?v=2" />
 <link rel="stylesheet" href="/casenotes.css?v=4" />
@@ -162,6 +163,7 @@
 <script src="/opa.js?v=4" defer></script>
 <script src="/finance.js?v=1" defer></script>
 <script src="/invoicing.js?v=33" defer></script>
+<script src="/timesheets.js?v=1" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
 <script src="/supportpop.js?v=1" defer></script>
 <script src="/casenotes.js?v=6" defer></script>
@@ -195,7 +197,7 @@
      the onboarding employee endpoints. Renders into #emp-root inside #view-employees. -->
 <script src="/employees.js?v=1" defer></script>
 <!-- Settings → Users & Roles: merged people list + side panel -->
-<script src="/people.js?v=2" defer></script>
+<script src="/people.js?v=3" defer></script>
 <!-- Interview Preparation: the Owner's structured recruitment interviews.
      Every /api/interviews route requires the `interviews.access` permission,
      which only the Owner holds by default, so this module renders nothing
@@ -242,7 +244,7 @@
      Snapshot Day V2 work list. Deferred, so it runs after the shell's
      inline scripts and keeps the same globals they expect. -->
 <script src="/reports.js?v=15" defer></script>
-<script src="/navigation.js?v=17" defer></script>
+<script src="/navigation.js?v=18" defer></script>
 <script>
 /* Opal line icons — one consistent stroke set replacing emoji throughout.
    Usage: opIcon('calendar') → inline SVG string (14px, currentColor). */
@@ -4644,6 +4646,9 @@ window.opIcon = function (name, size) {
   <button class="tab" data-tab="invoicing" data-owner-only="1" style="display:none" title="Invoicing — calendar sessions, travel and rural trips into NDIS invoices">
     <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg> Invoicing
   </button>
+  <button class="tab" data-tab="timesheets" style="display:none" title="Timesheets — weekly hours (contractors) and the owner's approvals">
+    <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18M9 4v18"/><path d="M14 14h3M14 18h3"/></svg> Timesheets
+  </button>
   <button class="tab" data-tab="onboarding" title="Onboarding — new starter packs, credential verification and workforce compliance">
     <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/></svg> Onboarding
   </button>
@@ -5931,6 +5936,12 @@ window.opIcon = function (name, size) {
 <!-- Rendered by invoicing.js. The server enforces manage_billing on /api/invoicing/*. -->
 <section class="view" id="view-invoicing">
 <div class="inv-page" id="inv-root"><div class="inv-note">Loading invoicing…</div></div>
+</section>
+
+<!-- ============ TIMESHEETS TAB (contractors + owner review) ============ -->
+<!-- Rendered by timesheets.js. The server enforces the Contractor switch and owner-only decisions on /api/timesheets/*. -->
+<section class="view" id="view-timesheets">
+<div id="ts-root"><div class="ts-page"><p class="ts-sub">Loading timesheets…</p></div></div>
 </section>
 
 <!-- ============ BILLING DASHBOARD TAB ============ -->
@@ -22346,7 +22357,7 @@ var ROLE_NAV = {
     primary: ['profile', 'calendar', 'casenotes', 'resources'],
     menu: { label: 'More', groups: [
       ['Practice Management', ['contacts', 'activity', 'billing', 'ndis', 'dormant']],
-      ['People', ['onboarding', 'employees']],
+      ['People', ['onboarding', 'employees', 'timesheets']],
       ['Recruitment', ['interviews']],
       ['Travel', ['travel', 'logbook']],
       ['Business', ['finance', 'invoicing', 'accounting', 'settings', 'support']],
@@ -22360,7 +22371,7 @@ var ROLE_NAV = {
     // degrades gracefully there (topic/cost filter lists come back empty).
     primary: ['profile', 'calendar', 'resources'],
     menu: { label: 'Menu', groups: [
-      ['People', ['onboarding', 'employees']],
+      ['People', ['onboarding', 'employees', 'timesheets']],
       // Interview Preparation is PERMISSION-gated, not role-gated: listing it
       // here only makes an admin ELIGIBLE. PERMISSION_TABS below removes it
       // again for any admin the Owner has not granted interviews.access.
@@ -22369,7 +22380,9 @@ var ROLE_NAV = {
       ['Operations', ['purchases', 'support']],
     ] },
   },
-  therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding'] },
+  // 'timesheets' is listed for every staff role but shown only when the
+  // Contractor switch allows it (tabPermissionHeld → window.TIMESHEET_ACCESS).
+  therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] },
   read_only: { primary: ['profile', 'calendar', 'resources', 'onboarding'] },
   // A pre-employee sees ONE tab. Their account exists to complete onboarding
   // and the server refuses everything else, so showing more would be a lie
@@ -22394,6 +22407,11 @@ var ACCESS_DENIED_MESSAGE = 'You do not have access to this area. Please contact
 var PERMISSION_TABS = { interviews: 'interviews.access', invoicing: 'manage_billing' };
 
 function tabPermissionHeld(tab) {
+  // Timesheets follow the owner's Contractor / Full time switch, not a role:
+  // timesheets.js asks GET /api/timesheets/me and re-applies the nav.
+  if (tab === 'timesheets') {
+    return !!(window.APP_USER && window.APP_USER.role === 'owner') || window.TIMESHEET_ACCESS === true;
+  }
   var needed = PERMISSION_TABS[tab];
   if (!needed) return true;
   if (typeof window.currentUserCan === 'function') return window.currentUserCan(needed);

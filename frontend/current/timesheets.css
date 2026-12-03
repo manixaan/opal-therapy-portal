@@ -1,0 +1,64 @@
+/* Timesheets — contractor weekly grid + owner review (3 Dec 2026).
+   Hours only: nothing on this page is ever a dollar amount. Tokens only. */
+.ts-page { padding: 16px; max-width: 1200px; }
+.ts-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.ts-head h1 { margin: 0 0 4px; }
+.ts-sub { font-size: 13px; color: var(--muted); }
+.ts-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ts-weeknav { display: inline-flex; align-items: center; gap: 6px; }
+.ts-weeknav .btn { min-width: 34px; }
+.ts-weeklabel { font-weight: 600; font-size: 14px; min-width: 190px; text-align: center; }
+
+.ts-status { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--panel-sunk); color: var(--ink-soft); }
+.ts-status.pending  { background: var(--info-soft, var(--accent-soft)); color: var(--info-ink, var(--accent-ink)); }
+.ts-status.approved { background: var(--ok-soft); color: var(--ok-ink); }
+.ts-status.rejected { background: var(--danger-soft); color: var(--danger-ink); }
+.ts-status.revoked  { background: var(--panel-sunk); color: var(--ink-faint); }
+
+.ts-note { font-size: 12.5px; color: var(--ink-soft); background: var(--panel-soft); border: 1px solid var(--border-soft, var(--border)); padding: 10px 12px; border-radius: var(--radius-sm); margin-bottom: 12px; }
+.ts-comment { font-size: 13px; color: var(--danger-ink); background: var(--danger-soft); padding: 10px 12px; border-radius: var(--radius-sm); margin-bottom: 12px; white-space: pre-wrap; }
+.ts-error { font-size: 12.5px; color: var(--danger-ink); background: var(--danger-soft); padding: 9px 12px; border-radius: var(--radius-sm); margin-bottom: 12px; }
+
+.ts-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); }
+.ts-grid { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.ts-grid th, .ts-grid td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+.ts-grid th:first-child, .ts-grid td:first-child { text-align: left; min-width: 200px; position: sticky; left: 0; background: var(--panel); }
+.ts-grid thead th { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; }
+.ts-grid thead th small { display: block; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.ts-grid tr.ts-heading td { background: var(--panel-soft); font-weight: 700; color: var(--ink); }
+.ts-grid tr.ts-heading td:first-child { background: var(--panel-soft); }
+.ts-grid tr.ts-line td:first-child { padding-left: 22px; color: var(--ink-soft); }
+.ts-grid tr.ts-total td { font-weight: 700; border-top: 2px solid var(--border); border-bottom: 0; background: var(--panel-soft); }
+.ts-grid tr.ts-total td:first-child { background: var(--panel-soft); }
+.ts-grid td.ts-week { font-weight: 600; }
+.ts-cell { width: 62px; text-align: right; font: inherit; font-variant-numeric: tabular-nums; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--ink); }
+.ts-cell:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.ts-cell.edited { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.ts-cell.bad { border-color: var(--danger); }
+.ts-del { background: none; border: 0; color: var(--ink-faint); cursor: pointer; font-size: 15px; padding: 0 4px; margin-left: 4px; }
+.ts-del:hover, .ts-del:focus-visible { color: var(--danger); }
+.ts-add { display: inline-flex; gap: 6px; align-items: center; margin-top: 4px; }
+.ts-add select { font: inherit; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--ink); }
+.ts-add .btn { font-size: 12px; padding: 4px 10px; }
+
+.ts-list { margin-top: 18px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); }
+.ts-list h3 { margin: 0; padding: 12px 14px; font-size: 14px; border-bottom: 1px solid var(--border); }
+.ts-row { display: grid; grid-template-columns: minmax(120px, 1.4fr) minmax(110px, 1fr) 90px auto; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px; cursor: pointer; background: none; border-left: 0; border-right: 0; border-top: 0; width: 100%; text-align: left; color: inherit; font-family: inherit; }
+.ts-row:last-child { border-bottom: 0; }
+.ts-row:hover, .ts-row:focus-visible { background: var(--panel-soft); outline: none; }
+.ts-row.revoked { opacity: .55; }
+.ts-row .num { text-align: right; font-variant-numeric: tabular-nums; }
+.ts-empty { font-size: 13px; color: var(--muted); padding: 20px 14px; text-align: center; }
+.ts-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.ts-filters button { background: none; border: 1px solid var(--border); padding: 5px 12px; border-radius: 999px; cursor: pointer; font-size: 12.5px; color: var(--ink-soft); }
+.ts-filters button.active { border-color: var(--accent); color: var(--accent); background: var(--panel); }
+.ts-decide { margin-top: 14px; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; background: var(--panel); }
+.ts-decide textarea { width: 100%; min-height: 64px; font: inherit; font-size: 13px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); box-sizing: border-box; margin: 6px 0 10px; }
+.ts-greyed { opacity: .6; }
+
+@media (max-width: 640px) {
+  .ts-page { padding: 12px 16px; }
+  .ts-weeklabel { min-width: 0; }
+  .ts-row { grid-template-columns: 1fr auto; }
+  .ts-row .ts-hide-sm { display: none; }
+}

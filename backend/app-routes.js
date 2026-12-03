@@ -1498,7 +1498,8 @@ router.get('/api/admin/people', requireAuth, requireRole('owner'), async (req, r
         SELECT u.id, u.email, u.name, u.display_name, u.role, u.role_title,
                u.account_status, u.email_verified, u.is_active,
                u.profile_completed, u.last_login_at, u.created_at,
-               u.activated_from_onboarding_at,
+               u.activated_from_onboarding_at, u.employment_type,
+               (SELECT COUNT(*)::int FROM timesheets t WHERE t.user_id = u.id AND t.status = 'pending') AS pending_timesheets,
                (u.access_token IS NOT NULL AND u.access_token <> '') AS outlook_connected,
                u.outlook_connected_email,
                tp.id AS therapist_profile_id,
@@ -1548,6 +1549,8 @@ router.get('/api/admin/people', requireAuth, requireRole('owner'), async (req, r
         lastLoginAt: u.last_login_at, createdAt: u.created_at,
         therapistProfile: { exists: !!u.therapist_profile_id, id: u.therapist_profile_id || null, displayName: u.therapist_display_name || null },
         splosePractitionerId: u.splose_practitioner_id ? String(u.splose_practitioner_id) : null,
+        employmentType: u.employment_type || 'full_time',
+        pendingTimesheets: u.pending_timesheets || 0,
         outlook: {
           connected: !!u.outlook_connected,
           email: u.outlook_connected ? (u.outlook_connected_email || u.email) : null,

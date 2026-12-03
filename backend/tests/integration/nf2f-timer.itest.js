@@ -1,6 +1,17 @@
 'use strict';
 
 /** Non-face-to-face timer endpoints (nf2f-routes.js, migration 076). */
+// Caseload scoping on booking (contractor spec, 3 Dec 2026) is exercised for
+// real in contractor-caseload.itest.js and booking-rules.test.js. These
+// scenarios are about sync, booked by a practice-wide clinician, so the
+// caseload guards pass through here.
+jest.mock('../../splose-caseload', () => ({
+  ...jest.requireActual('../../splose-caseload'),
+  refuseOutsideCaseload: async () => null,
+  caseloadParam: (req, res, next) => next(),
+  caseloadBody: (req, res, next) => next(),
+  filterToCaseload: async (req, rows) => rows,
+}));
 jest.mock('../../splose-api', () => ({ getPatients: jest.fn(async () => []), fetchAllCases: jest.fn(async () => []) }));
 jest.mock('../../outlook-oauth', () => ({ MICROSOFT_OAUTH_CONFIG: { scopes: [] }, getAuthorizationUrl: jest.fn(), getAccessToken: jest.fn(), getMicrosoftUser: jest.fn(), refreshAccessToken: jest.fn() }));
 

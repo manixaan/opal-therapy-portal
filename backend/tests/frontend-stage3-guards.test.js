@@ -300,7 +300,7 @@ describe('role-based navigation (RBAC)', () => {
     // management console to whoever holds onboarding.view and the person's own
     // onboarding to everyone else, so hiding it from a therapist would hide
     // their own paperwork from them.
-    expect(HTML).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding'] }");
+    expect(HTML).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] }");
     expect(HTML).toContain("read_only: { primary: ['profile', 'calendar', 'resources', 'onboarding'] }");
     // A pre-employee gets exactly one tab, and the entry must exist:
     // navAllowedTabs falls back to the THERAPIST config for an unknown role.
@@ -1643,7 +1643,7 @@ describe('case notes review surface', () => {
   test('ROLE_NAV gives Case Notes to treating clinicians only (therapist + owner)', () => {
     const nav = HTML.slice(HTML.indexOf('var ROLE_NAV = {'), HTML.indexOf('var ACCESS_DENIED_MESSAGE'));
     expect(nav).toContain("owner: {\n    primary: ['profile', 'calendar', 'casenotes', 'resources'],");
-    expect(nav).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding'] },");
+    expect(nav).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] },");
     // non-clinical admin and read_only must NOT get it. (Admin's primary
     // list gained 'resources' for the R2 hub + induction — a deliberate
     // change; the invariant guarded HERE is casenotes access, not the
