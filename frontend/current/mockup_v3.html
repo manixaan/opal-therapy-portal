@@ -243,7 +243,7 @@
      the _rpt* data layer, the daily and weekly renderers, and the
      Snapshot Day V2 work list. Deferred, so it runs after the shell's
      inline scripts and keeps the same globals they expect. -->
-<script src="/reports.js?v=15" defer></script>
+<script src="/reports.js?v=16" defer></script>
 <script src="/navigation.js?v=18" defer></script>
 <script>
 /* Opal line icons — one consistent stroke set replacing emoji throughout.
@@ -944,7 +944,7 @@ window.opIcon = function (name, size) {
     min-width: 110px; flex: 1; box-shadow: 0 1px 4px rgba(0,0,0,0.07);
   }
   .rpt-card-icon { font-size: 17px; margin-bottom: 3px; }
-  .rpt-card-value { font-size: 21px; font-weight: 700; color: var(--ink); line-height: 1.15; }
+  .rpt-card-value { font-size: 21px; font-weight: 700; color: var(--ink); line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .rpt-card-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); margin-top: 2px; }
   .rpt-card-sub { font-size: 10.5px; color: var(--ink-soft); margin-top: 2px; }
   /* Overview bar */
@@ -1093,6 +1093,16 @@ window.opIcon = function (name, size) {
   .rpt-ring-sub { font-size: 12.5px; color: var(--ink-soft); margin-top: 5px; line-height: 1.4; }
   .rpt-ring-split { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
   .rpt-billing-notes { font-size: 12px; color: var(--warn, #b06e12); background: var(--warn-soft); border-radius: 6px; padding: 6px 10px; margin: -4px 0 12px; line-height: 1.45; }
+  .rpt-billing-info { font-size: 12px; color: var(--ink-soft); background: var(--panel-sunk); border-radius: 6px; padding: 6px 10px; margin: 4px 0 0; line-height: 1.45; }
+  /* Week breakdown (as invoiced) */
+  .rpt-bill-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 2px 0 10px; }
+  .rpt-bill-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: baseline; }
+  .rpt-bill-table td:first-child { width: 170px; padding-left: 0; color: var(--ink); white-space: nowrap; }
+  .rpt-bill-table td:nth-child(2) { width: 64px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+  .rpt-bill-table td:nth-child(3) { color: var(--ink-soft); }
+  .rpt-bill-table tr.rpt-bill-total td { border-bottom: none; border-top: 2px solid var(--border); font-weight: 700; color: var(--ink); }
+  .rpt-section-sub { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); margin: 12px 0 4px; }
+  .rpt-bill-list { margin: 0 0 8px; padding-left: 18px; font-size: 12.5px; color: var(--ink-soft); line-height: 1.6; }
   .rpt-ring-bar { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 8px; }
   .rpt-ring-bar-fill { height: 100%; border-radius: 3px; transition: width 0.5s; }
   /* Visual day Gantt strip */
