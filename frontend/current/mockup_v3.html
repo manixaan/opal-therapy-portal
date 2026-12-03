@@ -16097,29 +16097,61 @@ function bdSwapClientId(s) {
   const c = Array.isArray(b.clients) && b.clients[0];
   return c && c.clientId != null ? String(c.clientId) : null;
 }
+/* The list is the Smart Booking picker's: the plain types in its groups, and
+   the same Early Intervention Under 9 switch beside them (3 Dec 2026) — an
+   `-ei` kind is never its own entry. The switch starts as the event is. */
+function bdSwapIsEi(s) {
+  const b = (s && s.booking) || {};
+  return !!(b.earlyIntervention || /-ei$/.test(String(b.kind || '')));
+}
 function bdSwapType(id) {
   const s = SESSIONS[id], box = document.getElementById('bd-swap');
   if (!s || !box) return;
   if (!box.hidden) { box.hidden = true; return; }
-  const cur = s.booking && s.booking.kind;
+  box.dataset.ei = bdSwapIsEi(s) ? '1' : '';
+  box.innerHTML = `<select id="bd-swap-kind" aria-label="New type" style="flex:1;min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--ink);font:inherit;font-size:12.5px;"></select>
+    <button type="button" class="bk-ei-toggle" id="bd-swap-ei" aria-pressed="false" onclick="bdSwapToggleEi('${id}')"
+            title="Early Intervention Under 9 — applies to direct services, telehealth, NDIA requested reports and non-face-to-face">
+      <span class="bk-ei-icon" aria-hidden="true">EI</span><span class="bk-ei-text">Under 9</span></button>
+    <button type="button" class="btn btn-xs primary" onclick="bdSwapGo('${id}')">Continue</button>`;
+  bdSwapRenderOptions(id);
+  box.hidden = false;
+  const sel = document.getElementById('bd-swap-kind'); if (sel) sel.focus();
+}
+function bdSwapRenderOptions(id) {
+  const s = SESSIONS[id], box = document.getElementById('bd-swap'), sel = document.getElementById('bd-swap-kind');
+  if (!s || !box || !sel) return;
+  const ei = box.dataset.ei === '1';
+  const tgl = document.getElementById('bd-swap-ei');
+  if (tgl) { tgl.classList.toggle('on', ei); tgl.setAttribute('aria-pressed', ei ? 'true' : 'false'); }
+  const curEi = bdSwapIsEi(s);
+  const cur = String((s.booking && s.booking.kind) || '').replace(/-ei$/, '');
+  const keep = sel.value;
   const GROUPS = [['direct', 'Direct services'], ['telehealth', 'Telehealth'], ['report', 'NDIA Requested Reports'], ['nf2f', 'Non-face-to-face'], ['other', 'Non-billable']];
   const opts = GROUPS.map(([g, label]) => {
     const leaves = Object.keys(BOOKING_LEAVES).filter(k => {
       const l = BOOKING_LEAVES[k];
-      return (l.section || l.group) === g && k !== cur && !(l.group === 'direct' && !l.serviceId);
+      if (l.ei || (l.section || l.group) !== g) return false;
+      if (l.group === 'direct' && !l.serviceId) return false;
+      // The event's own type is no swap — unless the switch changes it.
+      return !(k === cur && (!EI_GROUPS[l.group] || ei === curEi));
     });
-    return leaves.length ? `<optgroup label="${label}">${leaves.map(k => `<option value="${k}">${escapeHtml(BOOKING_LEAVES[k].label)}</option>`).join('')}</optgroup>` : '';
+    const suffix = ei && EI_GROUPS[g === 'telehealth' ? 'direct' : g] ? EI_SUFFIX : '';
+    return leaves.length ? `<optgroup label="${label}">${leaves.map(k => `<option value="${k}">${escapeHtml(BOOKING_LEAVES[k].label + suffix)}</option>`).join('')}</optgroup>` : '';
   }).join('');
-  box.innerHTML = `<select id="bd-swap-kind" aria-label="New type" style="flex:1;min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--ink);font:inherit;font-size:12.5px;">
-      <option value="">Swap to…</option>${opts}</select>
-    <button type="button" class="btn btn-xs primary" onclick="bdSwapGo('${id}')">Continue</button>`;
-  box.hidden = false;
-  const sel = document.getElementById('bd-swap-kind'); if (sel) sel.focus();
+  sel.innerHTML = `<option value="">Swap to…</option>${opts}`;
+  if (keep && sel.querySelector(`option[value="${keep}"]`)) sel.value = keep;
+}
+function bdSwapToggleEi(id) {
+  const box = document.getElementById('bd-swap'); if (!box) return;
+  box.dataset.ei = box.dataset.ei === '1' ? '' : '1';
+  bdSwapRenderOptions(id);
 }
 function bdSwapGo(id) {
-  const s = SESSIONS[id], sel = document.getElementById('bd-swap-kind');
+  const s = SESSIONS[id], sel = document.getElementById('bd-swap-kind'), box = document.getElementById('bd-swap');
   const leaf = sel && sel.value;
   if (!s || !leaf || !BOOKING_LEAVES[leaf]) { showToast('Pick a type', 'Choose what this should have been booked as.', 'warn'); return; }
+  const ei = !!(box && box.dataset.ei === '1' && EI_GROUPS[BOOKING_LEAVES[leaf].group]);
   const pad = n => String(n).padStart(2, '0');
   const addr = s.address && (typeof isPlaceAddress !== 'function' || isPlaceAddress(s.address)) ? s.address : null;
   const oldLabel = sessionDrawerTitle(s);
@@ -16131,6 +16163,8 @@ function bdSwapGo(id) {
     location: addr ? { value: addr, lat: s.lat || '', lng: s.lng || '' } : null,
     unsure: false, home: false,
   }, () => {
+    // The Smart Booking switch is set as chosen here (the panel opens with it off).
+    if (typeof setBookingEarlyIntervention === 'function') setBookingEarlyIntervention(ei);
     window.__bspSwap = swap;
     const text = document.getElementById('bsp-prefill-text'), strip = document.getElementById('bsp-prefill-strip');
     if (text && strip) { strip.style.display = 'flex'; text.textContent = 'Swapping ' + oldLabel + ' — Create replaces it'; }

@@ -1002,6 +1002,20 @@ describe('grouped booking-type picker', () => {
     expect(HTML).toContain('selectBookingCat(leaf.cat)'); // rides the existing category plumbing
   });
 
+  test('Swap type lists the Smart Booking types with the same Early Intervention switch (3 Dec 2026)', () => {
+    const start = HTML.indexOf('function bdSwapType(id)');
+    const body = HTML.slice(start, HTML.indexOf('async function __bspFinishSwap', start));
+    // No "– Early Intervention Under 9" copy of each type in the list…
+    expect(body).toContain('if (l.ei || (l.section || l.group) !== g) return false;');
+    // …but the picker's own switch, starting as the event is, applied on Continue.
+    expect(body).toContain('class="bk-ei-toggle" id="bd-swap-ei"');
+    expect(body).toContain("box.dataset.ei = bdSwapIsEi(s) ? '1' : '';");
+    expect(body).toContain('setBookingEarlyIntervention(ei);');
+    for (const g of ['Direct services', 'Telehealth', 'NDIA Requested Reports', 'Non-face-to-face', 'Non-billable']) {
+      expect(body).toContain("'" + g + "'");
+    }
+  });
+
   test('client rules: required for direct services and reports, optional for non-face-to-face', () => {
     const start = HTML.indexOf('var BOOKING_LEAVES = {');
     const leaves = HTML.slice(start, HTML.indexOf('\n};', start));
