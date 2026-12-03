@@ -102,7 +102,7 @@ const safe = (fn) => (req, res) => {
       return res.status(err.status).json({ error: err.message, code: err.code || undefined });
     }
     // Xero and mail failures carry an owner-readable message built for this (never upstream detail).
-    if (err && err.status >= 500 && /^(XERO_|SEND_FAILED$)/.test(String(err.code || ''))) {
+    if (err && err.status >= 500 && /^(XERO_|SEND_FAILED$|FINALISE_FAILED$)/.test(String(err.code || ''))) {
       return res.status(502).json({ error: err.message, code: err.code });
     }
     if (err && err.code === '23505') return res.status(409).json({ error: 'That change conflicts with an existing billing record' });
@@ -234,7 +234,8 @@ router.get('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res)
   const d = await Life.getInvoiceDetail(pool, orgId(req), req.params.id, { tz: business.timezone || 'Australia/Perth' });
   if (!d) return res.status(404).json({ error: 'Invoice not found' });
   delete business.timezone;
-  res.json({ ...d, business });
+  const undo = await Life.undoInfo(pool, orgId(req), req.params.id);
+  res.json({ ...d, business, undo });
 }));
 
 router.patch('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res) => {
@@ -405,6 +406,11 @@ router.post('/api/invoicing/invoices/:id/lines/:lineId/remove', uuidParam('id', 
 
 router.post('/api/invoicing/invoices/:id/lines/:lineId/restore', uuidParam('id', 'lineId'), safe(async (req, res) => {
   res.json(await Life.setLineStatus({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, lineId: req.params.lineId, remove: false, reason: (req.body || {}).reason }));
+}));
+
+// Undo the latest hand edit on a draft (owner, 3 Dec 2026). Audited; press again to step further back.
+router.post('/api/invoicing/invoices/:id/undo', uuidParam('id'), safe(async (req, res) => {
+  res.json(await Life.undoLastEdit({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id }));
 }));
 
 router.post('/api/invoicing/invoices/:id/lines', uuidParam('id'), safe(async (req, res) => {

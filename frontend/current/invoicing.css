@@ -238,5 +238,7 @@ html:where([data-theme="dark"]) .inv-paper .draft-mark { color: var(--danger-ink
 .btn.inv-outline { background: transparent; border: 1px solid var(--accent, #2563eb); color: var(--accent, #2563eb); display: inline-flex; align-items: center; gap: 6px; }
 .btn.inv-outline:hover:not([disabled]) { background: var(--accent-soft, rgba(37, 99, 235, 0.08)); }
 .btn.inv-outline[disabled] { border-color: var(--border, #d0d5dd); color: var(--muted, #8a8f98); cursor: not-allowed; opacity: 0.8; }
-.inv-ico { font-size: 0.95em; line-height: 1; }
+.inv-ico { font-size: 0.95em; line-height: 1; flex: none; }
+svg.inv-ico { display: block; }
+.btn.inv-undo { display: inline-flex; align-items: center; gap: 6px; }
 .inv-sent-note { font-size: 12px; color: var(--muted, #6b7280); align-self: center; }

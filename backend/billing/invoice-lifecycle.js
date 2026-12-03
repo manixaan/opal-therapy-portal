@@ -21,6 +21,7 @@ const { pool: defaultPool } = require('../database');
 const M = require('./money');
 const S = require('./session-billing');
 const NIC = require('./ndis-item-codes');
+const log = require('../logger').createLogger('invoice-lifecycle');
 const BP = require('./billing-profiles');
 const Settings = require('./billing-settings');
 const { recordAudit } = require('./billing-audit');
@@ -253,8 +254,8 @@ async function setLineStatus({ pool = defaultPool, orgId, userId, invoiceId, lin
     if (remove && line.line_status !== 'ACTIVE') throw err(409, 'Line is not active');
     if (!remove && line.line_status !== 'REMOVED') throw err(409, 'Line is not removed');
     await tx.query(
-      `UPDATE invoice_lines SET line_status = $2, removed_reason = $3, removed_by_user_id = $4,
-              removed_at = CASE WHEN $2 = 'REMOVED' THEN NOW() ELSE NULL END, updated_at = NOW() WHERE id = $1`,
+      `UPDATE invoice_lines SET line_status = $2::varchar, removed_reason = $3, removed_by_user_id = $4,
+              removed_at = CASE WHEN $2::varchar = 'REMOVED' THEN NOW() ELSE NULL END, updated_at = NOW() WHERE id = $1`,
       [lineId, remove ? 'REMOVED' : 'ACTIVE', remove ? why : null, remove ? userId : null]);
     const t = await refreshTotals(tx, invoiceId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: remove ? 'invoice.line_removed' : 'invoice.line_restored',
@@ -290,6 +291,89 @@ async function addManualLine({ pool = defaultPool, orgId, userId, invoiceId, inp
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_added', entityType: 'invoice_line', entityId: l.id,
       invoiceId, after: { description, quantity: M.qtyToString(qE4), unitPrice: M.fromCents(unit), amount: M.fromCents(amount) }, reason: why });
     return { lineId: l.id, total: M.fromCents(t.totalCents) };
+  });
+}
+
+// ── Undo (owner, 3 Dec 2026) ───────────────────────────────────────────────
+// Every hand edit on a draft is already in the audit trail with its before
+// state. Undo reverses the latest one not yet undone, and is itself audited
+// (invoice.edit_undone → undoes: <audit id>), so pressing it again walks back
+// one more step. Only a draft can be undone; a line the calendar has since
+// rewritten is put back exactly as it was before the edit.
+const UNDOABLE = ['invoice.line_edited', 'invoice.line_overridden', 'invoice.line_removed', 'invoice.line_restored',
+  'invoice.line_added', 'invoice.header_edited', 'invoice.recipient_corrected'];
+const UNDO_HEADER_COLS = ['notes', 'due_date', 'issue_date', 'payer_name', 'payer_email', 'payer_reference', 'payer_address', 'payer_type'];
+
+async function lastUndoable(q, invoiceId) {
+  const { rows: [ev] } = await q.query(
+    `SELECT a.* FROM billing_audit_events a
+      WHERE a.invoice_id = $1 AND a.action = ANY($2)
+        AND NOT EXISTS (SELECT 1 FROM billing_audit_events u WHERE u.invoice_id = $1 AND u.action = 'invoice.edit_undone'
+                         AND u.after_state->>'undoes' = a.id::text)
+      ORDER BY a.created_at DESC, a.id DESC LIMIT 1`, [invoiceId, UNDOABLE]);
+  return ev || null;
+}
+
+function describeUndo(ev) {
+  if (!ev) return null;
+  return {
+    'invoice.line_edited': 'Undo the line edit', 'invoice.line_overridden': 'Undo the line edit',
+    'invoice.line_removed': 'Bring back the removed line', 'invoice.line_restored': 'Take the restored line out again',
+    'invoice.line_added': 'Take out the added line', 'invoice.header_edited': 'Undo the invoice detail edit',
+    'invoice.recipient_corrected': 'Undo the recipient edit',
+  }[ev.action] || 'Undo the last change';
+}
+
+async function undoInfo(q, orgId, invoiceId) {
+  const { rows: [inv] } = await q.query(`SELECT status FROM invoices WHERE id = $1 AND organisation_id = $2`, [invoiceId, orgId]);
+  if (!inv || !EDITABLE_STATUSES.includes(inv.status)) return null;
+  const ev = await lastUndoable(q, invoiceId);
+  return ev ? { label: describeUndo(ev), at: ev.created_at } : null;
+}
+
+async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
+  return withTx(pool, async tx => {
+    const inv = await lockInvoice(tx, orgId, invoiceId);
+    if (!EDITABLE_STATUSES.includes(inv.status)) throw err(409, 'Only a draft invoice can be undone', 'INVOICE_LOCKED');
+    const ev = await lastUndoable(tx, invoiceId);
+    if (!ev) throw err(409, 'There is nothing to undo on this invoice', 'NOTHING_TO_UNDO');
+    const before = ev.before_state || {};
+    if (ev.entity_type === 'invoice_line') {
+      const { rows: [line] } = await tx.query(`SELECT * FROM invoice_lines WHERE id = $1 AND invoice_id = $2 FOR UPDATE`, [ev.entity_id, invoiceId]);
+      if (!line) throw err(409, 'That line no longer exists, so its change cannot be undone', 'UNDO_GONE');
+      if (ev.action === 'invoice.line_edited' || ev.action === 'invoice.line_overridden') {
+        const qty = before.quantity != null ? before.quantity : line.quantity;
+        const unit = before.unit_price != null ? before.unit_price : line.unit_price;
+        const amountCents = M.lineAmount(M.toQtyE4(qty), M.toCents(unit));
+        const gst = S.gstFor(amountCents, inv.tax_treatment);
+        await tx.query(
+          `UPDATE invoice_lines SET description = $2, quantity = $3, unit_price = $4, amount = $5, gst_amount = $6,
+                  item_code = $7, updated_at = NOW() WHERE id = $1`,
+          [line.id, before.description != null ? before.description : line.description, qty, unit, M.fromCents(amountCents),
+            M.fromCents(gst.cents), 'item_code' in before ? before.item_code : line.item_code]);
+      } else {
+        // removed -> bring back; restored or added -> take out again.
+        const takeOut = ev.action !== 'invoice.line_removed';
+        await tx.query(
+          `UPDATE invoice_lines SET line_status = $2::varchar, removed_reason = $3, removed_by_user_id = $4,
+                  removed_at = CASE WHEN $2::varchar = 'REMOVED' THEN NOW() ELSE NULL END, updated_at = NOW() WHERE id = $1`,
+          [line.id, takeOut ? 'REMOVED' : 'ACTIVE', takeOut ? 'Undone' : null, takeOut ? userId : null]);
+      }
+    } else {
+      const sets = []; const params = [invoiceId];
+      for (const col of UNDO_HEADER_COLS) {
+        if (!(col in before)) continue;
+        let v = before[col];
+        if ((col === 'due_date' || col === 'issue_date') && v) v = String(v).slice(0, 10);
+        params.push(v); sets.push(`${col} = $${params.length}`);
+      }
+      if (sets.length) await tx.query(`UPDATE invoices SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $1`, params);
+    }
+    const t = await refreshTotals(tx, invoiceId);
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.edit_undone', entityType: ev.entity_type, entityId: ev.entity_id,
+      invoiceId, before: ev.after_state, after: { undoes: ev.id, undoneAction: ev.action, restored: before }, reason: 'Undo' });
+    const next = await lastUndoable(tx, invoiceId);
+    return { total: M.fromCents(t.totalCents), undone: describeUndo(ev), next: next ? describeUndo(next) : null };
   });
 }
 
@@ -433,10 +517,32 @@ async function clearNumberOfSplose(pool, orgId, userId, invoiceId) {
   });
 }
 
+/**
+ * Finalise failures that are not a known refusal (409) name the step that
+ * failed, in words the owner can pass on, instead of a bare "Internal error"
+ * (3 Dec 2026). The underlying error is still logged by the route.
+ */
+const FINALISE_STEPS = {
+  splose: 'checking the invoice number against Splose',
+  read: 'reading the invoice',
+  pdf: 'making the final PDF',
+  store: 'saving the final PDF',
+  save: 'saving the finalised invoice',
+};
+async function finaliseStep(step, fn) {
+  try { return await fn(); } catch (e) {
+    if (e && e.status && e.status < 500) throw e;
+    const out = err(500, `Finalise failed while ${FINALISE_STEPS[step]}. Nothing was changed — the invoice is still a draft. Try again; if it fails again, tell Claude: finalise step "${step}".`, 'FINALISE_FAILED');
+    out.cause = e; out.finaliseStep = step;
+    log.error('finalise failed', { step, error: e });
+    throw out;
+  }
+}
+
 async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
-  await clearNumberOfSplose(pool, orgId, userId, invoiceId);
+  await finaliseStep('splose', () => clearNumberOfSplose(pool, orgId, userId, invoiceId));
   // Render outside the lock from current data, then re-check under the lock that nothing moved.
-  const { vm } = await pdfViewModel(pool, orgId, invoiceId);
+  const { vm } = await finaliseStep('read', () => pdfViewModel(pool, orgId, invoiceId));
   vm.draft = false;
   vm.invoice.status = 'READY';
   return withTx(pool, async tx => {
@@ -452,13 +558,16 @@ async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
     if (!n) throw err(409, 'The invoice has no active lines', 'EMPTY');
     if (M.toCents(total) !== M.toCents(inv.subtotal)) throw err(409, 'Invoice totals are out of date — regenerate first', 'TOTALS_MISMATCH');
     if (vm.invoice.total !== inv.total || vm.lines.length !== n) throw err(409, 'The invoice changed while finalising — try again', 'CHANGED');
-    const bytes = await renderInvoicePdf(vm);
-    await tx.query(
+    const bytes = await finaliseStep('pdf', () => renderInvoicePdf(vm));
+    await finaliseStep('save', () => tx.query(
       `UPDATE invoices SET status = 'READY', finalised_at = NOW(), finalised_by_user_id = $2, updated_at = NOW() WHERE id = $1`,
-      [invoiceId, userId]);
-    const doc = await storeDocument(tx, orgId, userId, { ...inv, status: 'READY' }, bytes, true);
+      [invoiceId, userId]));
+    const doc = await finaliseStep('store', () => storeDocument(tx, orgId, userId, { ...inv, status: 'READY' }, bytes, true));
     // The payer directory remembers where this client's invoice went (migration 083).
-    await PD.recordOpalInvoice(tx, orgId, inv, userId);
+    // A bookkeeping extra: it never stops an invoice being finalised.
+    await tx.query('SAVEPOINT payer_directory');
+    try { await PD.recordOpalInvoice(tx, orgId, inv, userId); await tx.query('RELEASE SAVEPOINT payer_directory'); }
+    catch (e) { await tx.query('ROLLBACK TO SAVEPOINT payer_directory'); log.warn('payer directory not updated on finalise', { code: e && e.code }); }
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.finalised', entityType: 'invoice', entityId: invoiceId, invoiceId,
       before: { status: inv.status }, after: { status: 'READY', total: inv.total, documentSha256: doc.sha256 } });
     return { status: 'READY', documentId: doc.id };
@@ -718,5 +827,5 @@ module.exports = {
   voidAndReissue,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
-  voidInvoice, statusForPaid, pdfViewModel,
+  voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo,
 };

@@ -383,6 +383,10 @@
 
   // ── Invoice detail ───────────────────────────────────────────────────────
   var COMPONENT_LABEL = { SESSION: 'Session', TRAVEL_LABOUR: 'Provider travel', TRAVEL_KM: 'Vehicle / non-labour', TRIP_COST: 'Trip cost', MANUAL: 'Added by hand', NF2F: 'Non-face-to-face', SPLOSE_ACTIVITY: 'Splose support activity' };
+  // Line icons in the button's own colour (3 Dec 2026) — no emoji, so they match the theme.
+  var MAIL_ICON = '<svg class="inv-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="3.25" width="12.5" height="9.5" rx="1.75"/><path d="m2.25 4.25 5.75 4.5 5.75-4.5"/></svg>';
+  var SMS_ICON = '<svg class="inv-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 4.25a2 2 0 0 1 2-2h7.5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3.25 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M5.5 6.75h.01M8 6.75h.01M10.5 6.75h.01" stroke-width="2"/></svg>';
+  var UNDO_ICON = '<svg class="inv-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8H7"/></svg>';
   // ── Item code dropdown (owner, 3 Dec 2026) ─────────────────────────────
   // Every NDIS support item an OT claims, standard and Early Intervention,
   // grouped as the price guide groups them. The server's list is the only one.
@@ -617,6 +621,8 @@
     actions.push('<button class="btn" data-inv="back">← All invoices</button>');
     if (editable) {
       actions.push('<button class="btn' + (editing ? ' primary' : '') + '" data-inv="toggle-edit" data-id="' + esc(inv.id) + '" aria-pressed="' + editing + '">' + (editing ? 'Done editing' : 'Edit') + '</button>');
+      // Undo (3 Dec 2026): reverses the latest hand edit, one step per press (audited).
+      if (d.undo) actions.push('<button class="btn inv-undo" data-inv="undo" data-id="' + esc(inv.id) + '" title="' + esc(d.undo.label) + '" aria-label="' + esc(d.undo.label) + '">' + UNDO_ICON + 'Undo</button>');
       if (!editing) actions.push('<button class="btn primary" data-inv="finalise" data-id="' + esc(inv.id) + '">Finalise</button>');
     }
     actions.push('<a class="btn" href="' + API + '/invoices/' + encodeURIComponent(inv.id) + '/pdf?disposition=inline" target="_blank" rel="noopener">Preview PDF</a>');
@@ -630,8 +636,8 @@
       }
       var sentNote = wasSent ? 'Already sent ' + (inv.sent_via === 'sms' ? 'by SMS' : inv.sent_via === 'manual' ? '(marked sent)' : 'by email') + ' · ' + dt(inv.sms_status === 'SENT' && inv.sent_via === 'sms' ? inv.sms_sent_at : inv.sent_at) + (inv.sent_to ? ' · ' + inv.sent_to : '') : '';
       var dis = wasSent ? ' disabled aria-disabled="true" title="' + esc(sentNote) + '"' : '';
-      actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '><span class="inv-ico" aria-hidden="true">✉</span> ' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');
-      actions.push('<button class="btn inv-outline" data-inv="sms-open" data-id="' + esc(inv.id) + '"' + dis + '><span class="inv-ico" aria-hidden="true">💬</span> ' + (wasSent ? 'Already sent' : 'Send SMS') + '</button>');
+      actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '>' + MAIL_ICON + '' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');
+      actions.push('<button class="btn inv-outline" data-inv="sms-open" data-id="' + esc(inv.id) + '"' + dis + '>' + SMS_ICON + '' + (wasSent ? 'Already sent' : 'Send SMS') + '</button>');
       if (wasSent) actions.push('<span class="inv-sent-note">' + esc(sentNote) + '</span>');
       if (inv.status === 'SENT' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="mark-paid" data-id="' + esc(inv.id) + '">Mark as paid</button>');
       if (inv.status === 'PAID' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="cancel-payment" data-id="' + esc(inv.id) + '">Cancel payment</button>');
@@ -1534,6 +1540,16 @@
           if (typeof window.closeBlockDetail === 'function') window.closeBlockDetail();
           switchToInvoicing(function () { openInvoice(id); }); break;
         case 'back': state.invoiceId = null; state.editMode = false; go('invoices'); break;
+        case 'undo': {
+          btn.disabled = true;
+          try {
+            var u = await post('/invoices/' + id + '/undo', {});
+            clearTimeout(refreshTimer);
+            saveState(u.undone ? u.undone.replace(/^Undo /, 'Undid ') : 'Undone');
+            refreshDetail();
+          } catch (e2) { btn.disabled = false; saveState(e2.message, true); }
+          break;
+        }
         case 'toggle-edit':
           state.editMode = !state.editMode; state.editId = id;
           if (!state.editMode) { clearTimeout(refreshTimer); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }

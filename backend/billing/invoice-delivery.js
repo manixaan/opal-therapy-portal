@@ -28,7 +28,14 @@ const { recordAudit } = require('./billing-audit');
 
 function err(status, message, code) { return Object.assign(new Error(message), { status, code }); }
 const sha = t => crypto.createHash('sha256').update(String(t)).digest('hex');
-const ymd = v => (v == null ? null : (typeof v === 'string' ? v.slice(0, 10) : new Date(v).toISOString().slice(0, 10)));
+// A DATE column arrives as local midnight; toISOString() would shift it a day
+// back in Perth (+8), which made the email's due date a day early (3 Dec 2026).
+const ymd = v => {
+  if (v == null) return null;
+  if (typeof v === 'string') return v.slice(0, 10);
+  const d = new Date(v);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 function Life() { return require('./invoice-lifecycle'); }
 

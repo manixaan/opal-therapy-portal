@@ -616,6 +616,64 @@ describe('normal invoicing', () => {
 });
 
 describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', () => {
+  test('Undo walks back hand edits one at a time; a failed finalise names its step and leaves a draft (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'u', planManaged('Una Undo', 1, '24 Seven Plan Management'));
+    await event(pr, { clientId: 'u', clientName: 'Una Undo', date: day(0), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    let d = await detail(agent, inv.id);
+    expect(d.undo).toBeNull();                                   // nothing edited yet
+    const line = byComp(d.lines, 'SESSION')[0];
+    const orig = { quantity: line.quantity, amount: line.amount, item_code: line.item_code, description: line.description };
+
+    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '0.25', reason: 'Edited on the invoice' });
+    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ itemCode: '15_617_0128_1_3_TH', reason: 'Edited on the invoice' });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/lines/${line.id}/remove`).send({ reason: 'Not needed' })).status).toBe(200);
+    d = await detail(agent, inv.id);
+    expect(d.undo.label).toBe('Bring back the removed line');
+
+    // 1: the removal.
+    let u = await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+    expect(u.status).toBe(200);
+    expect(u.body.next).toBe('Undo the line edit');
+    let l = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect(l).toMatchObject({ line_status: 'ACTIVE', item_code: '15_617_0128_1_3_TH', quantity: '0.2500' });
+    // 2: the item code.
+    await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+    l = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect(l).toMatchObject({ item_code: orig.item_code, quantity: '0.2500' });
+    // 3: the quantity — back to the original, totals follow.
+    await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+    d = await detail(agent, inv.id);
+    l = byComp(d.lines, 'SESSION')[0];
+    expect(l).toMatchObject({ quantity: orig.quantity, amount: orig.amount, item_code: orig.item_code, description: orig.description });
+    expect(d.undo).toBeNull();
+    const none = await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+    expect(none.status).toBe(409);
+    expect(none.body.code).toBe('NOTHING_TO_UNDO');
+    const audit = (await agent.get(`/api/invoicing/invoices/${inv.id}/audit`)).body.events;
+    expect(audit.filter(a => a.action === 'invoice.edit_undone')).toHaveLength(3);
+
+    // Finalise whose PDF cannot be saved: a readable step, still a draft, nothing stored.
+    await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
+    const storage = require('../../storage');
+    const spy = jest.spyOn(storage, 'getBackend').mockReturnValue({ put: async () => { throw new Error('blob down'); } });
+    let fin;
+    try { fin = await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`); } finally { spy.mockRestore(); }
+    expect(fin.status).toBe(502);
+    expect(fin.body.code).toBe('FINALISE_FAILED');
+    expect(fin.body.error).toMatch(/saving the final PDF/);
+    expect(fin.body.error).not.toMatch(/blob down/);
+    expect((await detail(agent, inv.id)).invoice.status).toBe('DRAFT');
+    // And then it finalises normally; Undo is gone on a finalised invoice.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    expect((await detail(agent, inv.id)).undo).toBeNull();
+  });
+
   test('audited override, immutable final PDF, payments to PAID, void frees claims for reissue', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
