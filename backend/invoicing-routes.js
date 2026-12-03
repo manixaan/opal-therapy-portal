@@ -152,6 +152,12 @@ router.get('/api/invoicing/live', safe(async (req, res) => {
   res.json(RJ.livePushes(orgId(req), req.query.after == null ? -1 : req.query.after));
 }));
 
+// The split screen: re-price the events just moved or edited beside an invoice, now.
+router.post('/api/invoicing/reprice-events', safe(async (req, res) => {
+  const ids = Array.isArray(req.body && req.body.eventIds) ? req.body.eventIds : [];
+  res.json(await RJ.repriceNow({ pool, orgId: orgId(req), eventIds: ids }));
+}));
+
 // Adjust travel (migration 106): one day — its calendar, its invoices, and the
 // owner's split of the day's billable travel across its clients.
 const TA = require('./billing/travel-adjust');

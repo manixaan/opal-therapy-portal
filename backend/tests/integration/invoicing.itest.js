@@ -793,6 +793,30 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
     expect((await queued()).map(r => r.event_id)).toEqual([ev]);
   });
 
+  test('the split screen re-prices a moved event at once, both weeks, and clears its queue row (4 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(7)]);
+    await profile(agent, 'm', planManaged('Mia Move', 1, 'NDSP'));
+    const ev = await event(pr, { clientId: 'm', clientName: 'Mia Move', date: day(0), location: 'Base, Perth WA 6000', minutes: 45 });
+    await run(agent, day(0), day(0));
+    let [inv] = await invoices(agent);
+    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0].amount).toBe('145.49');
+    // Lengthened and moved a week on (both weeks are re-priced): no waiting for the worker.
+    await db.pool.query(`UPDATE events SET start_time = start_time + interval '7 days', end_time = start_time + interval '7 days 60 minutes' WHERE id = $1`, [ev]);
+    expect((await queued()).map(r => r.event_id)).toEqual([ev]);
+    const r = await agent.post('/api/invoicing/reprice-events').send({ eventIds: [ev, 'not-a-uuid'] });
+    expect(r.status).toBe(200);
+    expect(r.body.invoices.map(i => i.id)).toEqual([inv.id]);
+    const lines = byComp((await detail(agent, inv.id)).lines, 'SESSION');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ amount: '193.99', service_date: day(7) });
+    expect(await queued()).toEqual([]);
+    const ther = await login(app, 'therapist', org.id);
+    expect((await ther.agent.post('/api/invoicing/reprice-events').send({ eventIds: [ev] })).status).toBe(403);
+  });
+
   test('a run that fails keeps the change queued and counts the attempt', async () => {
     const app = buildApp();
     const org = await seedOrganisation();

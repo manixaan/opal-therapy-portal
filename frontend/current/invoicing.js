@@ -1609,10 +1609,18 @@
       if (b) return b;
       b = document.createElement('div');
       b.id = 'inv-split-bar'; b.className = 'inv-split-bar';
-      b.innerHTML = '<span class="inv-dim">Calendar · click an event to open its invoice · right-click for details</span>' +
-        '<button type="button" class="btn btn-xs" id="inv-split-close" title="Close the calendar (Esc)">Close calendar ✕</button>';
+      b.innerHTML = '<span class="inv-dim" id="inv-split-status">Click an event to open its invoice · drag or edit it and the invoice updates · right-click for details</span>' +
+        '<button type="button" class="btn btn-xs" id="inv-split-close" title="Close the calendar and carry on in Invoicing (Esc)">✕ Close calendar · stay in Invoicing</button>';
       b.querySelector('#inv-split-close').addEventListener('click', close);
       var v = calView(); if (v) v.insertBefore(b, v.firstChild);
+      // The invoice side's own exit: close the invoice and carry on in the Calendar.
+      var ib = document.getElementById('inv-split-invbar');
+      if (!ib) {
+        ib = document.createElement('div'); ib.id = 'inv-split-invbar'; ib.className = 'inv-split-bar inv-split-invbar';
+        ib.innerHTML = '<span class="inv-dim">Invoice</span><button type="button" class="btn btn-xs" id="inv-split-toCal" title="Close the invoice and carry on in the Calendar">✕ Close invoice · stay in Calendar</button>';
+        ib.querySelector('#inv-split-toCal').addEventListener('click', closeToCalendar);
+        var iv = document.getElementById('view-invoicing'); if (iv) iv.insertBefore(ib, iv.firstChild);
+      }
       return b;
     }
     function open(eventId, date) {
@@ -1634,11 +1642,67 @@
       document.body.classList.remove('inv-split');
       document.querySelectorAll('.inv-split-pick').forEach(function (x) { x.classList.remove('inv-split-pick'); });
       var b = document.getElementById('inv-split-bar'); if (b) b.remove();
+      var ib = document.getElementById('inv-split-invbar'); if (ib) ib.remove();
       var n = document.getElementById('inv-attn-pick'); if (n) n.remove();
       document.querySelectorAll('.inv-attn-row.picked, #inv-section tr.inv-line-pick').forEach(function (x) { x.classList.remove('picked', 'inv-line-pick'); });
       if (typeof window.closeBlockDetail === 'function') { try { window.closeBlockDetail(); } catch (_) { /* none open */ } }
     }
     function picked() { return pickedEvent; }
+    /* End on the calendar: the invoice goes, the Calendar tab stays with the event selected. */
+    function closeToCalendar() {
+      var ev = pickedEvent;
+      close();
+      if (typeof window.switchTab === 'function') window.switchTab('calendar');
+      if (ev) setTimeout(function () {
+        var h = sessionFor(ev);
+        if (h && h.s && h.s.element) { h.s.element.classList.add('selected'); try { h.s.element.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) { /* in view */ } }
+      }, 150);
+    }
+
+    /* Moves and edits made beside the invoice re-price at once (owner, 4 Dec 2026):
+       every saved write to an event while split → POST /reprice-events for it,
+       and the invoice on screen redraws with the result. */
+    var pending = {}, repTimer = null, repBusy = false;
+    function status(text) { var el = document.getElementById('inv-split-status'); if (el) el.textContent = text; }
+    function queueReprice(eventId) {
+      if (!on || !eventId || !/^[0-9a-f-]{36}$/i.test(String(eventId))) return;
+      pending[String(eventId)] = true;
+      clearTimeout(repTimer);
+      repTimer = setTimeout(flushReprice, 250);
+    }
+    async function flushReprice() {
+      if (repBusy) { repTimer = setTimeout(flushReprice, 300); return; }
+      var ids = Object.keys(pending); pending = {};
+      if (!ids.length || !on) return;
+      repBusy = true;
+      status('Updating the invoice…');
+      try {
+        var r = await post('/reprice-events', { eventIds: ids });
+        var invs = (r && r.invoices) || [];
+        onInvoicingUpdated({ invoices: invs, flagged: (r && r.flagged) || [], at: new Date().toISOString() });
+        status(invs.length ? 'Invoice updated: ' + invs.map(function (i) { return i.invoice_number + ' ' + money(i.total); }).join(' · ')
+          : 'Saved — no invoice changed (not billable yet, or on a finalised invoice: see Needs attention)');
+      } catch (e) {
+        status('Could not update the invoice: ' + (e.message || 'error') + ' — it will catch up within seconds');
+      } finally { repBusy = false; }
+    }
+    // Saved writes to an event, wherever on the calendar they come from.
+    window.addEventListener('opal:session-moved', function (e) { if (on && e.detail && e.detail.dbId) queueReprice(e.detail.dbId); });
+    if (typeof window.fetch === 'function' && !window.fetch.__invSplit) {
+      var origFetch = window.fetch;
+      var wrapped = function (input, init) {
+        var p = origFetch.apply(this, arguments);
+        try {
+          var url = typeof input === 'string' ? input : (input && input.url) || '';
+          var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+          var m = on && method !== 'GET' && /\/api\/(?:outlook\/)?events\/([0-9a-f-]{36})/i.exec(url);
+          if (m) p.then(function (res) { if (res && res.ok) queueReprice(m[1]); }, function () {});
+        } catch (_) { /* never in the way of the request */ }
+        return p;
+      };
+      wrapped.__invSplit = true;
+      window.fetch = wrapped;
+    }
     /* After the calendar redraws its week, outline the picked event again. */
     function remark() { if (on && pickedEvent) { var h = sessionFor(pickedEvent); if (h) mark(h, { noScroll: true }); } }
     function sessionFor(eventId) {
@@ -1761,9 +1825,9 @@
     // when the event's side panel closes) is not leaving.
     window.addEventListener('opal:tab-changed', function (e) { if (!(e && e.detail && e.detail.name === 'invoicing')) close(); });
     window.addEventListener('resize', function () { if (on) { if (!canOpen()) close(); else setTop(); } });
-    return { canOpen: canOpen, active: active, open: open, close: close, onEventClick: onEventClick, afterInvoice: afterInvoice, selectEvent: selectEvent, markAttention: markAttention, picked: picked, remark: remark };
+    return { canOpen: canOpen, active: active, open: open, close: close, closeToCalendar: closeToCalendar, onEventClick: onEventClick, afterInvoice: afterInvoice, selectEvent: selectEvent, markAttention: markAttention, picked: picked, remark: remark };
   })();
-  window.InvoicingSplit = { active: split.active, onEventClick: split.onEventClick, open: split.open, close: split.close, remark: split.remark };
+  window.InvoicingSplit = { active: split.active, onEventClick: split.onEventClick, open: split.open, close: split.close, closeToCalendar: split.closeToCalendar, remark: split.remark };
   function openTrip(id, tab) {
     state.tripId = id; state.tripTab = tab || 'overview'; state.section = 'trips';
     document.querySelectorAll('#inv-subnav button').forEach(function (b) { b.classList.toggle('active', b.dataset.sec === 'trips'); });
@@ -2357,6 +2421,10 @@
   var live = { seq: -1, off: false, busy: false };
   async function pollLive() {
     if (live.off || live.busy || document.hidden) return;
+    // Every 1.5 s beside the calendar (split screen), else every 5 s.
+    var nowMs = Date.now();
+    if (!split.active() && live.last && nowMs - live.last < 4900) return;
+    live.last = nowMs;
     var on = ['view-invoicing', 'view-calendar'].some(function (id) { var v = document.getElementById(id); return v && v.classList.contains('active'); });
     if (!on) return;
     live.busy = true;
@@ -2369,7 +2437,7 @@
       if (e && (e.status === 403 || e.status === 401 || /403|401|permission|sign in/i.test(String(e.message || '')))) live.off = true;
     } finally { live.busy = false; }
   }
-  setInterval(pollLive, 5000);
+  setInterval(pollLive, 1500);
   setTimeout(pollLive, 1500);
   window.InvoicingLive = { onUpdated: onInvoicingUpdated, poll: pollLive };
 
