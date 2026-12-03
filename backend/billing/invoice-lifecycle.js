@@ -29,6 +29,7 @@ const SB = require('./splose-billing-source');
 const PD = require('./payer-directory');
 const { renderInvoicePdf } = require('./invoice-pdf');
 const storage = require('../storage');
+const { ISSUE_EVENT_JOIN, ISSUE_EVENT_COLUMNS } = require('./billing-issues');
 
 const EDITABLE_STATUSES = ['DRAFT', 'NEEDS_ATTENTION'];
 const FINAL_STATUSES = ['READY', 'SENT', 'PART_PAID', 'PAID'];
@@ -106,7 +107,10 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
-            (SELECT COUNT(*)::int FROM billing_issues b WHERE b.invoice_id = i.id AND b.status = 'OPEN') AS open_issues,
+            (SELECT COUNT(*)::int FROM billing_issues b WHERE b.status = 'OPEN' AND (b.invoice_id = i.id
+               -- A client's item not yet tied to an invoice (an untimed case-noting block) holds up their open draft.
+               OR (i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.trip_id IS NULL AND b.invoice_id IS NULL
+                   AND b.organisation_id = i.organisation_id AND b.client_id = i.client_id))) AS open_issues,
             COUNT(*) OVER() AS total_count
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
       WHERE ${where.join(' AND ')}
@@ -176,9 +180,14 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
     `SELECT id, version, is_final, file_name, byte_size, sha256, generated_at FROM invoice_documents
       WHERE invoice_id = $1 ORDER BY version DESC`, [invoiceId]),
   q.query(
-    `SELECT id, issue_type, severity, message, fix_target, created_at, client_id, calendar_event_id FROM billing_issues
-      WHERE status = 'OPEN' AND (invoice_id = $1 OR (organisation_id = $2 AND client_id = $3 AND issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')))
-      ORDER BY created_at DESC`, [invoiceId, orgId, inv.client_id])]);
+    `SELECT b.id, b.issue_type, b.severity, b.message, b.fix_target, b.created_at, b.client_id, b.calendar_event_id,
+            ${ISSUE_EVENT_COLUMNS}
+       FROM billing_issues b ${ISSUE_EVENT_JOIN}
+      WHERE b.status = 'OPEN' AND (b.invoice_id = $1 OR (b.organisation_id = $2 AND b.client_id = $3
+            AND (b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
+                 -- on an open draft, every item for the client not yet tied to an invoice
+                 OR ($4::boolean AND b.invoice_id IS NULL))))
+      ORDER BY b.created_at DESC`, [invoiceId, orgId, inv.client_id, ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status) && !inv.trip_id])]);
   const today = S.todayInTz(tz);
   return { invoice: { ...inv, display_status: S.displayStatus(inv, today) }, lines, payments, documents, issues };
 }

@@ -641,6 +641,60 @@ describe('normal invoicing', () => {
   });
 });
 
+describe('one open draft per client and payer (3 Dec 2026)', () => {
+  test('runs over dates that do not overlap add to the same draft', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(8)]);
+    await profile(agent, 'o', planManaged('Olive One', 1, 'NDSP'));
+    await event(pr, { clientId: 'o', clientName: 'Olive One', date: day(0), location: 'Base, Perth WA 6000', minutes: 60 });
+    await run(agent, day(0), day(0));
+    await event(pr, { clientId: 'o', clientName: 'Olive One', date: day(8), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(8), day(8));
+    const list = await invoices(agent);
+    expect(list).toHaveLength(1);
+    const d = await detail(agent, list[0].id);
+    expect(byComp(d.lines, 'SESSION')).toHaveLength(2);
+    expect(d.invoice).toMatchObject({ period_start: expect.stringContaining(day(0).slice(0, 7)) });
+  });
+
+  test('a client already split across two drafts is merged into the older one on the next run, audited', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(8)]);
+    await profile(agent, 's', planManaged('Sam Split', 1, 'NDSP'));
+    await event(pr, { clientId: 's', clientName: 'Sam Split', date: day(0), location: 'Base, Perth WA 6000', minutes: 60 });
+    await run(agent, day(0), day(0));
+    const [a] = await invoices(agent);
+    // As before 3 Dec: a second draft for the same client and payer.
+    await db.pool.query(`UPDATE invoices SET client_id = 'hide' WHERE id = $1`, [a.id]);
+    await event(pr, { clientId: 's', clientName: 'Sam Split', date: day(8), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(8), day(8));
+    await db.pool.query(`UPDATE invoices SET client_id = 's' WHERE id = $1`, [a.id]);
+    expect(await invoices(agent)).toHaveLength(2);
+    const b = (await invoices(agent)).find(i => i.id !== a.id);
+
+    await run(agent, day(8), day(8));                            // touches the newer draft
+    const list = await invoices(agent);
+    expect(list.map(i => i.id)).toEqual([a.id]);
+    const d = await detail(agent, a.id);
+    expect(byComp(d.lines, 'SESSION')).toHaveLength(2);
+    expect(Number(d.invoice.total)).toBeCloseTo(Number(a.total) + Number(b.total), 2);
+    const audit = (await agent.get(`/api/invoicing/invoices/${a.id}/audit`)).body.events;
+    expect(audit.find(e => e.action === 'invoice.draft_merged')).toBeTruthy();
+    // A finalised invoice is never merged into.
+    expect((await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' })).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${a.id}/finalise`)).status).toBe(200);
+    await event(pr, { clientId: 's', clientName: 'Sam Split', date: day(9), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(9), day(9));
+    const after = await invoices(agent);
+    expect(after).toHaveLength(2);
+    expect(after.find(i => i.id === a.id).status).toBe('READY');
+  });
+});
+
 describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', () => {
   test('a voided invoice leaves the list, is kept under Voided, and restores as a draft unless its work was re-billed (3 Dec 2026)', async () => {
     const app = buildApp();
@@ -720,25 +774,26 @@ describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', (
 
     // Migration 103: the open draft is rounded and re-totalled; a finalised invoice keeps what it was issued with.
     await legacy(inv.id, line.id);
-    await event(pr, { clientId: 'q', clientName: 'Quinn Qty', date: day(1), location: 'Base, Perth WA 6000', minutes: 50 });
+    // A second client's invoice, finalised with a pre-2 Dec line.
+    await profile(agent, 'q2', planManaged('Quinn Two', 1, '24 Seven Plan Management'));
+    await event(pr, { clientId: 'q2', clientName: 'Quinn Two', date: day(1), location: 'Base, Perth WA 6000', minutes: 50 });
     await run(agent, day(1), day(1));
-    const other = (await invoices(agent)).find(i => i.id !== inv.id) || inv;
-    const finLine = byComp((await detail(agent, other.id)).lines, 'SESSION').find(l => l.id !== line.id);
+    const other = (await invoices(agent)).find(i => i.id !== inv.id);
+    expect(other).toBeTruthy();
+    const finLine = byComp((await detail(agent, other.id)).lines, 'SESSION')[0];
     await legacy(other.id, finLine.id);
     await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
-    if (other.id !== inv.id) expect((await agent.post(`/api/invoicing/invoices/${other.id}/finalise`)).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${other.id}/finalise`)).status).toBe(200);
     const sql = require('fs').readFileSync(require('path').join(__dirname, '../../migrations/103_invoice_lines_2dp_quantities.sql'), 'utf8');
     await db.pool.query(sql);
     await db.pool.query(sql);                                    // re-runnable
     d = await detail(agent, inv.id);
     expect(byComp(d.lines, 'SESSION').find(l => l.id === line.id)).toMatchObject({ quantity: '0.8300', amount: '161.01' });
-    if (other.id !== inv.id) {
-      expect(d.invoice.total).toBe('161.01');
-      const f = await detail(agent, other.id);
-      expect(f.invoice.status).toBe('READY');
-      expect(byComp(f.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.65' });
-      expect(f.invoice.total).toBe('161.65');
-    }
+    expect(d.invoice.total).toBe('161.01');
+    const f = await detail(agent, other.id);
+    expect(f.invoice.status).toBe('READY');
+    expect(byComp(f.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.65' });
+    expect(f.invoice.total).toBe('161.65');
   });
 
   test('Undo walks back hand edits one at a time; a failed finalise names its step and leaves a draft (3 Dec 2026)', async () => {

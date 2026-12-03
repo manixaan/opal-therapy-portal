@@ -984,14 +984,17 @@ class DraftBook {
     if (this.byKey.has(key)) return this.byKey.get(key);
     const pk = BP.payerKey(payer);
     const params = [this.orgId, clientId, pk, from, to];
-    let tripClause = '';
-    if (tripId) { params.push(tripId); tripClause = `AND (trip_id = $${params.length} OR trip_id IS NULL)`; }
+    // One open draft per client and payer, whatever dates the run covers
+    // (owner, 3 Dec 2026): matching by the run's dates split a client across
+    // drafts whenever two runs' ranges did not overlap. A trip keeps its own.
+    const overlaps = 'period_start <= $5::date AND period_end >= $4::date';
+    let tripClause = `AND (trip_id IS NULL OR (${overlaps}))`;
+    if (tripId) { params.push(tripId); tripClause = `AND (trip_id = $${params.length} OR trip_id IS NULL) AND ${overlaps}`; }
     const { rows: [existing] } = await this.tx.query(
       `SELECT id FROM invoices
         WHERE organisation_id = $1 AND client_id = $2 AND status IN ('DRAFT','NEEDS_ATTENTION')
-          AND (payer_key = $3 OR payer_key = 'MISSING' OR $3 = 'MISSING')
-          AND period_start <= $5::date AND period_end >= $4::date ${tripClause}
-        ORDER BY (payer_key = $3) DESC, created_at LIMIT 1 FOR UPDATE`, params);
+          AND (payer_key = $3 OR payer_key = 'MISSING' OR $3 = 'MISSING') ${tripClause}
+        ORDER BY (payer_key = $3) DESC, (${overlaps}) DESC, created_at LIMIT 1 FOR UPDATE`, params);
     let invoiceId;
     if (existing) {
       invoiceId = existing.id;
@@ -1020,6 +1023,48 @@ class DraftBook {
   }
 
   touch(invoiceId) { if (!this.touched.has(invoiceId)) this.touched.set(invoiceId, { created: false }); }
+
+  /**
+   * One open draft per client and payer (owner, 3 Dec 2026). Drafts made
+   * before then were matched by the run's dates, so two runs could each
+   * start one for the same client. A touched draft that has such a twin takes
+   * its lines (and open issues) and the emptied twin is deleted, audited.
+   * Only plain drafts: never a trip draft, one that was finalised, linked
+   * to Xero, paid or shared.
+   */
+  async mergeSplits() {
+    for (const invoiceId of [...this.touched.keys()]) {
+      if (!this.touched.has(invoiceId)) continue;              // merged away earlier in this pass
+      const { rows: [me] } = await this.tx.query(
+        `SELECT client_id, payer_key FROM invoices WHERE id = $1 AND trip_id IS NULL AND status IN ('DRAFT','NEEDS_ATTENTION')`, [invoiceId]);
+      if (!me || !me.client_id) continue;
+      const { rows: twins } = await this.tx.query(
+        `SELECT i.id, i.invoice_number, i.total, to_char(i.period_start,'YYYY-MM-DD') AS ps, to_char(i.period_end,'YYYY-MM-DD') AS pe
+           FROM invoices i
+          WHERE i.organisation_id = $1 AND i.client_id = $2 AND i.payer_key = $3 AND i.trip_id IS NULL
+            AND i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.finalised_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM xero_invoice_links x WHERE x.invoice_id = i.id)
+            AND NOT EXISTS (SELECT 1 FROM invoice_payments p WHERE p.invoice_id = i.id)
+            AND NOT EXISTS (SELECT 1 FROM invoice_view_links v WHERE v.invoice_id = i.id)
+          ORDER BY i.created_at, i.invoice_number FOR UPDATE`, [this.orgId, me.client_id, me.payer_key]);
+      if (twins.length < 2) continue;
+      const [keep, ...rest] = twins;
+      for (const t of rest) {
+        await this.tx.query(`UPDATE invoice_lines SET invoice_id = $2, updated_at = NOW() WHERE invoice_id = $1`, [t.id, keep.id]);
+        await this.tx.query(`UPDATE billing_issues SET invoice_id = $2 WHERE invoice_id = $1`, [t.id, keep.id]);
+        await this.tx.query(
+          `UPDATE invoices SET period_start = LEAST(period_start, $2::date), period_end = GREATEST(period_end, $3::date), updated_at = NOW() WHERE id = $1`,
+          [keep.id, t.ps, t.pe]);
+        await recordAudit(this.tx, { orgId: this.orgId, actorUserId: this.userId, action: 'invoice.draft_merged', entityType: 'invoice', entityId: t.id,
+          invoiceId: keep.id, before: { invoiceNumber: t.invoice_number, total: t.total },
+          after: { mergedInto: keep.invoice_number, runId: this.runId }, reason: 'One draft per client and payer' });
+        await this.tx.query(`DELETE FROM invoices WHERE id = $1`, [t.id]);
+        this.touched.delete(t.id);
+        for (const [k, v] of this.byKey) if (v === t.id) this.byKey.set(k, keep.id);
+      }
+      this.touch(keep.id);
+    }
+  }
 }
 
 async function insertLine(tx, orgId, invoiceId, line, extra) {
@@ -1566,6 +1611,7 @@ async function runInvoicing(opts) {
     if (opts.extraPhase) await opts.extraPhase(tx, { runId, book, plan, summary, clientRecipient, profiles });
 
     // Totals, status and recipient snapshot for every touched draft.
+    await book.mergeSplits();
     for (const [invoiceId, info] of book.touched) {
       const { rows: [inv] } = await tx.query(`SELECT client_id, total FROM invoices WHERE id = $1`, [invoiceId]);
       let rec = clientRecipient.get(inv.client_id);

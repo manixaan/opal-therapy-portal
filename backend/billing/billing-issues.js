@@ -127,6 +127,14 @@ async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId
   return rowCount;
 }
 
+/**
+ * The calendar event an item is about — its own event, else the one its Fix
+ * points at — so the Needs attention list and the invoice can link to it.
+ */
+const ISSUE_EVENT_JOIN = `LEFT JOIN events ie ON ie.id = COALESCE(b.calendar_event_id,
+    CASE WHEN b.fix_target->>'eventId' ~ '^[0-9a-fA-F-]{36}$' THEN (b.fix_target->>'eventId')::uuid END)`;
+const ISSUE_EVENT_COLUMNS = 'ie.id::text AS event_id, ie.title AS event_title, ie.start_time AS event_start, ie.is_deleted AS event_deleted';
+
 async function listIssues(q, orgId, { status = 'OPEN', type, clientId, limit = 500 } = {}) {
   const params = [orgId];
   const where = ['b.organisation_id = $1'];
@@ -136,8 +144,8 @@ async function listIssues(q, orgId, { status = 'OPEN', type, clientId, limit = 5
   params.push(Math.min(Number(limit) || 500, 2000));
   const { rows } = await q.query(
     `SELECT b.*, i.invoice_number, t.name AS trip_name, u.name AS practitioner_name,
-            bp.participant_name AS client_name
-       FROM billing_issues b
+            bp.participant_name AS client_name, ${ISSUE_EVENT_COLUMNS}
+       FROM billing_issues b ${ISSUE_EVENT_JOIN}
        LEFT JOIN invoices i ON i.id = b.invoice_id
        LEFT JOIN trips t ON t.id = b.trip_id
        LEFT JOIN users u ON u.id = b.practitioner_user_id
@@ -148,4 +156,4 @@ async function listIssues(q, orgId, { status = 'OPEN', type, clientId, limit = 5
   return rows.map(r => ({ ...r, label: (ISSUE_TYPES[r.issue_type] || {}).label || r.issue_type }));
 }
 
-module.exports = { ISSUE_TYPES, RETIRED_ISSUE_TYPES, closeRetired, IssueCollector, upsertIssue, resolveStale, listIssues };
+module.exports = { ISSUE_EVENT_JOIN, ISSUE_EVENT_COLUMNS, ISSUE_TYPES, RETIRED_ISSUE_TYPES, closeRetired, IssueCollector, upsertIssue, resolveStale, listIssues };

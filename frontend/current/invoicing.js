@@ -358,7 +358,7 @@
           '<td>' + esc(i.practitioner_names || '—') + '</td>' +
           '<td>' + dmy(i.issue_date) + '</td><td>' + dmy(i.due_date) + '</td>' +
           '<td class="num">' + money(i.total) + '</td>' +
-          '<td>' + pill(i.display_status) + (i.open_issues ? ' <span class="inv-dim">' + i.open_issues + ' issue' + (i.open_issues === 1 ? '' : 's') + '</span>' : '') + '</td>' +
+          '<td>' + pill(i.display_status) + (i.open_issues ? ' <span class="inv-pill NEEDS_ATTENTION" title="Open this invoice to see what needs attention">⚠ ' + i.open_issues + ' to fix</span>' : '') + '</td>' +
           '<td>' + (i.xero_state === 'PUSHED' ? '<span class="inv-pill xero" title="Copied to Xero">Xero</span> ' : i.xero_state === 'FAILED' ? '<span class="inv-pill NEEDS_ATTENTION" title="Not copied to Xero">Xero ✕</span> ' : '') +
             (i.sent_status === 'SENT' ? '<span class="inv-pill SENT">Sent</span>'
             : i.sent_status === 'FAILED' ? '<span class="inv-pill NEEDS_ATTENTION" title="' + esc(i.email_last_error || '') + '">Send failed</span>'
@@ -685,7 +685,7 @@
     if (inv.source_changed_after_finalise) banners += '<div class="inv-error">Source event changed after invoice finalisation. This invoice has not been altered — use <strong>Void &amp; reissue</strong> to correct it, or dismiss the attention item if no correction is needed.</div>';
     if (inv.status === 'VOID') banners += '<div class="inv-note">Voided ' + dt(inv.voided_at) + (inv.voided_by_name ? ' by ' + esc(inv.voided_by_name) : '') + ': ' + esc(inv.void_reason || '') + (inv.reissued_as_id ? ' · Reissued as <button class="inv-link" data-inv="open" data-id="' + esc(inv.reissued_as_id) + '">' + esc(inv.reissued_as_number) + '</button>' : '') + '</div>';
     if (inv.reissue_of_number) banners += '<div class="inv-note">Reissue of ' + esc(inv.reissue_of_number) + '.</div>';
-    (d.issues || []).forEach(function (i) { banners += '<div class="' + (i.severity === 'BLOCKING' ? 'inv-warn' : 'inv-note') + '">' + esc(i.message) + ' ' + fixButton(i) + '</div>'; });
+    (d.issues || []).forEach(function (i) { banners += '<div class="' + (i.severity === 'BLOCKING' ? 'inv-warn' : 'inv-note') + '">' + esc(i.message) + ' ' + fixButton(i) + issueSource(i) + '</div>'; });
 
     var lines = d.lines.filter(function (l) { return l.line_status !== 'VOIDED'; });
     var lineRows = lines.map(function (l) {
@@ -939,6 +939,14 @@
   // Every attention item has one "Fix": a pop-up asking only for the missing
   // data where the portal can take the answer, otherwise straight to the place
   // where it is fixed (the calendar, rate cards, a trip).
+  /* The calendar event an attention item is about, as the same source link the
+     invoice lines carry (it opens the event; Back returns here). */
+  function issueSource(i) {
+    if (!i || !i.event_id) return '';
+    var text = 'Source: calendar event · ' + esc(i.event_title || '') + (i.event_start ? ' · ' + dt(i.event_start) : '');
+    return i.event_deleted ? '<div class="src inv-dim">' + text + ' (deleted)</div>'
+      : '<div class="src"><button type="button" class="inv-link" data-inv="open-event" data-event="' + esc(i.event_id) + '" title="Open this event in the calendar">' + text + '</button></div>';
+  }
   function fixButton(i) {
     if (i && i.id) state.issueCache[i.id] = i;
     var t = (i && i.fix_target) || {};
@@ -1072,7 +1080,7 @@
     if (!r.issues.length) { el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>'; return; }
     el.innerHTML = '<div class="inv-table-wrap"><table class="inv-table"><thead><tr><th>Item</th><th>Client</th><th>Date</th><th>Detail</th><th></th></tr></thead><tbody>' + r.issues.map(function (i) {
       return '<tr><td><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span></td><td>' + esc(i.client_name || i.client_id || '—') + '</td><td>' + dmy(i.service_date) + '</td>' +
-        '<td>' + esc(i.message) + (i.invoice_number ? '<div class="inv-dim">Invoice ' + esc(i.invoice_number) + '</div>' : '') + '</td>' +
+        '<td>' + esc(i.message) + issueSource(i) + (i.invoice_number ? '<div class="inv-dim">Invoice ' + esc(i.invoice_number) + '</div>' : '') + '</td>' +
         '<td style="white-space:nowrap">' + fixButton(i) + ' <button class="btn btn-xs" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button></td></tr>';
     }).join('') + '</tbody></table></div>';
   }
@@ -1532,6 +1540,32 @@
     } else loadOverview();
   }
   function lineById(id) { return ((state.detail && state.detail.lines) || []).find(function (l) { return l.id === id; }); }
+  /* "← Back to INV-2098" on the calendar after a source link, straight back to
+     the invoice (or the list) it was opened from. Gone once the calendar is left. */
+  var SECTION_LABEL = { attention: 'Needs attention', invoices: 'Invoices' };
+  var returnTimer = null;
+  function dropReturnChip() {
+    var c = document.getElementById('inv-return-chip'); if (c) c.remove();
+    if (returnTimer) { clearInterval(returnTimer); returnTimer = null; }
+  }
+  function showReturnChip(ret) {
+    dropReturnChip();
+    var b = document.createElement('button');
+    b.type = 'button'; b.id = 'inv-return-chip'; b.className = 'inv-return-chip';
+    b.textContent = '← Back to ' + ret.label;
+    b.addEventListener('click', function () {
+      dropReturnChip();
+      switchToInvoicing(function () { if (ret.invoiceId) openInvoice(ret.invoiceId); else go(ret.section || 'invoices'); });
+    });
+    document.body.appendChild(b);
+    var seen = false;
+    returnTimer = setInterval(function () {
+      var cal = document.getElementById('view-calendar'), on = !!(cal && cal.classList.contains('active'));
+      if (on) seen = true; else if (seen) dropReturnChip();   // left the calendar some other way
+    }, 500);
+  }
+  window.InvoicingReturn = { show: showReturnChip, drop: dropReturnChip };
+
   function switchToInvoicing(then) {
     if (typeof window.switchTab === 'function') window.switchTab('invoicing');
     setTimeout(function () { boot(); if (then) then(); }, 80);
@@ -1841,6 +1875,9 @@
           break;
         }
         case 'open-event': {
+          // The source link is a reference: remember where it was followed from, for Back.
+          var dInv = state.invoiceId && state.detail && state.detail.invoice && state.detail.invoice.id === state.invoiceId ? state.detail.invoice : null;
+          showReturnChip(dInv ? { invoiceId: dInv.id, label: dInv.invoice_number } : { section: state.section, label: SECTION_LABEL[state.section] || 'Invoicing' });
           var evKey = 'E-' + btn.dataset.event;
           if (typeof window.switchTab === 'function') window.switchTab('calendar');
           window.__pendingEventDetailId = evKey;

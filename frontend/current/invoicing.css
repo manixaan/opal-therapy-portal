@@ -240,3 +240,13 @@ html:where([data-theme="dark"]) .inv-paper .draft-mark { color: var(--danger-ink
 svg.inv-ico { display: block; }
 .btn.inv-undo { display: inline-flex; align-items: center; gap: 6px; }
 .inv-sent-note { font-size: 12px; color: var(--muted, #6b7280); align-self: center; }
+
+/* Back to the invoice after following a source link to the calendar (3 Dec 2026). */
+.inv-return-chip { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 1200;
+  font: inherit; font-size: 13px; font-weight: 600; padding: 9px 16px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--accent, #2f6f63); background: var(--accent, #2f6f63); color: #fff;
+  box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.inv-return-chip:hover { filter: brightness(1.08); }
+.inv-return-chip:focus-visible { outline: 3px solid var(--accent-soft, #cfe5df); outline-offset: 2px; }
+/* Source links on Needs attention items (table rows and invoice banners). */
+.inv-table .src, .inv-warn .src, .inv-note .src { font-size: 12px; margin-top: 4px; }

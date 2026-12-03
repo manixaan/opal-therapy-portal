@@ -330,6 +330,23 @@ describe('non-face-to-face blocks', () => {
     expect(Number(l.mmm_zone)).toBe(7);   // case noting: the client's own zone (3 Dec 2026)
   });
 
+  test('an untimed block is flagged on the client\'s open draft in the list and on the invoice, with its calendar source (3 Dec 2026)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'r1', planManaged('Ray One', 1));
+    await session_(pr, { clientId: 'r1', clientName: 'Ray One', date: day(0), start: '09:00', minutes: 45, booking: online('r1', 'Ray One') });
+    const b = await block(pr, { date: day(0), start: '10:00', minutes: 30, booking: caseNote('r1', 'Ray One'), eventType: 'admin' });
+    await run(agent, day(0), day(0));
+    const [u] = await openIssues(agent, 'NF2F_UNTIMED');
+    expect(u).toMatchObject({ calendar_event_id: b, event_id: b, event_title: 'case-noting', event_deleted: false });
+    expect(u.event_start).toBeTruthy();
+    const [inv] = await invoices(agent);
+    expect(inv.open_issues).toBeGreaterThanOrEqual(1);              // the list flags it
+    const d = await detail(agent, inv.id);
+    expect(d.issues.find(i => i.id === u.id)).toMatchObject({ issue_type: 'NF2F_UNTIMED', event_id: b });
+  });
+
   test('timer still running → NF2F_TIMER_RUNNING (warning); stopping it bills the time and the item resolves', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
