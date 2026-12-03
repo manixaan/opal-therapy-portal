@@ -170,7 +170,7 @@ describe('Dismiss', () => {
     expect(lines).toHaveLength(0);
   });
 
-  test('warnings (travel minutes not from the calendar, missing work location) stay dismissed across runs', async () => {
+  test('a missing work location warning stays dismissed across runs; travel priced from the lookup raises nothing (3 Dec 2026)', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
@@ -179,14 +179,12 @@ describe('Dismiss', () => {
     await session_(pr, { clientId: 'w1', clientName: 'Wes One', date: day(0) });
     await session_(nb, { clientId: 'w1', clientName: 'Wes One', date: day(1) });
     await run(agent, day(0), day(4));
-    const tm = await openIssues(agent, 'TRAVEL_MINUTES_NOT_FROM_CALENDAR');
+    expect(await openIssues(agent, 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toHaveLength(0);   // retired
     const wl = await openIssues(agent, 'WORK_LOCATION_NOT_SET');
-    expect(tm.length).toBeGreaterThan(0);
     expect(wl).toHaveLength(1);
     expect(wl[0].severity).toBe('WARNING');
-    for (const i of [...tm, ...wl]) expect((await dismiss(agent, i.id)).status).toBe(200);
+    for (const i of wl) expect((await dismiss(agent, i.id)).status).toBe(200);
     await run(agent, day(0), day(4));
-    expect(await openIssues(agent, 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toHaveLength(0);
     expect(await openIssues(agent, 'WORK_LOCATION_NOT_SET')).toHaveLength(0);
   });
 
@@ -281,7 +279,7 @@ describe('quick fixes resolve the item and it does not come back', () => {
     expect(await openIssues(agent, 'FLIGHT_NO_TRIP')).toHaveLength(0);
   });
 
-  test('online session while working in the region, client with no address: CLIENT_ADDRESS_MISSING; address quick fix prices it at the client zone', async () => {
+  test('online session while working in the region, client with no address: no item, metro rate; once the address is in, the client zone (3 Dec 2026)', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0), day(1)]);
@@ -293,14 +291,13 @@ describe('quick fixes resolve the item and it does not come back', () => {
     // Day 1: from Perth, Una online again — MM1, no address needed.
     await session_(pr, { clientId: 'u1', clientName: 'Una Unknown', date: day(1), start: '13:00', location: '', booking: online('u1', 'Una Unknown') });
     await run(agent, day(0), day(4));
-    const [ca] = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
-    expect(ca).toBeTruthy();
-    expect(ca.client_id).toBe('u1');
-    await profile(agent, 'u1', { serviceAddress: 'Una home, Zone MM7' });
-    const qf = await agent.post(`/api/invoicing/issues/${ca.id}/quick-fix`).send({});
-    expect(qf.status).toBe(202);
-    expect((await waitJob(agent, qf.body.job.jobId)).state).toBe('DONE');
+    // Online never needs the client's address (owner, 3 Dec 2026): billed at MM1, nothing queued.
     expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
+    const { rows: before } = await db.pool.query(
+      `SELECT mmm_zone FROM invoice_lines WHERE client_id = 'u1' AND component = 'SESSION' AND line_status = 'ACTIVE'`);
+    expect(before.map(r => Number(r.mmm_zone))).toEqual([1, 1]);
+    // With the address in, the run prices the in-region day at the client's zone.
+    await profile(agent, 'u1', { serviceAddress: 'Una home, Zone MM7' });
     await run(agent, day(0), day(4));
     expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
     const { rows } = await db.pool.query(

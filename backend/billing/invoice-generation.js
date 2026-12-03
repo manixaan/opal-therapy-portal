@@ -377,9 +377,6 @@ async function prepare(q, orgId, opts) {
       const what = `${x.serviceTitle || 'Support activity'} on ${S.displayDate(x.date)}`;
       if (!prac) {
         x.blocked = true;
-        issues.raise('SPLOSE_ACTIVITY_PRACTITIONER_UNMAPPED', { clientId: x.clientId, serviceDate: x.date, extraKey: x.id,
-          message: `${x.clientName || 'Client'}'s Splose ${what} is by a Splose practitioner who is not linked to a portal user. Link them in Users & Roles, then reprocess.`,
-          fixTarget: { kind: 'users' } });
       } else {
         // Work timed on an Opal non-face-to-face block for the same client at the same time is the same work: Opal's timer wins.
         const start = Date.parse(x.activity.start), end = Date.parse(x.activity.end);
@@ -387,9 +384,6 @@ async function prepare(q, orgId, opts) {
           && Date.parse(n.block.start_time) < end && Date.parse(n.block.end_time) > start);
         if (dup) {
           skip('duplicates_nf2f');
-          issues.raise('SPLOSE_ACTIVITY_DUPLICATES_NF2F', { clientId: x.clientId, practitionerId: prac.userId, serviceDate: x.date, extraKey: x.id,
-            message: `${x.clientName || 'Client'}'s Splose ${what} overlaps the timed non-face-to-face block "${dup.block.title || 'Non-face-to-face'}". Only the Opal timer is billed.`,
-            fixTarget: { kind: 'event', eventId: dup.block.id, date: x.date } });
           continue;
         }
       }
@@ -463,8 +457,6 @@ async function prepare(q, orgId, opts) {
         entry.rate = RC.resolveRule(cards, { serviceDate: ev.local_date, mmm, discipline: 'OT' });
         if (!entry.rate) {
           entry.blocked = true;
-          issues.raise('RATE_UNAVAILABLE', { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id,
-            serviceDate: ev.local_date, message: issueMessage('RATE_UNAVAILABLE', ev, p, mmm), fixTarget: { kind: 'rate_cards' } });
         }
       }
       entry.payer = BP.resolvePayer(p);
@@ -493,8 +485,6 @@ async function prepare(q, orgId, opts) {
       entry.rate = RC.resolveRule(cards, { serviceDate: n.block.local_date, mmm, discipline: 'OT' });
       if (!entry.rate) {
         entry.blocked = true;
-        issues.raise('RATE_UNAVAILABLE', { eventId: n.block.id, clientId: n.part.clientId, practitionerId: n.block.user_id,
-          serviceDate: n.block.local_date, message: issueMessage('RATE_UNAVAILABLE', n.ev, p, mmm), fixTarget: { kind: 'rate_cards' } });
       }
     }
     entry.payer = BP.resolvePayer(p);
@@ -523,16 +513,11 @@ async function prepare(q, orgId, opts) {
       entry.rate = RC.resolveRule(cards, { serviceDate: x.date, mmm: zone.mmm, discipline: 'OT' });
       if (!entry.rate) {
         entry.blocked = true;
-        issues.raise('RATE_UNAVAILABLE', { clientId: x.clientId, serviceDate: x.date, extraKey: x.id,
-          message: issueMessage('RATE_UNAVAILABLE', ev, p, zone.mmm), fixTarget: { kind: 'rate_cards' } });
       } else if (x.activity.itemCode && SB.baseItemCode(x.activity.itemCode) !== entry.rate.rule.sessionItemCode
         // A Splose activity coded at any zone's session item is still the same OT work:
         // non-face-to-face is billed at MM1 whatever zone Splose coded it at.
         && !cards.some(c => (c.rules || []).some(r => r.sessionItemCode === SB.baseItemCode(x.activity.itemCode)))) {
         entry.blocked = true;
-        issues.raise('SPLOSE_ACTIVITY_ITEM_UNSUPPORTED', { clientId: x.clientId, serviceDate: x.date, extraKey: x.id,
-          message: `${x.clientName || 'Client'}'s Splose ${x.serviceTitle || 'support activity'} on ${S.displayDate(x.date)} uses support item ${x.activity.itemCode}, which the rate card does not price (it prices ${entry.rate.rule.sessionItemCode}). Bill it by hand or add a rate card for it.`,
-          fixTarget: { kind: 'rate_cards' } });
       }
     }
     entry.payer = BP.resolvePayer(p);
@@ -605,14 +590,8 @@ async function prepare(q, orgId, opts) {
   for (const [key, list] of days) {
     const [userId, date] = key.split('|');
     const blocked = list.filter(s => s.blocked);
-    if (blocked.length) {
-      for (const s of list.filter(x => !x.blocked)) {
-        issues.raise('TRAVEL_DAY_DEFERRED', { eventId: s.ev.id, clientId: s.ev.client_id, practitionerId: userId, serviceDate: date,
-          message: `Travel for ${S.displayDate(date)} (${s.ev.practitioner_name}) waits until the day's other ${blocked.length === 1 ? 'session is' : `${blocked.length} sessions are`} billable, so the day's travel is divided correctly.`,
-          fixTarget: { kind: 'event', eventId: blocked[0].ev.id, date } });
-      }
-      continue;
-    }
+    // Travel waits (quietly) until every session that day is billable, so it is divided correctly.
+    if (blocked.length) continue;
     const ordered = list.map(s => s.ev).sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
     // Facts for a possible trip home decide between chaining and going back to base.
     const cand = DR.candidatePairs({ user: list[0].ev, date, sessions: ordered });
@@ -643,7 +622,6 @@ async function prepare(q, orgId, opts) {
   for (const d of dayPlans) {
     let failed = false;
     const dayCal = calendarMinutes.get(`${d.userId}|${d.date}`) || null;
-    let estimated = 0;
     // What the calendar shows for the day (a via-home detour as its own legs), for the snapshot's comparison.
     d.calendarMinutes = 0; d.legsNotOnCalendar = 0; d.failedLegs = 0; d.notLookedUpLegs = 0;
     for (const leg of d.route.legs) {
@@ -668,7 +646,6 @@ async function prepare(q, orgId, opts) {
       if (f && f.status === 'ok') {
         leg.minutes = cal != null ? cal : f.minutes; leg.km = f.km; leg.provider = f.provider;
         leg.minutesSource = cal != null ? 'calendar' : 'route lookup';
-        if (cal == null && needed && !leg.detour) estimated++;   // a detour's direct drive is a comparison, not a drive
       }
       else if (needed && f && f.status === 'not_cached') {
         // Dry run only: the route was never looked up — a real run would ask the maps provider.
@@ -676,10 +653,6 @@ async function prepare(q, orgId, opts) {
       }
       else if (needed) {
         failed = true; d.failedLegs++;
-        issues.raise('TRAVEL_ROUTE_FAILED', { eventId: leg.toEventId || leg.fromEventId, practitionerId: d.userId, serviceDate: d.date, extraKey: leg.id,
-          clientId: (d.list.find(s => s.ev.id === (leg.toEventId || leg.fromEventId)) || {}).ev?.client_id || null,
-          message: `No route could be calculated for ${S.displayDate(d.date)}: ${leg.origin} → ${leg.destination}. Check both addresses or enter the route manually.`,
-          fixTarget: { kind: 'route', origin: leg.origin, destination: leg.destination, date: d.date } });
       }
     }
     if (failed) { d.failed = true; continue; }
@@ -704,11 +677,6 @@ async function prepare(q, orgId, opts) {
       if (detourMin != null && detourMin < directMin) { billed = detourMin; chose = 'detour'; }
       if (leg) { leg.directMinutes = directMin; leg.detourMinutes = detourMin; leg.minutes = billed; leg.billedAs = chose; }
       d.reviewNotes.push(`${S.displayDate(d.date)}: ${fromP} → ${via} → ${toP} = ${detourMin == null ? 'not priced' : detourMin + ' min'}; direct ${directMin} min; billed the lesser (${billed} min, ${chose}).`);
-    }
-    if (estimated) {
-      issues.raise('TRAVEL_MINUTES_NOT_FROM_CALENDAR', { practitionerId: d.userId, serviceDate: d.date, extraKey: d.userId,
-        message: `${estimated} travel leg${estimated === 1 ? '' : 's'} on ${S.displayDate(d.date)} (${d.list[0].ev.practitioner_name}) ${estimated === 1 ? 'was' : 'were'} priced from the route lookup, because the calendar had not recorded ${estimated === 1 ? 'its' : 'their'} minutes. Open that day on the calendar while it shows the travel, then reprocess — or check the minutes on the draft.`,
-        fixTarget: { kind: 'event', eventId: d.list[0].ev.id, date: d.date } });
     }
     const inOrder = [...d.list].sort((a, b) => new Date(a.ev.start_time) - new Date(b.ev.start_time));
     d.allocation = T.allocateDay({
@@ -741,14 +709,7 @@ async function prepare(q, orgId, opts) {
 
   // 4b. Remote trips with total travel hours: all of it ÷ clients seen on the trip (rule 11).
   for (const { trip, list } of tripPools.values()) {
-    if (list.some(s => s.blocked)) {
-      for (const s of list.filter(x => !x.blocked)) {
-        issues.raise('TRAVEL_DAY_DEFERRED', { eventId: s.ev.id, clientId: s.ev.client_id, practitionerId: s.ev.user_id, serviceDate: s.ev.local_date,
-          message: `Travel for trip "${trip.name}" waits until every session on the trip is billable, so its ${trip.travel_hours} h are divided correctly.`,
-          fixTarget: { kind: 'trip', tripId: trip.id } });
-      }
-      continue;
-    }
+    if (list.some(s => s.blocked)) continue;
     const inOrder = [...list].sort((a, b) => new Date(a.ev.start_time) - new Date(b.ev.start_time));
     const minutes = Math.round(Number(trip.travel_hours) * 6000) / 100;
     const pool = T.allocateDay({
@@ -939,12 +900,14 @@ function pricedZone(ev, res, p, raw, whereWorking) {
     if (cz != null && cz < raw.mmm) {
       return { mmm: cz, snapshot: { ...(raw.snapshot || {}), zone: cz, deliveredZone: raw.mmm, source: `capped at the client's own zone (MM${cz})` } };
     }
+    // Above metro with the client's own zone unknown: the cap might lower it,
+    // so the client's address is asked for (in person only — owner, 3 Dec 2026).
+    if (cz == null && raw.mmm > 1) return { mmm: null };
     return raw;
   }
   const here = whereWorking(ev.user_id, ev.local_date);
-  if (cz == null) {
-    return here === 1 ? { mmm: 1, snapshot: { zone: 1, source: 'online from the metro base — MM1 rate' } } : raw;
-  }
+  // Online, the client's address is never needed (owner, 3 Dec 2026): unknown zone → metro rate.
+  if (cz == null) return { mmm: 1, snapshot: { zone: 1, source: "online, client's zone not known — MM1 rate" } };
   const z = Math.min(cz, here);
   return { mmm: z, snapshot: { ...(raw.snapshot || {}), zone: z, clientZone: cz, workingFromZone: here,
     source: z === cz ? "online while working in the client's region" : `online from MM${here} — capped at MM${z}` } };
@@ -964,12 +927,10 @@ function issueMessage(type, ev, p, mmm) {
   switch (type) {
     case 'EVENT_NO_CLIENT': return `"${ev.title || 'Event'}" on ${when} has no client linked.`;
     case 'EVENT_NO_SERVICE_TYPE': return `${who}'s event on ${when} has no service type (not categorised as a Client Appointment).`;
-    case 'INVALID_DURATION': return `${who}'s session on ${when} has an invalid duration.`;
     case 'EVENT_NO_LOCATION': return `${who}'s in-person session on ${when} has no location.`;
     case 'CLIENT_ADDRESS_MISSING': return `${who} has no service address, so the MMM zone cannot be determined.`;
     case 'MMM_REVIEW': return `${who}'s address sits near an MMM boundary (computed MM${p.mmm_zone}). Confirm or override the zone.`;
     case 'MMM_UNRESOLVED': return `${who}'s MMM zone could not be resolved from their address${p && p.mmm_review_reason ? ` (${p.mmm_review_reason.replace(/_/g, ' ')})` : ''}.`;
-    case 'RATE_UNAVAILABLE': return `No active rate card covers MM${mmm} on ${when} for ${who}.`;
     case 'CLIENT_MISSING_PAYER': return `${who} has no invoice recipient (plan manager / payer). The draft will not be addressed until one is set.`;
     case 'NDIS_NUMBER_MISSING': return `${who} has no NDIS number on their billing profile.`;
     default: return type;
@@ -1315,6 +1276,7 @@ async function runInvoicing(opts) {
     if (opts.progress) opts.progress('Saving drafts');
     await tx.query('BEGIN');
     await tx.query(`SELECT pg_advisory_xact_lock(hashtext('opal-invoicing:' || $1::text))`, [orgId]);
+    await Issues.closeRetired(tx, orgId);   // retired checks (3 Dec 2026) leave Needs attention
     const { rows: [run] } = await tx.query(
       `INSERT INTO invoice_runs (organisation_id, kind, trip_id, period_start, period_end, practitioner_user_id, created_by_user_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
@@ -1379,18 +1341,9 @@ async function runInvoicing(opts) {
             book.touch(claim.invoice_id);
           }
         }
-      } else if (!s.travelByTrip) {
-        // The day's route could not be worked out this run: draft travel lines
-        // from an earlier run are kept, but may be stale — say so.
-        const stale = ['TRAVEL_LABOUR', 'TRAVEL_KM'].map(c => claims.get(`${ev.id}|${c}`))
-          .filter(c => c && c.line_status === 'ACTIVE' && OPEN_STATUSES.includes(c.invoice_status));
-        if (stale.length) {
-          issues.raise('TRAVEL_NOT_RECOMPUTED', { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id, serviceDate: ev.local_date,
-            invoiceId: stale[0].invoice_id, extraKey: 'travel',
-            message: `Travel for ${ev.client_name || 'the client'}'s session on ${S.displayDate(ev.local_date)} could not be recalculated (the day's route was not worked out), so the draft keeps its earlier travel lines. Check the calendar's travel for that day, then reprocess.`,
-            fixTarget: { kind: 'invoice', invoiceId: stale[0].invoice_id, eventId: ev.id, date: ev.local_date } });
-        }
       }
+      // The day's route could not be worked out this run: draft travel lines
+      // from an earlier run are kept as they are (no notice — owner, 3 Dec 2026).
     }
 
     // Non-face-to-face: one line per client share, claimed per block per client.

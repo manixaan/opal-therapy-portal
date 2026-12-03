@@ -286,7 +286,8 @@ describe('eligibility', () => {
   test('missing inputs become issues, never guesses', () => {
     expect(S.evaluateEvent({ ...past, client_id: null, location: null, event_type: 'outlook' }, { now }).issues)
       .toEqual(['EVENT_NO_CLIENT', 'EVENT_NO_SERVICE_TYPE', 'EVENT_NO_LOCATION']);
-    expect(S.evaluateEvent({ ...past, end_time: past.start_time }, { now }).issues).toEqual(['INVALID_DURATION']);
+    // No length is simply not billed — no Needs attention item (3 Dec 2026).
+    expect(S.evaluateEvent({ ...past, end_time: past.start_time }, { now })).toEqual({ state: 'SKIP', reason: 'invalid_duration' });
     expect(S.evaluateEvent({ ...past, location: null, is_teams_meeting: true }, { now }).state).toBe('BILLABLE');
   });
 });

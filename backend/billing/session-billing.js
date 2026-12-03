@@ -57,7 +57,8 @@ function evaluateEvent(ev, { now = new Date(), completionRule = 'PAST_CONFIRMED'
   if (!ev.client_id) issues.push('EVENT_NO_CLIENT');
   if (ev.event_type !== 'therapy') issues.push('EVENT_NO_SERVICE_TYPE');
   const minutes = durationMinutes(ev);
-  if (!(minutes > 0) || minutes > MAX_SESSION_MINUTES) issues.push('INVALID_DURATION');
+  // No length (or an implausible one) is simply not billed — no Needs attention item (owner, 3 Dec 2026).
+  if (!(minutes > 0) || minutes > MAX_SESSION_MINUTES) return { state: 'SKIP', reason: 'invalid_duration' };
   const telehealth = isTelehealth(ev);
   const located = hasLocation != null ? hasLocation : !!(ev.location || (ev.manual_location && ev.manual_location.address));
   if (!telehealth && !located) issues.push('EVENT_NO_LOCATION');

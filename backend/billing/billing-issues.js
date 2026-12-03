@@ -12,7 +12,6 @@
 const ISSUE_TYPES = Object.freeze({
   CLIENT_MISSING_PAYER:      { severity: 'BLOCKING', label: 'Client missing payer' },
   NDIS_NUMBER_MISSING:       { severity: 'BLOCKING', label: 'NDIS number missing' },
-  CLIENT_PROFILE_MISSING:    { severity: 'BLOCKING', label: 'Client has no billing profile' },
   CLIENT_ADDRESS_MISSING:    { severity: 'BLOCKING', label: 'Client address missing' },
   MMM_UNRESOLVED:            { severity: 'BLOCKING', label: 'MMM cannot be resolved' },
   MMM_REVIEW:                { severity: 'BLOCKING', label: 'MMM needs confirmation' },
@@ -20,7 +19,6 @@ const ISSUE_TYPES = Object.freeze({
   SESSION_MMM_REVIEW:        { severity: 'BLOCKING', label: 'Session MMM zone needs confirmation' },
   NF2F_TIMER_RUNNING:        { severity: 'WARNING',  label: 'Non-face-to-face timer still running' },
   NF2F_UNTIMED:              { severity: 'BLOCKING', label: 'Non-face-to-face block has no time entered' },
-  EARLY_INTERVENTION_CODE_PENDING: { severity: 'BLOCKING', label: 'Early Intervention codes not set up yet' },
   BLOCK_AWAITING_REVIEW:     { severity: 'WARNING',  label: 'Calendar block not checked yet' },
   CASE_NOTE_MISSING:         { severity: 'WARNING',  label: 'Session has no case noting' },
   REPORT_NOT_BILLED:         { severity: 'WARNING',  label: 'Report writing not billed anywhere' },
@@ -29,30 +27,32 @@ const ISSUE_TYPES = Object.freeze({
   EVENT_NO_CLIENT:           { severity: 'BLOCKING', label: 'Event has no client' },
   EVENT_NO_LOCATION:         { severity: 'BLOCKING', label: 'Event has no location' },
   EVENT_NO_SERVICE_TYPE:     { severity: 'BLOCKING', label: 'Event has no service type' },
-  INVALID_DURATION:          { severity: 'BLOCKING', label: 'Invalid duration' },
-  RATE_UNAVAILABLE:          { severity: 'BLOCKING', label: 'Rate unavailable for service date' },
-  TRAVEL_ROUTE_FAILED:       { severity: 'BLOCKING', label: 'Travel route failed' },
-  TRAVEL_DAY_DEFERRED:       { severity: 'WARNING',  label: 'Travel for this day is waiting on another session' },
   TRAVEL_MIXED_ZONE_DAY:     { severity: 'WARNING',  label: 'Travel day mixes MMM zones — review' },
   TRAVEL_MINUTES_IMPLAUSIBLE: { severity: 'BLOCKING', label: 'Calendar travel minutes far from the route' },
-  TRAVEL_MINUTES_NOT_FROM_CALENDAR: { severity: 'WARNING', label: 'Travel minutes not recorded by the calendar' },
   TRAVEL_BLOCK_NOT_INVOICED: { severity: 'WARNING',  label: 'Travel block not billed' },
   WORK_LOCATION_NOT_SET:     { severity: 'WARNING',  label: 'Day work location not set (no start/end travel leg)' },
   TRIP_COST_INCOMPLETE:      { severity: 'BLOCKING', label: 'Trip cost incomplete' },
   TRIP_ALLOCATION_CHANGED:   { severity: 'BLOCKING', label: 'Trip allocation changed after invoice finalised' },
-  ALREADY_BILLED_CONFLICT:   { severity: 'WARNING',  label: 'Already billed conflict' },
   SOURCE_CHANGED_AFTER_FINALISE: { severity: 'BLOCKING', label: 'Source event changed after invoice finalisation' },
   // Lines the run must not change, flagged instead (1 Dec 2026)
   CALENDAR_CHANGED_SINCE_EDIT: { severity: 'WARNING',  label: 'Calendar changed since this line was edited' },
-  TRAVEL_NOT_RECOMPUTED:     { severity: 'WARNING',  label: 'Travel could not be recalculated' },
   INVOICED_LINE_DIFFERS:     { severity: 'BLOCKING', label: 'Invoiced line no longer matches the calendar' },
   // Splose as a billing source (billing/splose-billing-source.js, migration 082)
   SPLOSE_UNAVAILABLE:        { severity: 'WARNING',  label: 'Splose could not be checked' },
   SPLOSE_DOUBLE_BILLED:      { severity: 'BLOCKING', label: 'Invoiced in both Splose and Opal' },
-  SPLOSE_ACTIVITY_PRACTITIONER_UNMAPPED: { severity: 'BLOCKING', label: 'Splose practitioner not linked to a portal user' },
-  SPLOSE_ACTIVITY_ITEM_UNSUPPORTED:      { severity: 'BLOCKING', label: 'Splose support item not on the rate card' },
-  SPLOSE_ACTIVITY_DUPLICATES_NF2F:       { severity: 'WARNING',  label: 'Splose activity overlaps a timed non-face-to-face block' },
 });
+
+/**
+ * Checks the owner retired from Needs attention (3 Dec 2026). They are no
+ * longer raised; any still open from before are closed at the next run.
+ */
+const RETIRED_ISSUE_TYPES = Object.freeze(['CLIENT_PROFILE_MISSING', 'EARLY_INTERVENTION_CODE_PENDING', 'INVALID_DURATION', 'RATE_UNAVAILABLE', 'TRAVEL_ROUTE_FAILED', 'TRAVEL_DAY_DEFERRED', 'TRAVEL_MINUTES_NOT_FROM_CALENDAR', 'ALREADY_BILLED_CONFLICT', 'TRAVEL_NOT_RECOMPUTED', 'SPLOSE_ACTIVITY_PRACTITIONER_UNMAPPED', 'SPLOSE_ACTIVITY_ITEM_UNSUPPORTED', 'SPLOSE_ACTIVITY_DUPLICATES_NF2F']);
+
+async function closeRetired(q, orgId) {
+  await q.query(
+    `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(), resolution_note = 'Check retired'
+      WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type = ANY($2)`, [orgId, RETIRED_ISSUE_TYPES]);
+}
 
 /**
  * Collects issues during a run, then flushes them in one pass.
@@ -148,4 +148,4 @@ async function listIssues(q, orgId, { status = 'OPEN', type, clientId, limit = 5
   return rows.map(r => ({ ...r, label: (ISSUE_TYPES[r.issue_type] || {}).label || r.issue_type }));
 }
 
-module.exports = { ISSUE_TYPES, IssueCollector, upsertIssue, resolveStale, listIssues };
+module.exports = { ISSUE_TYPES, RETIRED_ISSUE_TYPES, closeRetired, IssueCollector, upsertIssue, resolveStale, listIssues };

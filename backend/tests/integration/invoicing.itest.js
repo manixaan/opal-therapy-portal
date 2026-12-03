@@ -247,13 +247,13 @@ describe('normal invoicing', () => {
     route('Cal Base Rd, Perth WA 6000', 'CM home, Perth WA 6000', 18, 11);
     const ev = await event(pr, { clientId: 'cm1', clientName: 'Calendar Client', date: d, start: '10:00', location: 'CM home, Perth WA 6000' });
 
-    // No recorded minutes yet: the lookup prices it and the run says so.
+    // No recorded minutes yet: the lookup prices it, quietly (3 Dec 2026).
     await run(agent, d, d);
     let [inv] = await invoices(agent);
     let lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
     expect(lab.quantity).toBe('0.4700');   // 2 dp (2 Dec 2026)                                 // 18 out + 10 home = 28 ≤ 30
     const iss = (await agent.get('/api/invoicing/issues')).body.issues || [];
-    expect(iss.some((i) => i.issue_type === 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toBe(true);
+    expect(iss.some((i) => i.issue_type === 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toBe(false);
 
     // The calendar recorded 25 min (traffic). The draft follows it.
     const leg = { origin: 'Cal Base Rd, Perth WA 6000', destination: 'CM home, Perth WA 6000', minutes: 25, ownerEventId: ev, side: 'before' };
@@ -544,7 +544,8 @@ describe('normal invoicing', () => {
     await event(pr, { clientId: 'ok', clientName: 'Fine', date: day(1), location: 'NOWHERE street, Perth WA 6000' });
     await run(agent, day(0), day(1));
     const types = (await agent.get('/api/invoicing/issues')).body.issues.map(i => i.issue_type);
-    expect(types).toEqual(expect.arrayContaining(['SESSION_MMM_UNRESOLVED', 'TRAVEL_ROUTE_FAILED']));
+    expect(types).toContain('SESSION_MMM_UNRESOLVED');
+    expect(types).not.toContain('TRAVEL_ROUTE_FAILED');   // retired (3 Dec 2026): travel is held quietly
     const list = await invoices(agent);
     expect(list.map(i => i.client_id)).toEqual(['ok']);
     const d = await detail(agent, list[0].id);
@@ -1003,6 +1004,24 @@ describe('session MMM zone — where the session is delivered (migration 074)', 
     // Clearing goes back to the lookup (and so back to the queue).
     await agent.put(`/api/invoicing/events/${ev}/mmm`).send({ zone: null });
     expect((await db.pool.query(`SELECT 1 FROM calendar_event_mmm WHERE event_id = $1`, [ev])).rows).toHaveLength(0);
+  });
+
+  test('the client address is needed only in person above metro; online without it bills MM1 (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'na', { ...planManaged('No Address', 1), serviceAddress: null });
+    await event(pr, { clientId: 'na', clientName: 'No Address', date: day(0), location: 'Microsoft Teams Meeting', extra: { teams: true } });
+    await event(pr, { clientId: 'na', clientName: 'No Address', date: day(1), location: 'Community Hall, Kununurra WA 6743' });
+    await run(agent, day(0), day(1));
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues;
+    const addr = issues.filter(i => i.issue_type === 'CLIENT_ADDRESS_MISSING');
+    expect(addr).toHaveLength(1);                                    // the in-person remote session only
+    const [inv] = await invoices(agent);
+    const sessions = byComp((await detail(agent, inv.id)).lines, 'SESSION');
+    expect(sessions).toHaveLength(1);                                // the online one, at metro
+    expect(sessions[0]).toMatchObject({ mmm_zone: 1, unit_price: '193.99' });
   });
 
   test('online from the metro base is MM1, even for a remote client (30 Nov 2026 rule)', async () => {
