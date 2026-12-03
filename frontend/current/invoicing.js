@@ -939,9 +939,17 @@
   /** Drop a fixed/dismissed item's row in place; the empty message only when none are left. */
   function removeIssueRow(issueId) {
     var b = document.querySelector('#view-invoicing [data-inv="dismiss"][data-id="' + String(issueId).replace(/"/g, '') + '"]');
-    var tr = b && b.closest('tr'); if (!tr) return;
-    var body = tr.parentNode; tr.remove();
-    if (body && !body.children.length) { var el = section(); if (el) el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>'; }
+    var row = b && (b.closest('.inv-attn-row') || b.closest('tr')); if (!row) return;
+    var day = row.closest('.inv-attn-day'), body = row.parentNode;
+    row.remove();
+    if (day) {
+      var left = day.querySelectorAll('.inv-attn-row').length;
+      if (!left) day.remove();
+      else { var c = day.querySelector('.inv-attn-dayhead .inv-dim'); if (c) c.textContent = ' · ' + left + ' item' + (left === 1 ? '' : 's'); }
+    }
+    if (!document.querySelector('#view-invoicing .inv-attn-row') && !(body && body.children && body.children.length)) {
+      var el = section(); if (el) el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>';
+    }
   }
 
   // Every attention item has one "Fix": a pop-up asking only for the missing
@@ -1084,19 +1092,56 @@
   }
 
   // ── Needs attention ──────────────────────────────────────────────────────
+  /* Who an item is about: the client's name, else the name the event or the
+     message gives (Splose ids only as a last resort). */
+  function attnWho(i) {
+    if (i.client_name) return i.client_name;
+    var t = String(i.event_title || '');
+    var m = t.match(/[—–-]\s*([^—–-]+)$/);
+    if (m && i.client_id) return m[1].trim();
+    var mm = String(i.message || '').match(/^(?:.*?\bfor )?([A-Z][a-z'’-]+(?: [A-Z][a-z'’-]+)+)/);
+    if (mm && i.client_id) return mm[1];
+    return i.client_id ? 'Client ' + i.client_id : (i.practitioner_name || '');
+  }
+  function attnDay(ymd) {
+    if (!ymd) return 'No date';
+    var p = String(ymd).slice(0, 10).split('-').map(Number);
+    return new Date(Date.UTC(p[0], p[1] - 1, p[2])).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  }
+  function attnTime(iso) {
+    var d = new Date(iso); if (isNaN(d)) return '';
+    return d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', timeZone: 'Australia/Perth' });
+  }
+  // Cards grouped by day (owner, 4 Dec 2026): the item and who it is about on
+  // one line with Dismiss, the message full width beneath, then its event. The
+  // whole card opens the item — its event slides in on the calendar beside the
+  // list (wide screens), or its fix opens. Fixes are picked up within seconds.
   async function renderAttention(el) {
     var r = await get('/issues');
     if (!r.issues.length) { el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>'; return; }
-    // The whole row opens the item (owner, 4 Dec 2026): its event slides in on
-    // the calendar beside the list (wide screens), or its fix opens. Dismiss is
-    // the one button. Fixes are picked up within seconds and the row leaves.
-    el.innerHTML = '<div class="inv-table-wrap"><table class="inv-table inv-attn"><thead><tr><th>Item</th><th>Client</th><th>Date</th><th>Detail</th><th></th></tr></thead><tbody>' + r.issues.map(function (i) {
-      state.issueCache[i.id] = i;
-      return '<tr class="clickable inv-attn-row" data-inv="attn-row" data-id="' + esc(i.id) + '" data-event="' + esc(i.event_id || '') + '" tabindex="0" title="Open this item">' +
-        '<td><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span></td><td>' + esc(i.client_name || i.client_id || '—') + '</td><td>' + dmy(i.service_date) + '</td>' +
-        '<td>' + esc(i.message) + (i.event_title ? '<div class="inv-dim">' + esc(i.event_title) + (i.event_start ? ' · ' + dt(i.event_start) : '') + '</div>' : '') + (i.invoice_number ? '<div class="inv-dim">Invoice ' + esc(i.invoice_number) + '</div>' : '') + '</td>' +
-        '<td style="white-space:nowrap"><button class="btn inv-dismiss" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button></td></tr>';
-    }).join('') + '</tbody></table></div>';
+    var days = [], byDay = {};
+    r.issues.slice().sort(function (a, b) {
+      return String(b.service_date || '').localeCompare(String(a.service_date || '')) || (a.severity === b.severity ? 0 : a.severity === 'BLOCKING' ? -1 : 1);
+    }).forEach(function (i) {
+      var k = String(i.service_date || '').slice(0, 10);
+      if (!byDay[k]) { byDay[k] = []; days.push(k); }
+      byDay[k].push(i);
+    });
+    el.innerHTML = '<div class="inv-attn-list">' + days.map(function (k) {
+      var list = byDay[k];
+      return '<section class="inv-attn-day" data-day="' + esc(k) + '"><h3 class="inv-attn-dayhead">' + esc(attnDay(k)) + '<span class="inv-dim"> · ' + list.length + ' item' + (list.length === 1 ? '' : 's') + '</span></h3>' +
+        list.map(function (i) {
+          state.issueCache[i.id] = i;
+          var ev = i.event_title ? esc(i.event_title) + (i.event_start ? ' · ' + esc(attnTime(i.event_start)) : '') : '';
+          return '<div class="inv-attn-row inv-attn-card ' + (i.severity === 'BLOCKING' ? 'blocking' : 'warning') + '" data-inv="attn-row" data-id="' + esc(i.id) + '" data-event="' + esc(i.event_id || '') + '" tabindex="0" role="button" aria-label="' + esc(i.label + ': ' + i.message) + '">' +
+            '<div class="inv-attn-top"><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span>' +
+              '<span class="inv-attn-who">' + esc(attnWho(i)) + '</span>' +
+              '<button class="btn inv-dismiss" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button></div>' +
+            '<div class="inv-attn-msg">' + esc(i.message) + '</div>' +
+            ((ev || i.invoice_number) ? '<div class="inv-attn-meta">' + (ev ? '<span class="inv-attn-ev">' + ev + '</span>' : '') + (i.invoice_number ? '<span>Invoice ' + esc(i.invoice_number) + '</span>' : '') + '</div>' : '') +
+          '</div>';
+        }).join('') + '</section>';
+    }).join('') + '</div>';
     if (split.active()) split.markAttention();
   }
 
@@ -2054,7 +2099,7 @@
           if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING'].indexOf(di.issue_type) >= 0) {
             if (!(await confirmIt('This hides the item for now, but it comes back on the next update until the client’s details are filled in. Dismiss it?'))) break;
           } else if (di.severity === 'BLOCKING') {
-            if (!(await confirmIt('Dismissing this means what it holds back will NOT be billed, and you will not be asked again. Use Fix to bill it. Dismiss anyway?'))) break;
+            if (!(await confirmIt('Dismissing this means what it holds back will NOT be billed, and you will not be asked again. To bill it, open the item and fix it instead. Dismiss anyway?'))) break;
           }
           await post('/issues/' + id + '/dismiss', {}); loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
@@ -2228,7 +2273,7 @@
     if (tab) setTimeout(boot, 50);
   });
   document.addEventListener('keydown', function (e) {
-    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('#view-invoicing th[data-inv="sort"], #view-invoicing tr.inv-attn-row')) { e.preventDefault(); act(e.target); }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('#view-invoicing th[data-inv="sort"], #view-invoicing .inv-attn-row')) { e.preventDefault(); act(e.target); }
   });
   document.addEventListener('change', function (e) {
     var t = e.target;
