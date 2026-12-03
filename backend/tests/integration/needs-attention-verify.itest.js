@@ -345,6 +345,12 @@ describe('non-face-to-face blocks', () => {
     expect(inv.open_issues).toBeGreaterThanOrEqual(1);              // the list flags it
     const d = await detail(agent, inv.id);
     expect(d.issues.find(i => i.id === u.id)).toMatchObject({ issue_type: 'NF2F_UNTIMED', event_id: b });
+    // The card's number is what its filter lists (4 Dec 2026): the draft is held up by the item.
+    const filtered = (await agent.get('/api/invoicing/invoices?status=NEEDS_ATTENTION')).body.invoices;
+    expect(filtered.map(i => i.id)).toEqual([inv.id]);
+    const counts = (await agent.get('/api/invoicing/overview')).body.counts;
+    expect(counts.needs_attention).toBe(filtered.length);
+    expect((await agent.get('/api/invoicing/invoices?status=DRAFT')).body.invoices.map(i => i.id)).toContain(inv.id);   // still a draft
   });
 
   test('timer still running → NF2F_TIMER_RUNNING (warning); stopping it bills the time and the item resolves', async () => {

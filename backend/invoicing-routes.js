@@ -145,6 +145,13 @@ router.get('/api/invoicing/overview', safe(async (req, res) => {
     live: RJ.liveStatusFor(orgId(req)) });
 }));
 
+// Calendar → invoicing, at once (migration 105): which invoices the calendar
+// changed since `after` (a sequence number). The page asks every few seconds
+// while the Invoicing or Calendar tab is open. Behind the manage_billing guard.
+router.get('/api/invoicing/live', safe(async (req, res) => {
+  res.json(RJ.livePushes(orgId(req), req.query.after == null ? -1 : req.query.after));
+}));
+
 async function practitionersFor(org) {
   const { rows } = await pool.query(
     `SELECT u.id, COALESCE(tp.display_name, u.name, u.email) AS name

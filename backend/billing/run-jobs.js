@@ -285,12 +285,162 @@ async function paymentsTick({ pool = defaultPool } = {}) {
   for (const r of rows) await syncPaymentsFor(r.organisation_id, { pool, minGapMs: PAYMENTS_EVERY_MS - 60000 });
 }
 
+/* ── Calendar → invoicing, at once (migration 105, owner 4 Dec 2026) ────────
+   A trigger queues every changed event in invoicing_dirty_events and sends
+   NOTIFY invoicing_dirty. dirtyTick re-prices, per practitioner, each week a
+   queued event is in (and the week it moved out of), once edits have settled
+   for DIRTY_SETTLE_MS, then tells the screens which invoices changed. */
+const DIRTY_SETTLE_MS = Number(process.env.INVOICING_DIRTY_SETTLE_MS || 3000);
+const DIRTY_MAX_ATTEMPTS = 5;
+let notifier = null;
+/** Tests may listen in: fn({ orgId, practitionerId, invoices, flagged }). */
+function setNotifier(fn) { notifier = typeof fn === 'function' ? fn : null; }
+
+/* What the screens are told (the shell has no socket client — it polls
+   GET /api/invoicing/live). In memory, the last few per organisation, each
+   with a sequence number; single instance, like the rest of this file. */
+const PUSH_KEEP = 50;
+const pushes = new Map();   // orgId → [{ seq, at, practitionerId, invoices, flagged }]
+let pushSeq = 0;
+function recordPush(orgId, item) {
+  const list = pushes.get(orgId) || [];
+  list.push({ seq: ++pushSeq, at: new Date().toISOString(), ...item });
+  while (list.length > PUSH_KEEP) list.shift();
+  pushes.set(orgId, list);
+}
+/** Notices after `after` (a seq); after < 0 → none, just the current seq (a page's first look). */
+function livePushes(orgId, after) {
+  const list = pushes.get(String(orgId)) || [];
+  const a = Number(after);
+  return { seq: pushSeq, pushes: Number.isFinite(a) && a >= 0 ? list.filter(p => p.seq > a) : [] };
+}
+
+/** Exposed for tests. Returns [{ orgId, userId, weeks, ok, invoices, flagged }]. */
+async function dirtyTick({ pool = defaultPool, now = new Date(), run = Gen.runInvoicing, notify = null } = {}) {
+  const tell = notify || notifier;
+  const settled = new Date(now.getTime() - DIRTY_SETTLE_MS);
+  const lookback = new Date(now.getTime() - LIVE_LOOKBACK_DAYS * 86400000);
+  // Changes for organisations that switched auto drafts off are not acted on (the owner's run covers them).
+  // No settings row yet = the default, on.
+  await pool.query(
+    `DELETE FROM invoicing_dirty_events d USING users u, billing_settings bs
+      WHERE u.id = d.user_id AND bs.organisation_id = u.organisation_id AND bs.auto_drafts_enabled = FALSE`);
+  const { rows } = await pool.query(
+    `SELECT d.event_id::text AS event_id, d.user_id::text AS user_id, d.changed_at, u.organisation_id::text AS org_id,
+            to_char(date_trunc('week', ((d.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date, 'YYYY-MM-DD') AS wk,
+            to_char(date_trunc('week', ((d.old_start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date, 'YYYY-MM-DD') AS old_wk,
+            (d.start_time AT TIME ZONE 'UTC') <= $1::timestamptz OR (d.old_start_time AT TIME ZONE 'UTC') <= $1::timestamptz AS started
+       FROM invoicing_dirty_events d
+       JOIN users u ON u.id = d.user_id
+       LEFT JOIN billing_settings bs ON bs.organisation_id = u.organisation_id
+      WHERE COALESCE(bs.auto_drafts_enabled, TRUE) AND u.organisation_id IS NOT NULL AND d.changed_at <= $2 AND d.attempts < $3
+        AND ((d.start_time AT TIME ZONE 'UTC') >= $4::timestamptz OR (d.old_start_time AT TIME ZONE 'UTC') >= $4::timestamptz)`,
+    [now, settled, DIRTY_MAX_ATTEMPTS, lookback]);
+  // An event that has not started (and did not move from the past) bills nothing yet: nothing to re-price.
+  const later = rows.filter(r => !r.started);
+  if (later.length) {
+    await pool.query(`DELETE FROM invoicing_dirty_events WHERE event_id = ANY($1::uuid[]) AND changed_at <= $2`, [later.map(r => r.event_id), settled]);
+  }
+  const groups = new Map();   // `${org}|${user}` → { orgId, userId, weeks:Set, events:[] }
+  for (const r of rows.filter(x => x.started)) {
+    const k = `${r.org_id}|${r.user_id}`;
+    if (!groups.has(k)) groups.set(k, { orgId: r.org_id, userId: r.user_id, weeks: new Set(), events: [] });
+    const g = groups.get(k);
+    if (r.wk) g.weeks.add(r.wk);
+    if (r.old_wk) g.weeks.add(r.old_wk);
+    g.events.push(r.event_id);
+  }
+  const done = [];
+  for (const g of groups.values()) {
+    // An owner's run in progress covers it; the rows stay for the next tick.
+    if ([...jobs.values()].some(j => j.orgId === g.orgId && j.state === 'RUNNING')) continue;
+    const invoiceIds = new Set();
+    let ok = true, error = null;
+    for (const wk of [...g.weeks].sort()) {
+      const to = new Date(Date.parse(`${wk}T00:00:00Z`) + 6 * 86400000).toISOString().slice(0, 10);
+      try {
+        const out = await run({ pool, orgId: g.orgId, userId: null, from: wk, to, practitionerIds: [g.userId], kind: 'NORMAL', now });
+        for (const id of (out && out.summary && out.summary.invoiceIds) || (out && out.invoiceIds) || []) invoiceIds.add(id);
+      } catch (e) {
+        ok = false; error = (e && e.message) || 'failed';
+        console.error('invoicing calendar sync failed:', error);
+      }
+    }
+    if (ok) {
+      await pool.query(`DELETE FROM invoicing_dirty_events WHERE event_id = ANY($1::uuid[]) AND changed_at <= $2`, [g.events, settled]);
+    } else {
+      await pool.query(`UPDATE invoicing_dirty_events SET attempts = attempts + 1, last_error = $2 WHERE event_id = ANY($1::uuid[])`, [g.events, String(error).slice(0, 500)]);
+    }
+    const { rows: invoices } = invoiceIds.size ? await pool.query(
+      `SELECT id::text, invoice_number, total, status FROM invoices WHERE id = ANY($1::uuid[]) ORDER BY invoice_number`, [[...invoiceIds]]) : { rows: [] };
+    // A finalised or hand-edited line this change no longer matches: never changed, only flagged — say so.
+    const { rows: flagged } = await pool.query(
+      `SELECT b.id::text, b.issue_type, b.message, i.id::text AS invoice_id, i.invoice_number
+         FROM billing_issues b LEFT JOIN invoices i ON i.id = b.invoice_id
+        WHERE b.calendar_event_id = ANY($1::uuid[]) AND b.status = 'OPEN'
+          AND b.issue_type IN ('INVOICED_LINE_DIFFERS', 'CALENDAR_CHANGED_SINCE_EDIT')`, [g.events]);
+    const item = { orgId: g.orgId, userId: g.userId, weeks: [...g.weeks].sort(), ok, invoices, flagged };
+    liveStatus.set(g.orgId, { at: now, ok, updated: invoices.length });
+    if (invoices.length || flagged.length) {
+      recordPush(g.orgId, { practitionerId: g.userId, invoices, flagged });
+      if (tell) { try { await tell({ orgId: g.orgId, practitionerId: g.userId, invoices, flagged }); } catch (_) { /* a listener's failure is not a failed sync */ } }
+    }
+    done.push(item);
+  }
+  return done;
+}
+
+/**
+ * Wake dirtyTick as soon as the calendar changes: LISTEN on one pooled
+ * connection, debounce, run under an advisory lock (one instance at a time).
+ * A fallback interval covers a lost connection or a missed notify.
+ */
+function startCalendarSync({ pool = defaultPool } = {}) {
+  let busy = false, again = false, timerId = null, listener = null;
+  const runTick = async () => {
+    timerId = null;
+    if (busy) { again = true; return; }
+    busy = true;
+    const c = await pool.connect().catch(() => null);
+    try {
+      if (!c) return;
+      const { rows: [l] } = await c.query(`SELECT pg_try_advisory_lock(hashtext('opal-invoicing-dirty')) AS ok`);
+      if (!l.ok) return;
+      try { await dirtyTick({ pool }); }
+      finally { await c.query(`SELECT pg_advisory_unlock(hashtext('opal-invoicing-dirty'))`).catch(() => {}); }
+    } catch (e) { console.error('invoicing calendar sync tick:', e && e.message); }
+    finally {
+      if (c) c.release();
+      busy = false;
+      if (again) { again = false; schedule(); }
+    }
+  };
+  const schedule = () => { if (!timerId) timerId = setTimeout(runTick, DIRTY_SETTLE_MS + 250); };
+  const listen = async () => {
+    try {
+      listener = await pool.connect();
+      listener.on('notification', (m) => { if (m.channel === 'invoicing_dirty') schedule(); });
+      listener.on('error', () => { try { listener.release(true); } catch (_) { /* gone */ } listener = null; setTimeout(listen, 30000).unref(); });
+      await listener.query('LISTEN invoicing_dirty');
+    } catch (e) {
+      console.error('invoicing calendar sync: LISTEN failed, retrying:', e && e.message);
+      if (listener) { try { listener.release(true); } catch (_) { /* gone */ } listener = null; }
+      setTimeout(listen, 30000).unref();
+    }
+  };
+  listen();
+  setInterval(schedule, 20000).unref();   // fallback: a missed notify waits at most ~20 s
+  schedule();                             // anything queued while the app was down
+  return true;
+}
+
 let timer = null;
 function startAutoDrafts({ pool = defaultPool } = {}) {
   if (timer || process.env.NODE_ENV === 'test') return false;
   // Payments from Xero run whatever the nightly-drafts switch says.
   setInterval(() => { paymentsTick({ pool }).catch(() => {}); }, PAYMENTS_EVERY_MS).unref();
   if (process.env.INVOICING_AUTO_DRAFTS === 'off') return false;
+  startCalendarSync({ pool });
   let busy = false;
   const tick = () => {
     if (busy) return;
@@ -317,4 +467,4 @@ function startAutoDrafts({ pool = defaultPool } = {}) {
   return true;
 }
 
-module.exports = { refreshDraftsForEvents, liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };
+module.exports = { dirtyTick, setNotifier, livePushes, _pushes: pushes, startCalendarSync, refreshDraftsForEvents, liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };

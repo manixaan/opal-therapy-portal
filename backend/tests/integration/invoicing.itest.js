@@ -641,6 +641,86 @@ describe('normal invoicing', () => {
   });
 });
 
+describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
+  const RJ = require('../../billing/run-jobs');
+  const later = () => new Date(Date.now() + 10000);              // past the settle time
+  const queued = async () => (await db.pool.query(`SELECT event_id::text, attempts FROM invoicing_dirty_events ORDER BY event_id`)).rows;
+
+  test('every calendar write is queued; the tick drafts / re-prices that week, tells the screens, and a finalised invoice is flagged, never changed', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'k', planManaged('Kai Calendar', 1, 'NDSP'));
+    const told = [];
+    RJ.setNotifier(p => { told.push(p); });
+    try {
+      // Insert → queued → the tick drafts it, with no run pressed.
+      const ev = await event(pr, { clientId: 'k', clientName: 'Kai Calendar', date: day(0), location: 'Base, Perth WA 6000', minutes: 45 });
+      expect((await queued()).map(r => r.event_id)).toEqual([ev]);
+      const seq0 = RJ.livePushes(org.id, -1).seq;
+      let out = await RJ.dirtyTick({ pool: db.pool, now: later() });
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatchObject({ ok: true, weeks: [day(0)] });
+      expect(await queued()).toEqual([]);
+      let [inv] = await invoices(agent);
+      expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0]).toMatchObject({ amount: '145.49' });   // 45 min
+      expect(told[0].invoices.map(i => i.invoice_number)).toEqual([inv.invoice_number]);
+      // The page's poll sees it, behind the invoicing guard.
+      const live = await agent.get(`/api/invoicing/live?after=${seq0}`);
+      expect(live.status).toBe(200);
+      expect(live.body.pushes.map(p => p.invoices[0].id)).toEqual([inv.id]);
+      const ther = await login(app, 'therapist', org.id);
+      expect((await ther.agent.get('/api/invoicing/live')).status).toBe(403);
+
+      // Lengthen it to 60 min → re-priced at once.
+      await db.pool.query(`UPDATE events SET end_time = start_time + interval '60 minutes' WHERE id = $1`, [ev]);
+      await RJ.dirtyTick({ pool: db.pool, now: later() });
+      expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0]).toMatchObject({ amount: '193.99' });
+      // A save that changes nothing queues nothing.
+      await db.pool.query(`UPDATE events SET end_time = end_time WHERE id = $1`, [ev]);
+      expect(await queued()).toEqual([]);
+
+      // Finalised, then changed: the invoice is not touched; the change is flagged and the screens told.
+      await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+      await db.pool.query(`UPDATE events SET end_time = start_time + interval '30 minutes' WHERE id = $1`, [ev]);
+      out = await RJ.dirtyTick({ pool: db.pool, now: later() });
+      inv = (await detail(agent, inv.id)).invoice;
+      expect(inv).toMatchObject({ status: 'READY', total: '193.99' });
+      expect(out[0].flagged.map(f => f.issue_type)).toEqual(['INVOICED_LINE_DIFFERS']);
+      expect(told[told.length - 1].flagged[0].invoice_number).toBe(inv.invoice_number);
+
+      // Not over yet: nothing to price — dropped from the queue without a run.
+      const fut = new Date(Date.now() + 3 * 86400000);
+      await db.pool.query(
+        `INSERT INTO events (user_id, title, start_time, end_time, location, event_type, status, client_id, client_name, organisation_id)
+         VALUES ($1,'Later',$2,$3,'Base, Perth WA 6000','therapy','confirmed','k','Kai Calendar',$4)`,
+        [pr.id, fut.toISOString(), new Date(fut.getTime() + 3600000).toISOString(), org.id]);
+      expect(await queued()).toHaveLength(1);
+      expect(await RJ.dirtyTick({ pool: db.pool, now: later() })).toEqual([]);
+      expect(await queued()).toEqual([]);
+
+      // Auto drafts off: changes are not acted on (the owner's run covers them).
+      await agent.put('/api/invoicing/settings').send({ autoDraftsEnabled: false });
+      await event(pr, { clientId: 'k', clientName: 'Kai Calendar', date: day(1), location: 'Base, Perth WA 6000', minutes: 30 });
+      expect(await RJ.dirtyTick({ pool: db.pool, now: later() })).toEqual([]);
+      expect(await queued()).toEqual([]);
+    } finally { RJ.setNotifier(null); }
+  });
+
+  test('a run that fails keeps the change queued and counts the attempt', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    const ev = await event(pr, { clientId: 'f', clientName: 'Fay Fail', date: day(0), location: 'Base, Perth WA 6000', minutes: 30 });
+    const out = await RJ.dirtyTick({ pool: db.pool, now: later(), run: async () => { throw new Error('boom'); } });
+    expect(out[0].ok).toBe(false);
+    expect(await queued()).toEqual([{ event_id: ev, attempts: 1 }]);
+  });
+});
+
 describe('one open draft per client and payer (3 Dec 2026)', () => {
   test('runs over dates that do not overlap add to the same draft', async () => {
     const app = buildApp();

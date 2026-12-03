@@ -156,7 +156,8 @@
     var bits = [];
     bits.push(live.lastAt ? (live.lastOk === false ? '<span class="inv-save-bad">Last automatic update had an error ' + ago(live.lastAt) + '</span>' : '✓ Drafts checked ' + ago(live.lastAt))
       : 'Automatic updates run every ' + (live.everyMinutes || 3) + ' min');
-    bits.push('updates every ' + (live.everyMinutes || 3) + ' min after calendar or billing changes');
+    bits.push('updates within seconds of a calendar change');
+    if (state.lastPush) bits.push('<b>' + esc(state.lastPush.text) + '</b> ' + ago(state.lastPush.at));
     if (c.stale) bits.push('<b>' + c.stale + '</b> draft' + (c.stale === 1 ? '' : 's') + ' waiting to update');
     if (a.lastAt) bits.push('full check ' + dt(a.lastAt));
     if (a.lastError) bits.push('<span class="inv-save-bad">' + esc(a.lastError) + '</span>');
@@ -338,7 +339,10 @@
     try {
       var r = await get('/invoices' + listQuery());
       if (!r.invoices.length) {
-        el.innerHTML = '<div class="inv-panel inv-empty">No invoices match. Use <strong>Complete invoicing</strong> to turn completed calendar sessions into drafts.</div>';
+        var items = (state.overview && state.overview.counts && state.overview.counts.open_issues) || 0;
+        el.innerHTML = /NEEDS_ATTENTION/.test(state.filters.status || '') && items
+          ? '<div class="inv-panel inv-empty">No invoice is held up right now. The ' + items + ' open item' + (items === 1 ? ' is' : 's are') + ' not on an invoice yet (a session or block that could not be billed). <button class="btn btn-xs primary" data-inv="goto" data-sec="attention">Open Needs attention</button></div>'
+          : '<div class="inv-panel inv-empty">No invoices match. Use <strong>Complete invoicing</strong> to turn completed calendar sessions into drafts.</div>';
         return;
       }
       var f = state.filters;
@@ -2059,6 +2063,59 @@
 
   // ── Boot ─────────────────────────────────────────────────────────────────
   var lastBoot = 0;
+  /* Calendar → invoicing, at once (4 Dec 2026): the server re-prices the drafts
+     a calendar change touches within seconds and notes which invoices changed
+     (GET /live, behind the invoicing permission). The tab refreshes what is on
+     screen; the calendar says which invoice the change went to. */
+  function onInvoicingUpdated(p) {
+    p = p || {};
+    var invs = Array.isArray(p.invoices) ? p.invoices : [], flagged = Array.isArray(p.flagged) ? p.flagged : [];
+    invs.forEach(function (i) { delete detailCache[i.id]; });
+    if (invs.length) state.lastPush = { at: p.at || new Date().toISOString(), text: 'Updated from the calendar: ' + invs.map(function (i) { return i.invoice_number; }).join(', ') };
+    var view = document.getElementById('view-invoicing');
+    if (view && view.classList.contains('active')) {
+      var el = section();
+      if (state.invoiceId && state.section === 'invoices') {
+        if (invs.some(function (i) { return i.id === state.invoiceId; }) || flagged.some(function (f) { return f.invoice_id === state.invoiceId; })) refreshDetail();
+        else loadOverview();
+      } else {
+        if (el && state.section === 'invoices') renderInvoices(el).catch(function () {});
+        else if (el && state.section === 'attention') renderAttention(el).catch(function () {});
+        loadOverview();
+      }
+    }
+    var cal = document.getElementById('view-calendar');
+    if (cal && cal.classList.contains('active') && typeof window.showToast === 'function') {
+      if (invs.length) window.showToast('Invoice' + (invs.length === 1 ? '' : 's') + ' updated',
+        invs.map(function (i) { return i.invoice_number + ' · ' + money(i.total); }).join(' · '));
+      flagged.forEach(function (f) {
+        window.showToast((f.invoice_number ? f.invoice_number + ' ' : 'An invoice ') + 'no longer matches the calendar',
+          f.issue_type === 'INVOICED_LINE_DIFFERS' ? 'It is finalised, so it was not changed — review it in Invoicing.' : 'A hand-edited line was kept — review it in Invoicing.', 'warn');
+      });
+    }
+  }
+  // The shell has no socket client (CSP): ask every few seconds while the
+  // Invoicing or Calendar tab is on screen. Someone without invoicing access
+  // gets 403 once and stops asking.
+  var live = { seq: -1, off: false, busy: false };
+  async function pollLive() {
+    if (live.off || live.busy || document.hidden) return;
+    var on = ['view-invoicing', 'view-calendar'].some(function (id) { var v = document.getElementById(id); return v && v.classList.contains('active'); });
+    if (!on) return;
+    live.busy = true;
+    try {
+      var r = await get('/live?after=' + live.seq);
+      var first = live.seq < 0;
+      live.seq = r.seq;
+      if (!first) (r.pushes || []).forEach(function (p) { onInvoicingUpdated(p); });
+    } catch (e) {
+      if (e && (e.status === 403 || e.status === 401 || /403|401|permission|sign in/i.test(String(e.message || '')))) live.off = true;
+    } finally { live.busy = false; }
+  }
+  setInterval(pollLive, 5000);
+  setTimeout(pollLive, 1500);
+  window.InvoicingLive = { onUpdated: onInvoicingUpdated, poll: pollLive };
+
   function boot() {
     var view = document.getElementById('view-invoicing');
     if (!view || !view.classList.contains('active')) return;

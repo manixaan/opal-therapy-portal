@@ -794,6 +794,8 @@ server.listen(PORT, () => {
 
   // Invoicing: draft the current week every night (billing/run-jobs.js, migration
   // 096) so Monday's "Create drafts" only tops up. Off with INVOICING_AUTO_DRAFTS=off.
+  // Calendar changes re-price drafts within seconds (migration 105); screens
+  // learn which invoices changed from GET /api/invoicing/live.
   require('./billing/run-jobs').startAutoDrafts();
 
   // Resource Library recycle bin: anything deleted more than 90 days ago is

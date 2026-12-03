@@ -18,6 +18,8 @@ if (!poolDbName || !poolDbName.endsWith('_test')) {
 }
 
 const ALL_TABLES = [
+  // Calendar → invoicing queue (migration 105) — no foreign keys, so truncate explicitly.
+  'invoicing_dirty_events',
   // Sync settings (migration 081) — practice rows have no user, so truncate explicitly.
   'sync_settings',
   // Practice integration connections (migration 069) — references users.

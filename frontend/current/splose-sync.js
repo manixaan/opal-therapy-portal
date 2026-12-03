@@ -1066,22 +1066,10 @@
     if (nioDecorating) return;
     nioDecorating = true;
     try {
-      var ids = {};
-      if (NIO.enabled) NIO.items.forEach(function (x) { if (x.kind === 'create') ids[x.id] = true; });
-      var sessions = global.SESSIONS || {};
-      Object.keys(sessions).forEach(function (k) {
-        var s = sessions[k];
-        if (!s || !s.element) return;
-        var mark = s.element.querySelector('.nio-tile-mark');
-        if (!(s.dbId && ids[s.dbId])) { if (mark) mark.remove(); return; }
-        if (!mark) {
-          mark = doc.createElement('span');
-          mark.className = 'nio-tile-mark';
-          mark.textContent = 'Not in Outlook';
-          mark.title = 'Saved in the portal, not in Outlook yet — it retries automatically (Sync › To check)';
-          s.element.appendChild(mark);
-        }
-      });
+      // No "Not in Outlook" stamp on calendar tiles (owner, 4 Dec 2026): it
+      // covered the tile. Those events stay listed in Sync › To check, and
+      // their push still retries by itself. Any old stamp is cleared.
+      doc.querySelectorAll('.nio-tile-mark').forEach(function (m) { m.remove(); });
     } finally { nioDecorating = false; }
   }
   function watchNio() {

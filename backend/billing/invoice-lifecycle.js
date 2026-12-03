@@ -59,6 +59,17 @@ async function lockInvoice(tx, orgId, invoiceId) {
 
 // ── Queries ────────────────────────────────────────────────────────────────
 
+/**
+ * An invoice "needs attention" when its status says so or an open item holds
+ * it up — one of its own, or (on an open draft) one for its client not yet
+ * tied to an invoice. The card count, the list filter and the "N to fix" pill
+ * all use this, so the card's number is what the filter shows (4 Dec 2026).
+ */
+const OPEN_ITEM_FOR = `b.status = 'OPEN' AND (b.invoice_id = i.id
+    OR (i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.trip_id IS NULL AND b.invoice_id IS NULL
+        AND b.organisation_id = i.organisation_id AND b.client_id = i.client_id))`;
+const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status <> 'VOID' AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${OPEN_ITEM_FOR})))`;
+
 const LIST_SORTS = { number: 'i.invoice_number', issue: 'i.issue_date', due: 'i.due_date', total: 'i.total', client: 'LOWER(i.client_name)' };
 
 async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
@@ -73,6 +84,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
     const clauses = [];
     for (const st of statuses) {
       if (st === 'OVERDUE') { params.push(today); clauses.push(`(i.status IN ('SENT','PART_PAID') AND i.due_date < $${params.length} AND i.total > i.amount_paid)`); }
+      else if (st === 'NEEDS_ATTENTION') clauses.push(NEEDS_ATTENTION_SQL);
       else if (/^[A-Z_]+$/.test(st)) { params.push(st); clauses.push(`i.status = $${params.length}`); }
     }
     if (clauses.length) where.push(`(${clauses.join(' OR ')})`);
@@ -107,10 +119,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
-            (SELECT COUNT(*)::int FROM billing_issues b WHERE b.status = 'OPEN' AND (b.invoice_id = i.id
-               -- A client's item not yet tied to an invoice (an untimed case-noting block) holds up their open draft.
-               OR (i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.trip_id IS NULL AND b.invoice_id IS NULL
-                   AND b.organisation_id = i.organisation_id AND b.client_id = i.client_id))) AS open_issues,
+            (SELECT COUNT(*)::int FROM billing_issues b WHERE ${OPEN_ITEM_FOR}) AS open_issues,
             COUNT(*) OVER() AS total_count
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
       WHERE ${where.join(' AND ')}
@@ -129,7 +138,7 @@ async function invoiceCounts(q, orgId, { tz = 'Australia/Perth' } = {}) {
   const today = S.todayInTz(tz);
   const { rows: [r] } = await q.query(
     `SELECT COUNT(*) FILTER (WHERE status = 'DRAFT')::int AS draft,
-            COUNT(*) FILTER (WHERE status = 'NEEDS_ATTENTION')::int AS needs_attention,
+            COUNT(*) FILTER (WHERE ${NEEDS_ATTENTION_SQL})::int AS needs_attention,
             COUNT(*) FILTER (WHERE status = 'READY')::int AS ready,
             COUNT(*) FILTER (WHERE status = 'SENT')::int AS sent,
             COUNT(*) FILTER (WHERE status = 'PART_PAID')::int AS part_paid,
@@ -140,7 +149,7 @@ async function invoiceCounts(q, orgId, { tz = 'Australia/Perth' } = {}) {
             COALESCE(SUM(total - amount_paid) FILTER (WHERE status IN ('READY','SENT','PART_PAID')), 0) AS outstanding,
             COALESCE(SUM(total) FILTER (WHERE status IN ('DRAFT','NEEDS_ATTENTION')), 0) AS draft_value,
             (SELECT COUNT(*)::int FROM billing_issues b WHERE b.organisation_id = $1 AND b.status = 'OPEN' AND b.severity = 'BLOCKING') AS open_issues
-       FROM invoices WHERE organisation_id = $1`, [orgId, today]);
+       FROM invoices i WHERE organisation_id = $1`, [orgId, today]);
   return r;
 }
 
