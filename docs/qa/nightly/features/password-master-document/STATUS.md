@@ -1,23 +1,32 @@
 # Password Master Document
 
-- Tracker stage: `idea`
-- Tracker environment: `none`
-- Evidence label: **untouched**
-- Addressed since the last audit (2026-12-02, commit 47a0dc2 — commits touching its located files): no
-- Created at all (any located code): no
+Tracker stage: idea
+Tracker environment: none
+Evidence label: **untouched**
+Addressed this window (real window: commit `5a27679` to today's
+`172c30d`): no
+Created at all: no
 
-## Task: (no tracker task)
-- Classification: **untouched** — This is explicitly a OneDrive document task, not a portal feature. A repo-wide search for any password-vault or credential-register code found nothing relevant.
-- Located files:
-  - nothing located
-- Guard check: n/a
-- Tests:
-  - no test exists
-- Recency: n/a
+## Located files
 
-## Tracker tasks and status
-- (no tasks recorded in the tracker)
+None. Searched `backend/`, `frontend/current/` for "password master",
+"master document", "login details" — the only hit was an unrelated string
+in onboarding-induction.js copy text ("Keep all login details
+confidential..."), which is generic onboarding advice, not this feature.
+This is meant to live on OneDrive, not in the portal.
 
-## Decisions recorded in the tracker
-- (none recorded)
+## Tests
 
+Not applicable.
+
+## Open tasks from the tracker
+
+None recorded.
+
+## Commits in the window touching this
+
+None.
+
+## Disagreement
+
+None.

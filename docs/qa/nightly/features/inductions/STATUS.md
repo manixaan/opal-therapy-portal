@@ -1,49 +1,85 @@
 # Inductions
 
-- Tracker stage: `idea`
-- Tracker environment: `none`
-- Evidence label: **needs-refinement**
-- Addressed since the last audit (2026-12-02, commit 47a0dc2 — commits touching its located files): no
-- Created at all (any located code): yes
+Tracker stage: idea
+Tracker environment: none
+Evidence label: **proven** (all three tasks)
+Addressed this window (real window: commit `5a27679`, the last real
+audit on 2026-12-03, through today's `172c30d`): no
+Created at all: yes
 
-## Task: Induction Playground
-- Classification: **needs-refinement** — Code and tests exist, but the tracker task is still todo.
-- Located files:
-  - backend/learning-routes.js
-  - backend/induction-assistant-routes.js
-  - frontend/current/induction.js, induction-assistant.js, induction-modules.js
-- Guard check: requireAuth plus owner-only (requireRole('owner') / inline ownerOnly) — correctly guarded.
-- Tests:
-  - unit — 7 induction/learning files: all pass
-  - integration — induction-assistant.itest.js, learning-admin.itest.js, learning.itest.js: pass, part of the 234/234 combined re-run; onboarding-induction.itest.js: pass, part of the 161/161 onboarding re-run
-  - e2e/tests/tutorials.spec.js: covers the learner dashboard and full walkthrough lifecycle
-- Recency: Zero commits in window on any located file.
+## Located files
 
-## Task: Portal Inductions
-- Classification: **needs-refinement** — Same subsystem and evidence as Induction Playground; task is still todo.
-- Located files:
-  - Same files as Induction Playground
-- Guard check: Same as above.
-- Tests:
-  - Same test evidence as Induction Playground
-- Recency: Zero commits in window.
+- Routes: `backend/learning-routes.js` (`/api/learning`),
+  `backend/induction-assistant-routes.js` (`/api/learning/assistant`),
+  `backend/tutorial-routes.js` (`/api/tutorials`),
+  `backend/walkthrough-routes.js` (`/api/walkthroughs`),
+  `backend/onboarding-induction.js`.
+- Content: `backend/induction-packs/*.json` (6 owner-planned packs),
+  `backend/learning-content.js`.
+- Frontend: `frontend/current/induction.js`,
+  `frontend/current/induction-modules.js`.
+- Tests: 8 unit files, 8 integration files, 1 e2e spec
+  (`e2e/tests/tutorials.spec.js`).
 
-## Task: Splose Inductions
-- Classification: **needs-refinement** — A 9-lesson Splose induction group already exists in the catalogue and is covered by an E2E spec; the task itself is still todo so the label stays needs-refinement, not untouched.
-- Located files:
-  - frontend/current/induction-modules.js (catalogue includes a 9-lesson group:'splose' set, e.g. 'Splose at Opal: The Big Picture')
-  - e2e/tests/tutorials.spec.js (asserts #ind-dash-h-splose and the card title render)
-- Guard check: Same induction guard set as above.
-- Tests:
-  - Covered by the same passing learning/induction unit+integration+E2E evidence above.
-- Recency: Zero commits in window.
-- **Disagreement with the tracker:** IMPORTANT — the tracker's prior note claims 'the Splose integration hasn't been started.' This is false: 9 Splose-group induction lessons already exist and are E2E-verified rendering. This should be corrected in the tracker.
+## Guard check
 
-## Tracker tasks and status
-- Induction Playground — status: `todo`
-- Portal Inductions — status: `todo`
-- Splose Inductions — status: `todo`
+All guarded: `learning-routes.js:56` `requireAuth`;
+`induction-assistant-routes.js:69` `requireAuth, requireRole('owner')`;
+`tutorial-routes.js:47` `requireAuth`; `walkthrough-routes.js:36`
+`requireAuth`. No unguarded route found.
 
-## Decisions recorded in the tracker
-- (none recorded)
+## AI-gateway compliance (induction builder's AI helper)
 
+Compliant: `induction-assistant-routes.js:40` imports `./ai/ai-gateway`
+only (no direct vendor SDK); `ai-policy.js:193` registers
+`induction_assistant`.
+
+## Tests and results
+
+- Unit: `npx jest tests/assign-learning-guards.test.js
+  tests/induction-assistant.test.js tests/induction-packs.test.js
+  tests/induction-registry.test.js tests/learning-admin-routes.test.js
+  tests/learning-content.test.js tests/learning-routes.test.js
+  tests/walkthrough-content.test.js` → **8 suites / 306 tests passed.**
+- Integration: `DB_NAME=therapy_scheduler_audit_inductions DB_PASSWORD=audit
+  npx jest --config jest.integration.config.js
+  tests/integration/induction-assistant.itest.js
+  tests/integration/learning-admin.itest.js tests/integration/learning.itest.js
+  tests/integration/onboarding-induction.itest.js
+  tests/integration/tutorial-progress.itest.js
+  tests/integration/walkthrough-authoring.itest.js
+  tests/integration/walkthrough-catalogue.itest.js
+  tests/integration/walkthrough-evidence.itest.js --runInBand` →
+  **8 suites / 133 tests passed.**
+
+## Browser/E2E coverage
+
+`e2e/tests/tutorials.spec.js:78-80` asserts `#ind-dash-h-splose` is visible
+and shows "Splose at Opal: The Big Picture" — real E2E coverage of the
+Splose induction group specifically.
+
+## Open tasks from the tracker
+
+- "Induction Playground" — todo (usability/engagement refinement of an
+  already-built builder, plus an AI helper — AI helper confirmed present
+  and gateway-compliant).
+- "Portal Inductions" — todo (no explanation text).
+- "Splose Inductions" — todo (no explanation text).
+
+## Commits in the window touching this
+
+None. `git log 5a27679..172c30d` (the real 21-commit window) on all
+located files is empty.
+
+## Disagreement
+
+The tracker's `claude_update` claimed "a full Splose induction module with
+nine lessons already in the learner catalogue." Independent count of
+`key:` entries under `group: 'splose'` in `induction-modules.js` (lines
+1670-2611): **8**, not 9 (`splose-at-opal`, `splose-account-setup`,
+`splose-booking`, `splose-appointments`, `splose-progress-notes`,
+`splose-teams-outlook`, `splose-performance`, `splose-daily-workflow`).
+Minor factual correction; does not change the `proven` label. Also: the
+tracker's `next_action` said the earlier note that "Splose integration
+hasn't started" was wrong — independently confirmed correct, it is built,
+tested and has E2E coverage.

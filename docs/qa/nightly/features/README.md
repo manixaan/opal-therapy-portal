@@ -1,19 +1,26 @@
 # Nightly audit — feature folder index
 
-Last rewritten: 2026-12-03
+One row per tracker idea. "Addressed" = the real window `5a27679..172c30d`
+(2026-12-03 → 2026-12-04) touched its located files — see each
+STATUS.md and the daily brief's Technical detail for why the window is
+computed this way rather than from this checkout's own `docs/qa/nightly/`.
 
-| Folder | Stage | Evidence | Addressed this window | START.md |
+| Folder | Tracker stage | Evidence label | Addressed this window | START.md |
 |---|---|---|---|---|
-| [opa-mobile-companion](./opa-mobile-companion/STATUS.md) — Opa Mobile Companion | idea | needs-refinement | no | [START.md](./opa-mobile-companion/START.md) |
-| [portal-splose-outlook-integration-works](./portal-splose-outlook-integration-works/STATUS.md) — Portal - Splose - Outlook \| Integration Works | idea | tab-unproven | yes | [START.md](./portal-splose-outlook-integration-works/START.md) |
-| [automated-reminders](./automated-reminders/STATUS.md) — Automated Reminders | idea | needs-refinement | no | [START.md](./automated-reminders/START.md) |
-| [portal-onboarding-workflow](./portal-onboarding-workflow/STATUS.md) — Portal Onboarding Workflow | idea | needs-refinement | no | [START.md](./portal-onboarding-workflow/START.md) |
-| [clinical-resources](./clinical-resources/STATUS.md) — Clinical resources | idea | proven | no | [START.md](./clinical-resources/START.md) |
-| [inductions](./inductions/STATUS.md) — Inductions | idea | needs-refinement | no | [START.md](./inductions/START.md) |
-| [professional-development](./professional-development/STATUS.md) — Professional Development | idea | built-untested | no | [START.md](./professional-development/START.md) |
-| [employee-personal-page-my-profile-tab](./employee-personal-page-my-profile-tab/STATUS.md) — Employee Personal Page (My Profile Tab) | idea | needs-refinement | no | [START.md](./employee-personal-page-my-profile-tab/START.md) |
-| [interactive-assessments](./interactive-assessments/STATUS.md) — Interactive Assessments | idea | broken | yes | [START.md](./interactive-assessments/START.md) |
-| [password-master-document](./password-master-document/STATUS.md) — Password Master Document | idea | untouched | no | [START.md](./password-master-document/START.md) |
-| [report-templates](./report-templates/STATUS.md) — Report Templates | idea | broken | yes | [START.md](./report-templates/START.md) |
-| [update-opal-docs-register](./update-opal-docs-register/STATUS.md) — Update Opal Docs Register | idea | untouched | no | [START.md](./update-opal-docs-register/START.md) |
-| [xero-integration-works](./xero-integration-works/STATUS.md) — Xero Integration Works | idea | needs-refinement | no | [START.md](./xero-integration-works/START.md) |
+| [xero-integration-works](xero-integration-works/STATUS.md) | idea | tab-unproven | no | [START](xero-integration-works/START.md) |
+| [update-opal-docs-register](update-opal-docs-register/STATUS.md) | idea | untouched | no | [START](update-opal-docs-register/START.md) |
+| [report-templates](report-templates/STATUS.md) | idea | tab-unproven | no | [START](report-templates/START.md) |
+| [password-master-document](password-master-document/STATUS.md) | idea | untouched | no | [START](password-master-document/START.md) |
+| [interactive-assessments](interactive-assessments/STATUS.md) | idea | tab-unproven | no | [START](interactive-assessments/START.md) |
+| [employee-personal-page-my-profile-tab](employee-personal-page-my-profile-tab/STATUS.md) | idea | built-untested | no | [START](employee-personal-page-my-profile-tab/START.md) |
+| [professional-development](professional-development/STATUS.md) | idea | needs-refinement (two distinct subsystems — see STATUS.md) | no | [START](professional-development/START.md) |
+| [inductions](inductions/STATUS.md) | idea | proven | no | [START](inductions/START.md) |
+| [clinical-resources](clinical-resources/STATUS.md) | idea | proven (stale browser check) | no | [START](clinical-resources/START.md) |
+| [portal-onboarding-workflow](portal-onboarding-workflow/STATUS.md) | idea | tab-unproven (Stage 1) / needs-refinement (Stage 2) / built-untested (Stage 3) | no | [START](portal-onboarding-workflow/START.md) |
+| [automated-reminders](automated-reminders/STATUS.md) | idea | needs-refinement (Snapshot) / untouched (Appt Reminders) | yes (Snapshot) | [START](automated-reminders/START.md) |
+| [portal-splose-outlook-integration-works](portal-splose-outlook-integration-works/STATUS.md) | idea | tab-unproven | yes, lightly | [START](portal-splose-outlook-integration-works/START.md) |
+| [opa-mobile-companion](opa-mobile-companion/STATUS.md) | idea | tab-unproven | no | [START](opa-mobile-companion/START.md) |
+
+**Never delete a folder.** Each STATUS.md is rewritten nightly; START.md
+is replaced with a two-line "proven" note once a feature reaches that
+label.

@@ -1,23 +1,33 @@
 # Update Opal Docs Register
 
-- Tracker stage: `idea`
-- Tracker environment: `none`
-- Evidence label: **untouched**
-- Addressed since the last audit (2026-12-02, commit 47a0dc2 — commits touching its located files): no
-- Created at all (any located code): no
+Tracker stage: idea
+Tracker environment: none
+Evidence label: **untouched**
+Addressed this window (real window: commit `5a27679` to today's
+`172c30d`): no
+Created at all: no
 
-## Task: Update Excel Sheet to include all documentation required
-- Classification: **untouched** — This is a pure spreadsheet/organisational task. A repo-wide search (excluding node_modules and the frontend archive) found no document-register or SharePoint-Excel code.
-- Located files:
-  - nothing located
-- Guard check: n/a
-- Tests:
-  - no test exists
-- Recency: n/a
+## Located files
 
-## Tracker tasks and status
-- Update Excel Sheet to include all documentation required — status: `todo`
+None. This is a spreadsheet/SharePoint organising job (building out the
+existing Excel document register with categories, existence flags and
+SharePoint links), not something that lives in the portal's code. Searched
+`backend/`, `frontend/current/`, `docs/` for "docs register" / "document
+register" — no match.
 
-## Decisions recorded in the tracker
-- (none recorded)
+## Tests
 
+Not applicable — nothing to test in this repository.
+
+## Open tasks from the tracker
+
+- "Update Excel Sheet to include all documentation required" — todo.
+
+## Commits in the window touching this
+
+None (nothing to touch).
+
+## Disagreement
+
+None. The tracker's own `claude_update` already correctly describes this as
+an organisational task outside the portal's code.

@@ -1,39 +1,53 @@
 /opal-feature
 
-## Idea
-Employee Personal Page (My Profile Tab)
+**Idea**: Employee Personal Page (My Profile Tab)
 
-## Why
-(not yet written in the tracker)
+**Why**: (not yet written in the tracker)
 
-## Who uses it
-(not yet written in the tracker)
+**Who uses it**: (not yet written in the tracker)
 
-## What they see
-(not yet written in the tracker)
+**What they see**: (not yet written in the tracker)
 
-## What should happen
-(not yet written in the tracker)
+**What should happen**: (not yet written in the tracker)
 
-## Outcome
-(not yet written in the tracker)
+**Outcome**: (not yet written in the tracker)
 
-## Decisions
-(not yet written in the tracker)
+(No decisions recorded.)
 
-## Task notes (verbatim, from the tracker)
-### Review Portal Structure
-I want you to review the portal structure for  my profile TAB in the portal what the features are if they all the buttons and all the things are operational and use a friendly and I laid out in a very I pleasing and intuitive way  basically test every single button make sure all the workflows occur  this will include the following personal details  work locations leave professional development credentials professional development documents notifications  then there is this set your work locations for the next 24 hours we're not a reminder and then basically your name and email address so just those few little details need to be kind of outlined in terms of whether they are required do that function as per the intended design and they need to be tested with the owner portal if there are workflows that have a relationship for example approving leave approving PD etc
----
-rather than listing or doing any manual documentation this checklist is to  operate and verify the operation of buttons and basically the program so it's for the user to go and do their due diligence so no note taking is required it's just a matter of testing and ver
+**Review Portal Structure task notes** (verbatim from the tracker): "I want
+you to review the portal structure for my profile TAB in the portal what
+the features are if they all the buttons and all the things are
+operational... this will include the following personal details work
+locations leave professional development credentials professional
+development documents notifications... and then basically your name and
+email address... they need to be tested with the owner portal if there are
+workflows that have a relationship for example approving leave approving
+PD etc... rather than listing or doing any manual documentation this
+checklist is to operate and verify the operation of buttons... so no note
+taking is required it's just a matter of testing and ver[ifying]"
 
 ## Where it lives today
-- Review Portal Structure: backend/profile-routes.js (leave, CPD, documents, credentials), backend/credential-extraction.js, backend/credential-reminder.js, frontend/current/profile.js (pinned ?v=13 in mockup_v3.html)
+
+`backend/profile-routes.js`, `frontend/current/profile.js`, PROFILE TAB in
+`mockup_v3.html:4703`. Guards are correct. No automated test touches any of
+it.
 
 ## Start here
-Open backend/profile-routes.js's leave and CPD endpoints and frontend/current/profile.js. Add an integration test (new file tests/integration/profile-leave-cpd.itest.js, following the pattern in tests/integration/onboarding-pack.itest.js) that submits a leave/CPD request as a therapist and approves/rejects it as the owner, asserting the guard on each step.
+
+1. Open `backend/profile-routes.js` and find the leave submit route and the
+   leave approve/reject route (search for `canApprove`).
+2. Copy the `supertest`-against-mounted-router pattern from a neighbouring
+   routes test (e.g. `backend/tests/onboarding-routes.test.js` or similar)
+   into a new `backend/tests/profile-routes.test.js`.
+3. Write the full round trip first: a therapist submits a leave request,
+   an owner approves it, the therapist sees the updated status — then do
+   the same for CPD.
+4. Add a 403 case proving a non-owner cannot approve.
 
 ## Done means
-The new integration test passes and the evidence label reaches proven.
+
+`npx jest tests/profile-routes.test.js` passes and includes at least one
+submit→approve→status-visible round trip for leave and for CPD. Evidence
+label should reach `proven` once a tab-level browser/E2E check also exists.
 
 Tracker: 83bb9988-52ba-4f8c-85ba-7b65aca189b2
