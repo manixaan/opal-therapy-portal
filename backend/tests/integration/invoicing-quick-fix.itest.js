@@ -1,4 +1,6 @@
 'use strict';
+const fs = require('fs');
+const path = require('path');
 
 /**
  * Invoicing — editing, quick fixes, every billable calendar item, background
@@ -201,6 +203,46 @@ describe('quick fix: recipient', () => {
     // Remembered: the payer is in the directory for other clients.
     const { rows } = await db.pool.query(`SELECT email FROM billing_payers WHERE organisation_id = $1 AND name = 'Leap In'`, [org.id]);
     expect(rows[0].email).toBe('accounts@leapin.test');
+  });
+});
+
+describe('a line "edited" only by rounding is not an edit (migration 108)', () => {
+  test('the data fix lets the calendar price a rounding-only line again; a real edit stays edited', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'e1', planManaged('Eden One', 1));
+    await profile(agent, 'e2', planManaged('Eli Two', 1));
+    const ev1 = await session_(pr, { clientId: 'e1', clientName: 'Eden One', date: day(0), start: '09:00', minutes: 50 });
+    const ev2 = await session_(pr, { clientId: 'e2', clientName: 'Eli Two', date: day(0), start: '13:00', minutes: 50 });
+    await run(agent, day(0), day(4));
+    const all = await invoices(agent);
+    const lineOf = async (clientId, ev) => {
+      const inv = all.find(i => i.client_id === clientId);
+      return { inv, line: active((await detail(agent, inv.id)).lines).find(l => l.calendar_event_id === ev && l.component === 'SESSION') };
+    };
+    const a = await lineOf('e1', ev1), b = await lineOf('e2', ev2);
+    expect(Number(a.line.quantity)).toBeCloseTo(0.8333, 4);
+    // The 2–3 Dec editor: tabbing through the quantity saved its 2 dp figure as an edit.
+    expect((await agent.patch(`/api/invoicing/invoices/${a.inv.id}/lines/${a.line.id}`).send({ quantity: '0.83', reason: 'Edited on the invoice' })).status).toBe(200);
+    // A real edit: a different price.
+    expect((await agent.patch(`/api/invoicing/invoices/${b.inv.id}/lines/${b.line.id}`).send({ unitPrice: '150', reason: 'Agreed rate' })).status).toBe(200);
+    // Both sessions run longer on the calendar: 50 → 80 min.
+    await db.pool.query(`UPDATE events SET end_time = start_time + interval '80 minutes' WHERE id = ANY($1::uuid[])`, [[ev1, ev2]]);
+    await run(agent, day(0), day(4));
+    expect((await openIssues(agent, 'CALENDAR_CHANGED_SINCE_EDIT')).map(i => i.calendar_event_id).sort()).toEqual([ev1, ev2].sort());
+
+    const sql = fs.readFileSync(path.join(__dirname, '../../migrations/108_invoicing_clear_rounding_only_overrides.sql'), 'utf8');
+    await db.pool.query(sql);
+    await run(agent, day(0), day(4));
+    const a2 = active((await detail(agent, a.inv.id)).lines).find(l => l.id === a.line.id);
+    expect(a2.is_overridden).toBe(false);
+    expect(Number(a2.quantity)).toBeCloseTo(1.3333, 4);         // priced from the calendar again: 80 min
+    expect(Number(a2.amount)).toBeCloseTo(258.65, 2);           // 80/60 × $193.99
+    const b2 = active((await detail(agent, b.inv.id)).lines).find(l => l.id === b.line.id);
+    expect(b2.is_overridden).toBe(true);                        // the owner's price stands
+    expect(Number(b2.unit_price)).toBe(150);
+    expect((await openIssues(agent, 'CALENDAR_CHANGED_SINCE_EDIT')).map(i => i.calendar_event_id)).toEqual([ev2]);
   });
 });
 
