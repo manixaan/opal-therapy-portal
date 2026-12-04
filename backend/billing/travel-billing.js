@@ -205,6 +205,52 @@ function allocateDay(day) {
     }
   }
 
+  // The rule book's split, before any manual one: the day's billable pool.
+  const ruleBook = new Map();
+  let pool = R(0);
+  for (const c of clients) {
+    const p = per.get(String(c.clientId)) || { base: R(0), ret: R(0) };
+    const m = add(p.base, p.ret);
+    ruleBook.set(String(c.clientId), m);
+    pool = add(pool, m);
+  }
+  // Most one client may carry: its own cap each way (rule 7: CAP in + a return
+  // of at most CAP). No cap (MMM6–7): the whole pool.
+  const maxFor = c => {
+    const cap = c.first.rule && c.first.rule.travelCapMinutesEachWay != null ? Number(c.first.rule.travelCapMinutesEachWay) : null;
+    return cap == null ? null : cap * 2;
+  };
+
+  /* Manual split (owner, 4 Dec 2026 — Invoicing › Adjust travel): the owner
+     moves the day's billable travel between its clients, e.g. off a client
+     whose funding is running low. Kept on every later run (it never drifts
+     back to the rule book) while it still fits the day: the same clients, no
+     client above its own cap each way, and no more in all than the rule
+     book's billable pool (never more than was travelled). When the day has
+     changed so it no longer fits, the rule book's split is used and the day is
+     flagged to be adjusted again. */
+  let manual = null;
+  if (day.manualSplit && day.manualSplit.clientMinutes && N > 0) {
+    const want = day.manualSplit.clientMinutes;
+    const ids = clients.map(c => String(c.clientId)).sort();
+    const wids = Object.keys(want).map(String).sort();
+    let sumE2 = 0, why = null;
+    if (ids.length !== wids.length || ids.some((x, i) => x !== wids[i])) why = 'clients_changed';
+    for (const c of clients) {
+      if (why) break;
+      const v = Number(want[String(c.clientId)]);
+      if (!(v >= 0) || !Number.isFinite(v)) { why = 'invalid_minutes'; break; }
+      const max = maxFor(c);
+      if (max != null && e2(v) > max * 100) { why = 'over_client_cap'; break; }
+      sumE2 += e2(v);
+    }
+    if (!why && lt(pool, R(sumE2, 100))) why = 'over_day_pool';
+    manual = { applied: !why, reason: why, poolMinutes: toFixed2(pool), savedPoolMinutes: day.manualSplit.poolMinutes ?? null };
+    if (!why) {
+      for (const c of clients) per.set(String(c.clientId), { base: R(e2(want[String(c.clientId)]), 100), ret: R(0) });
+    }
+  }
+
   let billed = R(0);
   const allocations = [];
   for (const c of clients) {
@@ -214,7 +260,7 @@ function allocateDay(day) {
     const s = c.first;
     const r = s.rule || {};
     const hoursQtyE4 = M.minutesToHoursQty(mins.n, mins.d);
-    const labourCents = r.travelRateCents != null ? M.lineAmount(hoursQtyE4, r.travelRateCents) : null;
+    const labourCents = r.travelRateCents != null ? M.timeAmount(mins.n, mins.d, r.travelRateCents) : null;   // exact minutes
     allocations.push({
       eventId: s.eventId,                      // the client's first session that day carries the line
       clientId: c.clientId,
@@ -240,6 +286,9 @@ function allocateDay(day) {
       rateCardVersion: r.rateCardVersion ?? null,
       rule, method: METHOD,
       sourceLegIds: included.map(l => l.id),
+      ruleBookMinutes: toFixed2(ruleBook.get(String(c.clientId)) || R(0)),
+      maxMinutes: maxFor(c),
+      manualSplit: manual && manual.applied ? true : false,
     });
   }
   const unbilled = R(T.n * billed.d - billed.n * T.d, T.d * billed.d);
@@ -250,6 +299,10 @@ function allocateDay(day) {
     method: METHOD, rule, totalMinutes: totalMinutesE2 / 100, clients: N, cap: CAP, ceiling,
     returnMinutes: toFixed2(returnMinutes), billedMinutes: toFixed2(billed), unbilledMinutes: toFixed2(unbilled),
     zoneGroups: [...groups], mixedZones, flags, reviewNotes,
+    poolMinutes: toFixed2(pool), manualSplit: manual,
+    // Every client's share — the rule book's, what is billed, and the most it may carry — for Adjust travel.
+    clientSplit: allocations.map(a => ({ clientId: String(a.clientId), clientName: (byClient.get(String(a.clientId)) || {}).first?.clientName || null,
+      mmm: a.mmm, ruleBookMinutes: a.ruleBookMinutes, minutes: a.claimableMinutes, maxMinutes: a.maxMinutes, travelRateCents: a.travelRateCents })),
   };
   for (const a of allocations) a.dayReport = report;
   return { legs, totalMinutesE2, totalKmE3: 0, allocations, issues, report, reviewNotes, returnInPool: lt(R(0), returnMinutes) };

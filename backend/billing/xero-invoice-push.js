@@ -124,6 +124,14 @@ function asOwn(e, fallbackCode = 'XERO_PUSH_FAILED') {
 
 /* ── Pure: the Xero invoice for an Opal invoice ─────────────────────────── */
 
+/** "0.17 h × $193.99" — what a line's single Xero amount is made of (null when its quantity is 1). */
+function xeroRateText(l) {
+  const q = M.toQtyE4(l.quantity);
+  if (q === 10000) return null;
+  const unit = `$${M.fromCents(M.toCents(l.unit_price))}`;
+  return l.duration_minutes != null ? `${M.qtyDisplay(q)} h × ${unit}/h` : `${M.qtyDisplay(q)} × ${unit}`;
+}
+
 function buildXeroInvoice(inv, lines, settings, contactId) {
   const taxType = inv.tax_treatment === 'GST_10_EXCLUSIVE' ? settings.xeroTaxTypeGst : settings.xeroTaxTypeGstFree;
   // Dates arrive as 'YYYY-MM-DD' text (to_char in the query) — never through a Date, which shifts a day outside UTC.
@@ -138,10 +146,14 @@ function buildXeroInvoice(inv, lines, settings, contactId) {
     DueDate: (inv.due_ymd || inv.due_date) ? ymd(inv.due_ymd || inv.due_date) : undefined,
     LineAmountTypes: 'Exclusive',
     CurrencyCode: 'AUD',
+    // Xero prices a line as Quantity × UnitAmount (4 dp quantity at most), so
+    // exact time (10 min × $193.99/h = $32.33) cannot go as hours. Each line
+    // goes as quantity 1 at its own amount, the hours and rate in the words
+    // (owner, 4 Dec 2026): the Xero total is always the portal total.
     LineItems: lines.map(l => ({
-      Description: [l.item_code, l.description].filter(Boolean).join(' — ').slice(0, 4000),
-      Quantity: Number(l.quantity),
-      UnitAmount: Number(l.unit_price),
+      Description: [l.item_code, l.description, xeroRateText(l)].filter(Boolean).join(' — ').slice(0, 4000),
+      Quantity: 1,
+      UnitAmount: Number(l.amount),
       LineAmount: Number(l.amount),
       AccountCode: settings.xeroSalesAccountCode,
       TaxType: taxType,
@@ -235,7 +247,7 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
       await tx.query(`UPDATE xero_invoice_links SET state = 'PENDING', attempts = $2, updated_at = NOW() WHERE invoice_id = $1`, [invoiceId, attempt]);
     }
     const { rows: lines } = await tx.query(
-      `SELECT item_code, description, quantity, unit_price, amount FROM invoice_lines
+      `SELECT item_code, description, quantity, unit_price, amount, duration_minutes FROM invoice_lines
         WHERE invoice_id = $1 AND line_status = 'ACTIVE' ORDER BY sort_order, created_at`, [invoiceId]);
     return { inv, lines, key: `${base}-a${attempt}`, knownXeroId: link ? link.xero_invoice_id : null };
   }).catch(e => {

@@ -102,7 +102,7 @@ const safe = (fn) => (req, res) => {
       return res.status(err.status).json({ error: err.message, code: err.code || undefined });
     }
     // Xero and mail failures carry an owner-readable message built for this (never upstream detail).
-    if (err && err.status >= 500 && /^(XERO_|SEND_FAILED$)/.test(String(err.code || ''))) {
+    if (err && err.status >= 500 && /^(XERO_|SEND_FAILED$|FINALISE_FAILED$)/.test(String(err.code || ''))) {
       return res.status(502).json({ error: err.message, code: err.code });
     }
     if (err && err.code === '23505') return res.status(409).json({ error: 'That change conflicts with an existing billing record' });
@@ -143,6 +143,36 @@ router.get('/api/invoicing/overview', safe(async (req, res) => {
   res.json({ counts, runs: runs.rows, practitioners, timezone: t, job: RJ.latestJob(orgId(req)),
     autoDrafts: { enabled: st.autoDraftsEnabled !== false, lastAt: st.autoDraftsLastAt, lastPeriod: st.autoDraftsLastPeriod, lastError: st.autoDraftsLastError },
     live: RJ.liveStatusFor(orgId(req)) });
+}));
+
+// Calendar → invoicing, at once (migration 105): which invoices the calendar
+// changed since `after` (a sequence number). The page asks every few seconds
+// while the Invoicing or Calendar tab is open. Behind the manage_billing guard.
+router.get('/api/invoicing/live', safe(async (req, res) => {
+  res.json(RJ.livePushes(orgId(req), req.query.after == null ? -1 : req.query.after));
+}));
+
+// The split screen: re-price the events just moved or edited beside an invoice, now.
+router.post('/api/invoicing/reprice-events', safe(async (req, res) => {
+  const ids = Array.isArray(req.body && req.body.eventIds) ? req.body.eventIds : [];
+  res.json(await RJ.repriceNow({ pool, orgId: orgId(req), eventIds: ids }));
+}));
+
+// Adjust travel (migration 106): one day — its calendar, its invoices, and the
+// owner's split of the day's billable travel across its clients.
+const TA = require('./billing/travel-adjust');
+router.get('/api/invoicing/travel-day', safe(async (req, res) => {
+  res.json(await TA.getDay(pool, orgId(req), req.query.date, { tz: await tz(req) }));
+}));
+router.put('/api/invoicing/travel-day', safe(async (req, res) => {
+  const b = req.body || {};
+  res.json(await TA.saveSplit({ pool, orgId: orgId(req), userId: req.user.id, date: b.date, practitionerId: b.practitionerId,
+    clientMinutes: b.clientMinutes, reason: b.reason, run: Gen.runInvoicing, tz: await tz(req) }));
+}));
+router.delete('/api/invoicing/travel-day', safe(async (req, res) => {
+  const b = req.body && Object.keys(req.body).length ? req.body : req.query;
+  res.json(await TA.clearSplit({ pool, orgId: orgId(req), userId: req.user.id, date: b.date, practitionerId: b.practitionerId,
+    run: Gen.runInvoicing, tz: await tz(req) }));
 }));
 
 async function practitionersFor(org) {
@@ -234,7 +264,8 @@ router.get('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res)
   const d = await Life.getInvoiceDetail(pool, orgId(req), req.params.id, { tz: business.timezone || 'Australia/Perth' });
   if (!d) return res.status(404).json({ error: 'Invoice not found' });
   delete business.timezone;
-  res.json({ ...d, business });
+  const undo = await Life.undoInfo(pool, orgId(req), req.params.id);
+  res.json({ ...d, business, undo });
 }));
 
 router.patch('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res) => {
@@ -289,6 +320,11 @@ router.post('/api/invoicing/invoices/:id/void', uuidParam('id'), safe(async (req
   await voidInXeroFirst(req);
   const r = await Life.voidInvoice({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason });
   res.json({ status: r.status });
+}));
+
+// Restore a voided invoice as a draft (owner, 3 Dec 2026). Audited.
+router.post('/api/invoicing/invoices/:id/restore', uuidParam('id'), safe(async (req, res) => {
+  res.json(await Life.restoreVoided({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason }));
 }));
 
 router.post('/api/invoicing/invoices/:id/reissue', uuidParam('id'), safe(async (req, res) => {
@@ -390,6 +426,11 @@ router.get('/api/invoicing/invoices/:id/audit', uuidParam('id'), safe(async (req
   res.json({ events: await listAudit(pool, orgId(req), { invoiceId: req.params.id }) });
 }));
 
+/** The NDIS support items the line editor offers (standard and Early Intervention, every claim type). */
+router.get('/api/invoicing/item-codes', (req, res) => {
+  res.json({ groups: require('./billing/ndis-item-codes').ITEM_CODE_GROUPS });
+});
+
 router.patch('/api/invoicing/invoices/:id/lines/:lineId', uuidParam('id', 'lineId'), safe(async (req, res) => {
   res.json(await Life.editLine({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, lineId: req.params.lineId, patch: req.body || {} }));
 }));
@@ -400,6 +441,11 @@ router.post('/api/invoicing/invoices/:id/lines/:lineId/remove', uuidParam('id', 
 
 router.post('/api/invoicing/invoices/:id/lines/:lineId/restore', uuidParam('id', 'lineId'), safe(async (req, res) => {
   res.json(await Life.setLineStatus({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, lineId: req.params.lineId, remove: false, reason: (req.body || {}).reason }));
+}));
+
+// Undo the latest hand edit on a draft (owner, 3 Dec 2026). Audited; press again to step further back.
+router.post('/api/invoicing/invoices/:id/undo', uuidParam('id'), safe(async (req, res) => {
+  res.json(await Life.undoLastEdit({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id }));
 }));
 
 router.post('/api/invoicing/invoices/:id/lines', uuidParam('id'), safe(async (req, res) => {

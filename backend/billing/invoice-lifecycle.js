@@ -20,6 +20,8 @@ const crypto = require('crypto');
 const { pool: defaultPool } = require('../database');
 const M = require('./money');
 const S = require('./session-billing');
+const NIC = require('./ndis-item-codes');
+const log = require('../logger').createLogger('invoice-lifecycle');
 const BP = require('./billing-profiles');
 const Settings = require('./billing-settings');
 const { recordAudit } = require('./billing-audit');
@@ -27,6 +29,7 @@ const SB = require('./splose-billing-source');
 const PD = require('./payer-directory');
 const { renderInvoicePdf } = require('./invoice-pdf');
 const storage = require('../storage');
+const { ISSUE_EVENT_JOIN, ISSUE_EVENT_COLUMNS } = require('./billing-issues');
 
 const EDITABLE_STATUSES = ['DRAFT', 'NEEDS_ATTENTION'];
 const FINAL_STATUSES = ['READY', 'SENT', 'PART_PAID', 'PAID'];
@@ -56,6 +59,22 @@ async function lockInvoice(tx, orgId, invoiceId) {
 
 // ── Queries ────────────────────────────────────────────────────────────────
 
+/**
+ * An invoice "needs attention" when its status says so or an open item holds
+ * it up — one of its own, or (on an open draft) one for its client not yet
+ * tied to an invoice. The card count, the list filter and the "N to fix" pill
+ * all use this, so the card's number is what the filter shows (4 Dec 2026).
+ */
+// The same test as two lookups the indexes can answer (migration 107): its own
+// open items, and its client's unattached ones. The two sets never overlap
+// (invoice_id = i.id vs invoice_id IS NULL), so counts can simply be added.
+const OWN_OPEN = `b.status = 'OPEN' AND b.invoice_id = i.id`;
+const CLIENT_OPEN = `b.status = 'OPEN' AND b.invoice_id IS NULL AND b.organisation_id = i.organisation_id AND b.client_id = i.client_id`;
+const CLIENT_OPEN_APPLIES = `i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.trip_id IS NULL`;
+const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status <> 'VOID' AND (
+    EXISTS (SELECT 1 FROM billing_issues b WHERE ${OWN_OPEN})
+    OR (${CLIENT_OPEN_APPLIES} AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${CLIENT_OPEN})))))`;
+
 const LIST_SORTS = { number: 'i.invoice_number', issue: 'i.issue_date', due: 'i.due_date', total: 'i.total', client: 'LOWER(i.client_name)' };
 
 async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
@@ -63,17 +82,25 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
   const where = ['i.organisation_id = $1'];
   const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
   const today = S.todayInTz(tz);
+  // Voided invoices leave the list (owner, 3 Dec 2026); the Voided tab asks for status=VOID.
+  if (!f.status) where.push(`i.status <> 'VOID'`);
   if (f.status) {
     const statuses = String(f.status).split(',').filter(Boolean);
     const clauses = [];
     for (const st of statuses) {
       if (st === 'OVERDUE') { params.push(today); clauses.push(`(i.status IN ('SENT','PART_PAID') AND i.due_date < $${params.length} AND i.total > i.amount_paid)`); }
+      else if (st === 'NEEDS_ATTENTION') clauses.push(NEEDS_ATTENTION_SQL);
       else if (/^[A-Z_]+$/.test(st)) { params.push(st); clauses.push(`i.status = $${params.length}`); }
     }
     if (clauses.length) where.push(`(${clauses.join(' OR ')})`);
   }
   if (f.practitionerId) add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.practitioner_user_id = ?::uuid)`, f.practitionerId);
   if (f.clientId) add('i.client_id = ?', f.clientId);
+  // The invoice(s) carrying a calendar event (the split screen's calendar click, 4 Dec 2026).
+  if (f.eventId) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(f.eventId))) where.push('FALSE');
+    else add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.calendar_event_id = ?::uuid AND l.line_status <> 'VOIDED')`, f.eventId);
+  }
   if (f.payer) add('LOWER(i.payer_name) LIKE ?', `%${String(f.payer).toLowerCase()}%`);
   if (f.from) add('i.issue_date >= ?::date', f.from);
   if (f.to) add('i.issue_date <= ?::date', f.to);
@@ -96,11 +123,14 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             i.practitioner_names, to_char(i.issue_date,'YYYY-MM-DD') AS issue_date, to_char(i.due_date,'YYYY-MM-DD') AS due_date,
             to_char(i.period_start,'YYYY-MM-DD') AS period_start, to_char(i.period_end,'YYYY-MM-DD') AS period_end,
             i.total, i.amount_paid, (i.total - i.amount_paid) AS outstanding, i.status, i.sent_status, i.is_stale,
-            i.payer_email, i.email_last_error,
+            i.payer_email, i.email_last_error, i.voided_at, i.void_reason,
+            (SELECT u.name FROM users u WHERE u.id = i.voided_by_user_id) AS voided_by_name,
+            (SELECT r.invoice_number FROM invoices r WHERE r.reissue_of_invoice_id = i.id AND r.status <> 'VOID' ORDER BY r.created_at DESC LIMIT 1) AS replaced_by_number,
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
-            (SELECT COUNT(*)::int FROM billing_issues b WHERE b.invoice_id = i.id AND b.status = 'OPEN') AS open_issues,
+            ((SELECT COUNT(*)::int FROM billing_issues b WHERE ${OWN_OPEN})
+             + CASE WHEN ${CLIENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${CLIENT_OPEN}) ELSE 0 END) AS open_issues,
             COUNT(*) OVER() AS total_count
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
       WHERE ${where.join(' AND ')}
@@ -119,7 +149,7 @@ async function invoiceCounts(q, orgId, { tz = 'Australia/Perth' } = {}) {
   const today = S.todayInTz(tz);
   const { rows: [r] } = await q.query(
     `SELECT COUNT(*) FILTER (WHERE status = 'DRAFT')::int AS draft,
-            COUNT(*) FILTER (WHERE status = 'NEEDS_ATTENTION')::int AS needs_attention,
+            COUNT(*) FILTER (WHERE ${NEEDS_ATTENTION_SQL})::int AS needs_attention,
             COUNT(*) FILTER (WHERE status = 'READY')::int AS ready,
             COUNT(*) FILTER (WHERE status = 'SENT')::int AS sent,
             COUNT(*) FILTER (WHERE status = 'PART_PAID')::int AS part_paid,
@@ -130,7 +160,7 @@ async function invoiceCounts(q, orgId, { tz = 'Australia/Perth' } = {}) {
             COALESCE(SUM(total - amount_paid) FILTER (WHERE status IN ('READY','SENT','PART_PAID')), 0) AS outstanding,
             COALESCE(SUM(total) FILTER (WHERE status IN ('DRAFT','NEEDS_ATTENTION')), 0) AS draft_value,
             (SELECT COUNT(*)::int FROM billing_issues b WHERE b.organisation_id = $1 AND b.status = 'OPEN' AND b.severity = 'BLOCKING') AS open_issues
-       FROM invoices WHERE organisation_id = $1`, [orgId, today]);
+       FROM invoices i WHERE organisation_id = $1`, [orgId, today]);
   return r;
 }
 
@@ -170,9 +200,14 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
     `SELECT id, version, is_final, file_name, byte_size, sha256, generated_at FROM invoice_documents
       WHERE invoice_id = $1 ORDER BY version DESC`, [invoiceId]),
   q.query(
-    `SELECT id, issue_type, severity, message, fix_target, created_at, client_id, calendar_event_id FROM billing_issues
-      WHERE status = 'OPEN' AND (invoice_id = $1 OR (organisation_id = $2 AND client_id = $3 AND issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')))
-      ORDER BY created_at DESC`, [invoiceId, orgId, inv.client_id])]);
+    `SELECT b.id, b.issue_type, b.severity, b.message, b.fix_target, b.created_at, b.client_id, b.calendar_event_id,
+            ${ISSUE_EVENT_COLUMNS}
+       FROM billing_issues b ${ISSUE_EVENT_JOIN}
+      WHERE b.status = 'OPEN' AND (b.invoice_id = $1 OR (b.organisation_id = $2 AND b.client_id = $3
+            AND (b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
+                 -- on an open draft, every item for the client not yet tied to an invoice
+                 OR ($4::boolean AND b.invoice_id IS NULL))))
+      ORDER BY b.created_at DESC`, [invoiceId, orgId, inv.client_id, ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status) && !inv.trip_id])]);
   const today = S.todayInTz(tz);
   return { invoice: { ...inv, display_status: S.displayStatus(inv, today) }, lines, payments, documents, issues };
 }
@@ -199,9 +234,15 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
     if (!EDITABLE_STATUSES.includes(inv.status)) throw err(409, 'Only a draft invoice can be edited', 'INVOICE_LOCKED');
     const { rows: [line] } = await tx.query(`SELECT * FROM invoice_lines WHERE id = $1 AND invoice_id = $2 FOR UPDATE`, [lineId, invoiceId]);
     if (!line) throw err(404, 'Line not found');
-    const before = { description: line.description, quantity: line.quantity, unit_price: line.unit_price, amount: line.amount };
+    const before = { description: line.description, item_code: line.item_code, quantity: line.quantity, unit_price: line.unit_price, amount: line.amount };
     const next = { ...before };
-    const financial = patch.quantity != null || patch.unitPrice != null;
+    // A different support item changes what the NDIS is claimed for, so it is audited like a price change.
+    const financial = patch.quantity != null || patch.unitPrice != null || patch.itemCode != null;
+    if (patch.itemCode != null) {
+      const code = String(patch.itemCode).trim();
+      if (!NIC.isKnownItemCode(code)) throw err(400, 'Choose an item code from the list');
+      next.item_code = code;
+    }
     if (patch.description != null) {
       const d = String(patch.description).trim();
       if (!d) throw err(400, 'Description cannot be empty');
@@ -218,7 +259,11 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
       next.unit_price = M.fromCents(c);
     }
     const reason = financial ? requireReason(patch.reason) : (patch.reason ? String(patch.reason).slice(0, 1000) : null);
-    const amountCents = M.lineAmount(M.toQtyE4(next.quantity), M.toCents(next.unit_price));
+    // A typed quantity or price re-prices the line (typed quantity × price,
+    // rounded once). Anything else keeps the amount as it is: an engine line is
+    // priced from exact minutes, which its 4 dp quantity only approximates.
+    const repriced = patch.quantity != null || patch.unitPrice != null;
+    const amountCents = repriced ? M.lineAmount(M.toQtyE4(next.quantity), M.toCents(next.unit_price)) : M.toCents(line.amount);
     next.amount = M.fromCents(amountCents);
     const gst = S.gstFor(amountCents, inv.tax_treatment);
     const calc = line.calculation || {};
@@ -226,9 +271,9 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
     overrides.push({ at: new Date().toISOString(), by: userId, reason, from: before, to: next });
     await tx.query(
       `UPDATE invoice_lines SET description = $2, quantity = $3, unit_price = $4, amount = $5, gst_amount = $6,
-              is_overridden = is_overridden OR $7, calculation = $8, updated_at = NOW() WHERE id = $1`,
+              is_overridden = is_overridden OR $7, calculation = $8, item_code = $9, updated_at = NOW() WHERE id = $1`,
       [lineId, next.description, next.quantity, next.unit_price, next.amount, M.fromCents(gst.cents), financial,
-        JSON.stringify({ ...calc, overrides })]);
+        JSON.stringify({ ...calc, overrides }), next.item_code]);
     const t = await refreshTotals(tx, invoiceId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: financial ? 'invoice.line_overridden' : 'invoice.line_edited',
       entityType: 'invoice_line', entityId: lineId, invoiceId, before, after: next, reason });
@@ -246,8 +291,8 @@ async function setLineStatus({ pool = defaultPool, orgId, userId, invoiceId, lin
     if (remove && line.line_status !== 'ACTIVE') throw err(409, 'Line is not active');
     if (!remove && line.line_status !== 'REMOVED') throw err(409, 'Line is not removed');
     await tx.query(
-      `UPDATE invoice_lines SET line_status = $2, removed_reason = $3, removed_by_user_id = $4,
-              removed_at = CASE WHEN $2 = 'REMOVED' THEN NOW() ELSE NULL END, updated_at = NOW() WHERE id = $1`,
+      `UPDATE invoice_lines SET line_status = $2::varchar, removed_reason = $3, removed_by_user_id = $4,
+              removed_at = CASE WHEN $2::varchar = 'REMOVED' THEN NOW() ELSE NULL END, updated_at = NOW() WHERE id = $1`,
       [lineId, remove ? 'REMOVED' : 'ACTIVE', remove ? why : null, remove ? userId : null]);
     const t = await refreshTotals(tx, invoiceId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: remove ? 'invoice.line_removed' : 'invoice.line_restored',
@@ -269,19 +314,105 @@ async function addManualLine({ pool = defaultPool, orgId, userId, invoiceId, inp
     try { qE4 = M.toQtyE4(input.quantity ?? 1); unit = M.toCents(input.unitPrice); } catch (_) { throw err(400, 'Quantity or unit price is invalid'); }
     if (!(qE4 > 0) || !(unit >= 0)) throw err(400, 'Quantity must be positive and unit price not negative');
     if (input.serviceDate && !/^\d{4}-\d{2}-\d{2}$/.test(input.serviceDate)) throw err(400, 'serviceDate must be YYYY-MM-DD');
+    if (input.itemCode && !NIC.isKnownItemCode(String(input.itemCode).trim())) throw err(400, 'Choose an item code from the list');
     const amount = M.lineAmount(qE4, unit);
     const gst = S.gstFor(amount, inv.tax_treatment);
     const { rows: [l] } = await tx.query(
       `INSERT INTO invoice_lines (invoice_id, organisation_id, component, client_id, service_date, item_code, description,
           quantity, unit_price, gst_rate, gst_amount, amount, is_overridden, calculation, sort_order)
        VALUES ($1,$2,'MANUAL',$3,$4,$5,$6,$7,$8,$9,$10,$11,TRUE,$12,2100000000) RETURNING id`,
-      [invoiceId, orgId, inv.client_id, input.serviceDate || null, input.itemCode ? String(input.itemCode).slice(0, 40) : null,
+      [invoiceId, orgId, inv.client_id, input.serviceDate || null, input.itemCode ? String(input.itemCode).trim() : null,
         description.slice(0, 500), M.qtyToString(qE4), M.fromCents(unit), gst.rate, M.fromCents(gst.cents), M.fromCents(amount),
         JSON.stringify({ method: 'manual', reason: why, by: userId, at: new Date().toISOString() })]);
     const t = await refreshTotals(tx, invoiceId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_added', entityType: 'invoice_line', entityId: l.id,
       invoiceId, after: { description, quantity: M.qtyToString(qE4), unitPrice: M.fromCents(unit), amount: M.fromCents(amount) }, reason: why });
     return { lineId: l.id, total: M.fromCents(t.totalCents) };
+  });
+}
+
+// ── Undo (owner, 3 Dec 2026) ───────────────────────────────────────────────
+// Every hand edit on a draft is already in the audit trail with its before
+// state. Undo reverses the latest one not yet undone, and is itself audited
+// (invoice.edit_undone → undoes: <audit id>), so pressing it again walks back
+// one more step. Only a draft can be undone; a line the calendar has since
+// rewritten is put back exactly as it was before the edit.
+const UNDOABLE = ['invoice.line_edited', 'invoice.line_overridden', 'invoice.line_removed', 'invoice.line_restored',
+  'invoice.line_added', 'invoice.header_edited', 'invoice.recipient_corrected'];
+const UNDO_HEADER_COLS = ['notes', 'due_date', 'issue_date', 'payer_name', 'payer_email', 'payer_reference', 'payer_address', 'payer_type'];
+
+async function lastUndoable(q, invoiceId) {
+  const { rows: [ev] } = await q.query(
+    `SELECT a.* FROM billing_audit_events a
+      WHERE a.invoice_id = $1 AND a.action = ANY($2)
+        AND NOT EXISTS (SELECT 1 FROM billing_audit_events u WHERE u.invoice_id = $1 AND u.action = 'invoice.edit_undone'
+                         AND u.after_state->>'undoes' = a.id::text)
+      ORDER BY a.created_at DESC, a.id DESC LIMIT 1`, [invoiceId, UNDOABLE]);
+  return ev || null;
+}
+
+function describeUndo(ev) {
+  if (!ev) return null;
+  return {
+    'invoice.line_edited': 'Undo the line edit', 'invoice.line_overridden': 'Undo the line edit',
+    'invoice.line_removed': 'Bring back the removed line', 'invoice.line_restored': 'Take the restored line out again',
+    'invoice.line_added': 'Take out the added line', 'invoice.header_edited': 'Undo the invoice detail edit',
+    'invoice.recipient_corrected': 'Undo the recipient edit',
+  }[ev.action] || 'Undo the last change';
+}
+
+async function undoInfo(q, orgId, invoiceId) {
+  const { rows: [inv] } = await q.query(`SELECT status FROM invoices WHERE id = $1 AND organisation_id = $2`, [invoiceId, orgId]);
+  if (!inv || !EDITABLE_STATUSES.includes(inv.status)) return null;
+  const ev = await lastUndoable(q, invoiceId);
+  return ev ? { label: describeUndo(ev), at: ev.created_at } : null;
+}
+
+async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
+  return withTx(pool, async tx => {
+    const inv = await lockInvoice(tx, orgId, invoiceId);
+    if (!EDITABLE_STATUSES.includes(inv.status)) throw err(409, 'Only a draft invoice can be undone', 'INVOICE_LOCKED');
+    const ev = await lastUndoable(tx, invoiceId);
+    if (!ev) throw err(409, 'There is nothing to undo on this invoice', 'NOTHING_TO_UNDO');
+    const before = ev.before_state || {};
+    if (ev.entity_type === 'invoice_line') {
+      const { rows: [line] } = await tx.query(`SELECT * FROM invoice_lines WHERE id = $1 AND invoice_id = $2 FOR UPDATE`, [ev.entity_id, invoiceId]);
+      if (!line) throw err(409, 'That line no longer exists, so its change cannot be undone', 'UNDO_GONE');
+      if (ev.action === 'invoice.line_edited' || ev.action === 'invoice.line_overridden') {
+        // Back exactly as it was — its amount included (an engine line's
+        // amount is priced from exact minutes, not from its 4 dp quantity).
+        const qty = before.quantity != null ? before.quantity : line.quantity;
+        const unit = before.unit_price != null ? before.unit_price : line.unit_price;
+        const amountCents = before.amount != null ? M.toCents(before.amount) : M.lineAmount(M.toQtyE4(qty), M.toCents(unit));
+        const gst = S.gstFor(amountCents, inv.tax_treatment);
+        await tx.query(
+          `UPDATE invoice_lines SET description = $2, quantity = $3, unit_price = $4, amount = $5, gst_amount = $6,
+                  item_code = $7, updated_at = NOW() WHERE id = $1`,
+          [line.id, before.description != null ? before.description : line.description, qty, unit, M.fromCents(amountCents),
+            M.fromCents(gst.cents), 'item_code' in before ? before.item_code : line.item_code]);
+      } else {
+        // removed -> bring back; restored or added -> take out again.
+        const takeOut = ev.action !== 'invoice.line_removed';
+        await tx.query(
+          `UPDATE invoice_lines SET line_status = $2::varchar, removed_reason = $3, removed_by_user_id = $4,
+                  removed_at = CASE WHEN $2::varchar = 'REMOVED' THEN NOW() ELSE NULL END, updated_at = NOW() WHERE id = $1`,
+          [line.id, takeOut ? 'REMOVED' : 'ACTIVE', takeOut ? 'Undone' : null, takeOut ? userId : null]);
+      }
+    } else {
+      const sets = []; const params = [invoiceId];
+      for (const col of UNDO_HEADER_COLS) {
+        if (!(col in before)) continue;
+        let v = before[col];
+        if ((col === 'due_date' || col === 'issue_date') && v) v = String(v).slice(0, 10);
+        params.push(v); sets.push(`${col} = $${params.length}`);
+      }
+      if (sets.length) await tx.query(`UPDATE invoices SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $1`, params);
+    }
+    const t = await refreshTotals(tx, invoiceId);
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.edit_undone', entityType: ev.entity_type, entityId: ev.entity_id,
+      invoiceId, before: ev.after_state, after: { undoes: ev.id, undoneAction: ev.action, restored: before }, reason: 'Undo' });
+    const next = await lastUndoable(tx, invoiceId);
+    return { total: M.fromCents(t.totalCents), undone: describeUndo(ev), next: next ? describeUndo(next) : null };
   });
 }
 
@@ -425,10 +556,32 @@ async function clearNumberOfSplose(pool, orgId, userId, invoiceId) {
   });
 }
 
+/**
+ * Finalise failures that are not a known refusal (409) name the step that
+ * failed, in words the owner can pass on, instead of a bare "Internal error"
+ * (3 Dec 2026). The underlying error is still logged by the route.
+ */
+const FINALISE_STEPS = {
+  splose: 'checking the invoice number against Splose',
+  read: 'reading the invoice',
+  pdf: 'making the final PDF',
+  store: 'saving the final PDF',
+  save: 'saving the finalised invoice',
+};
+async function finaliseStep(step, fn) {
+  try { return await fn(); } catch (e) {
+    if (e && e.status && e.status < 500) throw e;
+    const out = err(500, `Finalise failed while ${FINALISE_STEPS[step]}. Nothing was changed — the invoice is still a draft. Try again; if it fails again, tell support: finalise step "${step}".`, 'FINALISE_FAILED');
+    out.cause = e; out.finaliseStep = step;
+    log.error('finalise failed', { step, error: e });
+    throw out;
+  }
+}
+
 async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
-  await clearNumberOfSplose(pool, orgId, userId, invoiceId);
+  await finaliseStep('splose', () => clearNumberOfSplose(pool, orgId, userId, invoiceId));
   // Render outside the lock from current data, then re-check under the lock that nothing moved.
-  const { vm } = await pdfViewModel(pool, orgId, invoiceId);
+  const { vm } = await finaliseStep('read', () => pdfViewModel(pool, orgId, invoiceId));
   vm.draft = false;
   vm.invoice.status = 'READY';
   return withTx(pool, async tx => {
@@ -444,13 +597,16 @@ async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
     if (!n) throw err(409, 'The invoice has no active lines', 'EMPTY');
     if (M.toCents(total) !== M.toCents(inv.subtotal)) throw err(409, 'Invoice totals are out of date — regenerate first', 'TOTALS_MISMATCH');
     if (vm.invoice.total !== inv.total || vm.lines.length !== n) throw err(409, 'The invoice changed while finalising — try again', 'CHANGED');
-    const bytes = await renderInvoicePdf(vm);
-    await tx.query(
+    const bytes = await finaliseStep('pdf', () => renderInvoicePdf(vm));
+    await finaliseStep('save', () => tx.query(
       `UPDATE invoices SET status = 'READY', finalised_at = NOW(), finalised_by_user_id = $2, updated_at = NOW() WHERE id = $1`,
-      [invoiceId, userId]);
-    const doc = await storeDocument(tx, orgId, userId, { ...inv, status: 'READY' }, bytes, true);
+      [invoiceId, userId]));
+    const doc = await finaliseStep('store', () => storeDocument(tx, orgId, userId, { ...inv, status: 'READY' }, bytes, true));
     // The payer directory remembers where this client's invoice went (migration 083).
-    await PD.recordOpalInvoice(tx, orgId, inv, userId);
+    // A bookkeeping extra: it never stops an invoice being finalised.
+    await tx.query('SAVEPOINT payer_directory');
+    try { await PD.recordOpalInvoice(tx, orgId, inv, userId); await tx.query('RELEASE SAVEPOINT payer_directory'); }
+    catch (e) { await tx.query('ROLLBACK TO SAVEPOINT payer_directory'); log.warn('payer directory not updated on finalise', { code: e && e.code }); }
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.finalised', entityType: 'invoice', entityId: invoiceId, invoiceId,
       before: { status: inv.status }, after: { status: 'READY', total: inv.total, documentSha256: doc.sha256 } });
     return { status: 'READY', documentId: doc.id };
@@ -681,6 +837,57 @@ async function voidInvoice({ pool = defaultPool, orgId, userId, invoiceId, reaso
 }
 
 /**
+ * Restore a voided invoice (owner, 3 Dec 2026): it comes back as a DRAFT with
+ * its own lines, to be checked and finalised again. Refused when its work has
+ * since been billed on another invoice (the claims were freed by the void) —
+ * that invoice must be voided or deleted first — and for rural-trip invoices,
+ * which are reissued from the trip. An invoice that had a Xero copy (voided
+ * there) takes a new number, since Xero keeps the old one.
+ */
+async function restoreVoided({ pool = defaultPool, orgId, userId, invoiceId, reason }) {
+  return withTx(pool, async tx => {
+    const inv = await lockInvoice(tx, orgId, invoiceId);
+    if (inv.status !== 'VOID') throw err(409, 'Only a voided invoice can be restored', 'NOT_VOID');
+    if (inv.trip_id) throw err(409, 'A rural trip invoice is reissued from its trip, not restored', 'TRIP_INVOICE');
+    const { rows: clash } = await tx.query(
+      `SELECT DISTINCT o.invoice_number
+         FROM invoice_lines l
+         JOIN invoice_lines ol ON ol.invoice_id <> l.invoice_id AND ol.line_status IN ('ACTIVE','REMOVED') AND (
+               (l.calendar_event_id IS NOT NULL AND ol.calendar_event_id = l.calendar_event_id AND ol.component = l.component
+                 AND (l.component <> 'NF2F' OR ol.client_id IS NOT DISTINCT FROM l.client_id))
+            OR (l.splose_activity_id IS NOT NULL AND ol.splose_activity_id = l.splose_activity_id))
+         JOIN invoices o ON o.id = ol.invoice_id
+        WHERE l.invoice_id = $1 AND l.line_status = 'VOIDED'
+        ORDER BY o.invoice_number`, [invoiceId]);
+    if (clash.length) {
+      const nums = clash.map(r => r.invoice_number).join(', ');
+      throw err(409, `This work is now billed on ${nums}. Void or delete ${clash.length > 1 ? 'those' : 'that'} first, then restore.`, 'RESTORE_CLAIMED');
+    }
+    // A Xero copy was voided in Xero, and Xero keeps that number: a new one here.
+    const { rows: [xl] } = await tx.query(`SELECT * FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
+    let number = inv.invoice_number;
+    if (xl) {
+      number = await Settings.allocateInvoiceNumber(tx, orgId);
+      await tx.query(`DELETE FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
+    }
+    await tx.query(
+      `UPDATE invoice_lines SET line_status = CASE WHEN removed_at IS NOT NULL THEN 'REMOVED' ELSE 'ACTIVE' END, updated_at = NOW()
+        WHERE invoice_id = $1 AND line_status = 'VOIDED'`, [invoiceId]);
+    await tx.query(
+      `UPDATE invoices SET status = 'DRAFT', invoice_number = $2, voided_at = NULL, voided_by_user_id = NULL, void_reason = NULL,
+              finalised_at = NULL, finalised_by_user_id = NULL, sent_status = 'NOT_SENT', email_last_error = NULL,
+              sms_status = 'NOT_SENT', sms_last_error = NULL, updated_at = NOW() WHERE id = $1`, [invoiceId, number]);
+    // An old final PDF stays as history; finalising again stores a new one.
+    await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
+    const t = await refreshTotals(tx, invoiceId);
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.restored', entityType: 'invoice', entityId: invoiceId, invoiceId,
+      before: { status: 'VOID', invoiceNumber: inv.invoice_number, voidReason: inv.void_reason, xeroLink: xl ? { state: xl.state, xeroInvoiceId: xl.xero_invoice_id || null } : null },
+      after: { status: 'DRAFT', invoiceNumber: number }, reason: reason ? String(reason).slice(0, 500) : 'Restored from Voided' });
+    return { status: 'DRAFT', invoiceNumber: number, total: M.fromCents(t.totalCents) };
+  });
+}
+
+/**
  * Void & reissue: void the invoice (freeing its claims) and regenerate a new
  * draft from the same sources with today's calendar and profile data. The new
  * draft records which invoice it replaces.
@@ -710,5 +917,5 @@ module.exports = {
   voidAndReissue,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
-  voidInvoice, statusForPaid, pdfViewModel,
+  voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided,
 };

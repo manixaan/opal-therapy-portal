@@ -100,6 +100,9 @@
 .inv-paper tr.removed td { color: #99a2a5; text-decoration: line-through; }
 .inv-paper tr.removed td.acts { text-decoration: none; }
 .inv-paper .code { font-size: 11px; color: #5d6b70; word-break: break-all; }
+.inv-code-sel { font: inherit; font-size: 11px; max-width: 190px; padding: 3px 4px; border: 1px dashed #b8c4c8; border-radius: 6px; background: transparent; color: inherit; }
+.inv-code-sel:focus { outline: 2px solid #5b8a96; outline-offset: 1px; border-style: solid; }
+.inv-form .inv-code-sel { max-width: none; width: 100%; font-size: 13px; padding: 6px; }
 .inv-paper .totals { margin-left: auto; width: 290px; margin-top: 12px; font-size: 13px; }
 .inv-paper .totals div { display: flex; justify-content: space-between; padding: 3px 0; }
 .inv-paper .totals .strong { font-weight: 700; font-size: 14px; border-top: 1px solid #e2e6e6; padding-top: 6px; }
@@ -191,8 +194,6 @@ html:where([data-theme="dark"]) .inv-paper .draft-mark { color: var(--danger-ink
   box-shadow: 0 -4px 14px rgba(0, 0, 0, .06); font-size: 13.5px; }
 .inv-send-bar[hidden] { display: none; }
 .inv-pill.xero { background: var(--info-soft); color: var(--info-ink); }
-.inv-review-notes ul { margin: 6px 0 0; padding-left: 18px; }
-.inv-review-notes li { margin: 2px 0; }
 
 /* ── Edit in place (the invoice paper becomes the editor) ─────────────────── */
 .inv-ce { display: inline-block; min-width: 3ch; padding: 1px 4px; margin: -1px -4px; border-radius: 4px; outline: 1px dashed #b9c4c6; outline-offset: 0; cursor: text; }
@@ -235,5 +236,119 @@ html:where([data-theme="dark"]) .inv-paper .draft-mark { color: var(--danger-ink
 .btn.inv-outline { background: transparent; border: 1px solid var(--accent, #2563eb); color: var(--accent, #2563eb); display: inline-flex; align-items: center; gap: 6px; }
 .btn.inv-outline:hover:not([disabled]) { background: var(--accent-soft, rgba(37, 99, 235, 0.08)); }
 .btn.inv-outline[disabled] { border-color: var(--border, #d0d5dd); color: var(--muted, #8a8f98); cursor: not-allowed; opacity: 0.8; }
-.inv-ico { font-size: 0.95em; line-height: 1; }
+.inv-ico { font-size: 0.95em; line-height: 1; flex: none; }
+svg.inv-ico { display: block; }
+.btn.inv-undo { display: inline-flex; align-items: center; gap: 6px; }
 .inv-sent-note { font-size: 12px; color: var(--muted, #6b7280); align-self: center; }
+
+/* Back to the invoice after following a source link to the calendar (3 Dec 2026). */
+.inv-return-chip { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 1200;
+  font: inherit; font-size: 13px; font-weight: 600; padding: 9px 16px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--accent, #2f6f63); background: var(--accent, #2f6f63); color: #fff;
+  box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.inv-return-chip:hover { filter: brightness(1.08); }
+.inv-return-chip:focus-visible { outline: 3px solid var(--accent-soft, #cfe5df); outline-offset: 2px; }
+/* Source links on Needs attention items (table rows and invoice banners). */
+.inv-table .src, .inv-warn .src, .inv-note .src { font-size: 12px; margin-top: 4px; }
+/* The minutes a time line is priced from, under its 2 dp quantity (4 Dec 2026). */
+.inv-qty-min { font-size: 11px; font-weight: 400; }
+
+/* ── Split screen (4 Dec 2026): the real calendar on the left, the invoice on
+   the right. Both views are shown side by side below the tabs. ─────────── */
+body.inv-split #view-calendar,
+body.inv-split #view-invoicing {
+  display: block; position: fixed; top: var(--inv-split-top, 0); bottom: 0;
+  overflow: auto; box-sizing: border-box;
+}
+body.inv-split #view-calendar { left: 0; width: 58vw; z-index: 5; background: var(--bg); border-right: 1px solid var(--border); }
+body.inv-split #view-invoicing {
+  right: 0; width: 42vw; z-index: 6; background: var(--bg);
+  box-shadow: -10px 0 28px rgba(15, 23, 42, .10);
+  animation: invSplitIn .28s var(--ease-out, ease-out);
+}
+@keyframes invSplitIn { from { transform: translateX(48px); opacity: .5; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { body.inv-split #view-invoicing { animation: none; } }
+.inv-split-bar { display: none; }
+body.inv-split .inv-split-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  position: sticky; top: -16px; z-index: 20; margin: -16px -16px 10px; padding: 8px 16px;
+  background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12.5px;
+}
+/* Split screen shows just the Mon–Sun calendar (owner, 4 Dec 2026): no mini-month
+   sidebar, no banners, and only Day/Week/Month, Today, arrows and the date in the
+   toolbar. Everything comes back when the split ends. */
+body.inv-split #view-calendar :is(.cal-sidebar, .btn-cal-sidebar, #outlook-connect-banner, #case-noting-card,
+  .cal-topbar .spacer, .cal-topbar .inv-cal-btn, .cal-topbar .splose-sync-btn, .cal-topbar .cal-legend-wrap,
+  .cal-topbar .tz-label, .cal-topbar #cal-sync-strip, .cal-topbar .btn-add-event) { display: none !important; }
+body.inv-split #view-calendar .cal-topbar { flex-wrap: wrap; row-gap: 6px; }
+body.inv-split #view-calendar .cal-topbar .week-label { white-space: nowrap; }
+body.inv-split #view-calendar, body.inv-split #view-invoicing { overflow-x: hidden; }
+/* The event the invoice is about, and the invoice line it is on. */
+body.inv-split .session.inv-split-pick { outline: 3px solid var(--accent); outline-offset: 1px; z-index: 6; }
+#inv-section tr.inv-line-pick > td { background: var(--accent-soft); }
+/* Right-click → Open details: the side panel opens on the left, over the calendar;
+   its backdrop leaves the invoice usable. */
+body.inv-split .detail-drawer { right: auto; left: 0; max-width: 58vw; transform: translateX(-102%); }
+body.inv-split .detail-drawer.show { transform: none; }
+body.inv-split .detail-backdrop { right: 42vw; }
+/* Drag on the calendar to book beside the invoice: the booking sheet opens on the left. */
+body.inv-split #booking-side-panel { max-width: 58vw; }
+body.inv-split #booking-panel-backdrop { right: 42vw; }
+
+/* Needs attention (4 Dec 2026): the whole row opens the item; Dismiss is the one, bigger, button. */
+/* Cards grouped by day — they read the same at full width and in the split screen. */
+.inv-attn-list { display: flex; flex-direction: column; gap: 18px; container-type: inline-size; width: 100%; box-sizing: border-box; }
+.inv-attn-day { display: flex; flex-direction: column; gap: 8px; }
+.inv-attn-dayhead { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); position: sticky; top: 0; z-index: 1;
+  background: var(--bg); padding: 6px 0 4px; }
+.inv-attn-card { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--warn, #d9a514);
+  border-radius: var(--radius-md, 10px); padding: 10px 12px 10px 14px; cursor: pointer;
+  transition: background var(--t-fast, .12s), border-color var(--t-fast, .12s), box-shadow var(--t-fast, .12s); }
+.inv-attn-card.blocking { border-left-color: var(--danger, #d92d20); }
+.inv-attn-card:hover { border-color: var(--accent); box-shadow: 0 2px 10px rgba(15, 23, 42, .06); }
+.inv-attn-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.inv-attn-card.picked { background: var(--accent-soft); border-color: var(--accent); }
+.inv-attn-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.inv-attn-top .inv-pill { white-space: nowrap; }
+.inv-attn-who { font-weight: 700; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.inv-attn-top .inv-dismiss { margin-left: auto; font-size: 13px; padding: 6px 16px; min-height: 32px; }
+.inv-attn-top .inv-attn-goto { margin-left: auto; font-size: 13px; padding: 6px 14px; min-height: 32px; white-space: nowrap;
+  border-color: var(--accent); color: var(--accent); }
+.inv-attn-top .inv-attn-goto + .inv-dismiss { margin-left: 0; }
+.inv-attn-msg { margin-top: 6px; font-size: 13.5px; line-height: 1.45; color: var(--ink); }
+.inv-attn-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+
+/* Wide screens (4 Dec 2026): use the whole width. The day sits in a left rail,
+   and each card is one row: what | who + what to do | which event | Dismiss.
+   Narrow (split screen, phone) keeps the stacked card above. */
+@container (min-width: 900px) {
+  .inv-attn-day { display: grid; grid-template-columns: 150px minmax(0, 1fr); column-gap: 20px; row-gap: 8px; align-items: start; }
+  .inv-attn-dayhead { grid-column: 1; grid-row: 1; padding-top: 12px; position: static; }
+  .inv-attn-dayhead .inv-dim { display: block; font-weight: 400; }
+  .inv-attn-card { grid-column: 2; display: grid; align-items: center; column-gap: 18px; row-gap: 2px;
+    grid-template-columns: 220px minmax(0, 1fr) minmax(170px, 260px) auto auto;
+    grid-template-areas: "pill who meta goto dismiss" "pill msg meta goto dismiss"; padding: 10px 14px 10px 16px; }
+  .inv-attn-top { display: contents; }
+  .inv-attn-top .inv-pill { grid-area: pill; justify-self: start; white-space: normal; }
+  .inv-attn-who { grid-area: who; }
+  .inv-attn-msg { grid-area: msg; margin-top: 0; }
+  .inv-attn-meta { grid-area: meta; margin-top: 0; flex-direction: column; gap: 2px; }
+  .inv-attn-top .inv-dismiss { grid-area: dismiss; margin-left: 0; }
+  .inv-attn-top .inv-attn-goto { grid-area: goto; margin-left: 0; }
+}
+
+/* Travel breakdown under a provider-travel line (4 Dec 2026). */
+.inv-tb-btn { font-size: 12px; margin-top: 4px; }
+.calc-row > td { background: var(--panel-soft, #faf8f4); }
+.inv-tb { padding: 6px 4px 10px; font-size: 13px; line-height: 1.5; color: var(--ink); max-width: 760px; }
+.inv-tb ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
+.inv-tb li > b { display: block; margin-bottom: 2px; }
+.inv-tb p { margin: 2px 0; }
+.inv-tb-t { border-collapse: collapse; width: 100%; max-width: 520px; margin: 4px 0; font-size: 12.5px; }
+.inv-tb-t td { padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+.inv-tb-t td.num { text-align: right; white-space: nowrap; }
+.inv-tb-t tr.out td { color: var(--muted); }
+.inv-tb-t tr.me td { font-weight: 700; }
+.inv-tb-t tr.tot td { border-bottom: 0; font-weight: 600; }
+.inv-tb-notes { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft, #fdf3dc); font-size: 12.5px; }
+.inv-tb-notes ul { margin: 4px 0 0; padding-left: 18px; }

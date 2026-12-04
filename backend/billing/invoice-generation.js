@@ -32,6 +32,7 @@
 const { pool: defaultPool } = require('../database');
 const M = require('./money');
 const S = require('./session-billing');
+const NIC = require('./ndis-item-codes');
 const RC = require('./rate-cards');
 const BP = require('./billing-profiles');
 const MMM = require('./mmm-classification');
@@ -67,6 +68,11 @@ function computedBaseline(claim) {
 function describeDifference(base, line) {
   const bits = [];
   const q0 = M.toQtyE4(base.quantity), a0 = M.toCents(base.amount);
+  // Lines made under an earlier rounding rule (2 dp hours, 2–3 Dec 2026) hold
+  // a quantity within half a hundredth of an hour of the exact one. Same time,
+  // only the rule changed — not the calendar — so nothing to raise. A real
+  // change is a minute or more (0.0167 h).
+  if (Math.abs(q0 - line.quantityE4) <= 50) return null;
   if (q0 !== line.quantityE4) bits.push(`quantity ${M.qtyToString(q0)} → ${M.qtyToString(line.quantityE4)}`);
   if (a0 !== line.amountCents) bits.push(`amount $${M.fromCents(a0)} → $${M.fromCents(line.amountCents)}`);
   return bits.length ? bits.join(', ') : null;
@@ -99,6 +105,23 @@ function flagLockedLine(issues, claim, line, who) {
   issues.raise(type, { eventId: who.eventId, clientId: who.clientId, practitionerId: who.practitionerId, serviceDate: who.serviceDate,
     invoiceId: claim.invoice_id, extraKey: claim.id, message,
     fixTarget: { kind: 'invoice', invoiceId: claim.invoice_id, eventId: who.eventId, date: who.serviceDate } });
+}
+
+/**
+ * Early Intervention Under 9 (2 Dec 2026): booked with the booking panel's EI
+ * switch (booking.earlyIntervention, or a direct `-ei` kind), or named so by
+ * Splose/Outlook. EI work bills the same rates under the Early Childhood
+ * codes (registration group 0118 in place of 0128, same claim suffix) — see
+ * ndis-item-codes.js. Owner, 3 Dec 2026.
+ */
+const EI_TITLE = /early\s*intervention|under\s*9\b/i;
+function isEarlyIntervention(ev) {
+  const bk = (ev && ev.custom_metadata && ev.custom_metadata.booking) || {};
+  return bk.earlyIntervention === true || /-ei$/.test(String(bk.kind || '')) || EI_TITLE.test(String((ev && ev.title) || ''));
+}
+/** A planned line's EI version: same quantity and price, Early Childhood item code. */
+function asEarlyIntervention(line) {
+  return { ...line, itemCode: NIC.earlyInterventionCode(line.itemCode), calculation: { ...(line.calculation || {}), earlyIntervention: true } };
 }
 
 function ymd(v) {
@@ -202,6 +225,37 @@ const NF2F_ACTIVITY = { 'case-noting': 'Case noting and documentation', 'case-ma
  * Evaluate everything that needs no transaction. Returns a plan the commit
  * phase applies. Exposed for tests and for a future "preview" endpoint.
  */
+const PAYER_SYNC_EVERY_MS = 10 * 60 * 1000;
+const payerSyncedAt = new Map();   // orgId → ms of the last payer-directory sync
+function payerSyncDue(orgId, opts) {
+  const scoped = !!((opts.practitionerIds && opts.practitionerIds.length) || (opts.clientIds && opts.clientIds.length) || (opts.eventIds && opts.eventIds.length));
+  if (!scoped) return true;
+  const at = payerSyncedAt.get(String(orgId));
+  return !at || Date.now() - at >= PAYER_SYNC_EVERY_MS;
+}
+
+/*
+ * One saving phase at a time per organisation, in this process. The database
+ * advisory lock below still serialises across instances, but a run waiting
+ * here holds no pooled connection — before, every queued re-price parked a
+ * connection on the lock and a burst ran the pool dry (4 Dec 2026).
+ */
+const orgTurns = new Map();   // orgId → tail promise
+async function inOrgTurn(orgId, fn) {
+  const key = String(orgId);
+  const prev = orgTurns.get(key) || Promise.resolve();
+  let release;
+  const mine = new Promise(r => { release = r; });
+  const tail = prev.then(() => mine);
+  orgTurns.set(key, tail);
+  await prev;
+  try { return await fn(); }
+  finally {
+    release();
+    if (orgTurns.get(key) === tail) orgTurns.delete(key);
+  }
+}
+
 async function prepare(q, orgId, opts) {
   const now = opts.now || new Date();
   // dryRun (the snapshot's preview): no Splose, no maps provider calls (cached
@@ -252,17 +306,20 @@ async function prepare(q, orgId, opts) {
   if (splose.status === 'OK') {
     await SB.recordSploseHigh(q, orgId, SB.highestNumber([...splose.invoiceNumbers], settings.invoicePrefix));
     // Keep the payer directory current with every Splose invoice (idempotent).
-    summary.payerDirectory = await PD.syncFromSplose(q, orgId, { invoices: splose.invoices, contacts: splose.contactList }, opts.userId || null);
+    // A scoped re-price (one practitioner's week after a calendar change) reuses
+    // a sync from the last 10 minutes: it upserts every Splose invoice ever
+    // issued, and doing that on every calendar change loaded production (4 Dec 2026).
+    if (splose.contactsComplete !== false && payerSyncDue(orgId, opts)) {
+      summary.payerDirectory = await PD.syncFromSplose(q, orgId, { invoices: splose.invoices, contacts: splose.contactList }, opts.userId || null);
+      payerSyncedAt.set(String(orgId), Date.now());
+    }
   }
-  let sploseIssueRaised = false;
-  const raiseSploseUnavailable = () => {
-    if (sploseIssueRaised) return;
-    sploseIssueRaised = true;
-    issues.raise('SPLOSE_UNAVAILABLE', { serviceDate: opts.from, extraKey: 'splose',
-      message: 'Splose could not be read, so this run could not check for older sessions Splose already invoiced. Sessions were drafted anyway; any found invoiced in both will be flagged on the next run.',
-      fixTarget: { kind: 'settings' } });
-  };
-  if (splose.status === 'UNAVAILABLE' && !eventScoped) raiseSploseUnavailable();
+  // Splose unreadable is not a Needs attention item any more (owner, 4 Dec 2026):
+  // there is nothing to do about it — sessions are drafted anyway, and anything
+  // Splose also invoiced is flagged (SPLOSE_DOUBLE_BILLED) once it can be read.
+  // The reason is in the server log (splose-billing-source.js) and the run summary.
+  if (splose.status === 'UNAVAILABLE' && !eventScoped) summary.sploseReason = splose.reason || 'error';
+  if (splose.partial && splose.partial.length) summary.splosePartial = splose.partial;
   const sploseInvoicedEventIds = [];
   const sploseInvoicedActivityIds = [];
 
@@ -314,17 +371,29 @@ async function prepare(q, orgId, opts) {
 
   // 1. Event-level eligibility
   const evaluated = events.map(ev => ({ ev, res: S.evaluateEvent(ev, { now, completionRule: settings.completionRule, hasLocation: !!DR.eventAddress(ev) }) }));
-  // 1a. A session synced from Splose that Splose has already invoiced (or marked
-  //     do-not-invoice) is Splose's; Opal skips it. Unknown → drafted (warning).
+  // 1a. Interim (owner, 4 Dec 2026; Billing settings → "Skip work Splose has
+  //     already invoiced"): a session Splose has issued an invoice for is
+  //     Splose's; Opal skips it, and a draft line for it leaves the draft.
+  //     Matched by its Splose appointment when it has one, else by client and
+  //     day. Unknown (Splose unreadable) → drafted, with a warning.
+  const sploseCheck = settings.sploseInvoiceCheck !== false;
+  const sploseWork = sploseCheck && splose.status === 'OK' ? SB.invoicedWork(splose, { tz }) : null;
+  const sploseMatches = [];   // { eventId, clientId|null, number } — lines voided off open drafts
   for (const item of evaluated) {
     const { ev, res } = item;
-    if (res.state === 'SKIP' || !ev.splose_id || !ev.client_id) continue;
+    if (!sploseCheck || res.state === 'SKIP' || !ev.client_id) continue;
     // Splose unreadable: the portal still drafts the session (it is the invoicer);
     // a double claim with an old Splose invoice is flagged once Splose is readable.
-    if (sploseHeld) { if (splose.status === 'UNAVAILABLE') raiseSploseUnavailable(); continue; }
-    const pt = splose.apptPatients.get(`${ev.splose_id}|${ev.client_id}`);
-    if (pt && pt.invoiceId) { item.res = { state: 'SKIP', reason: 'invoiced_in_splose' }; sploseInvoicedEventIds.push(ev.id); summary.invoicedInSplose++; }
-    else if (pt && pt.doNotInvoice) item.res = { state: 'SKIP', reason: 'splose_do_not_invoice' };
+    if (sploseHeld) continue;
+    const pt = ev.splose_id ? splose.apptPatients.get(`${ev.splose_id}|${ev.client_id}`) : null;
+    const number = ev.splose_id
+      ? sploseWork.byAppointment.get(`${ev.splose_id}|${ev.client_id}`) || (pt && pt.invoiceId ? `Splose invoice ${pt.invoiceId}` : null)
+      : sploseWork.byClientDay.get(`${ev.client_id}|${ev.local_date}|direct`);
+    if (number) {
+      item.res = { state: 'SKIP', reason: 'invoiced_in_splose' };
+      sploseInvoicedEventIds.push(ev.id); summary.invoicedInSplose++;
+      sploseMatches.push({ eventId: ev.id, clientId: null, number });
+    } else if (pt && pt.doNotInvoice) item.res = { state: 'SKIP', reason: 'splose_do_not_invoice' };
   }
   for (const { ev, res } of evaluated) {
     if (res.state === 'SKIP') skip(res.reason);
@@ -359,9 +428,6 @@ async function prepare(q, orgId, opts) {
       const what = `${x.serviceTitle || 'Support activity'} on ${S.displayDate(x.date)}`;
       if (!prac) {
         x.blocked = true;
-        issues.raise('SPLOSE_ACTIVITY_PRACTITIONER_UNMAPPED', { clientId: x.clientId, serviceDate: x.date, extraKey: x.id,
-          message: `${x.clientName || 'Client'}'s Splose ${what} is by a Splose practitioner who is not linked to a portal user. Link them in Users & Roles, then reprocess.`,
-          fixTarget: { kind: 'users' } });
       } else {
         // Work timed on an Opal non-face-to-face block for the same client at the same time is the same work: Opal's timer wins.
         const start = Date.parse(x.activity.start), end = Date.parse(x.activity.end);
@@ -369,9 +435,6 @@ async function prepare(q, orgId, opts) {
           && Date.parse(n.block.start_time) < end && Date.parse(n.block.end_time) > start);
         if (dup) {
           skip('duplicates_nf2f');
-          issues.raise('SPLOSE_ACTIVITY_DUPLICATES_NF2F', { clientId: x.clientId, practitionerId: prac.userId, serviceDate: x.date, extraKey: x.id,
-            message: `${x.clientName || 'Client'}'s Splose ${what} overlaps the timed non-face-to-face block "${dup.block.title || 'Non-face-to-face'}". Only the Opal timer is billed.`,
-            fixTarget: { kind: 'event', eventId: dup.block.id, date: x.date } });
           continue;
         }
       }
@@ -385,6 +448,18 @@ async function prepare(q, orgId, opts) {
   //     within a week) is asked about once — bill it here, not billable, or Splose
   //     bills it — and the answer is remembered (billing_event_decisions, mig 096).
   await collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf2fParts, eventScoped, notYet, skippedBlocks });
+  // Interim: case noting / report time Splose invoiced for that client that day (a support activity) is Splose's.
+  if (sploseWork) {
+    for (let i = nf2fParts.length - 1; i >= 0; i--) {
+      const n = nf2fParts[i];
+      const kind = n.claimType === 'NDIA_REPORT' ? 'report' : 'nf2f';
+      const number = sploseWork.byClientDay.get(`${n.part.clientId}|${n.block.local_date}|${kind}`);
+      if (!number) continue;
+      nf2fParts.splice(i, 1);
+      skip('invoiced_in_splose'); summary.invoicedInSplose++;
+      sploseMatches.push({ eventId: n.block.id, clientId: n.part.clientId, number });
+    }
+  }
 
   // 2. Profiles (stub on first sight). Only a telehealth session with no zone set
   //    falls back to the client's own address, so only those profiles are classified (may geocode).
@@ -445,8 +520,6 @@ async function prepare(q, orgId, opts) {
         entry.rate = RC.resolveRule(cards, { serviceDate: ev.local_date, mmm, discipline: 'OT' });
         if (!entry.rate) {
           entry.blocked = true;
-          issues.raise('RATE_UNAVAILABLE', { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id,
-            serviceDate: ev.local_date, message: issueMessage('RATE_UNAVAILABLE', ev, p, mmm), fixTarget: { kind: 'rate_cards' } });
         }
       }
       entry.payer = BP.resolvePayer(p);
@@ -462,21 +535,32 @@ async function prepare(q, orgId, opts) {
     sessions.push(entry);
   }
 
-  // 3b. Non-face-to-face shares: always the MM1 session rate, the client's payer.
+  // 3b. Non-face-to-face shares, the client's payer. Never travel.
+  //     Case noting and case management: the client's own zone (owner, 3 Dec 2026).
+  //     Everything else (reports, resource preparation, emails, phone calls): MM1.
   const nf2f = [];
   for (const n of nf2fParts) {
     const p = profiles.get(n.part.clientId);
     const entry = { ...n, profile: p, blocked: false, recipientIssues: [] };
-    // Non-face-to-face: always the MM1 rate ($193.99/h), never a remote rate, never travel.
-    const mmm = NF2F_ZONE;
+    const kind = ((n.block && n.block.custom_metadata && n.block.custom_metadata.booking) || {}).kind;
+    let mmm = NF2F_ZONE;
+    entry.mmmSnapshot = { zone: mmm, source: 'non-face-to-face work — MM1 rate' };
+    if (CLIENT_ZONE_NF2F.has(kind) && !n.claimType) {
+      const cz = MMM.effectiveMmm(p);
+      if (cz == null) {
+        entry.blocked = true;
+        const type = !(p && p.service_address) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
+        issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p), fixTarget: { kind: 'client', clientId: n.part.clientId } });
+      } else {
+        mmm = cz;
+        entry.mmmSnapshot = { ...MMM.mmmSnapshot(p), zone: cz, source: `${NF2F_ACTIVITY[kind] || 'case work'} — the client's own zone (MM${cz})` };
+      }
+    }
     entry.mmm = mmm;
-    entry.mmmSnapshot = { zone: mmm, source: 'non-face-to-face work — always the MM1 rate' };
-    {
+    if (!entry.blocked) {
       entry.rate = RC.resolveRule(cards, { serviceDate: n.block.local_date, mmm, discipline: 'OT' });
       if (!entry.rate) {
         entry.blocked = true;
-        issues.raise('RATE_UNAVAILABLE', { eventId: n.block.id, clientId: n.part.clientId, practitionerId: n.block.user_id,
-          serviceDate: n.block.local_date, message: issueMessage('RATE_UNAVAILABLE', n.ev, p, mmm), fixTarget: { kind: 'rate_cards' } });
       }
     }
     entry.payer = BP.resolvePayer(p);
@@ -505,16 +589,11 @@ async function prepare(q, orgId, opts) {
       entry.rate = RC.resolveRule(cards, { serviceDate: x.date, mmm: zone.mmm, discipline: 'OT' });
       if (!entry.rate) {
         entry.blocked = true;
-        issues.raise('RATE_UNAVAILABLE', { clientId: x.clientId, serviceDate: x.date, extraKey: x.id,
-          message: issueMessage('RATE_UNAVAILABLE', ev, p, zone.mmm), fixTarget: { kind: 'rate_cards' } });
       } else if (x.activity.itemCode && SB.baseItemCode(x.activity.itemCode) !== entry.rate.rule.sessionItemCode
         // A Splose activity coded at any zone's session item is still the same OT work:
         // non-face-to-face is billed at MM1 whatever zone Splose coded it at.
         && !cards.some(c => (c.rules || []).some(r => r.sessionItemCode === SB.baseItemCode(x.activity.itemCode)))) {
         entry.blocked = true;
-        issues.raise('SPLOSE_ACTIVITY_ITEM_UNSUPPORTED', { clientId: x.clientId, serviceDate: x.date, extraKey: x.id,
-          message: `${x.clientName || 'Client'}'s Splose ${x.serviceTitle || 'support activity'} on ${S.displayDate(x.date)} uses support item ${x.activity.itemCode}, which the rate card does not price (it prices ${entry.rate.rule.sessionItemCode}). Bill it by hand or add a rate card for it.`,
-          fixTarget: { kind: 'rate_cards' } });
       }
     }
     entry.payer = BP.resolvePayer(p);
@@ -566,6 +645,15 @@ async function prepare(q, orgId, opts) {
   }
   const dayPlans = [];
   const pairs = [];
+  // Adjust travel (migration 106): the owner's own split for a practitioner-day.
+  const manualSplits = new Map();   // `${userId}|${date}` → { clientMinutes, poolMinutes }
+  if (days.size) {
+    const { rows: adj } = await q.query(
+      `SELECT practitioner_user_id::text AS uid, to_char(service_date, 'YYYY-MM-DD') AS d, client_minutes, pool_minutes
+         FROM travel_day_adjustments WHERE organisation_id = $1 AND service_date BETWEEN $2::date AND $3::date`,
+      [orgId, opts.from, opts.to]);
+    for (const a of adj) manualSplits.set(`${a.uid}|${a.d}`, { clientMinutes: a.client_minutes || {}, poolMinutes: a.pool_minutes != null ? Number(a.pool_minutes) : null });
+  }
   // Desk work the therapist chose to do "at home" (travel.desk = 'home') is a mid-day detour.
   const deskHome = new Map();
   if (days.size) {
@@ -587,14 +675,8 @@ async function prepare(q, orgId, opts) {
   for (const [key, list] of days) {
     const [userId, date] = key.split('|');
     const blocked = list.filter(s => s.blocked);
-    if (blocked.length) {
-      for (const s of list.filter(x => !x.blocked)) {
-        issues.raise('TRAVEL_DAY_DEFERRED', { eventId: s.ev.id, clientId: s.ev.client_id, practitionerId: userId, serviceDate: date,
-          message: `Travel for ${S.displayDate(date)} (${s.ev.practitioner_name}) waits until the day's other ${blocked.length === 1 ? 'session is' : `${blocked.length} sessions are`} billable, so the day's travel is divided correctly.`,
-          fixTarget: { kind: 'event', eventId: blocked[0].ev.id, date } });
-      }
-      continue;
-    }
+    // Travel waits (quietly) until every session that day is billable, so it is divided correctly.
+    if (blocked.length) continue;
     const ordered = list.map(s => s.ev).sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
     // Facts for a possible trip home decide between chaining and going back to base.
     const cand = DR.candidatePairs({ user: list[0].ev, date, sessions: ordered });
@@ -625,7 +707,6 @@ async function prepare(q, orgId, opts) {
   for (const d of dayPlans) {
     let failed = false;
     const dayCal = calendarMinutes.get(`${d.userId}|${d.date}`) || null;
-    let estimated = 0;
     // What the calendar shows for the day (a via-home detour as its own legs), for the snapshot's comparison.
     d.calendarMinutes = 0; d.legsNotOnCalendar = 0; d.failedLegs = 0; d.notLookedUpLegs = 0;
     for (const leg of d.route.legs) {
@@ -650,7 +731,6 @@ async function prepare(q, orgId, opts) {
       if (f && f.status === 'ok') {
         leg.minutes = cal != null ? cal : f.minutes; leg.km = f.km; leg.provider = f.provider;
         leg.minutesSource = cal != null ? 'calendar' : 'route lookup';
-        if (cal == null && needed && !leg.detour) estimated++;   // a detour's direct drive is a comparison, not a drive
       }
       else if (needed && f && f.status === 'not_cached') {
         // Dry run only: the route was never looked up — a real run would ask the maps provider.
@@ -658,10 +738,6 @@ async function prepare(q, orgId, opts) {
       }
       else if (needed) {
         failed = true; d.failedLegs++;
-        issues.raise('TRAVEL_ROUTE_FAILED', { eventId: leg.toEventId || leg.fromEventId, practitionerId: d.userId, serviceDate: d.date, extraKey: leg.id,
-          clientId: (d.list.find(s => s.ev.id === (leg.toEventId || leg.fromEventId)) || {}).ev?.client_id || null,
-          message: `No route could be calculated for ${S.displayDate(d.date)}: ${leg.origin} → ${leg.destination}. Check both addresses or enter the route manually.`,
-          fixTarget: { kind: 'route', origin: leg.origin, destination: leg.destination, date: d.date } });
       }
     }
     if (failed) { d.failed = true; continue; }
@@ -687,14 +763,10 @@ async function prepare(q, orgId, opts) {
       if (leg) { leg.directMinutes = directMin; leg.detourMinutes = detourMin; leg.minutes = billed; leg.billedAs = chose; }
       d.reviewNotes.push(`${S.displayDate(d.date)}: ${fromP} → ${via} → ${toP} = ${detourMin == null ? 'not priced' : detourMin + ' min'}; direct ${directMin} min; billed the lesser (${billed} min, ${chose}).`);
     }
-    if (estimated) {
-      issues.raise('TRAVEL_MINUTES_NOT_FROM_CALENDAR', { practitionerId: d.userId, serviceDate: d.date, extraKey: d.userId,
-        message: `${estimated} travel leg${estimated === 1 ? '' : 's'} on ${S.displayDate(d.date)} (${d.list[0].ev.practitioner_name}) ${estimated === 1 ? 'was' : 'were'} priced from the route lookup, because the calendar had not recorded ${estimated === 1 ? 'its' : 'their'} minutes. Open that day on the calendar while it shows the travel, then reprocess — or check the minutes on the draft.`,
-        fixTarget: { kind: 'event', eventId: d.list[0].ev.id, date: d.date } });
-    }
     const inOrder = [...d.list].sort((a, b) => new Date(a.ev.start_time) - new Date(b.ev.start_time));
     d.allocation = T.allocateDay({
       practitionerId: d.userId, date: d.date, legs: d.route.legs,
+      manualSplit: manualSplits.get(`${d.userId}|${d.date}`) || null,
       sessions: inOrder.map(s => ({ eventId: s.ev.id, clientId: s.ev.client_id, clientName: s.ev.client_name || null, mmm: s.mmm, address: DR.eventAddress(s.ev),
         commuteMinutes: d.route.base && d.route.base.address && !d.route.base.remote ? minsOf(d.route.base.address, DR.eventAddress(s.ev)) : null,
         commuteHomeMinutes: d.route.base && d.route.base.address && !d.route.base.remote ? minsOf(DR.eventAddress(s.ev), d.route.base.address) : null, rule: {
@@ -711,6 +783,13 @@ async function prepare(q, orgId, opts) {
     for (const s of d.list) if (!s.travel) s.travel = { allocation: null, legs: d.allocation.legs, dayPlan: d };
     const rep = d.allocation.report;
     summary.travelUnbilledMinutes = (summary.travelUnbilledMinutes || 0) + Number(rep.unbilledMinutes || 0);
+    if (rep.manualSplit && !rep.manualSplit.applied) {
+      const why = { clients_changed: 'the clients seen that day have changed', over_day_pool: `the day's billable travel is now ${rep.manualSplit.poolMinutes} min, less than the split`,
+        over_client_cap: 'a client is now over their travel cap', invalid_minutes: 'it holds an invalid number' }[rep.manualSplit.reason] || 'the day has changed';
+      issues.raise('TRAVEL_SPLIT_OUTDATED', { eventId: d.list[0].ev.id, practitionerId: d.userId, serviceDate: d.date, extraKey: `${d.userId}|${d.date}`,
+        message: `Your adjusted travel for ${S.displayDate(d.date)} (${d.list[0].ev.practitioner_name}) no longer fits the day — ${why} — so the rule book's split is used for now. Adjust travel for that day again.`,
+        fixTarget: { kind: 'travel_day', date: d.date, practitionerId: d.userId } });
+    }
     if (rep.mixedZones) {
       // Rule 10 (owner decision): draft it, but leave it for review with a note.
       for (const s of d.list) {
@@ -723,14 +802,7 @@ async function prepare(q, orgId, opts) {
 
   // 4b. Remote trips with total travel hours: all of it ÷ clients seen on the trip (rule 11).
   for (const { trip, list } of tripPools.values()) {
-    if (list.some(s => s.blocked)) {
-      for (const s of list.filter(x => !x.blocked)) {
-        issues.raise('TRAVEL_DAY_DEFERRED', { eventId: s.ev.id, clientId: s.ev.client_id, practitionerId: s.ev.user_id, serviceDate: s.ev.local_date,
-          message: `Travel for trip "${trip.name}" waits until every session on the trip is billable, so its ${trip.travel_hours} h are divided correctly.`,
-          fixTarget: { kind: 'trip', tripId: trip.id } });
-      }
-      continue;
-    }
+    if (list.some(s => s.blocked)) continue;
     const inOrder = [...list].sort((a, b) => new Date(a.ev.start_time) - new Date(b.ev.start_time));
     const minutes = Math.round(Number(trip.travel_hours) * 6000) / 100;
     const pool = T.allocateDay({
@@ -809,7 +881,7 @@ async function prepare(q, orgId, opts) {
 
   const skippedEvents = evaluated.filter(x => x.res.state === 'SKIP').map(x => ({ ev: x.ev, reason: x.res.reason }));
   return { settings, tz, now, sessions, nf2f, activities, issues, summary, profiles, dayPlans, skippedEvents, notYet, skippedBlocks, deferredDays: [...days.keys()].filter(k => !dayPlans.some(d => `${d.userId}|${d.date}` === k)),
-    splose: { status: splose.status, invoicedEventIds: sploseInvoicedEventIds, invoicedActivityIds: sploseInvoicedActivityIds,
+    splose: { status: splose.status, invoicedEventIds: sploseInvoicedEventIds, invoicedActivityIds: sploseInvoicedActivityIds, matches: sploseMatches,
       activitiesJudged: SPLOSE_ACTIVITIES_BILLED ? splose.status === 'OK' && !eventScoped : !eventScoped } };
 }
 
@@ -869,6 +941,8 @@ function sessionZone(ev, res, profile, addressZones = new Map()) {
 }
 
 const NF2F_ZONE = 1;
+/** Non-face-to-face kinds billed at the client's own MMM zone (owner, 3 Dec 2026). */
+const CLIENT_ZONE_NF2F = new Set(['case-noting', 'case-management']);
 /** Splose support activities are not a source of billable work (the portal is the master). */
 const SPLOSE_ACTIVITIES_BILLED = false;
 
@@ -921,12 +995,14 @@ function pricedZone(ev, res, p, raw, whereWorking) {
     if (cz != null && cz < raw.mmm) {
       return { mmm: cz, snapshot: { ...(raw.snapshot || {}), zone: cz, deliveredZone: raw.mmm, source: `capped at the client's own zone (MM${cz})` } };
     }
+    // Above metro with the client's own zone unknown: the cap might lower it,
+    // so the client's address is asked for (in person only — owner, 3 Dec 2026).
+    if (cz == null && raw.mmm > 1) return { mmm: null };
     return raw;
   }
   const here = whereWorking(ev.user_id, ev.local_date);
-  if (cz == null) {
-    return here === 1 ? { mmm: 1, snapshot: { zone: 1, source: 'online from the metro base — MM1 rate' } } : raw;
-  }
+  // Online, the client's address is never needed (owner, 3 Dec 2026): unknown zone → metro rate.
+  if (cz == null) return { mmm: 1, snapshot: { zone: 1, source: "online, client's zone not known — MM1 rate" } };
   const z = Math.min(cz, here);
   return { mmm: z, snapshot: { ...(raw.snapshot || {}), zone: z, clientZone: cz, workingFromZone: here,
     source: z === cz ? "online while working in the client's region" : `online from MM${here} — capped at MM${z}` } };
@@ -946,12 +1022,10 @@ function issueMessage(type, ev, p, mmm) {
   switch (type) {
     case 'EVENT_NO_CLIENT': return `"${ev.title || 'Event'}" on ${when} has no client linked.`;
     case 'EVENT_NO_SERVICE_TYPE': return `${who}'s event on ${when} has no service type (not categorised as a Client Appointment).`;
-    case 'INVALID_DURATION': return `${who}'s session on ${when} has an invalid duration.`;
     case 'EVENT_NO_LOCATION': return `${who}'s in-person session on ${when} has no location.`;
     case 'CLIENT_ADDRESS_MISSING': return `${who} has no service address, so the MMM zone cannot be determined.`;
     case 'MMM_REVIEW': return `${who}'s address sits near an MMM boundary (computed MM${p.mmm_zone}). Confirm or override the zone.`;
     case 'MMM_UNRESOLVED': return `${who}'s MMM zone could not be resolved from their address${p && p.mmm_review_reason ? ` (${p.mmm_review_reason.replace(/_/g, ' ')})` : ''}.`;
-    case 'RATE_UNAVAILABLE': return `No active rate card covers MM${mmm} on ${when} for ${who}.`;
     case 'CLIENT_MISSING_PAYER': return `${who} has no invoice recipient (plan manager / payer). The draft will not be addressed until one is set.`;
     case 'NDIS_NUMBER_MISSING': return `${who} has no NDIS number on their billing profile.`;
     default: return type;
@@ -986,14 +1060,17 @@ class DraftBook {
     if (this.byKey.has(key)) return this.byKey.get(key);
     const pk = BP.payerKey(payer);
     const params = [this.orgId, clientId, pk, from, to];
-    let tripClause = '';
-    if (tripId) { params.push(tripId); tripClause = `AND (trip_id = $${params.length} OR trip_id IS NULL)`; }
+    // One open draft per client and payer, whatever dates the run covers
+    // (owner, 3 Dec 2026): matching by the run's dates split a client across
+    // drafts whenever two runs' ranges did not overlap. A trip keeps its own.
+    const overlaps = 'period_start <= $5::date AND period_end >= $4::date';
+    let tripClause = `AND (trip_id IS NULL OR (${overlaps}))`;
+    if (tripId) { params.push(tripId); tripClause = `AND (trip_id = $${params.length} OR trip_id IS NULL) AND ${overlaps}`; }
     const { rows: [existing] } = await this.tx.query(
       `SELECT id FROM invoices
         WHERE organisation_id = $1 AND client_id = $2 AND status IN ('DRAFT','NEEDS_ATTENTION')
-          AND (payer_key = $3 OR payer_key = 'MISSING' OR $3 = 'MISSING')
-          AND period_start <= $5::date AND period_end >= $4::date ${tripClause}
-        ORDER BY (payer_key = $3) DESC, created_at LIMIT 1 FOR UPDATE`, params);
+          AND (payer_key = $3 OR payer_key = 'MISSING' OR $3 = 'MISSING') ${tripClause}
+        ORDER BY (payer_key = $3) DESC, (${overlaps}) DESC, created_at LIMIT 1 FOR UPDATE`, params);
     let invoiceId;
     if (existing) {
       invoiceId = existing.id;
@@ -1022,6 +1099,48 @@ class DraftBook {
   }
 
   touch(invoiceId) { if (!this.touched.has(invoiceId)) this.touched.set(invoiceId, { created: false }); }
+
+  /**
+   * One open draft per client and payer (owner, 3 Dec 2026). Drafts made
+   * before then were matched by the run's dates, so two runs could each
+   * start one for the same client. A touched draft that has such a twin takes
+   * its lines (and open issues) and the emptied twin is deleted, audited.
+   * Only plain drafts: never a trip draft, one that was finalised, linked
+   * to Xero, paid or shared.
+   */
+  async mergeSplits() {
+    for (const invoiceId of [...this.touched.keys()]) {
+      if (!this.touched.has(invoiceId)) continue;              // merged away earlier in this pass
+      const { rows: [me] } = await this.tx.query(
+        `SELECT client_id, payer_key FROM invoices WHERE id = $1 AND trip_id IS NULL AND status IN ('DRAFT','NEEDS_ATTENTION')`, [invoiceId]);
+      if (!me || !me.client_id) continue;
+      const { rows: twins } = await this.tx.query(
+        `SELECT i.id, i.invoice_number, i.total, to_char(i.period_start,'YYYY-MM-DD') AS ps, to_char(i.period_end,'YYYY-MM-DD') AS pe
+           FROM invoices i
+          WHERE i.organisation_id = $1 AND i.client_id = $2 AND i.payer_key = $3 AND i.trip_id IS NULL
+            AND i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.finalised_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM xero_invoice_links x WHERE x.invoice_id = i.id)
+            AND NOT EXISTS (SELECT 1 FROM invoice_payments p WHERE p.invoice_id = i.id)
+            AND NOT EXISTS (SELECT 1 FROM invoice_view_links v WHERE v.invoice_id = i.id)
+          ORDER BY i.created_at, i.invoice_number FOR UPDATE`, [this.orgId, me.client_id, me.payer_key]);
+      if (twins.length < 2) continue;
+      const [keep, ...rest] = twins;
+      for (const t of rest) {
+        await this.tx.query(`UPDATE invoice_lines SET invoice_id = $2, updated_at = NOW() WHERE invoice_id = $1`, [t.id, keep.id]);
+        await this.tx.query(`UPDATE billing_issues SET invoice_id = $2 WHERE invoice_id = $1`, [t.id, keep.id]);
+        await this.tx.query(
+          `UPDATE invoices SET period_start = LEAST(period_start, $2::date), period_end = GREATEST(period_end, $3::date), updated_at = NOW() WHERE id = $1`,
+          [keep.id, t.ps, t.pe]);
+        await recordAudit(this.tx, { orgId: this.orgId, actorUserId: this.userId, action: 'invoice.draft_merged', entityType: 'invoice', entityId: t.id,
+          invoiceId: keep.id, before: { invoiceNumber: t.invoice_number, total: t.total },
+          after: { mergedInto: keep.invoice_number, runId: this.runId }, reason: 'One draft per client and payer' });
+        await this.tx.query(`DELETE FROM invoices WHERE id = $1`, [t.id]);
+        this.touched.delete(t.id);
+        for (const [k, v] of this.byKey) if (v === t.id) this.byKey.set(k, keep.id);
+      }
+      this.touch(keep.id);
+    }
+  }
 }
 
 async function insertLine(tx, orgId, invoiceId, line, extra) {
@@ -1053,6 +1172,37 @@ async function updateLine(tx, lineId, line, extra) {
       line.serviceDate || null, line.itemCode || null, line.description.slice(0, 500), line.durationMinutes ?? null,
       M.qtyToString(line.quantityE4), M.fromCents(line.unitCents), gst.rate, M.fromCents(gst.cents),
       M.fromCents(line.amountCents), JSON.stringify(line.calculation || {}), extra.practitionerId || null, extra.sortOrder || 0]);
+}
+
+/**
+ * A hand-edited line on an open draft whose calendar has changed since the
+ * edit is priced from the calendar again (owner, 4 Dec 2026): the calendar is
+ * the source of truth, so a change there updates the invoice instead of asking.
+ * The edit is kept in the line's history (calculation.earlierEdits +
+ * editReplacedByCalendar) and the audit trail; `overrides` starts empty again,
+ * so a later edit is measured from this pricing. While the calendar still prices
+ * the line as it did when it was edited, the edit stands. Returns true when
+ * the line was re-priced.
+ */
+async function repriceEditedLine(tx, { orgId, userId, claim, line, extra }) {
+  const base = computedBaseline(claim);
+  if (!base) return false;                       // no record of what it was before the edit: leave it
+  const diff = describeDifference(base, line);
+  if (!diff) return false;                       // calendar unchanged since the edit: the edit stands
+  const prev = claim.calculation || {};
+  const edited = { quantity: claim.quantity, unit_price: claim.unit_price, amount: claim.amount,
+    description: claim.description, item_code: claim.item_code };
+  const calculation = { ...(line.calculation || {}),
+    overrides: [],
+    earlierEdits: [].concat(Array.isArray(prev.earlierEdits) ? prev.earlierEdits : [], Array.isArray(prev.overrides) ? prev.overrides : []),
+    editReplacedByCalendar: { at: new Date().toISOString(), change: diff, edited } };
+  await updateLine(tx, claim.id, { ...line, calculation }, extra);
+  await tx.query(`UPDATE invoice_lines SET is_overridden = FALSE WHERE id = $1`, [claim.id]);
+  await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_repriced_after_edit', entityType: 'invoice_line',
+    entityId: claim.id, invoiceId: claim.invoice_id, before: edited,
+    after: { quantity: M.qtyToString(line.quantityE4), unit_price: M.fromCents(line.unitCents), amount: M.fromCents(line.amountCents) },
+    reason: `The calendar changed since this line was edited (${diff}); priced from the calendar again` });
+  return true;
 }
 
 function sortKey(ev, component) {
@@ -1150,26 +1300,19 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
     if (opts.clientIds && opts.clientIds.length && !opts.clientIds.includes(clientId)) continue;
     if (String(b.status || '').toLowerCase() === 'cancelled' || ['CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND'].includes(b.attendance)) { skippedBlocks.push({ block: b, group: 'report', reason: 'cancelled' }); continue; }
     if (new Date(b.end_time) > now) { notYet.push({ block: b, group: 'report' }); continue; }
-    // The portal bills every report block (nothing is left to Splose): it is billed
-    // or asked about. An old "Billed in Splose" answer no longer settles it.
+    // The portal bills every report block with a client (owner, 4 Dec 2026): a
+    // report is billable work, so it bills without being asked about. Only an
+    // explicit "Not billable" (or a cancelled block) keeps it off an invoice.
     if (b.decision === 'NOT_BILLABLE') { skippedBlocks.push({ block: b, group: 'report', reason: 'not_billable' }); continue; }
     const label = REPORT_KINDS[bk.kind] || 'Report writing';
     const secs = NF.blockSeconds(b);
-    if (b.decision === 'BILL') {
-      // Billed like non-face-to-face work: the block's length, at the MM1 session rate.
-      nf2fParts.push({ ev: { ...b, client_id: clientId, client_name: bk.clientName || null }, block: b,
-        part: { clientId, clientName: bk.clientName || null, seconds: secs, percent: 100 }, timed: secs,
-        alloc: { nonBillablePercent: 0 }, clientsOnBlock: 1, activity: label,
-        // Every report (FCA, AT, progress report, support letter) bills under the
-        // NDIA-requested-report claim, _RR (owner, 1 Dec 2026).
-        claimType: 'NDIA_REPORT' });
-      continue;
-    }
-    if (eventScoped) continue;
-    const mins = Math.round(secs / 60);
-    issues.raise('REPORT_NOT_BILLED', { eventId: b.id, clientId, practitionerId: b.user_id, serviceDate: b.local_date,
-      message: `${label} for ${bk.clientName || 'a client'} on ${S.displayDate(b.local_date)} (${mins} min, ${b.practitioner_name || 'clinician'}) is not billed anywhere yet.`,
-      fixTarget: { kind: 'report', eventId: b.id, clientId, clientName: bk.clientName || null, label, minutes: mins, date: b.local_date } });
+    // Billed like non-face-to-face work: the block's length, at the MM1 session rate.
+    nf2fParts.push({ ev: { ...b, client_id: clientId, client_name: bk.clientName || null }, block: b,
+      part: { clientId, clientName: bk.clientName || null, seconds: secs, percent: 100 }, timed: secs,
+      alloc: { nonBillablePercent: 0 }, clientsOnBlock: 1, activity: label,
+      // Every report (FCA, AT, progress report, support letter) bills under the
+      // NDIA-requested-report claim, _RR (owner, 1 Dec 2026).
+      claimType: 'NDIA_REPORT' });
   }
 }
 
@@ -1257,14 +1400,15 @@ function sessionPlannedLines(s, settings) {
     planned.push(...S.buildTravelLines({ serviceDate: ev.local_date, allocation: s.travel.allocation, rate: s.rate,
       practitionerName: ev.practitioner_name, legs: s.travel.legs }));
   }
-  return planned;
+  return isEarlyIntervention(ev) ? planned.map(asEarlyIntervention) : planned;
 }
 
 /** The one NF2F (or report, claimType NDIA_REPORT) line for a client's share of a block. */
 function nf2fPlannedLine(n) {
-  return S.buildNf2fLine({ serviceDate: n.block.local_date, seconds: n.part.seconds, rate: n.rate, mmm: n.mmm,
+  const line = S.buildNf2fLine({ serviceDate: n.block.local_date, seconds: n.part.seconds, rate: n.rate, mmm: n.mmm,
     activity: n.activity, sharePercent: n.part.percent, timedSeconds: n.timed, clientsOnBlock: n.clientsOnBlock,
     nonBillablePercent: n.alloc.nonBillablePercent, mmmSnapshot: n.mmmSnapshot, claimType: n.claimType });
+  return isEarlyIntervention(n.block) ? asEarlyIntervention(line) : line;
 }
 
 /**
@@ -1285,17 +1429,22 @@ async function previewPlan(orgId, opts, q = defaultPool) {
 
 async function runInvoicing(opts) {
   const q = opts.pool || defaultPool;
-  const { orgId, userId, from, to } = opts;
+  const { orgId, from, to } = opts;
   if (!validRange(from, to)) throw Object.assign(new Error('from/to must be YYYY-MM-DD with from <= to'), { status: 400 });
   const plan = await prepare(q, orgId, opts);
   if (opts.preparePhase) await opts.preparePhase(q, plan);
-  const { settings, sessions, nf2f, activities, issues, summary, profiles } = plan;
+  return inOrgTurn(orgId, () => saveRun(q, opts, plan));
+}
 
+async function saveRun(q, opts, plan) {
+  const { orgId, userId, from, to } = opts;
+  const { settings, sessions, nf2f, activities, issues, summary, profiles } = plan;
   const tx = await q.connect();
   try {
     if (opts.progress) opts.progress('Saving drafts');
     await tx.query('BEGIN');
     await tx.query(`SELECT pg_advisory_xact_lock(hashtext('opal-invoicing:' || $1::text))`, [orgId]);
+    await Issues.closeRetired(tx, orgId);   // retired checks (3 Dec 2026) leave Needs attention
     const { rows: [run] } = await tx.query(
       `INSERT INTO invoice_runs (organisation_id, kind, trip_id, period_start, period_end, practitioner_user_id, created_by_user_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
@@ -1303,6 +1452,25 @@ async function runInvoicing(opts) {
         opts.practitionerIds && opts.practitionerIds.length === 1 ? opts.practitionerIds[0] : null, userId || null]);
     const runId = run.id;
     const book = new DraftBook(tx, orgId, userId, runId, plan);
+    // Interim: work Splose has issued an invoice for leaves an open draft, saying
+    // which Splose invoice has it — every line of that session (its travel too),
+    // or that client's share of a case-noting / report block. Hand-edited lines
+    // stay (and are flagged below if finalised); nothing sent is touched.
+    for (const m of plan.splose.matches || []) {
+      const { rows: gone } = await tx.query(
+        `UPDATE invoice_lines l SET line_status = 'VOIDED', removed_reason = $3, removed_at = NOW(), updated_at = NOW()
+           FROM invoices i
+          WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
+            AND l.calendar_event_id = $2 AND l.line_status = 'ACTIVE' AND l.is_overridden IS NOT TRUE
+            AND ($4::text IS NULL OR l.client_id = $4::text)
+        RETURNING l.invoice_id, l.id, l.component, l.amount`, [orgId, m.eventId, `Invoiced in Splose (${m.number})`, m.clientId]);
+      for (const d of gone) {
+        book.touch(d.invoice_id);
+        await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: d.id,
+          invoiceId: d.invoice_id, before: { component: d.component, amount: d.amount }, reason: `Invoiced in Splose (${m.number})` });
+      }
+    }
+
     const claims = await loadClaims(tx, [...new Set(sessions.map(s => s.ev.id).concat(nf2f.map(n => n.block.id)))]);
     const alreadyCounted = new Set();
     const clientRecipient = new Map(); // clientId → {profile, payer, recipientIssues}
@@ -1333,7 +1501,8 @@ async function runInvoicing(opts) {
           }
           if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
           book.touch(claim.invoice_id);
-          if (claim.is_overridden) { flagLockedLine(issues, claim, line, who); continue; } // owner's audited override stands
+          // An edited line: the edit stands until the calendar changes, then the calendar prices it again.
+          if (claim.is_overridden) { if (await repriceEditedLine(tx, { orgId, userId, claim, line, extra })) summary.linesUpdated++; continue; }
           await updateLine(tx, claim.id, line, extra);
           summary.linesUpdated++;
         } else {
@@ -1349,29 +1518,20 @@ async function runInvoicing(opts) {
       if (s.travel || s.res.telehealth) {
         for (const comp of ['TRAVEL_LABOUR', 'TRAVEL_KM']) {
           const claim = claims.get(`${ev.id}|${comp}`);
-          if (claim && !plannedComponents.has(comp) && !s.travelByTrip
-              && (claim.is_overridden || !OPEN_STATUSES.includes(claim.invoice_status))) {
-            flagLockedLine(issues, claim, null, travelWho); // edited or finalised: flagged, never voided
+          if (claim && !plannedComponents.has(comp) && !s.travelByTrip && !OPEN_STATUSES.includes(claim.invoice_status)) {
+            flagLockedLine(issues, claim, null, travelWho); // finalised: flagged, never changed
           }
+          // On a draft it leaves, edited or not: the calendar decides (owner, 4 Dec 2026).
           if (claim && !plannedComponents.has(comp) && OPEN_STATUSES.includes(claim.invoice_status)
-              && claim.line_status === 'ACTIVE' && !claim.is_overridden) {
+              && claim.line_status === 'ACTIVE') {
             await tx.query(`UPDATE invoice_lines SET line_status = 'VOIDED', removed_reason = $2, removed_at = NOW(), updated_at = NOW() WHERE id = $1`,
               [claim.id, 'Recalculation produced no claimable amount for this component']);
             book.touch(claim.invoice_id);
           }
         }
-      } else if (!s.travelByTrip) {
-        // The day's route could not be worked out this run: draft travel lines
-        // from an earlier run are kept, but may be stale — say so.
-        const stale = ['TRAVEL_LABOUR', 'TRAVEL_KM'].map(c => claims.get(`${ev.id}|${c}`))
-          .filter(c => c && c.line_status === 'ACTIVE' && OPEN_STATUSES.includes(c.invoice_status));
-        if (stale.length) {
-          issues.raise('TRAVEL_NOT_RECOMPUTED', { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id, serviceDate: ev.local_date,
-            invoiceId: stale[0].invoice_id, extraKey: 'travel',
-            message: `Travel for ${ev.client_name || 'the client'}'s session on ${S.displayDate(ev.local_date)} could not be recalculated (the day's route was not worked out), so the draft keeps its earlier travel lines. Check the calendar's travel for that day, then reprocess.`,
-            fixTarget: { kind: 'invoice', invoiceId: stale[0].invoice_id, eventId: ev.id, date: ev.local_date } });
-        }
       }
+      // The day's route could not be worked out this run: draft travel lines
+      // from an earlier run are kept as they are (no notice — owner, 3 Dec 2026).
     }
 
     // Non-face-to-face: one line per client share, claimed per block per client.
@@ -1388,7 +1548,7 @@ async function runInvoicing(opts) {
         if (!OPEN_STATUSES.includes(claim.invoice_status)) { summary.alreadyInvoiced++; flagLockedLine(issues, claim, line, nfWho); continue; }
         if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
         book.touch(claim.invoice_id);
-        if (claim.is_overridden) { flagLockedLine(issues, claim, line, nfWho); continue; }
+        if (claim.is_overridden) { if (await repriceEditedLine(tx, { orgId, userId, claim, line, extra })) summary.linesUpdated++; continue; }
         await updateLine(tx, claim.id, line, extra);
         summary.linesUpdated++;
       } else {
@@ -1412,7 +1572,7 @@ async function runInvoicing(opts) {
               removed_at = NOW(), updated_at = NOW()
          FROM invoices i
         WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
-          AND l.line_status = 'ACTIVE' AND l.component = 'NF2F' AND l.is_overridden IS NOT TRUE
+          AND l.line_status = 'ACTIVE' AND l.component = 'NF2F'
           AND l.service_date BETWEEN $2::date AND $3::date
           AND NOT ((l.calendar_event_id::text || '|' || l.client_id) = ANY($4::text[]))${nfScope}
       RETURNING l.invoice_id, l.id, l.amount`, nfParams);
@@ -1421,7 +1581,7 @@ async function runInvoicing(opts) {
       await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: d.id,
         invoiceId: d.invoice_id, before: { component: 'NF2F', amount: d.amount }, reason: 'Non-face-to-face time no longer billable for this client' });
     }
-    // Edited draft lines and sent/finalised lines the sweep above may not touch: flagged instead.
+    // Sent/finalised lines the sweep above may not touch: flagged instead.
     const { rows: nfLocked } = await tx.query(
       `SELECT l.*, i.status AS invoice_status, i.invoice_number, to_char(l.service_date,'YYYY-MM-DD') AS sd, bp.participant_name AS client_name
          FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
@@ -1575,6 +1735,7 @@ async function runInvoicing(opts) {
     if (opts.extraPhase) await opts.extraPhase(tx, { runId, book, plan, summary, clientRecipient, profiles });
 
     // Totals, status and recipient snapshot for every touched draft.
+    await book.mergeSplits();
     for (const [invoiceId, info] of book.touched) {
       const { rows: [inv] } = await tx.query(`SELECT client_id, total FROM invoices WHERE id = $1`, [invoiceId]);
       let rec = clientRecipient.get(inv.client_id);
@@ -1628,4 +1789,5 @@ async function runInvoicing(opts) {
   }
 }
 
-module.exports = { addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+module.exports = {
+  isEarlyIntervention, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

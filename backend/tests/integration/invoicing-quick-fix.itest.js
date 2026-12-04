@@ -1,4 +1,6 @@
 'use strict';
+const fs = require('fs');
+const path = require('path');
 
 /**
  * Invoicing — editing, quick fixes, every billable calendar item, background
@@ -204,40 +206,82 @@ describe('quick fix: recipient', () => {
   });
 });
 
+describe('a line "edited" only by rounding is not an edit (migration 108)', () => {
+  test('the data fix lets the calendar price a rounding-only line again; a real edit stays edited', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'e1', planManaged('Eden One', 1));
+    await profile(agent, 'e2', planManaged('Eli Two', 1));
+    const ev1 = await session_(pr, { clientId: 'e1', clientName: 'Eden One', date: day(0), start: '09:00', minutes: 50 });
+    const ev2 = await session_(pr, { clientId: 'e2', clientName: 'Eli Two', date: day(0), start: '13:00', minutes: 50 });
+    await run(agent, day(0), day(4));
+    const all = await invoices(agent);
+    const lineOf = async (clientId, ev) => {
+      const inv = all.find(i => i.client_id === clientId);
+      return { inv, line: active((await detail(agent, inv.id)).lines).find(l => l.calendar_event_id === ev && l.component === 'SESSION') };
+    };
+    const a = await lineOf('e1', ev1), b = await lineOf('e2', ev2);
+    expect(Number(a.line.quantity)).toBeCloseTo(0.8333, 4);
+    // The 2–3 Dec editor: tabbing through the quantity saved its 2 dp figure as an edit.
+    expect((await agent.patch(`/api/invoicing/invoices/${a.inv.id}/lines/${a.line.id}`).send({ quantity: '0.83', reason: 'Edited on the invoice' })).status).toBe(200);
+    // A real edit: a different price.
+    expect((await agent.patch(`/api/invoicing/invoices/${b.inv.id}/lines/${b.line.id}`).send({ unitPrice: '150', reason: 'Agreed rate' })).status).toBe(200);
+    // The data fix clears the rounding-only edit and leaves the real one.
+    const sql = fs.readFileSync(path.join(__dirname, '../../migrations/108_invoicing_clear_rounding_only_overrides.sql'), 'utf8');
+    await db.pool.query(sql);
+    const { rows: marks } = await db.pool.query(`SELECT id, is_overridden FROM invoice_lines WHERE id = ANY($1::uuid[])`, [[a.line.id, b.line.id]]);
+    expect(Object.fromEntries(marks.map(m => [m.id, m.is_overridden]))).toEqual({ [a.line.id]: false, [b.line.id]: true });
+    // Both sessions run longer on the calendar: 50 → 80 min. Both follow it (owner, 4 Dec 2026).
+    await db.pool.query(`UPDATE events SET end_time = start_time + interval '80 minutes' WHERE id = ANY($1::uuid[])`, [[ev1, ev2]]);
+    await run(agent, day(0), day(4));
+    const a2 = active((await detail(agent, a.inv.id)).lines).find(l => l.id === a.line.id);
+    expect(a2.is_overridden).toBe(false);
+    expect(Number(a2.quantity)).toBeCloseTo(1.3333, 4);         // priced from the calendar again: 80 min
+    expect(Number(a2.amount)).toBeCloseTo(258.65, 2);           // 80/60 × $193.99
+    const b2 = active((await detail(agent, b.inv.id)).lines).find(l => l.id === b.line.id);
+    expect(b2.is_overridden).toBe(false);                       // the calendar changed: priced from it again
+    expect(Number(b2.amount)).toBeCloseTo(258.65, 2);
+    expect(b2.calculation.editReplacedByCalendar.edited.unit_price).toBe('150.00');
+    expect(await openIssues(agent, 'CALENDAR_CHANGED_SINCE_EDIT')).toHaveLength(0);
+  });
+});
+
 describe('every billable calendar item is accounted for', () => {
-  test('a report-writing block is asked about once; "Bill it" bills its minutes in the background; "Not billable" is remembered; nothing is left to Splose', async () => {
+  test('a report-writing block bills itself — no question asked; only "Not billable" keeps it off; nothing is left to Splose', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
     await profile(agent, 'r1', planManaged('Rae One', 1));
     await profile(agent, 'r2', planManaged('Rob Two', 1));
+    await profile(agent, 'r3', planManaged('Ria Three', 1));
     const fca = await block(pr, { date: day(0), start: '10:00', minutes: 90, booking: { kind: 'fca', group: 'report', clientId: 'r1', clientName: 'Rae One' } });
     const pr2 = await block(pr, { date: day(0), start: '13:00', minutes: 60, booking: { kind: 'progress-report', group: 'report', clientId: 'r2', clientName: 'Rob Two' } });
-    await run(agent, day(0), day(4));
-    const asks = await openIssues(agent, 'REPORT_NOT_BILLED');
-    expect(asks.map(a => a.calendar_event_id).sort()).toEqual([fca, pr2].sort());
-    const a1 = asks.find(a => a.calendar_event_id === fca);
-    expect(a1.fix_target).toMatchObject({ kind: 'report', label: 'FCA report', minutes: 90 });
-    const bill = await agent.post(`/api/invoicing/issues/${a1.id}/quick-fix`).send({ decision: 'BILL' });
-    expect(bill.status).toBe(202);
-    expect((await waitJob(agent, bill.body.job.jobId)).state).toBe('DONE');
-    const rae = (await invoices(agent)).find(i => i.client_id === 'r1');
-    const lines = active((await detail(agent, rae.id)).lines);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({ component: 'NF2F', calendar_event_id: fca });
-    expect(Number(lines[0].quantity)).toBeCloseTo(1.5, 4);
-    const a2 = asks.find(a => a.calendar_event_id === pr2);
-    // "Billed in Splose" is no longer an answer: the portal invoices everything.
-    expect((await agent.post(`/api/invoicing/issues/${a2.id}/quick-fix`).send({ decision: 'SPLOSE' })).status).toBe(400);
-    // An answer saved before the change does not settle the block: it is asked about again.
+    const sl = await block(pr, { date: day(0), start: '15:00', minutes: 30, booking: { kind: 'support-letter', group: 'report', clientId: 'r3', clientName: 'Ria Three' } });
+    // An answer saved before the change ("Billed in Splose") does not stop the portal billing it.
     await db.pool.query(`INSERT INTO billing_event_decisions (event_id, organisation_id, decision) VALUES ($1,$2,'SPLOSE')`, [pr2, org.id]);
-    await run(agent, day(0), day(4));
-    expect((await openIssues(agent, 'REPORT_NOT_BILLED')).map(a => a.calendar_event_id)).toEqual([pr2]);
-    const a3 = (await openIssues(agent, 'REPORT_NOT_BILLED'))[0];
-    expect((await agent.post(`/api/invoicing/issues/${a3.id}/quick-fix`).send({ decision: 'NOT_BILLABLE' })).status).toBe(200);
+    // A report-writing item left open from before is closed by the next run.
+    await db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, issue_type, severity, status, message, dedupe_key, calendar_event_id)
+       VALUES ($1,'REPORT_NOT_BILLED','WARNING','OPEN','old ask','old-report-ask',$2)`, [org.id, sl]);
     await run(agent, day(0), day(4));
     expect(await openIssues(agent, 'REPORT_NOT_BILLED')).toHaveLength(0);
+    const all = await invoices(agent);
+    for (const [clientId, ev, hours] of [['r1', fca, 1.5], ['r2', pr2, 1], ['r3', sl, 0.5]]) {
+      const inv = all.find(i => i.client_id === clientId);
+      expect(inv).toBeDefined();
+      const lines = active((await detail(agent, inv.id)).lines);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatchObject({ component: 'NF2F', calendar_event_id: ev });
+      expect(Number(lines[0].quantity)).toBeCloseTo(hours, 4);
+    }
+    // "Not billable" is the one answer that keeps a report off an invoice.
+    await db.pool.query(`UPDATE billing_event_decisions SET decision = 'NOT_BILLABLE' WHERE event_id = $1`, [pr2]);
+    const rob = all.find(i => i.client_id === 'r2');
+    expect((await agent.delete(`/api/invoicing/invoices/${rob.id}`)).status).toBe(200);
+    await run(agent, day(0), day(4));
     expect((await invoices(agent)).find(i => i.client_id === 'r2')).toBeUndefined();
+    expect(await openIssues(agent, 'REPORT_NOT_BILLED')).toHaveLength(0);
   });
 
   test('a travel block with no client is asked about; a telehealth booking with no address is telehealth, not "no location"', async () => {
@@ -395,6 +439,27 @@ describe('draft buttons and background runs', () => {
     const other = await seedOrganisation('Other');
     const o = await login(app, 'owner', other.id);
     expect((await o.agent.get(`/api/invoicing/runs/jobs/${r.body.jobId}`)).status).toBe(404);
+  });
+
+  test('the nightly tick also re-checks open "no longer matches" items from earlier weeks, by re-pricing their week', async () => {
+    const org = await seedOrganisation();
+    const app = buildApp();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.get('/api/invoicing/settings'); // creates the settings row
+    const pr = await practitioner(org.id, [day(0), day(14)]);
+    const old = await session_(pr, { clientId: 'o1', clientName: 'Ola Old', date: day(1) });
+    const cur = await session_(pr, { clientId: 'c1', clientName: 'Cal Current', date: day(14) });
+    const item = (ev, date, key) => db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, issue_type, severity, status, message, dedupe_key, calendar_event_id, service_date)
+       VALUES ($1,'INVOICED_LINE_DIFFERS','BLOCKING','OPEN','old rounding',$2,$3,$4)`, [org.id, key, ev, date]);
+    await item(old, day(1), 'k-old');
+    await item(cur, day(14), 'k-cur');   // this week: the nightly run itself covers it
+    const calls = [];
+    const fake = async (o) => { calls.push(o); return { runId: null, summary: { invoicesCreated: 0, invoicesUpdated: 0, itemsNeedAttention: 0, invoiceIds: [] } }; };
+    await RJ.autoDraftsTick({ pool: db.pool, now: new Date(`${day(16)}T14:00:00Z`), run: fake });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ from: day(14), to: day(16) });                         // the week so far
+    expect(calls[1]).toMatchObject({ from: day(0), to: day(6), practitionerIds: [pr.id] });  // the old item's week, re-priced
   });
 
   test('the nightly tick drafts the week so far once a day, after the hour, and only when switched on', async () => {

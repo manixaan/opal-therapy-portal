@@ -72,46 +72,73 @@ function highestNumber(numbers, prefix) {
 }
 
 /**
+ * One Splose list, read on its own: a failure or a truncated list is logged
+ * (which list, and why — never a key or a record) and reported, not thrown.
+ */
+async function readList(name, fn) {
+  try {
+    const list = await fn();
+    if (!complete(list)) {
+      console.warn(`⚠️  Splose ${name}: list incomplete (pagination stopped early) — ${Array.isArray(list) ? list.length : 0} rows read`);
+      return { ok: false, reason: 'incomplete', list: Array.isArray(list) ? list : [] };
+    }
+    return { ok: true, list };
+  } catch (e) {
+    const why = [e && e.response && e.response.status, e && e.code, e && e.message].filter(Boolean).join(' ');
+    console.warn(`⚠️  Splose ${name}: read failed — ${why || 'unknown error'}`);
+    return { ok: false, reason: 'error', list: [] };
+  }
+}
+
+/**
  * Everything a run needs from Splose, read once.
+ *
+ * Only the invoice list is required: it is what says which work Splose has
+ * already invoiced (each invoice's own lines) and the highest number Splose
+ * has used. Appointments, support activities, contacts, patients and services
+ * only add to that, so one of them failing — the appointments list holds every
+ * appointment ever made and grows without end — no longer makes the whole of
+ * Splose "unreadable" (4 Dec 2026). What could not be read is listed in
+ * `partial`; contacts that could not be read leave the payer directory alone.
  * @returns {{status:'OK'|'NOT_CONNECTED'|'UNAVAILABLE', ...}}
  */
 async function loadForRun({ from, to }) {
   if (!isConnected()) return { status: 'NOT_CONNECTED' };
   const a = api();
-  try {
-    // The portal is the only invoicer now (Splose issues no new invoices), so a
-    // run uses the shared Splose copy (at most 10 minutes old) instead of paging
-    // every list again: a warm run makes no Splose calls at all. Anything a stale
-    // copy missed is caught the next run (SPLOSE_DOUBLE_BILLED); the invoice
-    // number check at finalise still reads Splose fresh.
-    const invoices = await a.getInvoices({});
-    const activities = await a.getSupportActivities();
-    const appointments = await a.getAppointments(addDaysIso(from, -1), addDaysIso(to, 1), null);
-    const contacts = await a.getContacts();
-    const patients = await a.getPatientBillingDetails();
-    const services = await a.getServices();
-    if (![invoices, activities, appointments, contacts, patients].every(complete)) {
-      return { status: 'UNAVAILABLE', reason: 'incomplete' };
-    }
-    const apptPatients = new Map();
-    for (const ap of appointments) {
-      for (const pt of ap.patients || []) apptPatients.set(`${ap.id}|${pt.patientId}`, pt);
-    }
-    return {
-      status: 'OK',
-      invoices,
-      latestInvoiceByPatient: latestInvoices(invoices),
-      contacts: new Map(contacts.map(c => [String(c.id), c])),
-      contactList: contacts,
-      patients: new Map(patients.map(p => [String(p.id), p])),
-      services: new Map((services || []).map(s => [String(s.id), s])),
-      activities,
-      apptPatients,
-      invoiceNumbers: new Set(invoices.map(i => i.invoiceNumber).filter(Boolean)),
-    };
-  } catch (_) {
-    return { status: 'UNAVAILABLE', reason: 'error' };
+  // The portal is the only invoicer now (Splose issues no new invoices), so a
+  // run uses the shared Splose copy (at most 10 minutes old) instead of paging
+  // every list again: a warm run makes no Splose calls at all. Anything a stale
+  // copy missed is caught the next run (SPLOSE_DOUBLE_BILLED); the invoice
+  // number check at finalise still reads Splose fresh.
+  const inv = await readList('invoices', () => a.getInvoices({}));
+  if (!inv.ok) return { status: 'UNAVAILABLE', reason: inv.reason };
+  const act = await readList('support-activities', () => a.getSupportActivities());
+  const appt = await readList('appointments', () => a.getAppointments(addDaysIso(from, -1), addDaysIso(to, 1), null));
+  const con = await readList('contacts', () => a.getContacts());
+  const pat = await readList('patients', () => a.getPatientBillingDetails());
+  const svc = await readList('services', () => a.getServices());
+  const partial = [['support-activities', act], ['appointments', appt], ['contacts', con], ['patients', pat], ['services', svc]]
+    .filter(([, r]) => !r.ok).map(([n]) => n);
+  const invoices = inv.list, activities = act.list, appointments = appt.list, contacts = con.list, patients = pat.list, services = svc.list;
+  const apptPatients = new Map();
+  for (const ap of appointments) {
+    for (const pt of ap.patients || []) apptPatients.set(`${ap.id}|${pt.patientId}`, pt);
   }
+  return {
+    status: 'OK',
+    partial,
+    contactsComplete: con.ok,
+    invoices,
+    latestInvoiceByPatient: latestInvoices(invoices),
+    contacts: new Map(contacts.map(c => [String(c.id), c])),
+    contactList: contacts,
+    patients: new Map(patients.map(p => [String(p.id), p])),
+    services: new Map((services || []).map(s => [String(s.id), s])),
+    activities,
+    apptPatients,
+    appointmentList: appointments,
+    invoiceNumbers: new Set(invoices.map(i => i.invoiceNumber).filter(Boolean)),
+  };
 }
 
 /** Just what filling one client's profile needs (the client's own invoices, contacts, patient). */
@@ -258,6 +285,62 @@ function activitiesInRange(data, { from, to, tz }) {
   return out;
 }
 
+/* ── Interim: work Splose has already invoiced (owner, 4 Dec 2026) ──────────
+   While both systems invoice (until the owner switches the check off in
+   Billing settings), a run never drafts work Splose has issued an invoice
+   for. An invoice counts once it is issued: not a draft, void, cancelled or
+   archived one. */
+const NOT_ISSUED = /draft|void|cancel|delet/i;
+function issued(inv) { return !!inv && !inv.isArchived && !NOT_ISSUED.test(String(inv.status || '')); }
+
+/**
+ * PURE — what Splose has invoiced, keyed for the portal's work:
+ *   byAppointment  `${apptId}|${patientId}` → Splose invoice number
+ *   byClientDay    `${patientId}|${YYYY-MM-DD}|direct|report|nf2f` → number
+ * From the invoices' own lines (invoiceItems: appointment / supportActivity),
+ * and from the appointment and activity records' invoiceId.
+ */
+function invoicedWork(data, { tz } = {}) {
+  const invoices = Array.isArray(data && data.invoices) ? data.invoices : [];
+  const byId = new Map(invoices.map(i => [String(i.id), i]));
+  const numberOf = inv => inv.invoiceNumber || `Splose invoice ${inv.id}`;
+  const apptItems = new Map(), actItems = new Map();
+  for (const inv of invoices) {
+    if (!issued(inv)) continue;
+    for (const it of Array.isArray(inv.invoiceItems) ? inv.invoiceItems : []) {
+      if (!it || it.typeId == null) continue;
+      const t = String(it.type || '').toLowerCase().replace(/[^a-z]/g, '');
+      if (t === 'appointment') apptItems.set(`${it.typeId}|${inv.patientId}`, numberOf(inv));
+      else if (t === 'supportactivity') actItems.set(String(it.typeId), { number: numberOf(inv), code: it.code || null });
+    }
+  }
+  // An invoiceId on a record counts when that invoice is issued (or is not in the list: Splose says it is invoiced).
+  const viaId = id => { if (id == null) return null; const inv = byId.get(String(id)); return inv ? (issued(inv) ? numberOf(inv) : null) : `Splose invoice ${id}`; };
+  const byAppointment = new Map(), byClientDay = new Map();
+  for (const ap of Array.isArray(data && data.appointmentList) ? data.appointmentList : []) {
+    if (!ap) continue;
+    const date = ap.start ? localDate(ap.start, tz) : null;
+    for (const pt of ap.patients || []) {
+      if (!pt || pt.patientId == null) continue;
+      const number = apptItems.get(`${ap.id}|${pt.patientId}`) || viaId(pt.invoiceId);
+      if (!number) continue;
+      byAppointment.set(`${ap.id}|${pt.patientId}`, number);
+      if (date) byClientDay.set(`${pt.patientId}|${date}|direct`, number);
+    }
+  }
+  // An invoiced appointment outside the appointments read (wider than the run) still counts by id.
+  for (const [k, number] of apptItems) if (!byAppointment.has(k)) byAppointment.set(k, number);
+  for (const a of Array.isArray(data && data.activities) ? data.activities : []) {
+    if (!a || a.patientId == null || !a.start || a.archived || a.deletedAt) continue;
+    const item = actItems.get(String(a.id));
+    const number = item ? item.number : viaId(a.invoiceId);
+    if (!number) continue;
+    const kind = /_RR$/.test(String((item && item.code) || a.itemCode || '').trim()) ? 'report' : 'nf2f';
+    byClientDay.set(`${a.patientId}|${localDate(a.start, tz)}|${kind}`, number);
+  }
+  return { byAppointment, byClientDay };
+}
+
 /** Splose practitioner id → portal user, from Users & Roles (therapist_profiles.splose_practitioner_id). */
 async function practitionerMap(q, orgId) {
   const { rows } = await q.query(
@@ -293,6 +376,7 @@ async function checkNumber(q, orgId, number, prefix) {
 }
 
 module.exports = {
+  invoicedWork,
   setSploseSource, isConnected, loadForRun, loadForClient, loadDirectorySource, managementFromFund, sploseProfileFill,
   fillProfile, needsFill, activitiesInRange, serviceLabel, baseItemCode, practitionerMap, highestNumber, recordSploseHigh,
   checkNumber, localDate, latestInvoices,

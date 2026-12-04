@@ -40,9 +40,9 @@ function money(v) {
 function qty(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return String(v);
-  // At least 2 dp (owner, 29 Nov 2026), but never rounded below the stored
-  // 4 dp: 0.4000 prints 0.40, 0.3333 prints 0.3333 (quantity x rate = amount).
-  return n.toFixed(4).replace(/(\.\d\d\d*?)0+$/, '$1');
+  // Always 2 dp (owner, 4 Dec 2026). Time is billed from exact minutes, which
+  // each line's description states ("10 minutes"), so the amount is exact.
+  return n.toFixed(2);
 }
 
 function wrap(text, font, size, maxWidth) {

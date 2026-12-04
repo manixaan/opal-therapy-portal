@@ -235,6 +235,73 @@ describe('normal invoicing', () => {
     }
   });
 
+  test('Adjust travel: the day\'s 114 min re-split by hand within the pool and each cap; a re-sync keeps it; outdated → flagged; rule book again on request (4 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const d = day(0);
+    const pr = await practitioner(org.id, 'Ann Mary Mathew', 'Base Rd, Canning Vale', [d]);
+    for (const [id, name] of [['c1', 'Trevor Sampi'], ['c2', 'Rosemary Carey'], ['c3', 'Dorothy Cox']]) await profile(agent, id, planManaged(name, 1));
+    route('Base Rd, Canning Vale', 'A home, Perth WA 6000', 30, 20);
+    route('A home, Perth WA 6000', 'B home, Perth WA 6000', 20, 12);
+    route('B home, Perth WA 6000', 'C home, Perth WA 6000', 24, 9.2);
+    route('C home, Perth WA 6000', 'Base Rd, Canning Vale', 40, 30);
+    route('A home, Perth WA 6000', 'Base Rd, Canning Vale', 30, 22); route('Base Rd, Canning Vale', 'B home, Perth WA 6000', 30, 22);
+    route('B home, Perth WA 6000', 'Base Rd, Canning Vale', 30, 22); route('Base Rd, Canning Vale', 'C home, Perth WA 6000', 30, 22);
+    await event(pr, { clientId: 'c1', clientName: 'Trevor Sampi', date: d, start: '09:00', location: 'A home, Perth WA 6000' });
+    await event(pr, { clientId: 'c2', clientName: 'Rosemary Carey', date: d, start: '11:00', location: 'B home, Perth WA 6000' });
+    const e3 = await event(pr, { clientId: 'c3', clientName: 'Dorothy Cox', date: d, start: '13:00', location: 'C home, Perth WA 6000' });
+    await run(agent, d, d);
+    const travelOf = async () => {
+      const out = {};
+      for (const inv of await invoices(agent)) for (const l of byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')) out[l.client_id] = [Number(l.duration_minutes), l.amount];
+      return out;
+    };
+
+    // The day as Adjust travel shows it: 114 min travelled, 114 billable, rule book 30/30/54, each at most 60 (30 each way).
+    let day0 = (await agent.get(`/api/invoicing/travel-day?date=${d}`)).body;
+    const p = day0.practitioners.find(x => x.userId === pr.id);
+    expect(p.events).toHaveLength(3);
+    expect(p.travel).toMatchObject({ totalMinutes: 114, poolMinutes: 114, cap: 30 });
+    expect(p.travel.clients.map(c => [c.clientId, c.ruleBookMinutes, c.minutes, c.maxMinutes])).toEqual([['c1', 30, 30, 60], ['c2', 30, 30, 60], ['c3', 54, 54, 60]]);
+    expect(p.invoices).toHaveLength(3);
+    expect(p.invoices.every(i => i.lines.some(l => l.travel))).toBe(true);
+
+    // Limits: more than the day, or more than a client's cap, is refused.
+    let r = await agent.put('/api/invoicing/travel-day').send({ date: d, practitionerId: pr.id, clientMinutes: { c1: 60, c2: 60, c3: 0 } });
+    expect(r.status).toBe(400); expect(r.body.code).toBe('OVER_DAY_POOL');
+    r = await agent.put('/api/invoicing/travel-day').send({ date: d, practitionerId: pr.id, clientMinutes: { c1: 0, c2: 53, c3: 61 } });
+    expect(r.status).toBe(400); expect(r.body.code).toBe('OVER_CLIENT_CAP');
+
+    // Rosemary's funding is low: move her travel to Trevor. Applied at once, priced from exact minutes.
+    r = await agent.put('/api/invoicing/travel-day').send({ date: d, practitionerId: pr.id, clientMinutes: { c1: 60, c2: 0, c3: 54 }, reason: 'Rosemary is low on funding' });
+    expect(r.status).toBe(200);
+    expect(r.body.practitioners[0].adjustment).toMatchObject({ clientMinutes: { c1: 60, c2: 0, c3: 54 }, reason: 'Rosemary is low on funding' });
+    expect(await travelOf()).toEqual({ c1: [60, '97.00'], c3: [54, '87.30'] });   // no travel line for Rosemary
+    // A re-sync never puts the rule book's split back.
+    await run(agent, d, d);
+    expect(await travelOf()).toEqual({ c1: [60, '97.00'], c3: [54, '87.30'] });
+    const { rows: [aud] } = await db.pool.query(`SELECT reason FROM billing_audit_events WHERE action = 'invoice.travel_adjusted'`);
+    expect(aud.reason).toBe('Rosemary is low on funding');
+    // Guarded like the rest of invoicing.
+    const ther = await login(app, 'therapist', org.id);
+    expect((await ther.agent.get(`/api/invoicing/travel-day?date=${d}`)).status).toBe(403);
+
+    // The day changes (Dorothy's visit is deleted): the split no longer fits → rule book, flagged.
+    await db.pool.query(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [e3]);
+    await run(agent, d, d);
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues.filter(i => i.issue_type === 'TRAVEL_SPLIT_OUTDATED');
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toMatch(/clients seen that day have changed/);
+    // Back to the rule book on request: the saved split is gone and the item clears on that run.
+    await db.pool.query(`UPDATE events SET is_deleted = FALSE WHERE id = $1`, [e3]);
+    r = await agent.delete(`/api/invoicing/travel-day?date=${d}&practitionerId=${pr.id}`);
+    expect(r.status).toBe(200);
+    expect(r.body.practitioners[0].adjustment).toBeNull();
+    expect(await travelOf()).toEqual({ c1: [30, '48.50'], c2: [30, '48.50'], c3: [54, '87.30'] });
+    expect((await agent.get('/api/invoicing/issues')).body.issues.filter(i => i.issue_type === 'TRAVEL_SPLIT_OUTDATED')).toHaveLength(0);
+  });
+
   // 19 Nov 2026: a trip home in between is billed only when chosen (travel.next 'home'), as the calendar draws it.
   test('travel bills the minutes the calendar recorded, not the route lookup; a past day stays as first recorded', async () => {
     const CTM = require('../../billing/calendar-travel-minutes');
@@ -247,13 +314,13 @@ describe('normal invoicing', () => {
     route('Cal Base Rd, Perth WA 6000', 'CM home, Perth WA 6000', 18, 11);
     const ev = await event(pr, { clientId: 'cm1', clientName: 'Calendar Client', date: d, start: '10:00', location: 'CM home, Perth WA 6000' });
 
-    // No recorded minutes yet: the lookup prices it and the run says so.
+    // No recorded minutes yet: the lookup prices it, quietly (3 Dec 2026).
     await run(agent, d, d);
     let [inv] = await invoices(agent);
     let lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
-    expect(lab.quantity).toBe('0.4667');                                 // 18 out + 10 home = 28 ≤ 30
+    expect(lab.quantity).toBe('0.4667');   // exact time (4 Dec 2026)                           // 18 out + 10 home = 28 ≤ 30
     const iss = (await agent.get('/api/invoicing/issues')).body.issues || [];
-    expect(iss.some((i) => i.issue_type === 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toBe(true);
+    expect(iss.some((i) => i.issue_type === 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toBe(false);
 
     // The calendar recorded 25 min (traffic). The draft follows it.
     const leg = { origin: 'Cal Base Rd, Perth WA 6000', destination: 'CM home, Perth WA 6000', minutes: 25, ownerEventId: ev, side: 'before' };
@@ -263,7 +330,7 @@ describe('normal invoicing', () => {
     [inv] = await invoices(agent);
     lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
     expect(lab.quantity).toBe('0.5833');                                 // 25 + 10 = 35 > 30: 30 + return 5
-    expect(lab.amount).toBe('56.58');   // 0.5833 h x $97.00
+    expect(lab.amount).toBe('56.58');   // 35/60 × $97.00 = 56.5833, exact time
 
     // A later redraw of the past day with other minutes is not taken.
     const again = await CTM.recordDays(db.pool, pr.id, [{ date: d, legs: [{ ...leg, minutes: 40 }] }]);
@@ -334,6 +401,31 @@ describe('normal invoicing', () => {
     expect(await invoices(agent)).toHaveLength(1);
   });
 
+  test('two therapists see one client in the same week → ONE invoice listing both therapists\' sessions (contractor spec §7, 3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const ann = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    const hui = await practitioner(org.id, 'Hui Hui Lim', 'Base, Perth WA 6000', [day(2)]);
+    await profile(agent, 'cShared', planManaged('Shared Client', 1));
+    const e1 = await event(ann, { clientId: 'cShared', clientName: 'Shared Client', date: day(0), location: 'S home, Perth WA 6000' });
+    const e2 = await event(hui, { clientId: 'cShared', clientName: 'Shared Client', date: day(2), location: 'S home, Perth WA 6000' });
+
+    const first = await run(agent, day(0), day(6));
+    expect(first).toMatchObject({ invoicesCreated: 1, sessionsIncluded: 2 });
+    const list = await invoices(agent);
+    expect(list).toHaveLength(1);
+    const d = await detail(agent, list[0].id);
+    const sessions = byComp(d.lines, 'SESSION');
+    expect(sessions.map(l => l.calendar_event_id).sort()).toEqual([e1, e2].sort());
+    expect(sessions.map(l => l.practitioner_user_id).sort()).toEqual([ann.id, hui.id].sort());
+
+    // Running again (or for one therapist at a time) never adds a second invoice for the client and week.
+    await run(agent, day(0), day(6), hui.id);
+    await run(agent, day(0), day(6));
+    expect(await invoices(agent)).toHaveLength(1);
+  });
+
   test('B/C/D — MM4 base rates with 60-min cap; MM6 and MM7 remote rates, uncapped', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
@@ -356,11 +448,11 @@ describe('normal invoicing', () => {
     }
     expect(got.z4.s.unit_price).toBe('193.99');
     // MMM4: T = 75 + 10 home = 85 > 60 → 60 + return 25 = 85 min.
-    expect(got.z4.t).toMatchObject({ unit_price: '97.00', amount: '137.42' });
+    expect(got.z4.t).toMatchObject({ unit_price: '97.00', amount: '137.42' });   // 85/60 × 97.00 = 137.4167, exact time
     expect(got.z4.t.calculation).toMatchObject({ capMinutes: 60, capApplied: true, cappedMinutes: 60, returnMinutes: 25, claimableMinutes: 85 });
     // MMM6–7: no cap (rule 11) — 160 and 210 min, remote travel rates.
     expect(got.z6.s.unit_price).toBe('271.59');
-    expect(got.z6.t).toMatchObject({ unit_price: '135.80', amount: '362.14' });
+    expect(got.z6.t).toMatchObject({ unit_price: '135.80', amount: '362.13' });   // 160/60 × 135.80 = 362.1333, exact time
     expect(got.z6.t.calculation.capMinutes).toBeNull();
     expect(got.z7.s.unit_price).toBe('290.99');
     expect(got.z7.t).toMatchObject({ unit_price: '145.50', amount: '509.25' });
@@ -482,6 +574,57 @@ describe('normal invoicing', () => {
     expect(after).toMatchObject({ status: 'DRAFT', payer_name: '24 Seven Plan Management' });
   });
 
+  test('Early Intervention bills under the Early Childhood codes; time is exact; item code is picked from the list (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'ei', planManaged('Early', 1));
+    await profile(agent, 'std', planManaged('Plain', 1));
+    const eiId = await event(pr, { clientId: 'ei', clientName: 'Early', date: day(0) });
+    await db.pool.query(`UPDATE events SET custom_metadata = $2 WHERE id = $1`,
+      [eiId, JSON.stringify({ booking: { kind: 'therapy-ei', group: 'direct', clientId: 'ei', earlyIntervention: true } })]);
+    await event(pr, { clientId: 'std', clientName: 'Plain', date: day(1), minutes: 40 });
+    await run(agent, day(0), day(1));
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues;
+    expect(issues.find(i => i.issue_type === 'EARLY_INTERVENTION_CODE_PENDING')).toBeUndefined();
+    const list = await invoices(agent);
+    const eiInv = list.find(i => i.client_id === 'ei'), stdInv = list.find(i => i.client_id === 'std');
+    expect(eiInv && stdInv).toBeTruthy();
+
+    // EI: same rate, Early Childhood (0118) codes on every line, travel included.
+    const eiD = await detail(agent, eiInv.id);
+    const [eiLine] = byComp(eiD.lines, 'SESSION');
+    expect(eiLine.item_code).toBe('15_617_0118_1_3');
+    expect(Number(eiLine.unit_price)).toBe(193.99);
+    for (const l of eiD.lines.filter(l => l.item_code)) expect(l.item_code).toMatch(/_0118_/);
+
+    // Standard: 0128, priced from exact minutes (4 Dec 2026).
+    const d = await detail(agent, stdInv.id);
+    const [line] = byComp(d.lines, 'SESSION');
+    expect(line.item_code).toBe('15_617_0128_1_3');
+    expect(line.quantity).toBe('0.6667');                       // 40 min, 4 dp for reference
+    expect(line.amount).toBe('129.33');                         // 40/60 × 193.99 = 129.3267 (0.67 h would be 129.97)
+
+    // The editor's list: both groups, every claim type.
+    const codes = await agent.get('/api/invoicing/item-codes');
+    expect(codes.status).toBe(200);
+    const all = codes.body.groups.flatMap(g => g.items.map(i => i.code));
+    for (const c of ['15_617_0128_1_3_TH', '15_617_0128_1_3_RR', '15_617_0118_1_3_NF', '15_617_0118_1_3_PT', '15_617_0118_1_3_CA']) expect(all).toContain(c);
+
+    // A code off the list is refused; one on it is saved, audited and kept as an override.
+    const bad = await agent.patch(`/api/invoicing/invoices/${stdInv.id}/lines/${line.id}`).send({ itemCode: '99_999_9999_9_9', reason: 'Edited on the invoice' });
+    expect(bad.status).toBe(400);
+    const ok = await agent.patch(`/api/invoicing/invoices/${stdInv.id}/lines/${line.id}`).send({ itemCode: '15_617_0128_1_3_TH', reason: 'Edited on the invoice' });
+    expect(ok.status).toBe(200);
+    const [edited] = byComp((await detail(agent, stdInv.id)).lines, 'SESSION');
+    expect(edited.item_code).toBe('15_617_0128_1_3_TH');
+    expect(edited.is_overridden).toBe(true);
+    expect(Number(edited.amount)).toBe(Number(line.amount));
+    const { rows: audit } = await db.pool.query(`SELECT action FROM billing_audit_events WHERE entity_id = $1`, [line.id]);
+    expect(audit.map(a => a.action)).toContain('invoice.line_overridden');
+  });
+
   test('unresolvable inputs are queued, not billed: no MMM, no location, failed route', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
@@ -493,7 +636,8 @@ describe('normal invoicing', () => {
     await event(pr, { clientId: 'ok', clientName: 'Fine', date: day(1), location: 'NOWHERE street, Perth WA 6000' });
     await run(agent, day(0), day(1));
     const types = (await agent.get('/api/invoicing/issues')).body.issues.map(i => i.issue_type);
-    expect(types).toEqual(expect.arrayContaining(['SESSION_MMM_UNRESOLVED', 'TRAVEL_ROUTE_FAILED']));
+    expect(types).toContain('SESSION_MMM_UNRESOLVED');
+    expect(types).not.toContain('TRAVEL_ROUTE_FAILED');   // retired (3 Dec 2026): travel is held quietly
     const list = await invoices(agent);
     expect(list.map(i => i.client_id)).toEqual(['ok']);
     const d = await detail(agent, list[0].id);
@@ -564,7 +708,357 @@ describe('normal invoicing', () => {
   });
 });
 
+describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
+  const RJ = require('../../billing/run-jobs');
+  const later = () => new Date(Date.now() + 10000);              // past the settle time
+  const queued = async () => (await db.pool.query(`SELECT event_id::text, attempts FROM invoicing_dirty_events ORDER BY event_id`)).rows;
+
+  test('every calendar write is queued; the tick drafts / re-prices that week, tells the screens, and a finalised invoice is flagged, never changed', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'k', planManaged('Kai Calendar', 1, 'NDSP'));
+    const told = [];
+    RJ.setNotifier(p => { told.push(p); });
+    try {
+      // Insert → queued → the tick drafts it, with no run pressed.
+      const ev = await event(pr, { clientId: 'k', clientName: 'Kai Calendar', date: day(0), location: 'Base, Perth WA 6000', minutes: 45 });
+      expect((await queued()).map(r => r.event_id)).toEqual([ev]);
+      const seq0 = RJ.livePushes(org.id, -1).seq;
+      let out = await RJ.dirtyTick({ pool: db.pool, now: later() });
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatchObject({ ok: true, weeks: [day(0)] });
+      expect(await queued()).toEqual([]);
+      let [inv] = await invoices(agent);
+      expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0]).toMatchObject({ amount: '145.49' });   // 45 min
+      expect(told[0].invoices.map(i => i.invoice_number)).toEqual([inv.invoice_number]);
+      // The page's poll sees it, behind the invoicing guard.
+      const live = await agent.get(`/api/invoicing/live?after=${seq0}`);
+      expect(live.status).toBe(200);
+      expect(live.body.pushes.map(p => p.invoices[0].id)).toEqual([inv.id]);
+      const ther = await login(app, 'therapist', org.id);
+      expect((await ther.agent.get('/api/invoicing/live')).status).toBe(403);
+      // The split screen's calendar click: which invoice carries this event (guarded the same way).
+      expect((await agent.get(`/api/invoicing/invoices?eventId=${ev}`)).body.invoices.map(i => i.id)).toEqual([inv.id]);
+      expect((await agent.get('/api/invoicing/invoices?eventId=not-a-uuid')).body.invoices).toEqual([]);
+      expect((await ther.agent.get(`/api/invoicing/invoices?eventId=${ev}`)).status).toBe(403);
+
+      // Lengthen it to 60 min → re-priced at once.
+      await db.pool.query(`UPDATE events SET end_time = start_time + interval '60 minutes' WHERE id = $1`, [ev]);
+      await RJ.dirtyTick({ pool: db.pool, now: later() });
+      expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0]).toMatchObject({ amount: '193.99' });
+      // A save that changes nothing queues nothing.
+      await db.pool.query(`UPDATE events SET end_time = end_time WHERE id = $1`, [ev]);
+      expect(await queued()).toEqual([]);
+      // Sync bookkeeping is not a change either (migration 107): Outlook delta sync,
+      // the push sweep and Splose stamp these on every pass, and re-pricing for each
+      // stamp loaded production (4 Dec 2026).
+      await db.pool.query(
+        `UPDATE events SET updated_at = NOW(), synced_at = NOW(), last_synced_to_outlook = NOW(), last_synced_to_splose = NOW(),
+                sync_status = 'synced', outlook_change_key = 'ck-2', outlook_push_attempts = 3, write_error = NULL WHERE id = $1`, [ev]);
+      expect(await queued()).toEqual([]);
+      // …but a billing change made in the same write still is.
+      await db.pool.query(`UPDATE events SET updated_at = NOW(), location = 'Elsewhere, Perth WA 6000' WHERE id = $1`, [ev]);
+      expect((await queued()).map(r => r.event_id)).toEqual([ev]);
+      await db.pool.query(`UPDATE events SET location = 'Base, Perth WA 6000' WHERE id = $1`, [ev]);
+      await RJ.dirtyTick({ pool: db.pool, now: later() });
+
+      // Finalised, then changed: the invoice is not touched; the change is flagged and the screens told.
+      await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+      await db.pool.query(`UPDATE events SET end_time = start_time + interval '30 minutes' WHERE id = $1`, [ev]);
+      out = await RJ.dirtyTick({ pool: db.pool, now: later() });
+      inv = (await detail(agent, inv.id)).invoice;
+      expect(inv).toMatchObject({ status: 'READY', total: '193.99' });
+      expect(out[0].flagged.map(f => f.issue_type)).toEqual(['INVOICED_LINE_DIFFERS']);
+      expect(told[told.length - 1].flagged[0].invoice_number).toBe(inv.invoice_number);
+
+      // Not over yet: nothing to price — dropped from the queue without a run.
+      const fut = new Date(Date.now() + 3 * 86400000);
+      await db.pool.query(
+        `INSERT INTO events (user_id, title, start_time, end_time, location, event_type, status, client_id, client_name, organisation_id)
+         VALUES ($1,'Later',$2,$3,'Base, Perth WA 6000','therapy','confirmed','k','Kai Calendar',$4)`,
+        [pr.id, fut.toISOString(), new Date(fut.getTime() + 3600000).toISOString(), org.id]);
+      expect(await queued()).toHaveLength(1);
+      expect(await RJ.dirtyTick({ pool: db.pool, now: later() })).toEqual([]);
+      expect(await queued()).toEqual([]);
+
+      // Auto drafts off: changes are not acted on (the owner's run covers them).
+      await agent.put('/api/invoicing/settings').send({ autoDraftsEnabled: false });
+      await event(pr, { clientId: 'k', clientName: 'Kai Calendar', date: day(1), location: 'Base, Perth WA 6000', minutes: 30 });
+      expect(await RJ.dirtyTick({ pool: db.pool, now: later() })).toEqual([]);
+      expect(await queued()).toEqual([]);
+    } finally { RJ.setNotifier(null); }
+  });
+
+  test('a fix made outside the events table (a case-noting timer, attendance) queues its event too (migration 106)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    const ev = await event(pr, { clientId: 't', clientName: 'Tim Timer', date: day(0), location: 'Base, Perth WA 6000', minutes: 30 });
+    await db.pool.query(`DELETE FROM invoicing_dirty_events`);
+    await db.pool.query(
+      `INSERT INTO event_billing_timers (event_id, organisation_id, user_id, limit_seconds, allocation, non_billable_percent)
+       VALUES ($1,$2,$3,1800,'[]'::jsonb,0)`, [ev, org.id, pr.id]);
+    expect((await queued()).map(r => r.event_id)).toEqual([ev]);
+  });
+
+  test('the split screen re-prices a moved event at once, both weeks, and clears its queue row (4 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(7)]);
+    await profile(agent, 'm', planManaged('Mia Move', 1, 'NDSP'));
+    const ev = await event(pr, { clientId: 'm', clientName: 'Mia Move', date: day(0), location: 'Base, Perth WA 6000', minutes: 45 });
+    await run(agent, day(0), day(0));
+    let [inv] = await invoices(agent);
+    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0].amount).toBe('145.49');
+    // Lengthened and moved a week on (both weeks are re-priced): no waiting for the worker.
+    await db.pool.query(`UPDATE events SET start_time = start_time + interval '7 days', end_time = start_time + interval '7 days 60 minutes' WHERE id = $1`, [ev]);
+    expect((await queued()).map(r => r.event_id)).toEqual([ev]);
+    const r = await agent.post('/api/invoicing/reprice-events').send({ eventIds: [ev, 'not-a-uuid'] });
+    expect(r.status).toBe(200);
+    expect(r.body.invoices.map(i => i.id)).toEqual([inv.id]);
+    const lines = byComp((await detail(agent, inv.id)).lines, 'SESSION');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ amount: '193.99', service_date: day(7) });
+    expect(await queued()).toEqual([]);
+    const ther = await login(app, 'therapist', org.id);
+    expect((await ther.agent.post('/api/invoicing/reprice-events').send({ eventIds: [ev] })).status).toBe(403);
+  });
+
+  test('a run that fails keeps the change queued and counts the attempt', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    const ev = await event(pr, { clientId: 'f', clientName: 'Fay Fail', date: day(0), location: 'Base, Perth WA 6000', minutes: 30 });
+    const out = await RJ.dirtyTick({ pool: db.pool, now: later(), run: async () => { throw new Error('boom'); } });
+    expect(out[0].ok).toBe(false);
+    expect(await queued()).toEqual([{ event_id: ev, attempts: 1 }]);
+  });
+});
+
+describe('one open draft per client and payer (3 Dec 2026)', () => {
+  test('runs over dates that do not overlap add to the same draft', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(8)]);
+    await profile(agent, 'o', planManaged('Olive One', 1, 'NDSP'));
+    await event(pr, { clientId: 'o', clientName: 'Olive One', date: day(0), location: 'Base, Perth WA 6000', minutes: 60 });
+    await run(agent, day(0), day(0));
+    await event(pr, { clientId: 'o', clientName: 'Olive One', date: day(8), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(8), day(8));
+    const list = await invoices(agent);
+    expect(list).toHaveLength(1);
+    const d = await detail(agent, list[0].id);
+    expect(byComp(d.lines, 'SESSION')).toHaveLength(2);
+    expect(d.invoice).toMatchObject({ period_start: expect.stringContaining(day(0).slice(0, 7)) });
+  });
+
+  test('a client already split across two drafts is merged into the older one on the next run, audited', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(8)]);
+    await profile(agent, 's', planManaged('Sam Split', 1, 'NDSP'));
+    await event(pr, { clientId: 's', clientName: 'Sam Split', date: day(0), location: 'Base, Perth WA 6000', minutes: 60 });
+    await run(agent, day(0), day(0));
+    const [a] = await invoices(agent);
+    // As before 3 Dec: a second draft for the same client and payer.
+    await db.pool.query(`UPDATE invoices SET client_id = 'hide' WHERE id = $1`, [a.id]);
+    await event(pr, { clientId: 's', clientName: 'Sam Split', date: day(8), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(8), day(8));
+    await db.pool.query(`UPDATE invoices SET client_id = 's' WHERE id = $1`, [a.id]);
+    expect(await invoices(agent)).toHaveLength(2);
+    const b = (await invoices(agent)).find(i => i.id !== a.id);
+
+    await run(agent, day(8), day(8));                            // touches the newer draft
+    const list = await invoices(agent);
+    expect(list.map(i => i.id)).toEqual([a.id]);
+    const d = await detail(agent, a.id);
+    expect(byComp(d.lines, 'SESSION')).toHaveLength(2);
+    expect(Number(d.invoice.total)).toBeCloseTo(Number(a.total) + Number(b.total), 2);
+    const audit = (await agent.get(`/api/invoicing/invoices/${a.id}/audit`)).body.events;
+    expect(audit.find(e => e.action === 'invoice.draft_merged')).toBeTruthy();
+    // A finalised invoice is never merged into.
+    expect((await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' })).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${a.id}/finalise`)).status).toBe(200);
+    await event(pr, { clientId: 's', clientName: 'Sam Split', date: day(9), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(9), day(9));
+    const after = await invoices(agent);
+    expect(after).toHaveLength(2);
+    expect(after.find(i => i.id === a.id).status).toBe('READY');
+  });
+});
+
 describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', () => {
+  test('a voided invoice leaves the list, is kept under Voided, and restores as a draft unless its work was re-billed (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'v', planManaged('Vera Void', 1, '24 Seven Plan Management'));
+    await event(pr, { clientId: 'v', clientName: 'Vera Void', date: day(0), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    const total = (await detail(agent, inv.id)).invoice.total;
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong client' })).status).toBe(200);
+
+    // Gone from the list; kept under Voided with who/when/why.
+    expect((await invoices(agent)).map(i => i.id)).not.toContain(inv.id);
+    const [v] = await invoices(agent, '?status=VOID');
+    expect(v).toMatchObject({ id: inv.id, void_reason: 'Wrong client' });
+    expect(v.voided_at).toBeTruthy();
+
+    // A run re-bills the freed session on a new draft → restore is refused, naming it.
+    await run(agent, day(0), day(0));
+    const fresh = (await invoices(agent)).find(i => i.id !== inv.id);
+    expect(fresh).toBeTruthy();
+    const refused = await agent.post(`/api/invoicing/invoices/${inv.id}/restore`);
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('RESTORE_CLAIMED');
+    expect(refused.body.error).toContain(fresh.invoice_number);
+
+    // Delete that draft → restore works: a draft again, same lines and total, audited.
+    expect((await agent.delete(`/api/invoicing/invoices/${fresh.id}`).send({ reason: 'Restoring the original' })).status).toBeLessThan(300);
+    const ok = await agent.post(`/api/invoicing/invoices/${inv.id}/restore`);
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ status: 'DRAFT', invoiceNumber: inv.invoice_number });
+    const d = await detail(agent, inv.id);
+    expect(d.invoice).toMatchObject({ status: 'DRAFT', void_reason: null, total });
+    expect(byComp(d.lines, 'SESSION')[0].line_status).toBe('ACTIVE');
+    expect((await invoices(agent)).map(i => i.id)).toContain(inv.id);
+    const audit = (await agent.get(`/api/invoicing/invoices/${inv.id}/audit`)).body.events;
+    expect(audit.find(a => a.action === 'invoice.restored')).toBeTruthy();
+    // It finalises again with exactly one final PDF.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    const { rows: docs } = await db.pool.query(`SELECT 1 FROM invoice_documents WHERE invoice_id = $1 AND is_final`, [inv.id]);
+    expect(docs).toHaveLength(1);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/restore`)).status).toBe(409);   // not void
+  });
+
+  test('exact time: 50 min = $161.66; only a typed quantity or price re-prices; undo restores exactly; migration 103 re-prices open drafts only (4 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'q', planManaged('Quinn Qty', 1, '24 Seven Plan Management'));
+    await event(pr, { clientId: 'q', clientName: 'Quinn Qty', date: day(0), location: 'Base, Perth WA 6000', minutes: 50 });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    const line = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    // 50/60 × $193.99 = $161.658 → $161.66 (not 0.83 h = $161.01).
+    expect(line).toMatchObject({ quantity: '0.8333', unit_price: '193.99', amount: '161.66', duration_minutes: '50.00' });
+
+    // A description-only edit keeps the exact amount (0.8333 × 193.99 would be $161.65).
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ description: 'Therapy Session' })).status).toBe(200);
+    let d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.66' });
+    // A typed quantity re-prices: 0.5 × $193.99 = $97.00 (96.995 half-up).
+    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '0.5', reason: 'Edited on the invoice' });
+    d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.5000', amount: '97.00' });
+    expect(d.invoice.total).toBe('97.00');
+    // Undo is exact: back to 0.8333 and $161.66.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/undo`)).status).toBe(200);
+    d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.66' });
+    expect(d.invoice.total).toBe('161.66');
+
+    // Migration 103: lines priced under the 2 dp rule (2–3 Dec) on an open draft are re-priced by
+    // the next run; a finalised invoice keeps what it was issued with.
+    const legacy = async (invoiceId, lineId) => {
+      // An engine line priced under the 2 dp rule (not a hand edit).
+      await db.pool.query(`UPDATE invoice_lines SET quantity = 0.83, amount = 161.01, is_overridden = FALSE WHERE id = $1`, [lineId]);
+      await db.pool.query(`UPDATE invoices SET subtotal = 161.01, total = 161.01 WHERE id = $1`, [invoiceId]);
+    };
+    await legacy(inv.id, line.id);
+    await profile(agent, 'q2', planManaged('Quinn Two', 1, '24 Seven Plan Management'));
+    await event(pr, { clientId: 'q2', clientName: 'Quinn Two', date: day(1), location: 'Base, Perth WA 6000', minutes: 50 });
+    await run(agent, day(1), day(1));
+    const other = (await invoices(agent)).find(i => i.id !== inv.id);
+    const finLine = byComp((await detail(agent, other.id)).lines, 'SESSION')[0];
+    await legacy(other.id, finLine.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
+    expect((await agent.post(`/api/invoicing/invoices/${other.id}/finalise`)).status).toBe(200);
+    const sql = require('fs').readFileSync(require('path').join(__dirname, '../../migrations/103_reprice_open_drafts_exact_time.sql'), 'utf8');
+    await db.pool.query(sql);
+    await db.pool.query(sql);                                    // re-runnable
+    const { rows: st } = await db.pool.query(`SELECT id, is_stale FROM invoices WHERE id = ANY($1::uuid[])`, [[inv.id, other.id]]);
+    expect(Object.fromEntries(st.map(r => [r.id, r.is_stale]))).toEqual({ [inv.id]: true, [other.id]: false });
+    await run(agent, day(0), day(0));                            // what the live pass does for a stale draft
+    d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8333', amount: '161.66' });
+    expect(d.invoice).toMatchObject({ total: '161.66', is_stale: false });
+    const f = await detail(agent, other.id);
+    expect(f.invoice.status).toBe('READY');
+    expect(byComp(f.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.8300', amount: '161.01' });
+  });
+
+  test('Undo walks back hand edits one at a time; a failed finalise names its step and leaves a draft (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'u', planManaged('Una Undo', 1, '24 Seven Plan Management'));
+    await event(pr, { clientId: 'u', clientName: 'Una Undo', date: day(0), location: 'Base, Perth WA 6000', minutes: 30 });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    let d = await detail(agent, inv.id);
+    expect(d.undo).toBeNull();                                   // nothing edited yet
+    const line = byComp(d.lines, 'SESSION')[0];
+    const orig = { quantity: line.quantity, amount: line.amount, item_code: line.item_code, description: line.description };
+
+    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '0.25', reason: 'Edited on the invoice' });
+    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ itemCode: '15_617_0128_1_3_TH', reason: 'Edited on the invoice' });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/lines/${line.id}/remove`).send({ reason: 'Not needed' })).status).toBe(200);
+    d = await detail(agent, inv.id);
+    expect(d.undo.label).toBe('Bring back the removed line');
+
+    // 1: the removal.
+    let u = await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+    expect(u.status).toBe(200);
+    expect(u.body.next).toBe('Undo the line edit');
+    let l = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect(l).toMatchObject({ line_status: 'ACTIVE', item_code: '15_617_0128_1_3_TH', quantity: '0.2500' });
+    // 2: the item code.
+    await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+    l = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect(l).toMatchObject({ item_code: orig.item_code, quantity: '0.2500' });
+    // 3: the quantity — back to the original, totals follow.
+    await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+    d = await detail(agent, inv.id);
+    l = byComp(d.lines, 'SESSION')[0];
+    expect(l).toMatchObject({ quantity: orig.quantity, amount: orig.amount, item_code: orig.item_code, description: orig.description });
+    expect(d.undo).toBeNull();
+    const none = await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+    expect(none.status).toBe(409);
+    expect(none.body.code).toBe('NOTHING_TO_UNDO');
+    const audit = (await agent.get(`/api/invoicing/invoices/${inv.id}/audit`)).body.events;
+    expect(audit.filter(a => a.action === 'invoice.edit_undone')).toHaveLength(3);
+
+    // Finalise whose PDF cannot be saved: a readable step, still a draft, nothing stored.
+    await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
+    const storage = require('../../storage');
+    const spy = jest.spyOn(storage, 'getBackend').mockReturnValue({ put: async () => { throw new Error('blob down'); } });
+    let fin;
+    try { fin = await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`); } finally { spy.mockRestore(); }
+    expect(fin.status).toBe(502);
+    expect(fin.body.code).toBe('FINALISE_FAILED');
+    expect(fin.body.error).toMatch(/saving the final PDF/);
+    expect(fin.body.error).not.toMatch(/blob down/);
+    expect((await detail(agent, inv.id)).invoice.status).toBe('DRAFT');
+    // And then it finalises normally; Undo is gone on a finalised invoice.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    expect((await detail(agent, inv.id)).undo).toBeNull();
+  });
+
   test('audited override, immutable final PDF, payments to PAID, void frees claims for reissue', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
@@ -637,8 +1131,9 @@ describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', (
     const re = await agent.post(`/api/invoicing/invoices/${inv.id}/reissue`).send({ reason: 'Plan manager changed' });
     expect(re.status).toBe(200);
     expect(re.body.reissued.invoice_number).not.toBe(inv.invoice_number);
-    const list = await invoices(agent);
-    expect(list.find(i => i.id === inv.id).status).toBe('VOID');
+    // Voided invoices leave the list (3 Dec 2026); they are listed under status=VOID.
+    expect((await invoices(agent)).find(i => i.id === inv.id)).toBeUndefined();
+    expect((await invoices(agent, '?status=VOID')).find(i => i.id === inv.id).status).toBe('VOID');
     const fresh = await detail(agent, re.body.reissued.id);
     expect(fresh.invoice.reissue_of_invoice_id).toBe(inv.id);
     expect(byComp(fresh.lines, 'SESSION')).toHaveLength(1);
@@ -848,6 +1343,24 @@ describe('session MMM zone — where the session is delivered (migration 074)', 
     expect((await db.pool.query(`SELECT 1 FROM calendar_event_mmm WHERE event_id = $1`, [ev])).rows).toHaveLength(0);
   });
 
+  test('the client address is needed only in person above metro; online without it bills MM1 (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'na', { ...planManaged('No Address', 1), serviceAddress: null });
+    await event(pr, { clientId: 'na', clientName: 'No Address', date: day(0), location: 'Microsoft Teams Meeting', extra: { teams: true } });
+    await event(pr, { clientId: 'na', clientName: 'No Address', date: day(1), location: 'Community Hall, Kununurra WA 6743' });
+    await run(agent, day(0), day(1));
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues;
+    const addr = issues.filter(i => i.issue_type === 'CLIENT_ADDRESS_MISSING');
+    expect(addr).toHaveLength(1);                                    // the in-person remote session only
+    const [inv] = await invoices(agent);
+    const sessions = byComp((await detail(agent, inv.id)).lines, 'SESSION');
+    expect(sessions).toHaveLength(1);                                // the online one, at metro
+    expect(sessions[0]).toMatchObject({ mmm_zone: 1, unit_price: '193.99' });
+  });
+
   test('online from the metro base is MM1, even for a remote client (30 Nov 2026 rule)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
@@ -898,10 +1411,10 @@ describe('session MMM zone — where the session is delivered (migration 074)', 
 });
 
 describe('non-face-to-face billable time (migration 076)', () => {
-  async function nf2fBlock(user, { date, start = '13:00', minutes = 60, clients, timer }) {
+  async function nf2fBlock(user, { date, start = '13:00', minutes = 60, clients, timer, kind = 'case-management' }) {
     const startIso = utc(date, start);
     const endIso = new Date(Date.parse(startIso) + minutes * 60000).toISOString();
-    const booking = { kind: 'case-management', group: 'nf2f', clientId: clients[0] ? clients[0].clientId : null,
+    const booking = { kind, group: 'nf2f', clientId: clients[0] ? clients[0].clientId : null,
       clientName: clients[0] ? clients[0].clientName : null, clients };
     const { rows: [e] } = await db.pool.query(
       `INSERT INTO events (user_id, title, start_time, end_time, location, event_type, status, organisation_id, custom_metadata, categories)
@@ -917,7 +1430,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     return e.id;
   }
 
-  test('timed work is split across the block\'s clients and priced at the MM1 rate whatever the client\'s zone', async () => {
+  test('timed work is split across the block\'s clients; case management is priced at each client\'s own zone (3 Dec 2026)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -932,7 +1445,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     for (const inv of await invoices(agent)) lines.push(...active((await detail(agent, inv.id)).lines));
     const nf = lines.filter(l => l.component === 'NF2F').sort((a, b) => a.client_id.localeCompare(b.client_id));
     expect(nf.map(l => [l.client_id, l.quantity, l.unit_price, l.amount, l.mmm_zone])).toEqual([
-      ['n1', '0.4000', '193.99', '77.60', 1], ['n7', '0.4000', '193.99', '77.60', 1]]);
+      ['n1', '0.4000', '193.99', '77.60', 1], ['n7', '0.4000', '290.99', '116.40', 7]]);
     expect(nf[0].description).toMatch(/, 24 minutes, Case management \(Occupational Therapy\)$/);
     expect(nf[0].item_code).toBe('15_617_0128_1_3_NF');
     expect(nf[0].calculation).toMatchObject({ method: 'timed_nf2f_share', timedSeconds: 3600, sharePercent: 40, nonBillablePercent: 20, claimType: 'NON_FACE_TO_FACE' });
@@ -945,6 +1458,27 @@ describe('non-face-to-face billable time (migration 076)', () => {
     for (const inv of await invoices(agent)) after.push(...active((await detail(agent, inv.id)).lines));
     const nf2 = after.filter(l => l.component === 'NF2F');
     expect(nf2.map(l => [l.client_id, l.amount])).toEqual([['n1', '193.99']]);   // n7's 0% share left its draft
+  });
+
+  test('case noting follows the client zone; resource preparation stays MM1; no client zone holds case noting for the address (3 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'z6', planManaged('Zed Six', 6));
+    await profile(agent, 'zn', { ...planManaged('Zoe None', 1), serviceAddress: null });
+    const one = (id, name) => [{ clientId: id, clientName: name }];
+    const full = { seconds: 3600, allocation: null };
+    await nf2fBlock(pr, { date: day(0), start: '08:00', kind: 'case-noting', clients: one('z6', 'Zed Six'), timer: { ...full, allocation: [{ clientId: 'z6', percent: 100 }] } });
+    await nf2fBlock(pr, { date: day(0), start: '10:00', kind: 'resource-prep', clients: one('z6', 'Zed Six'), timer: { ...full, allocation: [{ clientId: 'z6', percent: 100 }] } });
+    await nf2fBlock(pr, { date: day(0), start: '12:00', kind: 'case-noting', clients: one('zn', 'Zoe None'), timer: { ...full, allocation: [{ clientId: 'zn', percent: 100 }] } });
+    await run(agent, day(0), day(0));
+    const lines = [];
+    for (const inv of await invoices(agent)) lines.push(...active((await detail(agent, inv.id)).lines));
+    const nf = lines.filter(l => l.component === 'NF2F').sort((a, b) => Number(b.unit_price) - Number(a.unit_price));
+    expect(nf.map(l => [l.client_id, l.unit_price, l.mmm_zone])).toEqual([['z6', '271.59', 6], ['z6', '193.99', 1]]);
+    const issues = (await agent.get('/api/invoicing/issues')).body.issues;
+    expect(issues.filter(i => i.issue_type === 'CLIENT_ADDRESS_MISSING').map(i => i.client_id)).toEqual(['zn']);
   });
 
   test('full block bills by the saved allocation; a new allocation reprices the draft', async () => {
@@ -973,7 +1507,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     expect(nf.map(l => [l.client_id, Number(l.duration_minutes)])).toEqual([['f1', 21], ['f2', 7], ['f3', 7]]);
   });
 
-  test('edited, finalised and stale-travel lines are flagged, never changed', async () => {
+  test('an edited draft line follows a calendar change (edit kept in its history); finalised lines are flagged, never changed', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -1002,16 +1536,25 @@ describe('non-face-to-face billable time (migration 076)', () => {
     await db.pool.query(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [eGone]);
     await run(agent, day(0), day(1));
     const issues = (await agent.get('/api/invoicing/issues')).body.issues;
-    const changed = issues.find(i => i.issue_type === 'CALENDAR_CHANGED_SINCE_EDIT');
-    expect(changed).toBeTruthy();
-    expect(changed.message).toMatch(/quantity 1\.0000 → 0\.7500/);
-    expect(changed.fix_target).toMatchObject({ kind: 'invoice', invoiceId: edit.id });
+    // The calendar changed under the edited draft line: it is priced from the calendar again (owner, 4 Dec 2026).
+    expect(issues.find(i => i.issue_type === 'CALENDAR_CHANGED_SINCE_EDIT' && i.status === 'OPEN')).toBeFalsy();
+    const repriced = byComp((await detail(agent, edit.id)).lines, 'SESSION')[0];
+    expect(repriced.quantity).toBe('0.7500');
+    expect(repriced.is_overridden).toBe(false);
+    expect(repriced.calculation.editReplacedByCalendar).toMatchObject({ change: expect.stringMatching(/quantity 1\.0000 → 0\.7500/), edited: { quantity: '0.9000' } });
+    expect(repriced.calculation.earlierEdits).toHaveLength(1);
+    expect(repriced.calculation.overrides).toEqual([]);
+    const { rows: audit } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE entity_id = $1 AND action = 'invoice.line_repriced_after_edit'`, [sess.id]);
+    expect(audit).toHaveLength(1);
+    // A new edit after that stands until the calendar changes again.
+    expect((await agent.patch(`/api/invoicing/invoices/${edit.id}/lines/${sess.id}`).send({ quantity: '0.8000', reason: 'Owner call' })).status).toBe(200);
+    await run(agent, day(0), day(1));
+    expect(byComp((await detail(agent, edit.id)).lines, 'SESSION')[0].quantity).toBe('0.8000');
     const differs = issues.find(i => i.issue_type === 'INVOICED_LINE_DIFFERS');
     expect(differs).toBeTruthy();
     expect(differs.message).toContain(goneBefore.invoice.invoice_number);
     expect(differs.message).toMatch(/no longer bills it/);
-    // Neither line moved.
-    expect(byComp((await detail(agent, edit.id)).lines, 'SESSION')[0].quantity).toBe('0.9000');
+    // The finalised invoice did not move.
     const goneAfter = await detail(agent, gone.id);
     expect(goneAfter.invoice.total).toBe(goneBefore.invoice.total);
     expect(active(goneAfter.lines).length).toBe(active(goneBefore.lines).length);
@@ -1191,7 +1734,8 @@ describe('Xero copy — same number, AUTHORISED, exactly once (migration 092)', 
     expect(X.invoices).toHaveLength(1);                      // adopted by number, not created twice
     const p = X.posts[0];
     expect(p).toMatchObject({ Type: 'ACCREC', Status: 'AUTHORISED', InvoiceNumber: inv.invoice_number, LineAmountTypes: 'Exclusive', Contact: { ContactID: 'c-alpha' } });
-    expect(p.LineItems[0]).toMatchObject({ AccountCode: '200', TaxType: 'EXEMPTOUTPUT', Quantity: 0.8333, UnitAmount: 193.99, LineAmount: 161.65 });
+    expect(p.LineItems[0]).toMatchObject({ AccountCode: '200', TaxType: 'EXEMPTOUTPUT', Quantity: 1, UnitAmount: 161.66, LineAmount: 161.66 });   // exact time, qty 1 (4 Dec 2026)
+    expect(p.LineItems[0].Description).toMatch(/0\.83 h × \$193\.99\/h$/);
     expect(new Set(X.keys).size).toBe(1);                    // one idempotency key for the invoice
 
     // Sending again (deliberate resend) does not touch Xero again.
@@ -1199,6 +1743,18 @@ describe('Xero copy — same number, AUTHORISED, exactly once (migration 092)', 
     expect(X.posts).toHaveLength(1);
     const { rows: [link] } = await db.pool.query(`SELECT state, xero_invoice_id FROM xero_invoice_links WHERE invoice_id = $1`, [inv.id]);
     expect(link).toEqual({ state: 'PUSHED', xero_invoice_id: 'x-1' });
+  });
+
+  test('a line from an earlier rounding rule still goes to Xero as quantity 1 at its own amount, so the totals match (4 Dec 2026)', async () => {
+    const X = fakeXero();
+    const { agent, inv } = await oneDraft();
+    const line = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    await db.pool.query(`UPDATE invoice_lines SET quantity = 0.83, amount = 161.01 WHERE id = $1`, [line.id]);
+    await db.pool.query(`UPDATE invoices SET subtotal = 161.01, total = 161.01 WHERE id = $1`, [inv.id]);
+    const r = await agent.post('/api/invoicing/invoices/send-batch').send({ ids: [inv.id] });
+    expect(r.body).toMatchObject({ sent: 1 });
+    expect(X.posts[0].LineItems[0]).toMatchObject({ Quantity: 1, UnitAmount: 161.01, LineAmount: 161.01 });
   });
 
   test('a number Xero already uses for something else stops the send', async () => {

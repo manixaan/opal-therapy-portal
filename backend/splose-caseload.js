@@ -103,4 +103,81 @@ async function loadOwnClient(req, clientId) {
   return toClient(p);
 }
 
-module.exports = { isSploseClientId, CaseloadError, allowedPatientIds, listOwnClients, loadOwnClient };
+/**
+ * Who these two guards leave alone: owner/admin (practice-wide) and read_only.
+ * read_only keeps exactly the access each route already gave it — the
+ * 3 Dec 2026 contractor work narrows treating clinicians only; every other
+ * role (therapist, and anything unknown) is held to its caseload.
+ */
+function exempt(req) {
+  const role = req.user?.role;
+  return role === 'owner' || role === 'admin' || role === 'read_only';
+}
+
+/**
+ * Refuse a request naming any client outside the caller's caseload
+ * (spec 3 Dec 2026, C2/B2). Owner/admin/read_only: always null (see exempt).
+ * Returns null when every id is allowed, else { status, code, error } —
+ * "not yours" and "does not exist" read the same. Fail-closed: a policy
+ * refusal or a Splose failure is a refusal, never a pass.
+ */
+async function refuseOutsideCaseload(req, ids) {
+  const list = (Array.isArray(ids) ? ids : [ids]).filter((v) => v != null && v !== '').map(String);
+  if (exempt(req)) return null;
+  if (!list.length) return null;
+  let allowed;
+  try {
+    allowed = await allowedPatientIds(req);
+  } catch (err) {
+    if (err instanceof CaseloadError) return { status: err.status, code: err.code, error: err.message };
+    return { status: 503, code: 'caseload_unavailable', error: 'Your client list could not be checked right now. Try again shortly.' };
+  }
+  if (allowed === null) return null;
+  for (const id of list) {
+    if (!isSploseClientId(id) || !allowed.has(id)) {
+      return { status: 403, code: 'client_not_in_caseload', error: 'That client is not on your caseload' };
+    }
+  }
+  return null;
+}
+
+/**
+ * Narrow a client list to the caller's caseload (exempt roles: unchanged).
+ * A policy refusal or Splose failure for a therapist yields an empty list —
+ * never the practice directory.
+ */
+async function filterToCaseload(req, rows, idOf = (r) => r.id) {
+  if (exempt(req)) return rows;
+  let allowed;
+  try { allowed = await allowedPatientIds(req); } catch { return []; }
+  if (allowed === null) return rows;
+  return (rows || []).filter((r) => allowed.has(String(idOf(r))));
+}
+
+/**
+ * Express guards for a router whose routes name a Splose client:
+ *   router.param('clientId', caseloadParam)   — /…/:clientId/…
+ *   router.use(caseloadBody)                  — { clientId } in a write body
+ * Owner/admin pass; a therapist outside her caseload gets 403 and no data.
+ */
+async function caseloadParam(req, res, next, clientId) {
+  try {
+    const refused = await refuseOutsideCaseload(req, [clientId]);
+    if (refused) return res.status(refused.status).json({ error: refused.error, code: refused.code });
+    return next();
+  } catch (err) { return next(err); }
+}
+async function caseloadBody(req, res, next) {
+  if (!req.body || typeof req.body !== 'object' || req.body.clientId == null || req.body.clientId === '') return next();
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  try {
+    const refused = await refuseOutsideCaseload(req, [req.body.clientId]);
+    if (refused) return res.status(refused.status).json({ error: refused.error, code: refused.code });
+    return next();
+  } catch (err) { return next(err); }
+}
+
+module.exports = {
+  isSploseClientId, CaseloadError, allowedPatientIds, listOwnClients, loadOwnClient,
+  refuseOutsideCaseload, filterToCaseload, caseloadParam, caseloadBody,
+};

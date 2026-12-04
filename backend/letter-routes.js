@@ -164,6 +164,11 @@ function requireClinicalRead(req, res, next) {
 }
 
 router.use('/api/letters', requireAuth);
+// A therapist sees and writes only clients on her own Splose caseload (spec
+// 3 Dec 2026, C2). Owner/admin are practice-wide. See splose-caseload.js.
+const { caseloadParam, caseloadBody, filterToCaseload } = require('./splose-caseload');
+router.param('clientId', caseloadParam);
+router.use('/api/letters', caseloadBody);
 
 // ── Template registry ───────────────────────────────────────────────────────
 
@@ -462,7 +467,7 @@ router.get('/api/letters/template', requireClinicalRead, safe(async (req, res) =
 router.get('/api/letters/clients', requireClinicalRead, safe(async (req, res) => {
   let clients;
   try {
-    clients = await searchClients(orgOf(req), req.query.q);
+    clients = await filterToCaseload(req, await searchClients(orgOf(req), req.query.q), (c) => c.id);
   } catch (err) {
     log.warn('splose client list unavailable', { error: err.cause || err.message });
     return sploseDown(res);

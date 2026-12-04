@@ -68,6 +68,21 @@ function cleanClientId(v) {
  * { ok: false, error }.
  */
 function validateBooking(body) {
+  const b0 = body && body.booking;
+  if (!b0 || typeof b0 !== 'object' || typeof b0.kind !== 'string') return validateBookingCore(body);
+  // Early Intervention Under 9 (2 Dec 2026): one flag on any billable booking —
+  // direct, report or non-face-to-face. A direct service keeps its `-ei` kind
+  // (labels, travel and block review read it), so the flag and the kind agree.
+  let kind = b0.kind;
+  const ei = b0.earlyIntervention === true || /-ei$/.test(kind);
+  if (ei && bookingGroup(kind) === 'direct' && !/-ei$/.test(kind) && bookingGroup(kind + '-ei') === 'direct') kind += '-ei';
+  const r = validateBookingCore(Object.assign({}, body, { booking: Object.assign({}, b0, { kind }) }));
+  if (r.ok && r.booking && ei && EI_GROUPS.includes(r.booking.group)) r.booking.earlyIntervention = true;
+  return r;
+}
+const EI_GROUPS = ['direct', 'report', 'nf2f'];
+
+function validateBookingCore(body) {
   const b = body && body.booking;
   if (b === undefined || b === null) return { ok: true, booking: null };
   if (typeof b !== 'object' || typeof b.kind !== 'string') return { ok: false, error: 'booking.kind is required' };

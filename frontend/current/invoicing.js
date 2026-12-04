@@ -42,8 +42,18 @@
   async function api(method, path, body) {
     var opt = { method: method, credentials: 'include', headers: {} };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-    var r = await fetch(API + path, opt);
+    // A request the server has not answered in 25 s is given up, so the page
+    // says so instead of showing loading rows until the gateway's 502.
+    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opt.signal = AbortSignal.timeout(25000);
+    var r;
+    try { r = await fetch(API + path, opt); }
+    catch (fe) {
+      var te = new Error(fe && (fe.name === 'TimeoutError' || fe.name === 'AbortError')
+        ? 'The server is taking too long to answer. Try again in a moment.' : 'Could not reach the server. Check the connection and try again.');
+      te.status = 0; throw te;
+    }
     var j = await r.json().catch(function () { return {}; });
+    if (r.status === 502 || r.status === 503 || r.status === 504) j.error = j.error || 'The server is busy right now. Try again in a moment.';
     if (!r.ok) { var e = new Error(j.error || ('Request failed (' + r.status + ')')); e.status = r.status; e.code = j.code; throw e; }
     return j;
   }
@@ -98,7 +108,7 @@
   // Only Invoices and Needs attention are shown (29 Nov 2026). The Trips, Client
   // billing, Payers, Runs and Billing settings renderers stay below, unlinked,
   // so a tab can be brought back by adding it here.
-  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention']];
+  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention'], ['voided', 'Voided']];
 
   function renderShell() {
     var el = root();
@@ -106,7 +116,7 @@
     el.dataset.ready = '1';
     el.innerHTML =
       '<div class="inv-head"><div><h1>Invoicing</h1><div class="inv-sub" id="inv-sub">Calendar sessions and travel become NDIS invoice drafts.</div></div>' +
-      '<div class="inv-head-actions"><button class="btn" data-inv="sync-now" id="inv-sync-btn" title="Read the latest from Splose and the calendar and bring every draft from last week to today up to date">Sync now</button><button class="btn" data-inv="xero-payments" title="Read payments recorded in Xero onto invoices copied there">Update payments from Xero</button><button class="btn" data-inv="bulk-send" title="Email every finalised invoice that has not been sent yet">Bulk send</button><button class="btn" data-inv="complete">Complete invoicing…</button><button class="btn primary" data-inv="complete-last" title="Draft every client\'s invoice for last Monday to Friday, all practitioners">Invoice last week</button></div></div>' +
+      '<div class="inv-head-actions"><button class="btn" data-inv="sync-now" id="inv-sync-btn" title="Read the latest from Splose and the calendar and bring every draft from last week to today up to date">Sync now</button><button class="btn" data-inv="xero-payments" title="Read payments recorded in Xero onto invoices copied there">Update payments from Xero</button><button class="btn" data-inv="bulk-send" title="Email every finalised invoice that has not been sent yet">Bulk send</button><button class="btn" data-inv="adjust-travel" title="Pick a day: see its calendar and invoices, and share that day\'s travel across its clients by hand">Adjust travel</button><button class="btn" data-inv="complete">Complete invoicing…</button><button class="btn primary" data-inv="complete-last" title="Draft every client\'s invoice for last Monday to Friday, all practitioners">Invoice last week</button></div></div>' +
       '<div id="inv-sync" class="inv-sync inv-dim" aria-live="polite"></div>' +
       '<div id="inv-cards" class="inv-cards">' + skel(1) + '</div>' +
       '<nav class="inv-subnav" id="inv-subnav" aria-label="Invoicing sections">' + SECTIONS.map(function (s) {
@@ -115,7 +125,21 @@
       '<div id="inv-section"></div>';
   }
 
-  async function loadOverview() {
+  /* One overview request at a time; a burst of calendar updates asks at most
+     once every 10 s (overviewSoon) instead of once per update (4 Dec 2026). */
+  var overviewInFlight = null, overviewAt = 0, overviewTimer = null;
+  function loadOverview() {
+    if (overviewInFlight) return overviewInFlight;
+    overviewAt = Date.now();
+    overviewInFlight = loadOverviewNow().finally(function () { overviewInFlight = null; });
+    return overviewInFlight;
+  }
+  function overviewSoon() {
+    if (overviewTimer) return;
+    var wait = Math.max(0, 10000 - (Date.now() - overviewAt));
+    overviewTimer = setTimeout(function () { overviewTimer = null; loadOverview(); }, wait);
+  }
+  async function loadOverviewNow() {
     try {
       var o = await get('/overview');
       state.overview = o;
@@ -156,7 +180,8 @@
     var bits = [];
     bits.push(live.lastAt ? (live.lastOk === false ? '<span class="inv-save-bad">Last automatic update had an error ' + ago(live.lastAt) + '</span>' : '✓ Drafts checked ' + ago(live.lastAt))
       : 'Automatic updates run every ' + (live.everyMinutes || 3) + ' min');
-    bits.push('updates every ' + (live.everyMinutes || 3) + ' min after calendar or billing changes');
+    bits.push('updates within seconds of a calendar change');
+    if (state.lastPush) bits.push('<b>' + esc(state.lastPush.text) + '</b> ' + ago(state.lastPush.at));
     if (c.stale) bits.push('<b>' + c.stale + '</b> draft' + (c.stale === 1 ? '' : 's') + ' waiting to update');
     if (a.lastAt) bits.push('full check ' + dt(a.lastAt));
     if (a.lastError) bits.push('<span class="inv-save-bad">' + esc(a.lastError) + '</span>');
@@ -169,7 +194,9 @@
       var r = await post('/sync-now', {});
       state.syncJob = r.job.jobId; state.syncStage = r.job.stage || '';
       renderSyncLine(state.overview || {});
+      var tries = 0;
       (function poll() {
+        if (++tries > 120) { state.syncJob = null; btn.disabled = false; btn.textContent = 'Sync now'; toast('Sync is still running', 'The drafts will update by themselves when it finishes.'); return; }
         get('/runs/jobs/' + encodeURIComponent(state.syncJob)).then(function (j) {
           state.syncStage = j.stage || '';
           if (j.state === 'RUNNING') { renderSyncLine(state.overview || {}); setTimeout(poll, 1500); return; }
@@ -180,7 +207,7 @@
           loadOverview();
           if (state.section === 'attention') go('attention');
           else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
-        }).catch(function () { setTimeout(poll, 3000); });
+        }).catch(function () { setTimeout(poll, Math.min(15000, 3000 * tries)); });
       })();
     } catch (e) { btn.disabled = false; btn.textContent = 'Sync now'; toast('Could not sync', e.message); }
   }
@@ -192,12 +219,32 @@
     var el = section();
     if (!el) return;
     el.innerHTML = skel(6);
-    var fn = { invoices: renderInvoices, attention: renderAttention, trips: renderTrips, clients: renderClients, payers: renderPayers, runs: renderRuns, settings: renderSettings }[sec];
+    var fn = { invoices: renderInvoices, attention: renderAttention, voided: renderVoided, trips: renderTrips, clients: renderClients, payers: renderPayers, runs: renderRuns, settings: renderSettings }[sec];
     Promise.resolve(fn(el)).catch(function (e) { denied(el, e); });
   }
 
+  // ── Voided (owner, 3 Dec 2026) ───────────────────────────────────────────
+  // A voided invoice leaves the Invoices list and is kept here as the record:
+  // who voided it, when and why. Restore brings it back as a draft (refused
+  // when its work is already on another invoice — the message names it).
+  async function renderVoided(el) {
+    var r = await get('/invoices?status=VOID&sort=issue&dir=desc&limit=500');
+    var rows = r.invoices || [];
+    if (!rows.length) { el.innerHTML = '<div class="inv-panel inv-empty">No voided invoices.</div>'; return; }
+    el.innerHTML = '<p class="inv-dim">Voided invoices are kept here as a record. Restore brings one back as a draft to check and finalise again.</p>' +
+      '<div class="inv-table-wrap"><table class="inv-table"><thead><tr><th>Invoice #</th><th>Client</th><th>To</th><th class="num">Amount</th><th>Voided</th><th>Reason</th><th></th></tr></thead><tbody>' +
+      rows.map(function (i) {
+        var replaced = i.replaced_by_number ? '<div class="inv-dim">Replaced by ' + esc(i.replaced_by_number) + '</div>' : '';
+        return '<tr><td><button type="button" class="inv-link" data-inv="open" data-id="' + esc(i.id) + '">' + esc(i.invoice_number) + '</button></td>' +
+          '<td>' + esc(i.client_name || '—') + '</td><td>' + esc(i.payer_name || '—') + '</td><td class="num">' + money(i.total) + '</td>' +
+          '<td>' + (i.voided_at ? dt(i.voided_at) : '—') + (i.voided_by_name ? '<div class="inv-dim">' + esc(i.voided_by_name) + '</div>' : '') + '</td>' +
+          '<td>' + esc(i.void_reason || '') + replaced + '</td>' +
+          '<td class="acts">' + (i.trip_id ? '' : '<button type="button" class="btn btn-xs" data-inv="restore" data-id="' + esc(i.id) + '">Restore</button>') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
   // ── Invoices list ────────────────────────────────────────────────────────
-  var FILTER_CHIPS = [['', 'All'], ['DRAFT', 'Draft'], ['NEEDS_ATTENTION', 'Needs attention'], ['READY', 'Ready'], ['SENT', 'Sent'], ['PART_PAID', 'Part paid'], ['PAID', 'Paid'], ['OVERDUE', 'Overdue'], ['VOID', 'Void']];
+  var FILTER_CHIPS = [['', 'All'], ['DRAFT', 'Draft'], ['NEEDS_ATTENTION', 'Needs attention'], ['READY', 'Ready'], ['SENT', 'Sent'], ['PART_PAID', 'Part paid'], ['PAID', 'Paid'], ['OVERDUE', 'Overdue']];
 
   async function renderInvoices(el) {
     if (state.invoiceId) return renderInvoiceDetail(el, state.invoiceId);
@@ -318,7 +365,10 @@
     try {
       var r = await get('/invoices' + listQuery());
       if (!r.invoices.length) {
-        el.innerHTML = '<div class="inv-panel inv-empty">No invoices match. Use <strong>Complete invoicing</strong> to turn completed calendar sessions into drafts.</div>';
+        var items = (state.overview && state.overview.counts && state.overview.counts.open_issues) || 0;
+        el.innerHTML = /NEEDS_ATTENTION/.test(state.filters.status || '') && items
+          ? '<div class="inv-panel inv-empty">No invoice is held up right now. The ' + items + ' open item' + (items === 1 ? ' is' : 's are') + ' not on an invoice yet (a session or block that could not be billed). <button class="btn btn-xs primary" data-inv="goto" data-sec="attention">Open Needs attention</button></div>'
+          : '<div class="inv-panel inv-empty">No invoices match. Use <strong>Complete invoicing</strong> to turn completed calendar sessions into drafts.</div>';
         return;
       }
       var f = state.filters;
@@ -338,7 +388,7 @@
           '<td>' + esc(i.practitioner_names || '—') + '</td>' +
           '<td>' + dmy(i.issue_date) + '</td><td>' + dmy(i.due_date) + '</td>' +
           '<td class="num">' + money(i.total) + '</td>' +
-          '<td>' + pill(i.display_status) + (i.open_issues ? ' <span class="inv-dim">' + i.open_issues + ' issue' + (i.open_issues === 1 ? '' : 's') + '</span>' : '') + '</td>' +
+          '<td>' + pill(i.display_status) + (i.open_issues ? ' <span class="inv-pill NEEDS_ATTENTION" title="Open this invoice to see what needs attention">⚠ ' + i.open_issues + ' to fix</span>' : '') + '</td>' +
           '<td>' + (i.xero_state === 'PUSHED' ? '<span class="inv-pill xero" title="Copied to Xero">Xero</span> ' : i.xero_state === 'FAILED' ? '<span class="inv-pill NEEDS_ATTENTION" title="Not copied to Xero">Xero ✕</span> ' : '') +
             (i.sent_status === 'SENT' ? '<span class="inv-pill SENT">Sent</span>'
             : i.sent_status === 'FAILED' ? '<span class="inv-pill NEEDS_ATTENTION" title="' + esc(i.email_last_error || '') + '">Send failed</span>'
@@ -383,6 +433,43 @@
 
   // ── Invoice detail ───────────────────────────────────────────────────────
   var COMPONENT_LABEL = { SESSION: 'Session', TRAVEL_LABOUR: 'Provider travel', TRAVEL_KM: 'Vehicle / non-labour', TRIP_COST: 'Trip cost', MANUAL: 'Added by hand', NF2F: 'Non-face-to-face', SPLOSE_ACTIVITY: 'Splose support activity' };
+  // Line icons in the button's own colour (3 Dec 2026) — no emoji, so they match the theme.
+  var MAIL_ICON = '<svg class="inv-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="3.25" width="12.5" height="9.5" rx="1.75"/><path d="m2.25 4.25 5.75 4.5 5.75-4.5"/></svg>';
+  var SMS_ICON = '<svg class="inv-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 4.25a2 2 0 0 1 2-2h7.5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3.25 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M5.5 6.75h.01M8 6.75h.01M10.5 6.75h.01" stroke-width="2"/></svg>';
+  var UNDO_ICON = '<svg class="inv-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8H7"/></svg>';
+  // ── Item code dropdown (owner, 3 Dec 2026) ─────────────────────────────
+  // Every NDIS support item an OT claims, standard and Early Intervention,
+  // grouped as the price guide groups them. The server's list is the only one.
+  var itemCodeGroups = null;
+  async function loadItemCodes() {
+    if (itemCodeGroups) return itemCodeGroups;
+    try { itemCodeGroups = (await get('/item-codes')).groups || []; } catch (_) { itemCodeGroups = []; }
+    return itemCodeGroups;
+  }
+  function codeSelect(current, attrs) {
+    var known = false;
+    var groups = (itemCodeGroups || []).map(function (g) {
+      return '<optgroup label="' + esc(g.label) + '">' + g.items.map(function (it) {
+        if (it.code === current) known = true;
+        var short = it.name.replace(/^.*Occupational Therapist - /, '');
+        return '<option value="' + esc(it.code) + '"' + (it.code === current ? ' selected' : '') + '>' + esc(it.code + ' · ' + short) + '</option>';
+      }).join('') + '</optgroup>';
+    }).join('');
+    var lead = current && !known ? '<option value="' + esc(current) + '" selected>' + esc(current) + ' (not on the list)</option>'
+      : (!current ? '<option value="" selected>Choose item code</option>' : '');
+    return '<select class="inv-code-sel" aria-label="Item code" ' + attrs + '>' + lead + groups + '</select>';
+  }
+  document.addEventListener('change', function (e) {
+    var sel = e.target;
+    if (!sel || !sel.matches || !sel.matches('#inv-root select.inv-code-sel[data-line]')) return;
+    var inv = state.detail && state.detail.invoice;
+    var l = lineById(sel.dataset.line);
+    if (!inv || !l || !sel.value || sel.value === l.item_code) return;
+    saveState('Saving…');
+    patch('/invoices/' + inv.id + '/lines/' + l.id, { itemCode: sel.value, reason: EDIT_REASON })
+      .then(function () { saveState('Saved'); softRefresh(); })
+      .catch(function (err) { saveState(err.message, true); sel.value = l.item_code || ''; });
+  });
   /** The small grey label under a line's item code: what kind of charge it is. */
   function lineLabel(l) {
     var c = l.calculation || {};
@@ -406,6 +493,19 @@
     if (s) { s.textContent = text; s.className = bad ? 'inv-save-bad' : 'inv-dim'; }
   }
   function parseNum(t) { var n = Number(String(t || '').replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : NaN; }
+  /* Quantities show at 2 dp (owner, 4 Dec 2026). Time is billed exactly —
+     10 min at $193.99/h is $32.33 — so a time line also shows its minutes,
+     which is what its amount is priced from (0.17 h × $193.99 would be $32.98). */
+  function qtyText(v) {
+    var n = Number(v); return Number.isFinite(n) ? n.toFixed(2) : String(v);
+  }
+  function minutesNote(l) {
+    var m = Number(l && l.duration_minutes);
+    if (!(m > 0) || l.component === 'TRAVEL_KM' || l.component === 'TRIP_COST') return '';
+    var r = Math.round(m * 100) / 100;
+    return '<div class="inv-dim inv-qty-min">' + r + ' min</div>';
+  }
+  window.InvoicingQtyText = qtyText;
   async function saveInline(el) {
     var inv = state.detail && state.detail.invoice;
     if (!inv || !state.editMode) return;
@@ -418,8 +518,9 @@
         else {
           var n = parseNum(text);
           var cur = Number(f === 'quantity' ? l.quantity : l.unit_price);
-          if (!Number.isFinite(n) || n < 0 || (f === 'quantity' && n <= 0)) { saveState('Enter a number above zero', true); el.textContent = f === 'quantity' ? l.quantity : Number(l.unit_price).toFixed(2); return; }
-          if (n === cur) return;
+          if (!Number.isFinite(n) || n < 0 || (f === 'quantity' && n <= 0)) { saveState('Enter a number above zero', true); el.textContent = f === 'quantity' ? qtyText(l.quantity) : Number(l.unit_price).toFixed(2); return; }
+          // Unchanged as shown (2 dp) is no edit — tabbing through a field never re-prices a line.
+          if (Math.round(n * 100) === Math.round(cur * 100)) return;
           body[f] = String(n); body.reason = EDIT_REASON;
         }
         saveState('Saving…');
@@ -459,7 +560,7 @@
   }
   async function saveNewLine(row) {
     var inv = state.detail && state.detail.invoice;
-    var val = function (n) { var c = row.querySelector('[data-new="' + n + '"]'); return c ? c.textContent.replace(/ /g, ' ').trim() : ''; };
+    var val = function (n) { var c = row.querySelector('[data-new="' + n + '"]'); return !c ? '' : (c.tagName === 'SELECT' ? c.value : c.textContent.replace(/ /g, ' ').trim()); };
     var desc = val('description'), price = parseNum(val('unitPrice')), qty = parseNum(val('quantity') || '1');
     if (!desc || !Number.isFinite(price)) return; // not finished yet
     if (!(qty > 0) || price < 0) { saveState('Quantity must be above zero and price not negative', true); return; }
@@ -476,7 +577,7 @@
     var empty = tb.querySelector('.inv-empty'); if (empty) empty.parentElement.remove();
     var tr = document.createElement('tr');
     tr.className = 'inv-new-line';
-    tr.innerHTML = '<td><span class="inv-ce" contenteditable="true" data-new="itemCode" data-ph="Item code"></span></td>' +
+    tr.innerHTML = '<td>' + codeSelect('', 'data-new="itemCode"') + '</td>' +
       '<td><span class="inv-ce" contenteditable="true" data-new="description" data-ph="Description"></span></td>' +
       '<td class="num">$<span class="inv-ce num" contenteditable="true" inputmode="decimal" data-new="unitPrice" data-ph="0.00"></span></td>' +
       '<td class="num"><span class="inv-ce num" contenteditable="true" inputmode="decimal" data-new="quantity" data-ph="1">1</span></td><td class="num"></td><td class="num"></td>' +
@@ -561,6 +662,109 @@
     return '<div class="calc"><div class="kv">' + rows.join('') + '</div>' + legs + ovr + '</div>';
   }
 
+  /* Travel breakdown (owner, 4 Dec 2026): how a provider-travel line's minutes
+     were worked out from the whole day, step by step, in plain words — so an
+     odd travel allocation can be traced. Read from the line's own calculation;
+     nothing is recomputed here. Only travel lines have one. */
+  function isTravelLine(l) {
+    var c = l.calculation || {};
+    return l.component === 'TRAVEL_LABOUR' || c.method === 'travel_block';
+  }
+  function mins(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return '—';
+    return (Math.round(n * 100) / 100).toString() + ' min';
+  }
+  var LEG_KIND = { OUTBOUND: 'Start of day → first client', BETWEEN: 'Between clients', RETURN: 'Last client → home' };
+  function travelBreakdownHtml(l, inv) {
+    var c = l.calculation || {};
+    var rep = c.dayReport || {};
+    var rate = c.travelHourlyRate != null ? c.travelHourlyRate : l.unit_price;
+    var hours = c.quantityHours != null ? c.quantityHours : l.quantity;
+    var steps = [];
+    function step(title, body) { steps.push('<li><b>' + esc(title) + '</b>' + body + '</li>'); }
+
+    if (c.method === 'travel_block') {
+      step('A travel block on the calendar', '<p>This line is a Travel block booked for this client' + (c.serviceDate ? ' on ' + dmy(c.serviceDate) : '') + ', not part of the day’s shared driving.</p>');
+      step('This line', '<p>' + esc(qtyText(hours)) + ' h × ' + aud(rate) + '/h = <b>' + aud(l.amount) + '</b></p>');
+      return '<div class="inv-tb"><ol>' + steps.join('') + '</ol></div>';
+    }
+    if (c.method !== 'ndis_rule_book_2026_11') return calcHtml(l);   // older lines keep the old table
+
+    // 1. The day's driving.
+    var legs = Array.isArray(c.legs) ? c.legs : [];
+    var legRows = legs.map(function (g) {
+      var label = LEG_KIND[g.kind] || String(g.kind || '').toLowerCase();
+      var why = String(g.reason || '').replace(/_/g, ' ');
+      var detour = (g.detourMinutes != null && g.directMinutes != null)
+        ? '<div class="inv-dim">Went via elsewhere (' + mins(g.detourMinutes) + '); billed the shorter direct drive (' + mins(g.directMinutes) + ').</div>' : '';
+      return '<tr class="' + (g.included ? '' : 'out') + '"><td>' + esc(label) + (g.included ? '' : '<div class="inv-dim">Not counted — ' + esc(why) + '</div>') + detour + '</td>' +
+        '<td class="num">' + (g.km != null ? esc(g.km) + ' km' : '') + '</td><td class="num">' + (g.included ? '' : '<s>') + mins(g.minutes) + (g.included ? '' : '</s>') + '</td></tr>';
+    }).join('');
+    step('The day’s driving' + (c.practitioner ? ' — ' + c.practitioner : '') + (c.serviceDate ? ', ' + dmy(c.serviceDate) : ''),
+      (legRows ? '<table class="inv-tb-t"><tbody>' + legRows + '</tbody></table>' : '') +
+      '<p>Travel counted for the day: <b>' + mins(rep.totalMinutes != null ? rep.totalMinutes : c.dayTotalMinutes) + '</b>' +
+      ' <span class="inv-dim">(client-to-client driving only, including the trip home)</span></p>');
+
+    // 2. The rule that shares it.
+    var N = Number(rep.clients != null ? rep.clients : c.clientsInDay) || 0;
+    var T = Number(rep.totalMinutes != null ? rep.totalMinutes : c.dayTotalMinutes) || 0;
+    var cap = rep.cap != null ? rep.cap : c.capMinutes;
+    var rule = String(rep.rule || c.rule || '');
+    var how;
+    if (rule.indexOf('rule_11') === 0) {
+      how = 'Remote (MMM6–7): there is no cap, so the day’s travel is shared equally between the ' + N + ' clients.';
+    } else if (rule.indexOf('rule_10') === 0) {
+      how = 'A day mixing metro and rural clients: each metro client is charged the shorter of the drive in and their normal commute (then the cap); the rural clients share the rest. The notes below show each comparison.';
+    } else if (rule.indexOf('rule_6') === 0) {
+      how = mins(T) + ' is within ' + N + ' client' + (N === 1 ? '' : 's') + ' × the ' + mins(cap) + ' cap (' + mins(N * cap) + '), so each client is charged an equal share: ' +
+        mins(T) + ' ÷ ' + N + ' = ' + mins(N ? T / N : 0) + '. No return is charged.';
+    } else if (rule.indexOf('rule_7') === 0) {
+      var R = Number(rep.returnMinutes != null ? rep.returnMinutes : 0);
+      var who = rule.indexOf('rule_8c') >= 0 ? 'charged to the last client of the day (the clients are at different addresses)'
+        : rule.indexOf('rule_8b') >= 0 ? 'shared equally (the clients are at the same address)'
+        : 'shared equally between the clients';
+      how = mins(T) + ' is more than ' + N + ' client' + (N === 1 ? '' : 's') + ' × the ' + mins(cap) + ' cap (' + mins(N * cap) + '), so each client is charged the cap, ' + mins(cap) +
+        ', plus a return of ' + mins(R) + ' — the smaller of what is left (' + mins(Math.max(0, T - N * cap)) + ') and one cap — ' + who + '.';
+    } else {
+      how = 'Rule applied: ' + rule.replace(/_/g, ' ') + '.';
+    }
+    var tail = '';
+    if (rep.ceiling != null) tail += '<p class="inv-dim">The most the day can bill is ' + mins(rep.ceiling) + ' (each client’s cap plus one return).</p>';
+    if (Number(rep.unbilledMinutes) > 0) tail += '<p><b>' + mins(rep.unbilledMinutes) + ' of the day’s travel is not billed to anyone</b> — it is above what the rule book allows.</p>';
+    step('How the NDIS rule shares it' + (c.zone ? ' (' + c.zone + ', ' + (cap == null ? 'no cap' : mins(cap) + ' cap per client') + ')' : ''), '<p>' + esc(how) + '</p>' + tail);
+
+    // 3. Who got what.
+    var shares = Array.isArray(rep.clientSplit) ? rep.clientSplit : [];
+    if (shares.length) {
+      var me = inv && inv.client_id != null ? String(inv.client_id) : null;
+      var rows = shares.map(function (x) {
+        var mine = me && String(x.clientId) === me;
+        var moved = x.ruleBookMinutes != null && Number(x.ruleBookMinutes) !== Number(x.minutes);
+        return '<tr class="' + (mine ? 'me' : '') + '"><td>' + esc(x.clientName || x.clientId) + (mine ? ' <span class="inv-dim">— this invoice</span>' : '') + '</td>' +
+          '<td class="num">' + mins(x.minutes) + (moved ? '<div class="inv-dim">rule book: ' + mins(x.ruleBookMinutes) + '</div>' : '') + '</td></tr>';
+      }).join('');
+      step('Each client’s share', '<table class="inv-tb-t"><tbody>' + rows +
+        '<tr class="tot"><td>Billed for the day</td><td class="num">' + mins(rep.billedMinutes) + '</td></tr></tbody></table>' +
+        (c.manualSplit ? '<p class="inv-dim">This day’s split was adjusted by hand (Adjust travel); the rule book’s figure is shown under any changed share.</p>' : ''));
+    }
+
+    // 4. This line.
+    var claim = c.claimableMinutes != null ? c.claimableMinutes : null;
+    step('This line', '<p>' + (Number(c.returnMinutes) ? mins(c.cappedMinutes) + ' + ' + mins(c.returnMinutes) + ' return = ' : '') + '<b>' + mins(claim) + '</b>' +
+      ' = ' + esc(qtyText(hours)) + ' h × ' + aud(rate) + '/h (travel rate) = <b>' + aud(l.amount) + '</b></p>');
+
+    var notes = (Array.isArray(c.reviewNotes) && c.reviewNotes.length ? c.reviewNotes : (rep.reviewNotes || []));
+    var flags = Array.isArray(rep.flags) ? rep.flags : [];
+    var extra = '';
+    if (notes.length || flags.indexOf('MIXED_ZONES') >= 0) {
+      extra = '<div class="inv-tb-notes"><b>Notes for checking</b> <span class="inv-dim">(never shown on the invoice)</span><ul>' +
+        notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') +
+        (flags.indexOf('MIXED_ZONES') >= 0 ? '<li>Clients in different MMM zones on this day.</li>' : '') + '</ul></div>';
+    }
+    return '<div class="inv-tb"><ol>' + steps.join('') + '</ol>' + extra + '</div>';
+  }
+
   async function renderInvoiceDetail(el, id, opts) {
     // A draft seen before (or prefetched on hover) draws at once from memory;
     // the fresh copy then replaces it without blanking the page.
@@ -579,10 +783,13 @@
     // No "regenerate": drafts are refreshed by the background runs.
     if (state.editId !== inv.id) state.editMode = false;
     var editing = editable && state.editMode;
+    if (editing && !itemCodeGroups) await loadItemCodes();
     var actions = [];
     actions.push('<button class="btn" data-inv="back">← All invoices</button>');
     if (editable) {
       actions.push('<button class="btn' + (editing ? ' primary' : '') + '" data-inv="toggle-edit" data-id="' + esc(inv.id) + '" aria-pressed="' + editing + '">' + (editing ? 'Done editing' : 'Edit') + '</button>');
+      // Undo (3 Dec 2026): reverses the latest hand edit, one step per press (audited).
+      if (d.undo) actions.push('<button class="btn inv-undo" data-inv="undo" data-id="' + esc(inv.id) + '" title="' + esc(d.undo.label) + '" aria-label="' + esc(d.undo.label) + '">' + UNDO_ICON + 'Undo</button>');
       if (!editing) actions.push('<button class="btn primary" data-inv="finalise" data-id="' + esc(inv.id) + '">Finalise</button>');
     }
     actions.push('<a class="btn" href="' + API + '/invoices/' + encodeURIComponent(inv.id) + '/pdf?disposition=inline" target="_blank" rel="noopener">Preview PDF</a>');
@@ -596,32 +803,26 @@
       }
       var sentNote = wasSent ? 'Already sent ' + (inv.sent_via === 'sms' ? 'by SMS' : inv.sent_via === 'manual' ? '(marked sent)' : 'by email') + ' · ' + dt(inv.sms_status === 'SENT' && inv.sent_via === 'sms' ? inv.sms_sent_at : inv.sent_at) + (inv.sent_to ? ' · ' + inv.sent_to : '') : '';
       var dis = wasSent ? ' disabled aria-disabled="true" title="' + esc(sentNote) + '"' : '';
-      actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '><span class="inv-ico" aria-hidden="true">✉</span> ' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');
-      actions.push('<button class="btn inv-outline" data-inv="sms-open" data-id="' + esc(inv.id) + '"' + dis + '><span class="inv-ico" aria-hidden="true">💬</span> ' + (wasSent ? 'Already sent' : 'Send SMS') + '</button>');
+      actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '>' + MAIL_ICON + '' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');
+      actions.push('<button class="btn inv-outline" data-inv="sms-open" data-id="' + esc(inv.id) + '"' + dis + '>' + SMS_ICON + '' + (wasSent ? 'Already sent' : 'Send SMS') + '</button>');
       if (wasSent) actions.push('<span class="inv-sent-note">' + esc(sentNote) + '</span>');
       if (inv.status === 'SENT' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="mark-paid" data-id="' + esc(inv.id) + '">Mark as paid</button>');
       if (inv.status === 'PAID' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="cancel-payment" data-id="' + esc(inv.id) + '">Cancel payment</button>');
       if (inv.payment_override) actions.push('<span class="inv-sent-note" title="' + esc(inv.payment_override_reason || '') + '">Manual: ' + (inv.payment_override === 'PAID' ? 'marked paid' : 'payment cancelled') + ' — Xero takes over when it reports a new payment</span>');
-      if (!wasSent && inv.sent_status !== 'SENT') actions.push('<button class="btn" data-inv="mark-sent" data-id="' + esc(inv.id) + '">Mark sent</button>');
-      if (inv.xero_state !== 'PUSHED' && inv.xero_state !== 'VOIDED') actions.push('<button class="btn" data-inv="xero-push" data-id="' + esc(inv.id) + '" title="Copy this invoice to Xero with the same number">Copy to Xero</button>');
     }
     if (inv.status !== 'VOID') {
       actions.push('<button class="btn" data-inv="void" data-id="' + esc(inv.id) + '">Void</button>');
-      if (finalised) actions.push('<button class="btn" data-inv="reissue" data-id="' + esc(inv.id) + '">Void &amp; reissue</button>');
     }
     if (editable && !inv.finalised_at) actions.push('<button class="btn danger" data-inv="delete-draft" data-id="' + esc(inv.id) + '">Delete</button>');
+    if (inv.status === 'VOID') actions.push('<button class="btn primary" data-inv="restore" data-id="' + esc(inv.id) + '">Restore</button>');
 
     var banners = '';
     if (inv.is_stale) banners += '<div class="inv-warn">⚠ ' + esc(inv.stale_reason || 'A source calendar event changed.') + ' <button class="btn btn-xs" data-inv="refresh-draft" data-id="' + esc(inv.id) + '">Update from calendar</button> (runs in the background)</div>';
     if (editing) banners += '<div class="inv-note inv-edit-hint">Editing: click any text on the invoice and type. Changes save when you click away. <b>✕</b> removes a line; <b>+ Add line</b> adds one.</div>';
-    // Reviewer notes from the travel calculation: here only — never on the PDF or in Xero.
-    var notes = [];
-    (d.lines || []).forEach(function (l) { if (l.line_status === 'ACTIVE' && l.calculation && Array.isArray(l.calculation.reviewNotes)) l.calculation.reviewNotes.forEach(function (n) { if (notes.indexOf(n) < 0) notes.push(n); }); });
-    if (notes.length) banners += '<div class="inv-note inv-review-notes"><b>For the reviewer — how travel was worked out</b> (not on the invoice)<ul>' + notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul></div>';
     if (inv.source_changed_after_finalise) banners += '<div class="inv-error">Source event changed after invoice finalisation. This invoice has not been altered — use <strong>Void &amp; reissue</strong> to correct it, or dismiss the attention item if no correction is needed.</div>';
     if (inv.status === 'VOID') banners += '<div class="inv-note">Voided ' + dt(inv.voided_at) + (inv.voided_by_name ? ' by ' + esc(inv.voided_by_name) : '') + ': ' + esc(inv.void_reason || '') + (inv.reissued_as_id ? ' · Reissued as <button class="inv-link" data-inv="open" data-id="' + esc(inv.reissued_as_id) + '">' + esc(inv.reissued_as_number) + '</button>' : '') + '</div>';
     if (inv.reissue_of_number) banners += '<div class="inv-note">Reissue of ' + esc(inv.reissue_of_number) + '.</div>';
-    (d.issues || []).forEach(function (i) { banners += '<div class="' + (i.severity === 'BLOCKING' ? 'inv-warn' : 'inv-note') + '">' + esc(i.message) + ' ' + fixButton(i) + '</div>'; });
+    (d.issues || []).forEach(function (i) { banners += '<div class="' + (i.severity === 'BLOCKING' ? 'inv-warn' : 'inv-note') + '">' + esc(i.message) + ' ' + fixButton(i) + issueSource(i) + '</div>'; });
 
     var lines = d.lines.filter(function (l) { return l.line_status !== 'VOIDED'; });
     var lineRows = lines.map(function (l) {
@@ -629,7 +830,7 @@
       var srcText = 'Source: calendar event · ' + esc(l.event_title || '') + (l.event_start ? ' · ' + dt(l.event_start) : '');
       // Click → the calendar, on that event's week, with its side panel open.
       var src = !l.calendar_event_id ? '' : (l.event_deleted ? '<div class="src">' + srcText + ' (deleted)</div>'
-        : '<div class="src"><button type="button" class="inv-link" data-inv="open-event" data-event="' + esc(l.calendar_event_id) + '" title="Open this event in the calendar">' + srcText + '</button></div>');
+        : '<div class="src"><button type="button" class="inv-link" data-inv="open-event" data-event="' + esc(l.calendar_event_id) + '" data-date="' + esc(String(l.service_date || '').slice(0, 10)) + '" title="Open this event in the calendar">' + srcText + '</button></div>');
       var acts = '';
       if (editing) {
         acts += removed
@@ -641,14 +842,15 @@
       var ed = function (field, text, numeric) {
         return ce ? '<span class="inv-ce' + (numeric ? ' num' : '') + '" contenteditable="true" spellcheck="' + !numeric + '" data-line="' + esc(l.id) + '" data-field="' + field + '"' + (numeric ? ' inputmode="decimal"' : '') + '>' + esc(text) + '</span>' : esc(text);
       };
-      // At least 2 dp, never rounded below the stored 4 dp (0.4000 → 0.40, 0.3333 → 0.3333).
-      var qty = Number(l.quantity).toFixed(4).replace(/(\.\d\d\d*?)0+$/, '$1');
-      return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td><div class="code">' + esc(l.item_code || '') + '</div><div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
-        '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') + '</td>' +
-        '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + '</td>' +
+      var qty = qtyText(l.quantity);   // 2 dp; the minutes beneath are what a time line is priced from
+      var travel = isTravelLine(l);   // only travel lines carry a breakdown
+      return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
+        '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') +
+          (travel ? '<div><button type="button" class="inv-link inv-tb-btn" data-inv="calc" data-line="' + esc(l.id) + '" aria-expanded="false" aria-controls="calc-' + esc(l.id) + '">Travel breakdown</button></div>' : '') + '</td>' +
+        '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + minutesNote(l) + '</td>' +
         '<td class="num">' + Math.round(Number(l.gst_rate) * 100) + '%</td><td class="num"><b>' + money(l.amount) + '</b></td>' +
         '<td class="acts">' + acts + '</td></tr>' +
-        '<tr class="calc-row" id="calc-' + esc(l.id) + '" hidden><td colspan="7">' + calcHtml(l) + '</td></tr>';
+        (travel ? '<tr class="calc-row" id="calc-' + esc(l.id) + '" hidden><td colspan="7">' + travelBreakdownHtml(l, inv) + '</td></tr>' : '');
     }).join('');
 
     el.innerHTML =
@@ -672,6 +874,7 @@
       (biz.paymentDetails ? '<div class="inv-paydetails">' + esc(biz.paymentDetails).replace(/\n/g, '<br>') + '</div>' : '') +
       '</div></div></div>';
     state.detail = d;
+    if (split && split.active()) split.afterInvoice(id, split.picked(), { quiet: true });   // the highlight survives a redraw
     if (cached) {
       // Revalidate quietly; redraw only if this invoice is still the one on screen.
       fetchDetail(id).then(function (fresh) {
@@ -867,14 +1070,30 @@
   /** Drop a fixed/dismissed item's row in place; the empty message only when none are left. */
   function removeIssueRow(issueId) {
     var b = document.querySelector('#view-invoicing [data-inv="dismiss"][data-id="' + String(issueId).replace(/"/g, '') + '"]');
-    var tr = b && b.closest('tr'); if (!tr) return;
-    var body = tr.parentNode; tr.remove();
-    if (body && !body.children.length) { var el = section(); if (el) el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>'; }
+    var row = b && (b.closest('.inv-attn-row') || b.closest('tr')); if (!row) return;
+    var day = row.closest('.inv-attn-day'), body = row.parentNode;
+    row.remove();
+    if (day) {
+      var left = day.querySelectorAll('.inv-attn-row').length;
+      if (!left) day.remove();
+      else { var c = day.querySelector('.inv-attn-dayhead .inv-dim'); if (c) c.textContent = ' · ' + left + ' item' + (left === 1 ? '' : 's'); }
+    }
+    if (!document.querySelector('#view-invoicing .inv-attn-row') && !(body && body.children && body.children.length)) {
+      var el = section(); if (el) el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>';
+    }
   }
 
   // Every attention item has one "Fix": a pop-up asking only for the missing
   // data where the portal can take the answer, otherwise straight to the place
   // where it is fixed (the calendar, rate cards, a trip).
+  /* The calendar event an attention item is about, as the same source link the
+     invoice lines carry (it opens the event; Back returns here). */
+  function issueSource(i) {
+    if (!i || !i.event_id) return '';
+    var text = 'Source: calendar event · ' + esc(i.event_title || '') + (i.event_start ? ' · ' + dt(i.event_start) : '');
+    return i.event_deleted ? '<div class="src inv-dim">' + text + ' (deleted)</div>'
+      : '<div class="src"><button type="button" class="inv-link" data-inv="open-event" data-event="' + esc(i.event_id) + '" data-date="' + esc(String(i.service_date || '').slice(0, 10)) + '" title="Open this event in the calendar">' + text + '</button></div>';
+  }
   function fixButton(i) {
     if (i && i.id) state.issueCache[i.id] = i;
     var t = (i && i.fix_target) || {};
@@ -888,6 +1107,7 @@
     if (t.kind === 'route') return b('data-inv="manual-route" data-o="' + esc(t.origin) + '" data-d="' + esc(t.destination) + '"');
     if (t.kind === 'nf2f') return b('data-inv="nf2f-resolve" data-id="' + esc(t.eventId) + '"');
     if (t.kind === 'block_review') return b('data-inv="block-review"');
+    if (t.kind === 'travel_day') return b('data-inv="adjust-travel" data-date="' + esc(t.date || '') + '" data-prac="' + esc(t.practitionerId || '') + '"');
     if (t.kind === 'event' || t.kind === 'work_location') return b('data-inv="to-calendar" data-date="' + esc(t.date || '') + '"');
     return '';
   }
@@ -1003,14 +1223,58 @@
   }
 
   // ── Needs attention ──────────────────────────────────────────────────────
+  /* Who an item is about: the client's name, else the name the event or the
+     message gives (Splose ids only as a last resort). */
+  function attnWho(i) {
+    if (i.client_name) return i.client_name;
+    var t = String(i.event_title || '');
+    var m = t.match(/[—–-]\s*([^—–-]+)$/);
+    if (m && i.client_id) return m[1].trim();
+    var mm = String(i.message || '').match(/^(?:.*?\bfor )?([A-Z][a-z'’-]+(?: [A-Z][a-z'’-]+)+)/);
+    if (mm && i.client_id) return mm[1];
+    return i.client_id ? 'Client ' + i.client_id : (i.practitioner_name || '');
+  }
+  function attnDay(ymd) {
+    if (!ymd) return 'No date';
+    var p = String(ymd).slice(0, 10).split('-').map(Number);
+    return new Date(Date.UTC(p[0], p[1] - 1, p[2])).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  }
+  function attnTime(iso) {
+    var d = new Date(iso); if (isNaN(d)) return '';
+    return d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', timeZone: 'Australia/Perth' });
+  }
+  // Cards grouped by day (owner, 4 Dec 2026): the item and who it is about on
+  // one line with Dismiss, the message full width beneath, then its event. The
+  // whole card opens the item — its event slides in on the calendar beside the
+  // list (wide screens), or its fix opens. Fixes are picked up within seconds.
   async function renderAttention(el) {
     var r = await get('/issues');
     if (!r.issues.length) { el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>'; return; }
-    el.innerHTML = '<div class="inv-table-wrap"><table class="inv-table"><thead><tr><th>Item</th><th>Client</th><th>Date</th><th>Detail</th><th></th></tr></thead><tbody>' + r.issues.map(function (i) {
-      return '<tr><td><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span></td><td>' + esc(i.client_name || i.client_id || '—') + '</td><td>' + dmy(i.service_date) + '</td>' +
-        '<td>' + esc(i.message) + (i.invoice_number ? '<div class="inv-dim">Invoice ' + esc(i.invoice_number) + '</div>' : '') + '</td>' +
-        '<td style="white-space:nowrap">' + fixButton(i) + ' <button class="btn btn-xs" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button></td></tr>';
-    }).join('') + '</tbody></table></div>';
+    var days = [], byDay = {};
+    r.issues.slice().sort(function (a, b) {
+      return String(b.service_date || '').localeCompare(String(a.service_date || '')) || (a.severity === b.severity ? 0 : a.severity === 'BLOCKING' ? -1 : 1);
+    }).forEach(function (i) {
+      var k = String(i.service_date || '').slice(0, 10);
+      if (!byDay[k]) { byDay[k] = []; days.push(k); }
+      byDay[k].push(i);
+    });
+    el.innerHTML = '<div class="inv-attn-list">' + days.map(function (k) {
+      var list = byDay[k];
+      return '<section class="inv-attn-day" data-day="' + esc(k) + '"><h3 class="inv-attn-dayhead">' + esc(attnDay(k)) + '<span class="inv-dim"> · ' + list.length + ' item' + (list.length === 1 ? '' : 's') + '</span></h3>' +
+        list.map(function (i) {
+          state.issueCache[i.id] = i;
+          var ev = i.event_title ? esc(i.event_title) + (i.event_start ? ' · ' + esc(attnTime(i.event_start)) : '') : '';
+          return '<div class="inv-attn-row inv-attn-card ' + (i.severity === 'BLOCKING' ? 'blocking' : 'warning') + '" data-inv="attn-row" data-id="' + esc(i.id) + '" data-event="' + esc(i.event_id || '') + '" tabindex="0" role="button" aria-label="' + esc(i.label + ': ' + i.message) + '">' +
+            '<div class="inv-attn-top"><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span>' +
+              '<span class="inv-attn-who">' + esc(attnWho(i)) + '</span>' +
+              (i.invoice_id ? '<button class="btn inv-attn-goto" data-inv="attn-goto" data-id="' + esc(i.id) + '" title="Open ' + esc(i.invoice_number || 'the invoice') + ' beside the calendar">Go to invoice</button>' : '') +
+              '<button class="btn inv-dismiss" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button></div>' +
+            '<div class="inv-attn-msg">' + esc(i.message) + '</div>' +
+            ((ev || i.invoice_number) ? '<div class="inv-attn-meta">' + (ev ? '<span class="inv-attn-ev">' + ev + '</span>' : '') + (i.invoice_number ? '<span>Invoice ' + esc(i.invoice_number) + '</span>' : '') + '</div>' : '') +
+          '</div>';
+        }).join('') + '</section>';
+    }).join('') + '</div>';
+    if (split.active()) split.markAttention();
   }
 
   // ── Client billing profiles ──────────────────────────────────────────────
@@ -1318,6 +1582,8 @@
       '<label>Completion rule<select name="completionRule">' + opt('PAST_CONFIRMED', 'Past confirmed sessions are delivered', s.completionRule) + opt('EXPLICIT_ONLY', 'Only sessions marked Completed', s.completionRule) + '</select></label>' +
       '<label>Timezone<input name="timezone" value="' + esc(s.timezone) + '"></label>' +
       '<label class="wide inv-check"><input type="checkbox" name="autoDraftsEnabled"' + (s.autoDraftsEnabled !== false ? ' checked' : '') + '> Keep drafts up to date automatically — within minutes of calendar changes, plus a full check each night</label>' +
+      // Interim, while Splose still invoices (4 Dec 2026): untick once the portal is the only invoicer.
+      '<label class="wide inv-check"><input type="checkbox" name="sploseInvoiceCheck"' + (s.sploseInvoiceCheck !== false ? ' checked' : '') + '> Skip work Splose has already invoiced — while both Splose and the portal invoice. Sessions, case noting and reports on an issued Splose invoice (same appointment, or same client and day) are left off drafts. Untick once you invoice only from the portal.</label>' +
       '<label>Xero sales account code<input name="xeroSalesAccountCode" value="' + esc(s.xeroSalesAccountCode || '') + '" placeholder="e.g. 200" title="The revenue account in Xero these invoices post to. Blank = nothing is copied to Xero."></label>' +
       '<label>Xero tax type — GST-free<input name="xeroTaxTypeGstFree" value="' + esc(s.xeroTaxTypeGstFree || 'EXEMPTOUTPUT') + '"></label>' +
       '<label>Xero tax type — GST 10%<input name="xeroTaxTypeGst" value="' + esc(s.xeroTaxTypeGst || 'OUTPUT') + '"></label>' +
@@ -1448,9 +1714,262 @@
     if (state.section !== 'invoices') { state.section = 'invoices'; }
     document.querySelectorAll('#inv-subnav button').forEach(function (b) { b.classList.toggle('active', b.dataset.sec === 'invoices'); });
     var el = section();
-    if (el) renderInvoiceDetail(el, id, opts).catch(function (e) { denied(el, e); });
-    window.scrollTo(0, 0);
+    if (el) renderInvoiceDetail(el, id, opts).then(function () { split.afterInvoice(id, opts && opts.eventId); }).catch(function (e) { denied(el, e); });
+    if (!split.active()) window.scrollTo(0, 0);
   }
+
+  /* ── Split screen (owner, 4 Dec 2026) ──────────────────────────────────
+     A source link on a wide screen slides the real calendar in on the left,
+     the invoice staying on the right. Click a calendar tile → its invoice
+     opens on the right (its line highlighted). Open another invoice → its
+     event is selected on the calendar. Right-click a tile → Open details →
+     the event's side panel opens on the left. "Close calendar", Esc or any
+     tab change ends it. The calendar is the real one: everything else on it
+     works as usual. */
+  var split = (function () {
+    var on = false, pickedEvent = null;
+    function calView() { return document.getElementById('view-calendar'); }
+    function canOpen() { return window.innerWidth >= 1100 && !!calView() && !!document.getElementById('view-invoicing'); }
+    function active() { return on; }
+    function setTop() {
+      var h = document.querySelector('nav.tabs') || document.querySelector('header');
+      var top = h ? Math.max(0, Math.round(h.getBoundingClientRect().bottom)) : 0;
+      document.documentElement.style.setProperty('--inv-split-top', top + 'px');
+    }
+    function bar() {
+      var b = document.getElementById('inv-split-bar');
+      if (b) return b;
+      b = document.createElement('div');
+      b.id = 'inv-split-bar'; b.className = 'inv-split-bar';
+      b.innerHTML = '<span class="inv-dim" id="inv-split-status">Click an event to open its invoice · drag or edit it and the invoice updates · right-click for details</span>' +
+        '<button type="button" class="btn btn-xs" id="inv-split-close" title="Close the calendar and carry on in Invoicing (Esc)">✕ Close calendar · stay in Invoicing</button>';
+      b.querySelector('#inv-split-close').addEventListener('click', close);
+      var v = calView(); if (v) v.insertBefore(b, v.firstChild);
+      // The invoice side's own exit: close the invoice and carry on in the Calendar.
+      var ib = document.getElementById('inv-split-invbar');
+      if (!ib) {
+        ib = document.createElement('div'); ib.id = 'inv-split-invbar'; ib.className = 'inv-split-bar inv-split-invbar';
+        ib.innerHTML = '<span class="inv-dim">Invoice</span><button type="button" class="btn btn-xs" id="inv-split-toCal" title="Close the invoice and carry on in the Calendar">✕ Close invoice · stay in Calendar</button>';
+        ib.querySelector('#inv-split-toCal').addEventListener('click', closeToCalendar);
+        var iv = document.getElementById('view-invoicing'); if (iv) iv.insertBefore(ib, iv.firstChild);
+      }
+      return b;
+    }
+    function open(eventId, date) {
+      if (typeof window.closeBlockDetail === 'function') { try { window.closeBlockDetail(); } catch (_) { /* none open */ } }
+      if (!on) {
+        on = true;
+        setTop();
+        bar();
+        document.body.classList.add('inv-split');
+        // The calendar lays its week out for the width it now has.
+        if (typeof window.renderCurrentWeek === 'function') { try { window.renderCurrentWeek(); } catch (_) { /* drawn on its next pass */ } }
+        else if (typeof renderCurrentWeek === 'function') { try { renderCurrentWeek(); } catch (_) { /* same */ } }
+      }
+      if (eventId) selectEvent(eventId, date);
+    }
+    function close() {
+      if (!on) return;
+      on = false; pickedEvent = null;
+      document.body.classList.remove('inv-split');
+      document.querySelectorAll('.inv-split-pick').forEach(function (x) { x.classList.remove('inv-split-pick'); });
+      var b = document.getElementById('inv-split-bar'); if (b) b.remove();
+      var ib = document.getElementById('inv-split-invbar'); if (ib) ib.remove();
+      var n = document.getElementById('inv-attn-pick'); if (n) n.remove();
+      document.querySelectorAll('.inv-attn-row.picked, #inv-section tr.inv-line-pick').forEach(function (x) { x.classList.remove('picked', 'inv-line-pick'); });
+      if (typeof window.closeBlockDetail === 'function') { try { window.closeBlockDetail(); } catch (_) { /* none open */ } }
+    }
+    function picked() { return pickedEvent; }
+    /* End on the calendar: the invoice goes, the Calendar tab stays with the event selected. */
+    function closeToCalendar() {
+      var ev = pickedEvent;
+      close();
+      if (typeof window.switchTab === 'function') window.switchTab('calendar');
+      if (ev) setTimeout(function () {
+        var h = sessionFor(ev);
+        if (h && h.s && h.s.element) { h.s.element.classList.add('selected'); try { h.s.element.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) { /* in view */ } }
+      }, 150);
+    }
+
+    /* Moves and edits made beside the invoice re-price at once (owner, 4 Dec 2026):
+       every saved write to an event while split → POST /reprice-events for it,
+       and the invoice on screen redraws with the result. */
+    var pending = {}, repTimer = null, repBusy = false;
+    function status(text) { var el = document.getElementById('inv-split-status'); if (el) el.textContent = text; }
+    function queueReprice(eventId) {
+      if (!on || !eventId || !/^[0-9a-f-]{36}$/i.test(String(eventId))) return;
+      pending[String(eventId)] = true;
+      clearTimeout(repTimer);
+      repTimer = setTimeout(flushReprice, 250);
+    }
+    async function flushReprice() {
+      if (repBusy) { repTimer = setTimeout(flushReprice, 300); return; }
+      var ids = Object.keys(pending); pending = {};
+      if (!ids.length || !on) return;
+      repBusy = true;
+      status('Updating the invoice…');
+      try {
+        var r = await post('/reprice-events', { eventIds: ids });
+        var invs = (r && r.invoices) || [];
+        onInvoicingUpdated({ invoices: invs, flagged: (r && r.flagged) || [], at: new Date().toISOString() });
+        status(invs.length ? 'Invoice updated: ' + invs.map(function (i) { return i.invoice_number + ' ' + money(i.total); }).join(' · ')
+          : 'Saved — no invoice changed (not billable yet, or on a finalised invoice: see Needs attention)');
+      } catch (e) {
+        status('Could not update the invoice: ' + (e.message || 'error') + ' — it will catch up within seconds');
+      } finally { repBusy = false; }
+    }
+    // Saved writes to an event, wherever on the calendar they come from.
+    window.addEventListener('opal:session-moved', function (e) { if (on && e.detail && e.detail.dbId) queueReprice(e.detail.dbId); });
+    if (typeof window.fetch === 'function' && !window.fetch.__invSplit) {
+      var origFetch = window.fetch;
+      var wrapped = function (input, init) {
+        var p = origFetch.apply(this, arguments);
+        try {
+          var url = typeof input === 'string' ? input : (input && input.url) || '';
+          var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+          var m = on && method !== 'GET' && /\/api\/(?:outlook\/)?events\/([0-9a-f-]{36})/i.exec(url);
+          if (m) p.then(function (res) { if (res && res.ok) queueReprice(m[1]); }, function () {});
+          // A new event booked beside the invoice: price it from the id the save returns.
+          else if (on && method === 'POST' && /\/api\/(?:outlook\/)?events\/?(?:\?|$)/i.test(url)) {
+            p.then(function (res) {
+              if (!res || !res.ok) return;
+              res.clone().json().then(function (b) {
+                var id = b && (b.dbId || b.eventId || b.id || (b.event && (b.event.dbId || b.event.id)));
+                if (id) queueReprice(String(id));
+              }, function () {});
+            }, function () {});
+          }
+        } catch (_) { /* never in the way of the request */ }
+        return p;
+      };
+      wrapped.__invSplit = true;
+      window.fetch = wrapped;
+    }
+    /* After the calendar redraws its week, outline the picked event again. */
+    function remark() { if (on && pickedEvent) { var h = sessionFor(pickedEvent); if (h) mark(h, { noScroll: true }); } }
+    function sessionFor(eventId) {
+      var key = 'E-' + eventId;
+      var rid = typeof window.resolveSessionId === 'function' ? window.resolveSessionId(key) : (typeof resolveSessionId === 'function' ? resolveSessionId(key) : null);
+      return rid && window.SESSIONS ? { id: rid, s: window.SESSIONS[rid] } : null;
+    }
+    /* Select an event on the calendar: its week first if it is in another one. */
+    function selectEvent(eventId, date) {
+      pickedEvent = String(eventId);
+      var hit = sessionFor(eventId);
+      if (!hit && date && typeof window.gotoWeekOf === 'function') { try { window.gotoWeekOf(String(date).slice(0, 10)); } catch (_) { /* stays */ } hit = sessionFor(eventId); }
+      if (!hit) {
+        // Events still loading: try again shortly, once.
+        setTimeout(function () { if (on && pickedEvent === String(eventId) && sessionFor(eventId)) mark(sessionFor(eventId)); }, 700);
+        return;
+      }
+      mark(hit);
+    }
+    function mark(hit, o) {
+      document.querySelectorAll('.inv-split-pick').forEach(function (x) { x.classList.remove('inv-split-pick'); });
+      document.querySelectorAll('#view-calendar .session.selected').forEach(function (x) { x.classList.remove('selected'); });
+      var el = hit && hit.s && hit.s.element;
+      if (!el) return;
+      el.classList.add('inv-split-pick', 'selected');
+      if (o && o.noScroll) return;
+      try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' }); } catch (_) { el.scrollIntoView(); }
+    }
+    /* Needs attention beside the calendar: the rows about the picked event stand out. */
+    function markAttention() {
+      var rows = document.querySelectorAll('#inv-section .inv-attn-row');
+      var hits = 0;
+      rows.forEach(function (r) { var on2 = !!pickedEvent && r.dataset.event === pickedEvent; r.classList.toggle('picked', on2); if (on2) hits++; });
+      var note = document.getElementById('inv-attn-pick');
+      if (!note) { note = document.createElement('div'); note.id = 'inv-attn-pick'; note.className = 'inv-note'; var sec = section(); if (sec) sec.insertBefore(note, sec.firstChild); }
+      note.hidden = !pickedEvent;
+      note.textContent = !pickedEvent ? '' : hits ? hits + ' open item' + (hits === 1 ? '' : 's') + ' for this event (highlighted). Right-click the event → Open details to fix it.' : 'No open items for this event.';
+      var first = document.querySelector('#inv-section .inv-attn-row.picked');
+      if (first) try { first.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) { first.scrollIntoView(); }
+    }
+    /* A calendar click: open the invoice that carries this event. True = handled (no side panel). */
+    function onEventClick(sessionId) {
+      var s = window.SESSIONS && window.SESSIONS[sessionId];
+      if (!s || !s.dbId) return false;
+      var eventId = String(s.dbId);
+      mark({ id: sessionId, s: s });
+      pickedEvent = eventId;
+      // From Needs attention: show this event's items, not an invoice.
+      if (state.section === 'attention') { markAttention(); return true; }
+      get('/invoices?eventId=' + encodeURIComponent(eventId)).then(function (r) {
+        if (!on || pickedEvent !== eventId) return;
+        var list = (r && r.invoices) || [];
+        if (!list.length) {
+          state.invoiceId = null;
+          var el = section();
+          var name = esc((typeof window.sessionDrawerTitle === 'function' ? window.sessionDrawerTitle(s) : s.title) || 'This event');
+          if (el) el.innerHTML = '<div class="inv-panel inv-empty" id="inv-split-none"><b>' + name + '</b> is not on an invoice.' +
+            '<div id="inv-split-why" class="inv-dim" style="margin:6px 0">Checking why…</div>' +
+            ' <button type="button" class="btn btn-xs" data-inv="split-details" data-session="' + esc(sessionId) + '">Open event details</button>' +
+            ' <button type="button" class="btn btn-xs" data-inv="back">← All invoices</button></div>';
+          // Why not: its open Needs attention items, if any (e.g. a report not billed yet, an untimed block).
+          get('/issues').then(function (ri) {
+            if (!on || pickedEvent !== eventId) return;
+            var mine = ((ri && ri.issues) || []).filter(function (i) { return String(i.event_id || i.calendar_event_id || '') === eventId; });
+            var why = document.getElementById('inv-split-why'); if (!why) return;
+            why.innerHTML = mine.length
+              ? mine.map(function (i) { state.issueCache[i.id] = i; return '<div class="inv-split-issue"><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span> ' + esc(i.message) + '</div>'; }).join('') +
+                '<div style="margin-top:6px">Right-click the event → Open details to fix it; this updates within seconds.</div>'
+              : 'Nothing is holding it up: it is not billable (not finished, cancelled, non-billable or not a client session), or it has not been drafted yet.';
+          }).catch(function () { var why = document.getElementById('inv-split-why'); if (why) why.textContent = 'It may not be billable yet (not finished, untimed or held for review), or not billable at all — see Needs attention.'; });
+          return;
+        }
+        // More than a handful for one event means the filter was not applied (an old server): say so, guess nothing.
+        if (list.length > 4) { toast('Could not find its invoice', 'The server did not filter by event — restart it, then click the event again.'); return; }
+        // Prefer an open draft, then the latest.
+        var pick = list.find(function (i) { return i.status === 'DRAFT' || i.status === 'NEEDS_ATTENTION'; }) || list[0];
+        openInvoice(pick.id, { eventId: eventId, quiet: true });
+        if (list.length > 1) toast('On ' + list.length + ' invoices', list.map(function (i) { return i.invoice_number; }).join(', '));
+      }).catch(function (e) { toast('Could not find its invoice', e.message || ''); });
+      return true;
+    }
+    /* An invoice opened while split: highlight the line, select its event. */
+    function afterInvoice(invoiceId, eventId, o) {
+      if (!on) return;
+      var lines = (state.detail && state.detail.invoice && state.detail.invoice.id === invoiceId ? state.detail.lines : []) || [];
+      var withEvent = lines.filter(function (l) { return l.calendar_event_id && l.line_status !== 'VOIDED'; });
+      var target = eventId ? withEvent.find(function (l) { return String(l.calendar_event_id) === String(eventId); }) : withEvent[0];
+      document.querySelectorAll('#inv-section tr.inv-line-pick').forEach(function (x) { x.classList.remove('inv-line-pick'); });
+      if (eventId && !target && lines.length && !document.getElementById('inv-split-mismatch')) {
+        var sec = section(), warn = document.createElement('div');
+        warn.id = 'inv-split-mismatch'; warn.className = 'inv-warn';
+        warn.textContent = 'This invoice does not carry the event you clicked. The server may be out of date — restart it, then click the event again.';
+        if (sec) sec.insertBefore(warn, sec.firstChild);
+      }
+      if (!target) return;
+      document.querySelectorAll('#inv-section [data-inv="open-event"][data-event="' + String(target.calendar_event_id).replace(/"/g, '') + '"]').forEach(function (b) {
+        var tr = b.closest('tr'); if (tr) tr.classList.add('inv-line-pick');
+      });
+      if (!(o && o.quiet)) {
+        var first = document.querySelector('#inv-section tr.inv-line-pick');
+        if (first) try { first.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) { first.scrollIntoView(); }
+      }
+      if (!eventId) selectEvent(target.calendar_event_id, target.event_start ? isoLocalDate(target.event_start) : target.service_date);
+    }
+    function isoLocalDate(ts) {
+      var d = new Date(ts); if (isNaN(d)) return null;
+      return new Date(d.getTime() + 8 * 3600000).toISOString().slice(0, 10);   // Perth, the calendar's zone
+    }
+    // Capture phase: decide before the shell's own Esc handler closes the side
+    // panel, so one Esc closes one thing (the panel, a modal, a menu) — then the split.
+    document.addEventListener('keydown', function (e) {
+      if (!on || e.key !== 'Escape') return;
+      var dd = document.getElementById('detail-drawer');
+      if (dd && dd.classList.contains('show')) return;
+      if (document.getElementById('inv-backdrop') || document.getElementById('cal-ctx-menu-active') || document.querySelector('.ta-overlay.open')) return;
+      var im = document.getElementById('impact-modal'); if (im && im.offsetParent !== null) return;
+      close();
+    }, true);
+    // Leaving Invoicing ends it. A switch back to Invoicing (the address restored
+    // when the event's side panel closes) is not leaving.
+    window.addEventListener('opal:tab-changed', function (e) { if (!(e && e.detail && e.detail.name === 'invoicing')) close(); });
+    window.addEventListener('resize', function () { if (on) { if (!canOpen()) close(); else setTop(); } });
+    return { canOpen: canOpen, active: active, open: open, close: close, closeToCalendar: closeToCalendar, onEventClick: onEventClick, afterInvoice: afterInvoice, selectEvent: selectEvent, markAttention: markAttention, picked: picked, remark: remark };
+  })();
+  window.InvoicingSplit = { active: split.active, onEventClick: split.onEventClick, open: split.open, close: split.close, closeToCalendar: split.closeToCalendar, remark: split.remark };
   function openTrip(id, tab) {
     state.tripId = id; state.tripTab = tab || 'overview'; state.section = 'trips';
     document.querySelectorAll('#inv-subnav button').forEach(function (b) { b.classList.toggle('active', b.dataset.sec === 'trips'); });
@@ -1468,6 +1987,32 @@
     } else loadOverview();
   }
   function lineById(id) { return ((state.detail && state.detail.lines) || []).find(function (l) { return l.id === id; }); }
+  /* "← Back to INV-2098" on the calendar after a source link, straight back to
+     the invoice (or the list) it was opened from. Gone once the calendar is left. */
+  var SECTION_LABEL = { attention: 'Needs attention', invoices: 'Invoices' };
+  var returnTimer = null;
+  function dropReturnChip() {
+    var c = document.getElementById('inv-return-chip'); if (c) c.remove();
+    if (returnTimer) { clearInterval(returnTimer); returnTimer = null; }
+  }
+  function showReturnChip(ret) {
+    dropReturnChip();
+    var b = document.createElement('button');
+    b.type = 'button'; b.id = 'inv-return-chip'; b.className = 'inv-return-chip';
+    b.textContent = '← Back to ' + ret.label;
+    b.addEventListener('click', function () {
+      dropReturnChip();
+      switchToInvoicing(function () { if (ret.invoiceId) openInvoice(ret.invoiceId); else go(ret.section || 'invoices'); });
+    });
+    document.body.appendChild(b);
+    var seen = false;
+    returnTimer = setInterval(function () {
+      var cal = document.getElementById('view-calendar'), on = !!(cal && cal.classList.contains('active'));
+      if (on) seen = true; else if (seen) dropReturnChip();   // left the calendar some other way
+    }, 500);
+  }
+  window.InvoicingReturn = { show: showReturnChip, drop: dropReturnChip };
+
   function switchToInvoicing(then) {
     if (typeof window.switchTab === 'function') window.switchTab('invoicing');
     setTimeout(function () { boot(); if (then) then(); }, 80);
@@ -1500,6 +2045,16 @@
           if (typeof window.closeBlockDetail === 'function') window.closeBlockDetail();
           switchToInvoicing(function () { openInvoice(id); }); break;
         case 'back': state.invoiceId = null; state.editMode = false; go('invoices'); break;
+        case 'undo': {
+          btn.disabled = true;
+          try {
+            var u = await post('/invoices/' + id + '/undo', {});
+            clearTimeout(refreshTimer);
+            saveState(u.undone ? u.undone.replace(/^Undo /, 'Undid ') : 'Undone');
+            refreshDetail();
+          } catch (e2) { btn.disabled = false; saveState(e2.message, true); }
+          break;
+        }
         case 'toggle-edit':
           state.editMode = !state.editMode; state.editId = id;
           if (!state.editMode) { clearTimeout(refreshTimer); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
@@ -1531,7 +2086,13 @@
         case 'void': {
           var why = await ask('Reason for voiding this invoice (recorded in the audit trail):');
           if (!why) return;
-          await post('/invoices/' + id + '/void', { reason: why }); toast('Invoice voided', 'Its sessions can be invoiced again'); refreshDetail(); break;
+          await post('/invoices/' + id + '/void', { reason: why }); toast('Invoice voided', 'Moved to Voided — restore it from there if needed'); state.invoiceId = null; loadOverview(); go('invoices'); break;
+        }
+        case 'restore': {
+          if (!(await confirmIt('Restore this invoice? It comes back as a draft to check and finalise again.'))) return;
+          var rs = await post('/invoices/' + id + '/restore', {});
+          toast('Invoice restored', rs.invoiceNumber + ' is a draft again');
+          loadOverview(); go('invoices'); openInvoice(id); break;
         }
         case 'reissue': {
           var why2 = await ask('Reason for voiding and reissuing (recorded in the audit trail):');
@@ -1665,7 +2226,10 @@
         }
         case 'calc': {
           var row = document.getElementById('calc-' + btn.dataset.line);
-          if (row) { row.hidden = !row.hidden; btn.setAttribute('aria-expanded', String(!row.hidden)); }
+          if (row) {
+            row.hidden = !row.hidden; btn.setAttribute('aria-expanded', String(!row.hidden));
+            if (btn.classList.contains('inv-tb-btn')) btn.textContent = row.hidden ? 'Travel breakdown' : 'Hide travel breakdown';
+          }
           break;
         }
         case 'edit-line': {
@@ -1695,7 +2259,8 @@
           refreshDetail(); break;
         }
         case 'add-line': {
-          modal('Add line', '<form class="inv-form" id="inv-add-form"><label class="wide">Description<input name="description"></label><label>Item code<input name="itemCode"></label><label>Service date<input type="date" name="serviceDate"></label><label>Quantity<input name="quantity" value="1"></label><label>Unit price<input name="unitPrice"></label><label class="wide">Reason<input name="reason"></label></form><div id="inv-add-msg"></div>',
+          await loadItemCodes();
+          modal('Add line', '<form class="inv-form" id="inv-add-form"><label class="wide">Description<input name="description"></label><label>Item code' + codeSelect('', 'name="itemCode"') + '</label><label>Service date<input type="date" name="serviceDate"></label><label>Quantity<input name="quantity" value="1"></label><label>Unit price<input name="unitPrice"></label><label class="wide">Reason<input name="reason"></label></form><div id="inv-add-msg"></div>',
             '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="save-add-line">Add</button>');
           break;
         }
@@ -1743,7 +2308,7 @@
           if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING'].indexOf(di.issue_type) >= 0) {
             if (!(await confirmIt('This hides the item for now, but it comes back on the next update until the client’s details are filled in. Dismiss it?'))) break;
           } else if (di.severity === 'BLOCKING') {
-            if (!(await confirmIt('Dismissing this means what it holds back will NOT be billed, and you will not be asked again. Use Fix to bill it. Dismiss anyway?'))) break;
+            if (!(await confirmIt('Dismissing this means what it holds back will NOT be billed, and you will not be asked again. To bill it, open the item and fix it instead. Dismiss anyway?'))) break;
           }
           await post('/issues/' + id + '/dismiss', {}); loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
@@ -1760,11 +2325,49 @@
           break;
         }
         case 'open-event': {
+          // The source link is a reference: remember where it was followed from, for Back.
+          // Wide screen: the calendar slides in beside the invoice instead (split screen) — no Back chip.
+          if (split.canOpen()) { split.open(btn.dataset.event, btn.dataset.date || null); break; }
+          var dInv = state.invoiceId && state.detail && state.detail.invoice && state.detail.invoice.id === state.invoiceId ? state.detail.invoice : null;
+          showReturnChip(dInv ? { invoiceId: dInv.id, label: dInv.invoice_number } : { section: state.section, label: SECTION_LABEL[state.section] || 'Invoicing' });
           var evKey = 'E-' + btn.dataset.event;
           if (typeof window.switchTab === 'function') window.switchTab('calendar');
           window.__pendingEventDetailId = evKey;
           // The calendar opens it once its events are loaded (or right away if they are).
           setTimeout(function () { if (typeof window.__openPendingEventDetail === 'function') window.__openPendingEventDetail(); }, 60);
+          break;
+        }
+        case 'adjust-travel': {
+          if (window.TravelAdjust) window.TravelAdjust.open(btn.dataset.date || null, btn.dataset.prac || null);
+          break;
+        }
+        case 'attn-row': {
+          var it = state.issueCache[id];
+          if (!it) break;
+          document.querySelectorAll('.inv-attn-row.picked').forEach(function (x) { x.classList.remove('picked'); });
+          btn.classList.add('picked');
+          // An item about an event: the calendar slides in with it highlighted;
+          // right-click it there → Open details to fix it, or fix it on the calendar.
+          if (it.event_id && split.canOpen()) { split.open(it.event_id, String(it.service_date || '').slice(0, 10) || null); split.markAttention(); break; }
+          // Anything else (or a narrow screen): its fix, as the Fix button did.
+          var fx = document.createElement('div'); fx.innerHTML = fixButton(it);
+          var fb = fx.firstElementChild;
+          if (fb) { fb.style.display = 'none'; document.body.appendChild(fb); try { await act(fb); } finally { fb.remove(); } }
+          else if (it.event_id) { btn.dataset.event = it.event_id; var src = document.createElement('button'); src.dataset.inv = 'open-event'; src.dataset.event = it.event_id; src.dataset.date = String(it.service_date || '').slice(0, 10); await act(src); }
+          break;
+        }
+        case 'attn-goto': {
+          // The invoice an item is about, opened in place (owner, 4 Dec 2026): beside
+          // the calendar with its event picked when the screen is wide enough.
+          var gi = state.issueCache[id];
+          if (!gi || !gi.invoice_id) break;
+          var gDate = String(gi.service_date || '').slice(0, 10) || null;
+          if (gi.event_id && split.canOpen()) split.open(gi.event_id, gDate);
+          openInvoice(gi.invoice_id, gi.event_id ? { eventId: gi.event_id } : undefined);
+          break;
+        }
+        case 'split-details': {
+          if (typeof window.openBlockDetail === 'function') window.openBlockDetail(btn.dataset.session, { details: true });
           break;
         }
         case 'to-calendar': {
@@ -1889,7 +2492,7 @@
     if (tab) setTimeout(boot, 50);
   });
   document.addEventListener('keydown', function (e) {
-    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('#view-invoicing th[data-inv="sort"]')) { e.preventDefault(); act(e.target); }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('#view-invoicing th[data-inv="sort"], #view-invoicing .inv-attn-row')) { e.preventDefault(); act(e.target); }
   });
   document.addEventListener('change', function (e) {
     var t = e.target;
@@ -1936,6 +2539,78 @@
 
   // ── Boot ─────────────────────────────────────────────────────────────────
   var lastBoot = 0;
+  /* Calendar → invoicing, at once (4 Dec 2026): the server re-prices the drafts
+     a calendar change touches within seconds and notes which invoices changed
+     (GET /live, behind the invoicing permission). The tab refreshes what is on
+     screen; the calendar says which invoice the change went to. */
+  function onInvoicingUpdated(p) {
+    p = p || {};
+    var invs = Array.isArray(p.invoices) ? p.invoices : [], flagged = Array.isArray(p.flagged) ? p.flagged : [];
+    invs.forEach(function (i) { delete detailCache[i.id]; });
+    if (invs.length) state.lastPush = { at: p.at || new Date().toISOString(), text: 'Updated from the calendar: ' + invs.map(function (i) { return i.invoice_number; }).join(', ') };
+    var view = document.getElementById('view-invoicing');
+    if (view && view.classList.contains('active')) {
+      var el = section();
+      if (state.invoiceId && state.section === 'invoices') {
+        if (invs.some(function (i) { return i.id === state.invoiceId; }) || flagged.some(function (f) { return f.invoice_id === state.invoiceId; })) refreshDetail();
+        else overviewSoon();
+      } else {
+        // Quietly: the rows on screen stay until the new ones arrive (no loading rows per update).
+        if (el && state.section === 'invoices') loadInvoiceList().catch(function () {});
+        else if (el && state.section === 'attention') renderAttention(el).catch(function () {});
+        overviewSoon();
+      }
+    }
+    var cal = document.getElementById('view-calendar');
+    if (cal && cal.classList.contains('active') && typeof window.showToast === 'function') {
+      if (invs.length) window.showToast('Invoice' + (invs.length === 1 ? '' : 's') + ' updated',
+        invs.map(function (i) { return i.invoice_number + ' · ' + money(i.total); }).join(' · '));
+      flagged.forEach(function (f) {
+        window.showToast((f.invoice_number ? f.invoice_number + ' ' : 'An invoice ') + 'no longer matches the calendar',
+          f.issue_type === 'INVOICED_LINE_DIFFERS' ? 'It is finalised, so it was not changed — review it in Invoicing.' : 'A hand-edited line was kept — review it in Invoicing.', 'warn');
+      });
+    }
+  }
+  // The shell has no socket client (CSP): ask every few seconds while the
+  // Invoicing or Calendar tab is on screen. Someone without invoicing access
+  // gets 403 once and stops asking.
+  var live = { seq: -1, off: false, busy: false, fails: 0, until: 0 };
+  function viewOn(id) { var v = document.getElementById(id); return !!(v && v.classList.contains('active')); }
+  async function pollLive() {
+    if (live.off || live.busy || document.hidden) return;
+    var nowMs = Date.now();
+    if (nowMs < live.until) return;   // backing off after the server failed
+    // Every 1.5 s beside the calendar (split screen), every 5 s on Invoicing,
+    // every 15 s on the Calendar alone (it only shows a note).
+    var every = split.active() ? 0 : viewOn('view-invoicing') ? 4900 : 14900;
+    if (live.last && nowMs - live.last < every) return;
+    if (!viewOn('view-invoicing') && !viewOn('view-calendar')) return;
+    live.last = nowMs;
+    live.busy = true;
+    try {
+      var r = await get('/live?after=' + live.seq);
+      var first = live.seq < 0;
+      live.seq = r.seq;
+      live.fails = 0;
+      var pushes = first ? [] : (r.pushes || []);
+      // A burst of changes is one refresh, not one per change.
+      if (pushes.length) {
+        var seen = {}, merged = { invoices: [], flagged: [], at: pushes[pushes.length - 1].at };
+        pushes.slice().reverse().forEach(function (p) {   // newest first: the latest total wins
+          (p.invoices || []).forEach(function (i) { if (!seen['i' + i.id]) { seen['i' + i.id] = 1; merged.invoices.push(i); } });
+          (p.flagged || []).forEach(function (f) { if (!seen['f' + f.id]) { seen['f' + f.id] = 1; merged.flagged.push(f); } });
+        });
+        onInvoicingUpdated(merged);
+      }
+    } catch (e) {
+      if (e && (e.status === 403 || e.status === 401 || /403|401|permission|sign in/i.test(String(e.message || '')))) live.off = true;
+      else { live.fails++; live.until = Date.now() + Math.min(60000, 5000 * Math.pow(2, live.fails - 1)); }
+    } finally { live.busy = false; }
+  }
+  setInterval(pollLive, 1500);
+  setTimeout(pollLive, 1500);
+  window.InvoicingLive = { onUpdated: onInvoicingUpdated, poll: pollLive };
+
   function boot() {
     var view = document.getElementById('view-invoicing');
     if (!view || !view.classList.contains('active')) return;

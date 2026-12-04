@@ -237,6 +237,7 @@
       html += section('Role when they join', '<p>' + esc(ROLE_LABEL[p.role] || p.role) + '</p><p class="ppl-quiet">Set on the invite. Change it after they have created their account.</p>');
     } else {
       html += section('Account', accountBlock(p));
+      if (p.role !== 'owner' && p.role !== 'pre_employee' && !p.isMe) html += section('Employment', employmentBlock(p));
       if (CALENDAR_ROLES[p.role]) {
         html += section('Splose practitioner', sploseBlock(p));
         html += section('Outlook calendar', outlookBlock(p));
@@ -337,6 +338,21 @@
     return html;
   }
 
+  /** The Contractor / Full time switch (owner only): Contractor gets the Timesheets tab. */
+  function employmentBlock(p) {
+    var type = p.employmentType === 'contractor' ? 'contractor' : 'full_time';
+    var html = '<div class="ppl-inline" role="radiogroup" aria-label="Employment type">';
+    [['contractor', 'Contractor'], ['full_time', 'Full time']].forEach(function (o) {
+      html += '<button type="button" class="btn' + (o[0] === type ? ' primary' : '') + '" role="radio" aria-checked="' + (o[0] === type) + '"' +
+        (o[0] === type ? ' disabled' : ' data-act="employment" data-type="' + o[0] + '"') + '>' + o[1] + '</button>';
+    });
+    html += '</div>';
+    if (type === 'contractor') html += '<p class="ppl-quiet">Fills in a weekly timesheet for you to approve (Timesheets tab).</p>';
+    else if (p.pendingTimesheets) html += '<p class="ppl-quiet">Full time. Their timesheet tab stays until the ' + p.pendingTimesheets + ' pending timesheet' + (p.pendingTimesheets === 1 ? ' is' : 's are') + ' approved or rejected.</p>';
+    else html += '<p class="ppl-quiet">Full time — no timesheet. Their past timesheets stay in your Timesheets tab.</p>';
+    return html;
+  }
+
   function moreBlock(p) {
     var html = '<div class="ppl-actions">';
     html += '<button class="btn" data-act="employee" type="button">Open employee record</button>';
@@ -360,6 +376,17 @@
         busy(btn, true, 'Saving…');
         return api('/api/admin/users/' + p.id + '/role', { method: 'PATCH', body: { role: role } })
           .then(function (r) { if (r.ok) return done(name + ' is now ' + (ROLE_LABEL[role] || role)); fail(r, 'Could not change role'); busy(btn, false, original); });
+      }
+      case 'employment': {
+        var type = btn && btn.getAttribute('data-type');
+        if (type !== 'contractor' && type !== 'full_time') return;
+        var label = type === 'contractor' ? 'Contractor' : 'Full time';
+        return confirmIt('Set ' + name + ' to ' + label + '?' + (type === 'full_time' ? ' Their Timesheets tab is removed once no timesheet is pending.' : ' They get a Timesheets tab.')).then(function (yes) {
+          if (!yes) return;
+          busy(btn, true, 'Saving…');
+          return api('/api/admin/users/' + p.id + '/employment-type', { method: 'PATCH', body: { employmentType: type } })
+            .then(function (r) { if (r.ok) return done(name + ' is now ' + label); fail(r, 'Could not change employment type'); busy(btn, false, original); });
+        });
       }
       case 'approve':
         return confirmIt('Approve the account for ' + name + '? They can sign in straight away.').then(function (yes) {

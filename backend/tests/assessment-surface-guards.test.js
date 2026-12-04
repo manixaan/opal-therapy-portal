@@ -652,7 +652,7 @@ describe('changed assets are cache-busted', () => {
       // people 1: Settings → Users & Roles redesigned — one row per person
       // (accounts + open invites from /api/admin/people), a side panel per
       // person, and the Splose practitioner chosen from a dropdown of names.
-      ['people.js', 2], ['people.css', 3],
+      ['people.js', 3], ['people.css', 3],
       // 2: the dashboard renders one card per module group (portal, then
       // Splose), and every step screenshot links to its full-size image. The
       // CSS carries the figure link and the stacked-card spacing.
@@ -696,7 +696,7 @@ describe('changed assets are cache-busted', () => {
       // 14: bootRestore lifts the boot cloak once the start screen is settled.
       // 15: the no-hash landing waits (bounded) for settings before lifting the cloak.
       // 16: '#resources/library/<folder-id>' — a Library folder is an address.
-      ['navigation.js', 17],
+      ['navigation.js', 18],
       // 9: the Owner surface consolidated to Packages / Start Onboarding /
       // Track Onboarding, with the old tabs folded in. The CSS stays at 8 —
       // the consolidation reuses the existing ob-* styles unchanged.
@@ -721,7 +721,7 @@ describe('changed assets are cache-busted', () => {
       ['profile.js', 13],
       // 1: reports.js is new — the Daily & Weekly Snapshot domain lifted out
       // of the shell. Same reason as profile.js: a first pin is still a pin.
-      ['reports.js', 15],
+      ['reports.js', 16],
       // 3: the travel panel shows full addresses, edits the client's location
       // on the appointment, and takes a one-off start/finish address for the day.
       // 15: the superseded leg is hidden as soon as the panel opens; a placeholder
@@ -785,7 +785,7 @@ describe('changed assets are cache-busted', () => {
       // 8: chips written only on change (no observer loop); the move toast names the Outlook status.
       // 9 (js) / 2 (css): match, link or ignore — each queued new appointment shows
       // whether Splose already holds it, with Link / Send / Ignore and bulk actions.
-      ['splose-sync.js', 17], ['splose-sync.css', 8],
+      ['splose-sync.js', 18], ['splose-sync.css', 8],
       // 1: session-cancel.js is new — Cancel (greyed, kept, charged by choice) vs
       // Delete (booked by mistake), Reinstate on the two-finger menu (29 Nov 2026).
       ['session-cancel.js', 1],
@@ -794,7 +794,7 @@ describe('changed assets are cache-busted', () => {
       ['sync-settings.js', 6], ['sync-settings.css', 3],
       // 1: Calendar → Blocks to review — outside-the-portal blocks classified
       // and settled (migration 086).
-      ['block-review.js', 6], ['block-review.css', 5],
+      ['block-review.js', 8], ['block-review.css', 5],
       // 1: calendar-bill-icon is new — billing-status icon on billable tiles.
       ['calendar-bill-icon.js', 1], ['calendar-bill-icon.css', 1],
       // 2: Opa chat streams — answers arrive over /api/opa/chat/stream as
@@ -807,7 +807,9 @@ describe('changed assets are cache-busted', () => {
       // 1: Invoicing — calendar-driven NDIS invoices, travel and rural trip billing.
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
-      ['invoicing.js', 29], ['invoicing.css', 12],
+      ['invoicing.js', 46], ['invoicing.css', 24], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      // 1: Timesheets — contractor weekly hours + owner review (migration 102).
+      ['timesheets.js', 1], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],
       // js 5: two-step editor panel, contents-mirroring outline with
       // drag-to-reorder, multi-article A4 pagination fix. css 5: the

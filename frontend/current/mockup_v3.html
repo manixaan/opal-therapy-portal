@@ -119,7 +119,9 @@
 <link rel="stylesheet" href="/resourcelibrary.css?v=4" />
 <link rel="stylesheet" href="/opa.css?v=5" />
 <link rel="stylesheet" href="/finance.css?v=2" />
-<link rel="stylesheet" href="/invoicing.css?v=12" />
+<link rel="stylesheet" href="/invoicing.css?v=24" />
+<link rel="stylesheet" href="/travel-adjust.css?v=1" />
+<link rel="stylesheet" href="/timesheets.css?v=1" />
 <link rel="stylesheet" href="/induction-assistant.css?v=4" />
 <link rel="stylesheet" href="/supportpop.css?v=2" />
 <link rel="stylesheet" href="/casenotes.css?v=4" />
@@ -161,7 +163,9 @@
 <script src="/docpreview.js?v=6" defer></script>
 <script src="/opa.js?v=4" defer></script>
 <script src="/finance.js?v=1" defer></script>
-<script src="/invoicing.js?v=29" defer></script>
+<script src="/invoicing.js?v=46" defer></script>
+<script src="/travel-adjust.js?v=1" defer></script>
+<script src="/timesheets.js?v=1" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
 <script src="/supportpop.js?v=1" defer></script>
 <script src="/casenotes.js?v=6" defer></script>
@@ -195,7 +199,7 @@
      the onboarding employee endpoints. Renders into #emp-root inside #view-employees. -->
 <script src="/employees.js?v=1" defer></script>
 <!-- Settings → Users & Roles: merged people list + side panel -->
-<script src="/people.js?v=2" defer></script>
+<script src="/people.js?v=3" defer></script>
 <!-- Interview Preparation: the Owner's structured recruitment interviews.
      Every /api/interviews route requires the `interviews.access` permission,
      which only the Owner holds by default, so this module renders nothing
@@ -223,14 +227,14 @@
 <!-- Splose draft-and-publish sync: Sync Splose button, review panel, unsynced
      tiles, tab-leave prompt, and "changed inside Splose" alerts. Wraps
      switchTab and commitMove once the shell has defined them. -->
-<script src="/splose-sync.js?v=17" defer></script>
+<script src="/splose-sync.js?v=18" defer></script>
 <script src="/session-cancel.js?v=1" defer></script>
 <!-- Settings → Calendar sync: Off / Sync manually / Automatic for Outlook both
      ways, and the three-tab Sync now review (migration 081, 19 Nov 2026). -->
 <script src="/sync-settings.js?v=6" defer></script>
 <!-- Calendar → Sync › To check (was its own Blocks to review button): blocks booked straight into Outlook/Splose,
      guessed by the server and settled here (migration 086). -->
-<script src="/block-review.js?v=6" defer></script>
+<script src="/block-review.js?v=8" defer></script>
 <!-- Billing-status icon on billable calendar tiles (grey / orange / green). -->
 <script src="/calendar-bill-icon.js?v=1" defer></script>
 <!-- My Profile: leave, CPD, professional-development documents, credentials,
@@ -241,8 +245,8 @@
      the _rpt* data layer, the daily and weekly renderers, and the
      Snapshot Day V2 work list. Deferred, so it runs after the shell's
      inline scripts and keeps the same globals they expect. -->
-<script src="/reports.js?v=15" defer></script>
-<script src="/navigation.js?v=17" defer></script>
+<script src="/reports.js?v=16" defer></script>
+<script src="/navigation.js?v=18" defer></script>
 <script>
 /* Opal line icons — one consistent stroke set replacing emoji throughout.
    Usage: opIcon('calendar') → inline SVG string (14px, currentColor). */
@@ -942,7 +946,7 @@ window.opIcon = function (name, size) {
     min-width: 110px; flex: 1; box-shadow: 0 1px 4px rgba(0,0,0,0.07);
   }
   .rpt-card-icon { font-size: 17px; margin-bottom: 3px; }
-  .rpt-card-value { font-size: 21px; font-weight: 700; color: var(--ink); line-height: 1.15; }
+  .rpt-card-value { font-size: 21px; font-weight: 700; color: var(--ink); line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .rpt-card-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); margin-top: 2px; }
   .rpt-card-sub { font-size: 10.5px; color: var(--ink-soft); margin-top: 2px; }
   /* Overview bar */
@@ -1091,6 +1095,16 @@ window.opIcon = function (name, size) {
   .rpt-ring-sub { font-size: 12.5px; color: var(--ink-soft); margin-top: 5px; line-height: 1.4; }
   .rpt-ring-split { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
   .rpt-billing-notes { font-size: 12px; color: var(--warn, #b06e12); background: var(--warn-soft); border-radius: 6px; padding: 6px 10px; margin: -4px 0 12px; line-height: 1.45; }
+  .rpt-billing-info { font-size: 12px; color: var(--ink-soft); background: var(--panel-sunk); border-radius: 6px; padding: 6px 10px; margin: 4px 0 0; line-height: 1.45; }
+  /* Week breakdown (as invoiced) */
+  .rpt-bill-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 2px 0 10px; }
+  .rpt-bill-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: baseline; }
+  .rpt-bill-table td:first-child { width: 170px; padding-left: 0; color: var(--ink); white-space: nowrap; }
+  .rpt-bill-table td:nth-child(2) { width: 64px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+  .rpt-bill-table td:nth-child(3) { color: var(--ink-soft); }
+  .rpt-bill-table tr.rpt-bill-total td { border-bottom: none; border-top: 2px solid var(--border); font-weight: 700; color: var(--ink); }
+  .rpt-section-sub { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); margin: 12px 0 4px; }
+  .rpt-bill-list { margin: 0 0 8px; padding-left: 18px; font-size: 12.5px; color: var(--ink-soft); line-height: 1.6; }
   .rpt-ring-bar { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 8px; }
   .rpt-ring-bar-fill { height: 100%; border-radius: 3px; transition: width 0.5s; }
   /* Visual day Gantt strip */
@@ -2701,9 +2715,7 @@ window.opIcon = function (name, size) {
   /* Master Scheduler (scheduler.css) intentionally uses the full width —
      many therapist columns want the space, like Week view does. */
   .cal-grid.view-day { max-width: 860px; margin: 0 auto; width: 100%; }
-  /* Weekends: fully interactive, only a whisper of tonal distinction */
-  .cal-col[data-day="sat"], .cal-col[data-day="sun"] { background: var(--panel-soft); }
-  .cal-head[data-day="sat"], .cal-head[data-day="sun"] { background: var(--border-soft); }
+  /* Weekends look the same as weekdays (owner, 4 Dec 2026) — no tint. */
   /* ── Calendar workspace (2026-08-06 Outlook-style redesign) ── */
   .cal-workspace { display: flex; flex: 1; min-height: 0; position: relative; }
   .cal-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -4413,6 +4425,18 @@ window.opIcon = function (name, size) {
   .bk-item:hover { background: var(--accent-soft); color: var(--accent-deep); }
   .bk-item.active { background: var(--accent-soft); color: var(--accent-deep); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
   .bk-item[disabled] { opacity: .5; cursor: not-allowed; background: none; }
+  /* Early Intervention Under 9 switch (2 Dec 2026): on, every billable type
+     in the groups below books as Early Intervention and says so. */
+  .bk-ei-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .bk-ei-toggle { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; font-weight: 600;
+    padding: 3px 10px 3px 4px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel);
+    color: var(--muted); cursor: pointer; transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast); }
+  .bk-ei-toggle:hover { border-color: var(--accent); color: var(--accent-deep); }
+  .bk-ei-icon { display: inline-grid; place-items: center; width: 22px; height: 18px; border-radius: 999px;
+    font-size: 10px; letter-spacing: .3px; background: var(--border-soft); color: var(--muted); }
+  .bk-ei-toggle.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-deep); }
+  .bk-ei-toggle.on .bk-ei-icon { background: var(--accent); color: #fff; }
+  .bk-picker.ei-on .bk-group .bk-item::after { content: " · Early Intervention Under 9"; color: var(--accent-deep); font-weight: 500; }
   .bk-client-rule { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
   .bk-client-rule.required #bk-client-rule-text { color: var(--accent-deep); font-weight: 600; }
   .bk-client-none { margin-left: auto; font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface, transparent); color: inherit; cursor: pointer; }
@@ -4631,6 +4655,9 @@ window.opIcon = function (name, size) {
   </button>
   <button class="tab" data-tab="invoicing" data-owner-only="1" style="display:none" title="Invoicing — calendar sessions, travel and rural trips into NDIS invoices">
     <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg> Invoicing
+  </button>
+  <button class="tab" data-tab="timesheets" style="display:none" title="Timesheets — weekly hours (contractors) and the owner's approvals">
+    <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18M9 4v18"/><path d="M14 14h3M14 18h3"/></svg> Timesheets
   </button>
   <button class="tab" data-tab="onboarding" title="Onboarding — new starter packs, credential verification and workforce compliance">
     <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/></svg> Onboarding
@@ -4962,7 +4989,17 @@ window.opIcon = function (name, size) {
         <!-- Booking category cards -->
         <div class="bk-picker" id="booking-cat-chips" data-help="booking-type-cards">
 
-          <div class="bk-section-label">Billable</div>
+          <!-- Early Intervention Under 9 (2 Dec 2026): one switch instead of an
+               "– Early Intervention Under 9" copy of every type. On, it makes the
+               chosen direct service, requested report or non-face-to-face block
+               an Early Intervention one (its own NDIS code when invoiced). -->
+          <div class="bk-ei-row">
+            <div class="bk-section-label">Billable</div>
+            <button type="button" class="bk-ei-toggle" id="bk-ei-toggle" aria-pressed="false" onclick="toggleBookingEarlyIntervention()"
+                    title="Early Intervention Under 9 — applies to direct services, telehealth, NDIA requested reports and non-face-to-face">
+              <span class="bk-ei-icon" aria-hidden="true">EI</span><span class="bk-ei-text">Under 9</span>
+            </button>
+          </div>
 
           <details class="bk-group" open>
             <summary>Direct services</summary>
@@ -4972,20 +5009,23 @@ window.opIcon = function (name, size) {
                  code. A leaf Splose has no service for stays unavailable. -->
             <div id="bk-direct-services">
               <button class="bk-item" data-leaf="assessment" onclick="selectBookingLeaf('assessment')">Assessment Session</button>
-              <button class="bk-item" data-leaf="assessment-ei" onclick="selectBookingLeaf('assessment-ei')">Assessment Session – Early Intervention Under 9</button>
               <button class="bk-item" data-leaf="initial" onclick="selectBookingLeaf('initial')">Initial Assessment / Consultation</button>
-              <button class="bk-item" data-leaf="initial-ei" onclick="selectBookingLeaf('initial-ei')">Initial Assessment / Consultation – Early Intervention Under 9</button>
               <button class="bk-item" data-leaf="mdt" onclick="selectBookingLeaf('mdt')">MDT Meeting</button>
-              <button class="bk-item" data-leaf="mdu" onclick="selectBookingLeaf('mdu')">MDU Meeting</button>
-              <button class="bk-item" data-leaf="telehealth" onclick="selectBookingLeaf('telehealth')">Telehealth Therapy Session</button>
-              <button class="bk-item" data-leaf="telehealth-ei" onclick="selectBookingLeaf('telehealth-ei')">Telehealth Therapy Session – Early Intervention Under 9</button>
               <button class="bk-item" data-leaf="therapy" onclick="selectBookingLeaf('therapy')">Therapy Session</button>
-              <button class="bk-item" data-leaf="therapy-ei" onclick="selectBookingLeaf('therapy-ei')">Therapy Session – Early Intervention Under 9</button>
+            </div>
+          </details>
+
+          <!-- Telehealth (3 Dec 2026): its own group in the picker, billed _TH.
+               Still a direct service underneath (Splose service, booking group). -->
+          <details class="bk-group">
+            <summary>Telehealth</summary>
+            <div id="bk-telehealth-services">
+              <button class="bk-item" data-leaf="telehealth" onclick="selectBookingLeaf('telehealth')">Telehealth Therapy Session</button>
             </div>
           </details>
 
           <details class="bk-group">
-            <summary>Requested reports</summary>
+            <summary>NDIA Requested Reports</summary>
             <button class="bk-item" data-leaf="fca" onclick="selectBookingLeaf('fca')">Functional Capacity Assessment (FCA)</button>
             <button class="bk-item" data-leaf="at-report" onclick="selectBookingLeaf('at-report')">Assistive Technology (AT)</button>
             <button class="bk-item" data-leaf="progress-report" onclick="selectBookingLeaf('progress-report')">Progress Report</button>
@@ -5906,6 +5946,12 @@ window.opIcon = function (name, size) {
 <!-- Rendered by invoicing.js. The server enforces manage_billing on /api/invoicing/*. -->
 <section class="view" id="view-invoicing">
 <div class="inv-page" id="inv-root"><div class="inv-note">Loading invoicing…</div></div>
+</section>
+
+<!-- ============ TIMESHEETS TAB (contractors + owner review) ============ -->
+<!-- Rendered by timesheets.js. The server enforces the Contractor switch and owner-only decisions on /api/timesheets/*. -->
+<section class="view" id="view-timesheets">
+<div id="ts-root"><div class="ts-page"><p class="ts-sub">Loading timesheets…</p></div></div>
 </section>
 
 <!-- ============ BILLING DASHBOARD TAB ============ -->
@@ -12938,8 +12984,10 @@ var BOOKING_LEAVES = {
   // (colour, duration, clustering) and a match for its Splose service; the
   // service id is filled from Splose at boot (loadSploseServices). The ids
   // here are the known services, kept as the offline fallback; a leaf with
-  // none (the Early Intervention variants, MDU) is unavailable until Splose
-  // names it. `noDefaultAddress`: never pre-fill the client's address — a
+  // none is unavailable until Splose names it. The `-ei` leaves have no button
+  // (2 Dec 2026): the Early Intervention switch turns a plain leaf into its
+  // `-ei` kind at save, and these entries only name it (drawer, block review).
+  // `noDefaultAddress`: never pre-fill the client's address — a
   // telehealth or MDT can happen from anywhere, and no address means "where
   // I already am" (travel.js).
   'assessment':      { cat: 'client', group: 'direct', client: 'required', label: 'Assessment Session', type: 'assessment', serviceId: 131003 },
@@ -12947,12 +12995,11 @@ var BOOKING_LEAVES = {
   'initial':         { cat: 'client', group: 'direct', client: 'required', label: 'Initial Assessment / Consultation', type: 'initial', serviceId: 125821 },
   'initial-ei':      { cat: 'client', group: 'direct', client: 'required', label: 'Initial Assessment / Consultation – Early Intervention Under 9', type: 'initial', serviceId: null, ei: true },
   'mdt':             { cat: 'client', group: 'direct', client: 'required', label: 'MDT Meeting', type: 'mdt', serviceId: 166733, noDefaultAddress: true },
-  'mdu':             { cat: 'client', group: 'direct', client: 'required', label: 'MDU Meeting', type: 'mdt', serviceId: null, noDefaultAddress: true },
-  'telehealth':      { cat: 'client', group: 'direct', client: 'required', label: 'Telehealth Therapy Session', type: 'therapy', serviceId: 487597, noDefaultAddress: true },
-  'telehealth-ei':   { cat: 'client', group: 'direct', client: 'required', label: 'Telehealth Therapy Session – Early Intervention Under 9', type: 'therapy', serviceId: null, ei: true, noDefaultAddress: true },
+  'telehealth':      { cat: 'client', group: 'direct', section: 'telehealth', client: 'required', label: 'Telehealth Therapy Session', type: 'therapy', serviceId: 487597, noDefaultAddress: true },
+  'telehealth-ei':   { cat: 'client', group: 'direct', section: 'telehealth', client: 'required', label: 'Telehealth Therapy Session – Early Intervention Under 9', type: 'therapy', serviceId: null, ei: true, noDefaultAddress: true },
   'therapy':         { cat: 'client', group: 'direct', client: 'required', label: 'Therapy Session', type: 'therapy', serviceId: 125320 },
   'therapy-ei':      { cat: 'client', group: 'direct', client: 'required', label: 'Therapy Session – Early Intervention Under 9', type: 'therapy', serviceId: null, ei: true },
-  // Requested reports — client REQUIRED.
+  // NDIA Requested Reports — client REQUIRED; all bill _RR.
   'fca':             { cat: 'custom', group: 'report', client: 'required', label: 'Functional Capacity Assessment (FCA)', prefill: 'Functional Capacity Assessment (FCA)' },
   'at-report':       { cat: 'custom', group: 'report', client: 'required', label: 'Assistive Technology (AT)', prefill: 'Assistive Technology (AT)' },
   'progress-report': { cat: 'custom', group: 'report', client: 'required', label: 'Progress Report', prefill: 'Progress Report' },
@@ -12990,8 +13037,7 @@ function sploseServiceType(title) {
 function directLeafForService(title) {
   var t = String(title || '').toLowerCase();
   var ei = /early\s*intervention|under\s*9|\bu9\b/.test(t) ? '-ei' : '';
-  if (/\bmdu\b/.test(t)) return ei ? null : 'mdu';
-  if (/\bmdt\b/.test(t)) return ei ? null : 'mdt';
+  if (/\bmd[tu]\b/.test(t)) return ei ? null : 'mdt';
   if (/telehealth/.test(t)) return 'telehealth' + ei;
   if (/initial/.test(t)) return 'initial' + ei;
   if (/assessment/.test(t)) return 'assessment' + ei;
@@ -13044,7 +13090,7 @@ async function loadSploseServices() {
 }
 /* A direct service with no Splose service cannot be billed — disable it. */
 function refreshDirectServiceAvailability() {
-  document.querySelectorAll('#bk-direct-services .bk-item').forEach(function (b) {
+  document.querySelectorAll('#bk-direct-services .bk-item, #bk-telehealth-services .bk-item').forEach(function (b) {
     var leaf = BOOKING_LEAVES[b.dataset.leaf];
     var ok = !!(leaf && leaf.serviceId);
     b.disabled = !ok;
@@ -13053,7 +13099,37 @@ function refreshDirectServiceAvailability() {
 }
 document.addEventListener('DOMContentLoaded', function () { try { refreshDirectServiceAvailability(); } catch (e) { /* booking panel not on this page */ } });
 
+/* ── Early Intervention Under 9 switch (2 Dec 2026) ── */
+var EI_GROUPS = { direct: 1, report: 1, nf2f: 1 };
+var EI_SUFFIX = ' – Early Intervention Under 9';
+function setBookingEarlyIntervention(on) {
+  BOOKING_STATE.earlyIntervention = !!on;
+  var b = document.getElementById('bk-ei-toggle');
+  if (b) { b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', !!on); }
+  var picker = document.getElementById('booking-cat-chips');
+  if (picker) picker.classList.toggle('ei-on', !!on);
+  var leaf = currentBookingLeaf();
+  if (leaf) BOOKING_STATE.serviceLabel = leaf.label + (on && EI_GROUPS[leaf.group] ? EI_SUFFIX : '');
+}
+function toggleBookingEarlyIntervention() { setBookingEarlyIntervention(!BOOKING_STATE.earlyIntervention); }
+/* Does the switch apply to the chosen type? Travel and non-billable never are EI. */
+function bookingIsEarlyIntervention() {
+  var leaf = currentBookingLeaf();
+  return !!(BOOKING_STATE && BOOKING_STATE.earlyIntervention && leaf && EI_GROUPS[leaf.group]);
+}
+/* The kind a booking is saved as: a direct service with the switch on is its `-ei` kind. */
+function bookingKindForSave() {
+  var st = BOOKING_STATE && BOOKING_STATE.serviceType;
+  var leaf = currentBookingLeaf();
+  if (st && leaf && leaf.group === 'direct' && bookingIsEarlyIntervention() && !/-ei$/.test(st) && BOOKING_LEAVES[st + '-ei']) return st + '-ei';
+  return st;
+}
+function bookingEiFields() { return bookingIsEarlyIntervention() ? { earlyIntervention: true } : {}; }
+
 function selectBookingLeaf(id) {
+  // An `-ei` kind (a swap or a prefill of an Early Intervention booking) is its
+  // plain type with the switch on.
+  if (/-ei$/.test(id) && BOOKING_LEAVES[id.slice(0, -3)]) { setBookingEarlyIntervention(true); id = id.slice(0, -3); }
   var leaf = BOOKING_LEAVES[id]; if (!leaf) return;
   if (leaf.group === 'direct' && !leaf.serviceId) {
     showToast('Not set up in Splose', leaf.label + ' has no Splose service yet, so it cannot be billed.', 'warn');
@@ -13065,7 +13141,7 @@ function selectBookingLeaf(id) {
   var grp = chosen && chosen.closest('details.bk-group'); if (grp) grp.open = true;
   var prev = BOOKING_STATE.serviceType && BOOKING_LEAVES[BOOKING_STATE.serviceType];
   BOOKING_STATE.serviceType = id;
-  BOOKING_STATE.serviceLabel = leaf.label;
+  BOOKING_STATE.serviceLabel = leaf.label + (BOOKING_STATE.earlyIntervention && EI_GROUPS[leaf.group] ? EI_SUFFIX : '');
   selectBookingCat(leaf.cat);
   if (leaf.prefill) {
     // The name follows the leaf: a name another leaf filled in is replaced (a
@@ -13536,9 +13612,9 @@ async function confirmBooking() {
             // Scheduling Assistant's handoff), like a client booking does.
             ...(_travelRoute && _bspSelectedTherapist && _bspSelectedTherapist.userId ? { targetTherapistUserId: _bspSelectedTherapist.userId } : {}),
             ...(_leaf ? { booking: _nfClients
-              ? { kind: BOOKING_STATE.serviceType, clients: _nfClients }
-              : { kind: BOOKING_STATE.serviceType, clientId: _client ? String(_client.id) : null, clientName: _clientName || null,
-                  ...(_travelRoute ? { route: _travelRoute } : {}) } } : {}),
+              ? { kind: bookingKindForSave(), clients: _nfClients, ...bookingEiFields() }
+              : { kind: bookingKindForSave(), clientId: _client ? String(_client.id) : null, clientName: _clientName || null,
+                  ...(_travelRoute ? { route: _travelRoute } : {}), ...bookingEiFields() } } : {}),
             ...(BOOKING_STATE.requestId ? { requestId: BOOKING_STATE.requestId } : {}),
           }),
         });
@@ -13587,8 +13663,8 @@ async function confirmBooking() {
           // "Report writing"; a nf2f block's clients, not none).
           ...(_travelRoute ? { booking: { kind: 'travel-block', group: 'travel', route: _travelRoute } }
             : _leaf ? { booking: _nfClients
-              ? { kind: BOOKING_STATE.serviceType, group: 'nf2f', clients: _nfClients }
-              : { kind: BOOKING_STATE.serviceType, group: _leaf.group, clientId: _client ? String(_client.id) : null, clientName: _clientName || null } }
+              ? { kind: bookingKindForSave(), group: 'nf2f', clients: _nfClients, ...bookingEiFields() }
+              : { kind: bookingKindForSave(), group: _leaf.group, clientId: _client ? String(_client.id) : null, clientName: _clientName || null, ...bookingEiFields() } }
             : {}),
           startTimeIso: new Date(t.startISO).toISOString(), endTimeIso: new Date(t.endISO).toISOString(),
         });
@@ -13733,7 +13809,7 @@ async function confirmBooking() {
           ...(_outlookCategory         ? { categories: [_outlookCategory] }                     : {}),
           ...(_outlookTherapistUserId  ? { targetTherapistUserId: _outlookTherapistUserId }     : {}),
           // Booking type + client: the server enforces the client rule and stores both.
-          ...(BOOKING_LEAVES[BOOKING_STATE.serviceType] ? { booking: { kind: BOOKING_STATE.serviceType, clientId: patient?.id != null ? String(patient.id) : null, clientName: _patName || null } } : {}),
+          ...(BOOKING_LEAVES[BOOKING_STATE.serviceType] ? { booking: { kind: bookingKindForSave(), clientId: patient?.id != null ? String(patient.id) : null, clientName: _patName || null, ...bookingEiFields() } } : {}),
           ...(BOOKING_STATE.requestId ? { requestId: BOOKING_STATE.requestId } : {}),
           ...(_mmmZone ? { mmmZone: _mmmZone, mmmExplicit: true } : {}),
           // Draft-and-publish (058): a client session names its Splose client
@@ -13829,7 +13905,7 @@ async function confirmBooking() {
         // client's suburb (a telehealth from the car is not a home visit).
         suburb: _outlookLocation ? (patient?.suburb || '') : '',
         locationUnknown: !_outlookLocation,
-        booking: BOOKING_LEAVES[BOOKING_STATE.serviceType] ? { kind: BOOKING_STATE.serviceType, group: BOOKING_LEAVES[BOOKING_STATE.serviceType].group, clientId: patient?.id != null ? String(patient.id) : null, clientName: _patName || null } : null,
+        booking: BOOKING_LEAVES[BOOKING_STATE.serviceType] ? { kind: bookingKindForSave(), group: BOOKING_LEAVES[BOOKING_STATE.serviceType].group, clientId: patient?.id != null ? String(patient.id) : null, clientName: _patName || null, ...bookingEiFields() } : null,
         dbId: newDbId, outlookId,
         address: _outlookLocation || null, location: _outlookLocation || null,
         startTimeIso: new Date(startISO).toISOString(), endTimeIso: new Date(endISO).toISOString(),
@@ -13910,6 +13986,7 @@ function resetWizard() {
   BOOKING_STATE.serviceType = null;
   BOOKING_STATE.serviceLabel = null;
   BOOKING_STATE.formData = {};
+  setBookingEarlyIntervention(false);   // each booking chooses Early Intervention afresh
   document.querySelectorAll('.bk-item.active').forEach(b => b.classList.remove('active'));
   ['custom-name', 'custom-notes', 'email-title', 'email-notes', 'admin-notes', 'bulk-noting-notes'].forEach(id => {
     const el = document.getElementById(id); if (el) el.value = '';
@@ -15240,7 +15317,7 @@ function showCalContextMenu(x, y, id) {
   menu.className  = 'cal-ctx-menu';
   menu.id         = 'cal-ctx-menu-active';
   menu.innerHTML  = `
-    <div class="cal-ctx-menu-item" onclick="closeCalContextMenu(); openBlockDetail('${id}')">
+    <div class="cal-ctx-menu-item" onclick="closeCalContextMenu(); openBlockDetail('${id}', { details: true })">
       <span class="ctx-icon">${opIcon('edit', 13)}</span> Open details
     </div>
     ${MOVABLE_TYPES.has(s.type) && !s.cancelled ? `<div class="cal-ctx-menu-item" onclick="startPreciseMove('${id}')">
@@ -15706,7 +15783,9 @@ async function performDeleteEvent(id, cascadeIds) {
 function sessionKindLabel(s) {
   const k = s && s.booking && s.booking.kind;
   const leaf = k && typeof BOOKING_LEAVES === 'object' ? BOOKING_LEAVES[k] : null;
-  if (leaf && leaf.label) return leaf.label;
+  // A report or non-face-to-face block booked as Early Intervention says so
+  // (a direct service's `-ei` leaf already names it).
+  if (leaf && leaf.label) return leaf.label + (s.booking.earlyIntervention && !/Early Intervention/.test(leaf.label) ? ' – Early Intervention Under 9' : '');
   // Flights are booked by flights.js, not from the leaf catalogue; their
   // category is Travel, but a flight is not "Travel (billable)" (20 Nov 2026).
   if (k === 'flight') return 'Flight';
@@ -15796,7 +15875,14 @@ function resolveSessionId(id) {
 }
 
 /* ---------- Detail drawer ---------- */
-function openBlockDetail(id) {
+function openBlockDetail(id, opts) {
+  // Invoicing split screen (4 Dec 2026): calendar on the left, the invoice on
+  // the right. A click on a tile finds and opens its invoice instead of the
+  // side panel; right-click → Open details ({ details: true }) still opens it.
+  if (!(opts && opts.details) && window.InvoicingSplit && window.InvoicingSplit.active()) {
+    const _sid = resolveSessionId(id);
+    if (_sid && window.InvoicingSplit.onEventClick(_sid)) return;
+  }
   // A database id (the Scheduler) or a stable E-<dbId> key both resolve here.
   const _rid = resolveSessionId(id);
   if (!_rid) {
@@ -16018,29 +16104,61 @@ function bdSwapClientId(s) {
   const c = Array.isArray(b.clients) && b.clients[0];
   return c && c.clientId != null ? String(c.clientId) : null;
 }
+/* The list is the Smart Booking picker's: the plain types in its groups, and
+   the same Early Intervention Under 9 switch beside them (3 Dec 2026) — an
+   `-ei` kind is never its own entry. The switch starts as the event is. */
+function bdSwapIsEi(s) {
+  const b = (s && s.booking) || {};
+  return !!(b.earlyIntervention || /-ei$/.test(String(b.kind || '')));
+}
 function bdSwapType(id) {
   const s = SESSIONS[id], box = document.getElementById('bd-swap');
   if (!s || !box) return;
   if (!box.hidden) { box.hidden = true; return; }
-  const cur = s.booking && s.booking.kind;
-  const GROUPS = [['direct', 'Direct services'], ['report', 'Requested reports'], ['nf2f', 'Non-face-to-face'], ['other', 'Non-billable']];
-  const opts = GROUPS.map(([g, label]) => {
-    const leaves = Object.keys(BOOKING_LEAVES).filter(k => {
-      const l = BOOKING_LEAVES[k];
-      return l.group === g && k !== cur && !(l.group === 'direct' && !l.serviceId);
-    });
-    return leaves.length ? `<optgroup label="${label}">${leaves.map(k => `<option value="${k}">${escapeHtml(BOOKING_LEAVES[k].label)}</option>`).join('')}</optgroup>` : '';
-  }).join('');
-  box.innerHTML = `<select id="bd-swap-kind" aria-label="New type" style="flex:1;min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--ink);font:inherit;font-size:12.5px;">
-      <option value="">Swap to…</option>${opts}</select>
+  box.dataset.ei = bdSwapIsEi(s) ? '1' : '';
+  box.innerHTML = `<select id="bd-swap-kind" aria-label="New type" style="flex:1;min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--ink);font:inherit;font-size:12.5px;"></select>
+    <button type="button" class="bk-ei-toggle" id="bd-swap-ei" aria-pressed="false" onclick="bdSwapToggleEi('${id}')"
+            title="Early Intervention Under 9 — applies to direct services, telehealth, NDIA requested reports and non-face-to-face">
+      <span class="bk-ei-icon" aria-hidden="true">EI</span><span class="bk-ei-text">Under 9</span></button>
     <button type="button" class="btn btn-xs primary" onclick="bdSwapGo('${id}')">Continue</button>`;
+  bdSwapRenderOptions(id);
   box.hidden = false;
   const sel = document.getElementById('bd-swap-kind'); if (sel) sel.focus();
 }
+function bdSwapRenderOptions(id) {
+  const s = SESSIONS[id], box = document.getElementById('bd-swap'), sel = document.getElementById('bd-swap-kind');
+  if (!s || !box || !sel) return;
+  const ei = box.dataset.ei === '1';
+  const tgl = document.getElementById('bd-swap-ei');
+  if (tgl) { tgl.classList.toggle('on', ei); tgl.setAttribute('aria-pressed', ei ? 'true' : 'false'); }
+  const curEi = bdSwapIsEi(s);
+  const cur = String((s.booking && s.booking.kind) || '').replace(/-ei$/, '');
+  const keep = sel.value;
+  const GROUPS = [['direct', 'Direct services'], ['telehealth', 'Telehealth'], ['report', 'NDIA Requested Reports'], ['nf2f', 'Non-face-to-face'], ['other', 'Non-billable']];
+  const opts = GROUPS.map(([g, label]) => {
+    const leaves = Object.keys(BOOKING_LEAVES).filter(k => {
+      const l = BOOKING_LEAVES[k];
+      if (l.ei || (l.section || l.group) !== g) return false;
+      if (l.group === 'direct' && !l.serviceId) return false;
+      // The event's own type is no swap — unless the switch changes it.
+      return !(k === cur && (!EI_GROUPS[l.group] || ei === curEi));
+    });
+    const suffix = ei && EI_GROUPS[g === 'telehealth' ? 'direct' : g] ? EI_SUFFIX : '';
+    return leaves.length ? `<optgroup label="${label}">${leaves.map(k => `<option value="${k}">${escapeHtml(BOOKING_LEAVES[k].label + suffix)}</option>`).join('')}</optgroup>` : '';
+  }).join('');
+  sel.innerHTML = `<option value="">Swap to…</option>${opts}`;
+  if (keep && sel.querySelector(`option[value="${keep}"]`)) sel.value = keep;
+}
+function bdSwapToggleEi(id) {
+  const box = document.getElementById('bd-swap'); if (!box) return;
+  box.dataset.ei = box.dataset.ei === '1' ? '' : '1';
+  bdSwapRenderOptions(id);
+}
 function bdSwapGo(id) {
-  const s = SESSIONS[id], sel = document.getElementById('bd-swap-kind');
+  const s = SESSIONS[id], sel = document.getElementById('bd-swap-kind'), box = document.getElementById('bd-swap');
   const leaf = sel && sel.value;
   if (!s || !leaf || !BOOKING_LEAVES[leaf]) { showToast('Pick a type', 'Choose what this should have been booked as.', 'warn'); return; }
+  const ei = !!(box && box.dataset.ei === '1' && EI_GROUPS[BOOKING_LEAVES[leaf].group]);
   const pad = n => String(n).padStart(2, '0');
   const addr = s.address && (typeof isPlaceAddress !== 'function' || isPlaceAddress(s.address)) ? s.address : null;
   const oldLabel = sessionDrawerTitle(s);
@@ -16052,6 +16170,8 @@ function bdSwapGo(id) {
     location: addr ? { value: addr, lat: s.lat || '', lng: s.lng || '' } : null,
     unsure: false, home: false,
   }, () => {
+    // The Smart Booking switch is set as chosen here (the panel opens with it off).
+    if (typeof setBookingEarlyIntervention === 'function') setBookingEarlyIntervention(ei);
     window.__bspSwap = swap;
     const text = document.getElementById('bsp-prefill-text'), strip = document.getElementById('bsp-prefill-strip');
     if (text && strip) { strip.style.display = 'flex'; text.textContent = 'Swapping ' + oldLabel + ' — Create replaces it'; }
@@ -16356,7 +16476,7 @@ function bdSaveAddress(id) {
       if (editSection) editSection.style.display = 'none';
     } else {
       // Was previously missing — re-render the full panel so card appears
-      setTimeout(() => openBlockDetail(id), 50);
+      setTimeout(() => openBlockDetail(id, { details: true }), 50);
     }
   }
 
@@ -19825,6 +19945,8 @@ function renderCurrentWeek() {
     // legs only appeared after a booking or a profile edit, and a page reload
     // (or week navigation) showed the sessions with no travel around them.
     if (typeof refreshAllOverlays === 'function') refreshAllOverlays();
+    // Invoicing split screen: the picked event stays outlined after a redraw.
+    if (window.InvoicingSplit && window.InvoicingSplit.active()) window.InvoicingSplit.remark();
   });
 }
 
@@ -22288,7 +22410,7 @@ var ROLE_NAV = {
     primary: ['profile', 'calendar', 'casenotes', 'resources'],
     menu: { label: 'More', groups: [
       ['Practice Management', ['contacts', 'activity', 'billing', 'ndis', 'dormant']],
-      ['People', ['onboarding', 'employees']],
+      ['People', ['onboarding', 'employees', 'timesheets']],
       ['Recruitment', ['interviews']],
       ['Travel', ['travel', 'logbook']],
       ['Business', ['finance', 'invoicing', 'accounting', 'settings', 'support']],
@@ -22302,7 +22424,7 @@ var ROLE_NAV = {
     // degrades gracefully there (topic/cost filter lists come back empty).
     primary: ['profile', 'calendar', 'resources'],
     menu: { label: 'Menu', groups: [
-      ['People', ['onboarding', 'employees']],
+      ['People', ['onboarding', 'employees', 'timesheets']],
       // Interview Preparation is PERMISSION-gated, not role-gated: listing it
       // here only makes an admin ELIGIBLE. PERMISSION_TABS below removes it
       // again for any admin the Owner has not granted interviews.access.
@@ -22311,7 +22433,9 @@ var ROLE_NAV = {
       ['Operations', ['purchases', 'support']],
     ] },
   },
-  therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding'] },
+  // 'timesheets' is listed for every staff role but shown only when the
+  // Contractor switch allows it (tabPermissionHeld → window.TIMESHEET_ACCESS).
+  therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] },
   read_only: { primary: ['profile', 'calendar', 'resources', 'onboarding'] },
   // A pre-employee sees ONE tab. Their account exists to complete onboarding
   // and the server refuses everything else, so showing more would be a lie
@@ -22336,6 +22460,11 @@ var ACCESS_DENIED_MESSAGE = 'You do not have access to this area. Please contact
 var PERMISSION_TABS = { interviews: 'interviews.access', invoicing: 'manage_billing' };
 
 function tabPermissionHeld(tab) {
+  // Timesheets follow the owner's Contractor / Full time switch, not a role:
+  // timesheets.js asks GET /api/timesheets/me and re-applies the nav.
+  if (tab === 'timesheets') {
+    return !!(window.APP_USER && window.APP_USER.role === 'owner') || window.TIMESHEET_ACCESS === true;
+  }
   var needed = PERMISSION_TABS[tab];
   if (!needed) return true;
   if (typeof window.currentUserCan === 'function') return window.currentUserCan(needed);
@@ -23827,7 +23956,8 @@ function _bspPlacePanel(opts) {
   if (!panel) return;
   const wasOpen = panel.classList.contains('open');
   const isLeft = panel.classList.contains('dock-left');
-  const side = _bspSideFor(opts.day) || (wasOpen ? (isLeft ? 'left' : 'right') : 'right');
+  // Beside an invoice the right half is the invoice, so the sheet opens on the calendar's side.
+  const side = document.body.classList.contains('inv-split') ? 'left' : (_bspSideFor(opts.day) || (wasOpen ? (isLeft ? 'left' : 'right') : 'right'));
   if ((side === 'left') === isLeft) return;
   const flip = () => {
     // Closed, the sheet waits off-screen on its own side: switch sides with
@@ -23859,8 +23989,9 @@ function openBookingPanel(opts = {}) {
   // injected here any more (10 Oct 2026) — a copy made inside this function was
   // invisible to booking-route.js's open hook, which then reset the address,
   // and programmatic openers (Book another, book next) expect a fresh form.
-  // Ensure we stay on the calendar tab
-  if (typeof switchTab === 'function') {
+  // Ensure we stay on the calendar tab — except beside an invoice (split screen,
+  // 4 Dec 2026): the calendar is already showing, and a tab switch ends the split.
+  if (typeof switchTab === 'function' && !document.body.classList.contains('inv-split')) {
     const tabCalendar = document.querySelector('.tab[data-tab="calendar"]');
     if (!tabCalendar?.classList.contains('active')) {
       // Call the underlying tab switch but bypass the panel guard

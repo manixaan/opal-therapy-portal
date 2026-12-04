@@ -4,15 +4,29 @@
  * MONEY — decimal-safe arithmetic for invoicing.
  *
  * Every monetary value inside the billing engine is an integer number of
- * cents; every quantity is an integer number of ten-thousandths (4 dp). No
- * float is ever accumulated. Rounding is half-up (away from zero), applied
- * once, at the point a value becomes an invoice figure.
+ * cents; every quantity is an integer number of ten-thousandths (4 dp).
+ *
+ * Time is billed exactly (owner, 4 Dec 2026): a line's amount is its exact
+ * minutes × the hourly rate ÷ 60, rounded once to the cent (timeAmount) —
+ * 10 min at $193.99/h is $32.33, never 0.17 h × $193.99. The quantity is
+ * kept at 4 dp for reference and shown at 2 dp; the invoice total is the
+ * sum of the line amounts. No float is ever accumulated. Rounding is
+ * half-up (away from zero), applied once, where a value becomes an invoice
+ * figure.
  *
  * Strings/numbers from the database (NUMERIC arrives as a string from `pg`)
  * are parsed without going through binary floating point.
  */
 
-const QTY_SCALE = 10000n; // quantities carry 4 decimal places
+const QTY_SCALE = 10000n; // quantities are held in ten-thousandths…
+const QTY_STEP = 100n;    // hundredths, for 2 dp display
+
+/** Round integer ten-thousandths half-up (away from zero) to whole hundredths (display only). */
+function to2dp(qtyE4) {
+  const q = BigInt(qtyE4), neg = q < 0n, a = neg ? -q : q;
+  const r = ((a + QTY_STEP / 2n) / QTY_STEP) * QTY_STEP;
+  return Number(neg ? -r : r);
+}
 
 /** Parse "193.99" | 193.99 | "-5" into integer cents (half-up beyond 2 dp). */
 function toCents(value) {
@@ -37,7 +51,7 @@ function fromCents(cents) {
   return neg ? `-${s}` : s;
 }
 
-/** Parse a quantity into integer ten-thousandths ("0.4111" → 4111). */
+/** Parse a quantity into integer ten-thousandths (4 dp, half-up beyond): "0.16667" → 1667. */
 function toQtyE4(value) {
   const s = String(typeof value === 'number' ? value.toFixed(8) : value).trim();
   const m = /^(-)?(\d*)(?:\.(\d*))?$/.exec(s);
@@ -48,9 +62,17 @@ function toQtyE4(value) {
   return Number(m[1] ? -q : q);
 }
 
+/** Quantity → "0.1667" (4 dp, as stored). */
 function qtyToString(qtyE4) {
-  const abs = Math.abs(qtyE4);
+  const abs = Math.abs(Number(qtyE4));
   const s = `${Math.floor(abs / 10000)}.${String(abs % 10000).padStart(4, '0')}`;
+  return qtyE4 < 0 ? `-${s}` : s;
+}
+
+/** Quantity → "0.17" (2 dp, how a quantity is shown). */
+function qtyDisplay(qtyE4) {
+  const abs = Math.abs(to2dp(qtyE4));
+  const s = `${Math.floor(abs / 10000)}.${String((abs % 10000) / 100).padStart(2, '0')}`;
   return qtyE4 < 0 ? `-${s}` : s;
 }
 
@@ -64,11 +86,20 @@ function divRound(num, den) {
 }
 
 /**
- * A rational number of minutes {num, den} → hours as a 4-dp quantity.
- * 74 min shared by 3 → {num:74, den:3} → 0.4111 h.
+ * A rational number of minutes {num, den} → hours as a 4 dp quantity (in
+ * ten-thousandths), for reference. 74 min shared by 3 → 0.4111 h (4111).
+ * The amount is never priced from it — see timeAmount.
  */
 function minutesToHoursQty(num, den = 1) {
   return Number(divRound(BigInt(num) * QTY_SCALE, BigInt(den) * 60n));
+}
+
+/**
+ * The amount for exact time: {num, den} minutes × an hourly rate in cents,
+ * ÷ 60, rounded once, half-up, to the cent. 10 min × $193.99 → 3233 ($32.33).
+ */
+function timeAmount(num, den, hourlyCents) {
+  return Number(divRound(BigInt(num) * BigInt(hourlyCents), BigInt(den) * 60n));
 }
 
 /** Round a rational to `dp` decimals and return a Number (for display/storage). */
@@ -116,7 +147,7 @@ function formatAud(cents) {
 }
 
 module.exports = {
-  QTY_SCALE, toCents, fromCents, toQtyE4, qtyToString, divRound,
-  minutesToHoursQty, rationalToFixed, lineAmount, rationalTimesCents,
+  QTY_SCALE, to2dp, toCents, fromCents, toQtyE4, qtyToString, qtyDisplay, divRound,
+  minutesToHoursQty, timeAmount, rationalToFixed, lineAmount, rationalTimesCents,
   sumCents, allocateCents, formatAud,
 };

@@ -229,7 +229,7 @@ describe('compact calendar week view', () => {
   });
 
   test('the event detail panel is decluttered (14 Nov 2026)', () => {
-    const fn = HTML.slice(HTML.indexOf('function openBlockDetail(id)'), HTML.indexOf('function bdClientNames(s)'));
+    const fn = HTML.slice(HTML.indexOf('function openBlockDetail(id, opts)'), HTML.indexOf('function bdClientNames(s)'));
     expect(fn).not.toContain('Billable · full rate');
     expect(fn).not.toContain('No fixed location required');
     expect(fn).not.toContain("'Splose resource'");
@@ -300,7 +300,7 @@ describe('role-based navigation (RBAC)', () => {
     // management console to whoever holds onboarding.view and the person's own
     // onboarding to everyone else, so hiding it from a therapist would hide
     // their own paperwork from them.
-    expect(HTML).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding'] }");
+    expect(HTML).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] }");
     expect(HTML).toContain("read_only: { primary: ['profile', 'calendar', 'resources', 'onboarding'] }");
     // A pre-employee gets exactly one tab, and the entry must exist:
     // navAllowedTabs falls back to the THERAPIST config for an unknown role.
@@ -565,7 +565,8 @@ describe('calendar workspace redesign', () => {
 
   test('week view shows the full Mon-Sun week by default; Settings can hide weekends', () => {
     expect(HTML).toContain('var showWeekends = s.showWeekends !== false; // full Mon-Sun week by default');
-    expect(HTML).toContain('.cal-col[data-day="sat"], .cal-col[data-day="sun"] { background: var(--panel-soft); }');
+    // Weekends look the same as weekdays (owner, 4 Dec 2026): no tint on the columns or headers.
+    expect(HTML).not.toMatch(/\.cal-(col|head)\[data-day="(sat|sun)"\][^{]*\{[^}]*background/);
     expect(HTML).toContain('Display Saturday and Sunday in week view'); // setting still there
   });
 
@@ -972,30 +973,56 @@ describe('grouped booking-type picker', () => {
   test('billable + non-billable sections with collapsible groups', () => {
     expect(HTML).toContain('class="bk-section-label">Billable<');
     expect(HTML).toContain('>Non-billable<');
-    for (const g of ['Direct services', 'Requested reports', 'Non-face-to-face']) {
+    for (const g of ['Direct services', 'Telehealth', 'NDIA Requested Reports', 'Non-face-to-face']) {
       expect(HTML).toContain('<summary>' + g + '</summary>');
     }
     // Provider travel is not a booking type (4 Oct 2026): travel comes from
     // the day's physical appointments and is moved on the calendar.
     expect(HTML).not.toContain('<summary>Provider travel</summary>');
-    for (const leaf of ['Assessment Session', 'Assessment Session – Early Intervention Under 9',
-      'Initial Assessment / Consultation', 'Initial Assessment / Consultation – Early Intervention Under 9',
-      'MDT Meeting', 'MDU Meeting', 'Telehealth Therapy Session', 'Telehealth Therapy Session – Early Intervention Under 9',
-      'Therapy Session', 'Therapy Session – Early Intervention Under 9',
+    for (const leaf of ['Assessment Session', 'Initial Assessment / Consultation',
+      'MDT Meeting', 'Telehealth Therapy Session', 'Therapy Session',
       'Functional Capacity Assessment (FCA)', 'Assistive Technology (AT)', 'Progress Report', 'Support Letter',
       'Case Noting', 'Resource Preparation', 'Emails', 'Phone Calls',
       'Professional development', 'Supervision', 'Lunch']) {
       expect(HTML).toContain('>' + leaf + '</button>');
     }
+    // One Early Intervention switch, not an "– Early Intervention Under 9" copy
+    // of each type; MDU Meeting is gone (2 Dec 2026).
+    expect(HTML).not.toContain('Early Intervention Under 9</button>');
+    expect(HTML).not.toContain('>MDU Meeting<');
+    expect(HTML).toContain('id="bk-ei-toggle"');
+    // Telehealth is its own group; reports are "NDIA Requested Reports" (3 Dec 2026).
+    expect(HTML).toContain('<summary>Telehealth</summary>');
+    expect(HTML).toContain('<summary>NDIA Requested Reports</summary>');
+    expect(HTML).not.toContain('<summary>Requested reports</summary>');
+    const tele = HTML.indexOf('id="bk-telehealth-services"');
+    expect(HTML.indexOf("data-leaf=\"telehealth\"", tele)).toBeGreaterThan(tele);
+    expect(HTML.slice(HTML.indexOf('id="bk-direct-services"'), tele)).not.toContain('data-leaf="telehealth"');
+    expect(HTML).toContain('onclick="toggleBookingEarlyIntervention()"');
     expect(HTML).toContain('function selectBookingLeaf');
     expect(HTML).toContain('selectBookingCat(leaf.cat)'); // rides the existing category plumbing
+  });
+
+  test('Swap type lists the Smart Booking types with the same Early Intervention switch (3 Dec 2026)', () => {
+    const start = HTML.indexOf('function bdSwapType(id)');
+    const body = HTML.slice(start, HTML.indexOf('async function __bspFinishSwap', start));
+    // No "– Early Intervention Under 9" copy of each type in the list…
+    expect(body).toContain('if (l.ei || (l.section || l.group) !== g) return false;');
+    // …but the picker's own switch, starting as the event is, applied on Continue.
+    expect(body).toContain('class="bk-ei-toggle" id="bd-swap-ei"');
+    expect(body).toContain("box.dataset.ei = bdSwapIsEi(s) ? '1' : '';");
+    expect(body).toContain('setBookingEarlyIntervention(ei);');
+    for (const g of ['Direct services', 'Telehealth', 'NDIA Requested Reports', 'Non-face-to-face', 'Non-billable']) {
+      expect(body).toContain("'" + g + "'");
+    }
   });
 
   test('client rules: required for direct services and reports, optional for non-face-to-face', () => {
     const start = HTML.indexOf('var BOOKING_LEAVES = {');
     const leaves = HTML.slice(start, HTML.indexOf('\n};', start));
     const rule = (id) => (leaves.match(new RegExp("'" + id + "':\\s*\\{[^}]*client: '(\\w+)'")) || [])[1];
-    for (const id of ['assessment', 'assessment-ei', 'initial', 'initial-ei', 'mdt', 'mdu', 'telehealth', 'telehealth-ei', 'therapy', 'therapy-ei',
+    expect(rule('mdu')).toBeUndefined();
+    for (const id of ['assessment', 'assessment-ei', 'initial', 'initial-ei', 'mdt', 'telehealth', 'telehealth-ei', 'therapy', 'therapy-ei',
       'fca', 'at-report', 'progress-report', 'support-letter']) expect(rule(id)).toBe('required');
     for (const id of ['case-noting', 'resource-prep', 'emails', 'phone-calls']) expect(rule(id)).toBe('optional');
     for (const id of ['pd', 'supervision', 'lunch']) expect(rule(id)).toBe('none');
@@ -1129,7 +1156,7 @@ describe('grouped booking-type picker', () => {
     expect(directLeafForService('Initial Assessment - Early Intervention')).toBe('initial-ei');
     expect(directLeafForService('Assessment Session')).toBe('assessment');
     expect(directLeafForService('MDT Meeting')).toBe('mdt');
-    expect(directLeafForService('MDU Meeting')).toBe('mdu');
+    expect(directLeafForService('MDU Meeting')).toBe('mdt');
     expect(directLeafForService('Provider Travel')).toBeNull();
   });
 
@@ -1631,7 +1658,7 @@ describe('case notes review surface', () => {
   test('ROLE_NAV gives Case Notes to treating clinicians only (therapist + owner)', () => {
     const nav = HTML.slice(HTML.indexOf('var ROLE_NAV = {'), HTML.indexOf('var ACCESS_DENIED_MESSAGE'));
     expect(nav).toContain("owner: {\n    primary: ['profile', 'calendar', 'casenotes', 'resources'],");
-    expect(nav).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding'] },");
+    expect(nav).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] },");
     // non-clinical admin and read_only must NOT get it. (Admin's primary
     // list gained 'resources' for the R2 hub + induction — a deliberate
     // change; the invariant guarded HERE is casenotes access, not the

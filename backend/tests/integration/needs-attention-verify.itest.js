@@ -170,7 +170,7 @@ describe('Dismiss', () => {
     expect(lines).toHaveLength(0);
   });
 
-  test('warnings (travel minutes not from the calendar, missing work location) stay dismissed across runs', async () => {
+  test('a missing work location warning stays dismissed across runs; travel priced from the lookup raises nothing (3 Dec 2026)', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
@@ -179,14 +179,12 @@ describe('Dismiss', () => {
     await session_(pr, { clientId: 'w1', clientName: 'Wes One', date: day(0) });
     await session_(nb, { clientId: 'w1', clientName: 'Wes One', date: day(1) });
     await run(agent, day(0), day(4));
-    const tm = await openIssues(agent, 'TRAVEL_MINUTES_NOT_FROM_CALENDAR');
+    expect(await openIssues(agent, 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toHaveLength(0);   // retired
     const wl = await openIssues(agent, 'WORK_LOCATION_NOT_SET');
-    expect(tm.length).toBeGreaterThan(0);
     expect(wl).toHaveLength(1);
     expect(wl[0].severity).toBe('WARNING');
-    for (const i of [...tm, ...wl]) expect((await dismiss(agent, i.id)).status).toBe(200);
+    for (const i of wl) expect((await dismiss(agent, i.id)).status).toBe(200);
     await run(agent, day(0), day(4));
-    expect(await openIssues(agent, 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toHaveLength(0);
     expect(await openIssues(agent, 'WORK_LOCATION_NOT_SET')).toHaveLength(0);
   });
 
@@ -281,7 +279,7 @@ describe('quick fixes resolve the item and it does not come back', () => {
     expect(await openIssues(agent, 'FLIGHT_NO_TRIP')).toHaveLength(0);
   });
 
-  test('online session while working in the region, client with no address: CLIENT_ADDRESS_MISSING; address quick fix prices it at the client zone', async () => {
+  test('online session while working in the region, client with no address: no item, metro rate; once the address is in, the client zone (3 Dec 2026)', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0), day(1)]);
@@ -293,14 +291,13 @@ describe('quick fixes resolve the item and it does not come back', () => {
     // Day 1: from Perth, Una online again — MM1, no address needed.
     await session_(pr, { clientId: 'u1', clientName: 'Una Unknown', date: day(1), start: '13:00', location: '', booking: online('u1', 'Una Unknown') });
     await run(agent, day(0), day(4));
-    const [ca] = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
-    expect(ca).toBeTruthy();
-    expect(ca.client_id).toBe('u1');
-    await profile(agent, 'u1', { serviceAddress: 'Una home, Zone MM7' });
-    const qf = await agent.post(`/api/invoicing/issues/${ca.id}/quick-fix`).send({});
-    expect(qf.status).toBe(202);
-    expect((await waitJob(agent, qf.body.job.jobId)).state).toBe('DONE');
+    // Online never needs the client's address (owner, 3 Dec 2026): billed at MM1, nothing queued.
     expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
+    const { rows: before } = await db.pool.query(
+      `SELECT mmm_zone FROM invoice_lines WHERE client_id = 'u1' AND component = 'SESSION' AND line_status = 'ACTIVE'`);
+    expect(before.map(r => Number(r.mmm_zone))).toEqual([1, 1]);
+    // With the address in, the run prices the in-region day at the client's zone.
+    await profile(agent, 'u1', { serviceAddress: 'Una home, Zone MM7' });
     await run(agent, day(0), day(4));
     expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
     const { rows } = await db.pool.query(
@@ -316,12 +313,11 @@ describe('non-face-to-face blocks', () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
-    await profile(agent, 'a1', { ...planManaged('Ann One', 7), serviceAddress: null });
+    await profile(agent, 'a1', planManaged('Ann One', 7));
     const b = await block(pr, { date: day(0), minutes: 60, booking: caseNote('a1', 'Ann One'), eventType: 'admin' });
     await run(agent, day(0), day(4));
     const [u] = await openIssues(agent, 'NF2F_UNTIMED');
     expect(u).toMatchObject({ severity: 'BLOCKING', calendar_event_id: b });
-    // Never a zone / address question for non-face-to-face work.
     expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
     await db.pool.query(
       `INSERT INTO event_billing_timers (event_id, organisation_id, user_id, limit_seconds, allocation, non_billable_percent)
@@ -331,7 +327,30 @@ describe('non-face-to-face blocks', () => {
     expect((await issueRow(u.id)).status).toBe('RESOLVED');
     const { rows: [l] } = await db.pool.query(`SELECT quantity, mmm_zone FROM invoice_lines WHERE calendar_event_id = $1 AND component = 'NF2F' AND line_status = 'ACTIVE'`, [b]);
     expect(Number(l.quantity)).toBeCloseTo(1, 4);
-    expect(Number(l.mmm_zone)).toBe(1);
+    expect(Number(l.mmm_zone)).toBe(7);   // case noting: the client's own zone (3 Dec 2026)
+  });
+
+  test('an untimed block is flagged on the client\'s open draft in the list and on the invoice, with its calendar source (3 Dec 2026)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'r1', planManaged('Ray One', 1));
+    await session_(pr, { clientId: 'r1', clientName: 'Ray One', date: day(0), start: '09:00', minutes: 45, booking: online('r1', 'Ray One') });
+    const b = await block(pr, { date: day(0), start: '10:00', minutes: 30, booking: caseNote('r1', 'Ray One'), eventType: 'admin' });
+    await run(agent, day(0), day(0));
+    const [u] = await openIssues(agent, 'NF2F_UNTIMED');
+    expect(u).toMatchObject({ calendar_event_id: b, event_id: b, event_title: 'case-noting', event_deleted: false });
+    expect(u.event_start).toBeTruthy();
+    const [inv] = await invoices(agent);
+    expect(inv.open_issues).toBeGreaterThanOrEqual(1);              // the list flags it
+    const d = await detail(agent, inv.id);
+    expect(d.issues.find(i => i.id === u.id)).toMatchObject({ issue_type: 'NF2F_UNTIMED', event_id: b });
+    // The card's number is what its filter lists (4 Dec 2026): the draft is held up by the item.
+    const filtered = (await agent.get('/api/invoicing/invoices?status=NEEDS_ATTENTION')).body.invoices;
+    expect(filtered.map(i => i.id)).toEqual([inv.id]);
+    const counts = (await agent.get('/api/invoicing/overview')).body.counts;
+    expect(counts.needs_attention).toBe(filtered.length);
+    expect((await agent.get('/api/invoicing/invoices?status=DRAFT')).body.invoices.map(i => i.id)).toContain(inv.id);   // still a draft
   });
 
   test('timer still running → NF2F_TIMER_RUNNING (warning); stopping it bills the time and the item resolves', async () => {

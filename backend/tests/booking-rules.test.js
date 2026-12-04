@@ -17,7 +17,9 @@ jest.mock('../database', () => ({
   updateEventWriteError: jest.fn(),
 }));
 jest.mock('../outlook-oauth', () => ({ createOutlookEvent: jest.fn() }));
-jest.mock('../splose-api', () => ({}));
+// A therapist books only clients on her own Splose caseload (3 Dec 2026):
+// practitioner P1 holds an open case for client 501 and nothing else.
+jest.mock('../splose-api', () => ({ fetchAllCases: async () => [{ patientId: 501, practitionerId: 'P1', isOpen: true }] }));
 jest.mock('../permissions', () => {
   const actual = jest.requireActual('../permissions');
   return {
@@ -36,7 +38,7 @@ const outlook = require('../outlook-oauth');
 const rules = require('../booking-rules');
 
 const ME = 'aaaaaaaa-1111-4111-8111-111111111111';
-const as = (role) => { mockUser = { id: ME, role, organisation_id: null }; };
+const as = (role) => { mockUser = { id: ME, role, organisation_id: null, tp_splose_practitioner_id: role === 'therapist' ? 'P1' : null }; };
 function app() {
   const a = express();
   a.use(express.json());
@@ -56,6 +58,29 @@ beforeEach(() => {
   // Local-first: the portal row is written before any Outlook mirror.
   let m = 0;
   db.createEvent.mockImplementation(async () => ({ id: 'row-' + (++m) }));
+});
+
+describe('validateBooking — Early Intervention Under 9 switch (2 Dec 2026)', () => {
+  test('a direct service with the switch on is its -ei kind, flagged', () => {
+    const r = rules.validateBooking({ booking: { kind: 'therapy', clientId: '501', earlyIntervention: true } });
+    expect(r.booking).toMatchObject({ kind: 'therapy-ei', group: 'direct', earlyIntervention: true });
+    expect(rules.validateBooking({ booking: { kind: 'telehealth-ei', clientId: '501' } }).booking.earlyIntervention).toBe(true);
+  });
+  test('reports and non-face-to-face keep their kind and carry the flag', () => {
+    expect(rules.validateBooking({ booking: { kind: 'progress-report', clientId: '501', earlyIntervention: true } }).booking)
+      .toMatchObject({ kind: 'progress-report', group: 'report', earlyIntervention: true });
+    expect(rules.validateBooking({ booking: { kind: 'case-noting', clients: [{ clientId: '7' }], earlyIntervention: true } }).booking)
+      .toMatchObject({ kind: 'case-noting', group: 'nf2f', earlyIntervention: true });
+  });
+  test('never on travel or non-billable, never without the switch, never a truthy non-boolean', () => {
+    expect(rules.validateBooking({ booking: { kind: 'lunch', earlyIntervention: true } }).booking.earlyIntervention).toBeUndefined();
+    expect(rules.validateBooking({ booking: { kind: 'therapy', clientId: '501' } }).booking).toMatchObject({ kind: 'therapy' });
+    expect(rules.validateBooking({ booking: { kind: 'therapy', clientId: '501' } }).booking.earlyIntervention).toBeUndefined();
+    expect(rules.validateBooking({ booking: { kind: 'therapy', clientId: '501', earlyIntervention: 'yes' } }).booking.kind).toBe('therapy');
+  });
+  test('still enforces the client rule', () => {
+    expect(rules.validateBooking({ booking: { kind: 'therapy', earlyIntervention: true } }).ok).toBe(false);
+  });
 });
 
 describe('validateBooking — the client rule per group', () => {
@@ -234,6 +259,14 @@ describe('POST /api/outlook/events', () => {
     const r = await request(app()).post('/api/outlook/events').send({ title: 'Telehealth', ...SLOT, booking: { kind: 'telehealth', clientId: '501' } });
     expect(r.status).toBe(201);
     expect(outlook.createOutlookEvent.mock.calls[0][1].location).toBe('');
+  });
+
+  test('a therapist cannot book a client outside her Splose caseload; nothing is written (3 Dec 2026)', async () => {
+    as('therapist');
+    const r = await request(app()).post('/api/outlook/events').send({ title: 'Therapy', ...SLOT, booking: { kind: 'therapy', clientId: '777' } });
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe('client_not_in_caseload');
+    expect(db.createEvent).not.toHaveBeenCalled();
   });
 
   test('a double click (same requestId) makes one booking and answers both', async () => {

@@ -42,12 +42,12 @@ function perthWeek(date, now = new Date()) {
 }
 
 const mins = e4 => Math.round(e4 * 60 / 100) / 100;      // qty (4 dp hours) → minutes, 2 dp
-const hours = e4 => M.qtyToString(e4);
+const hours = e4 => M.qtyDisplay(e4);
 const blockMinutes = b => Math.max(0, Math.round((new Date(b.end_time) - new Date(b.start_time)) / 60000)) || 0;
 const r2 = n => Math.round(n * 100) / 100;
 
 function emptyDay() {
-  return { workMin: 0, travelMin: 0, cancelledMin: 0, cancelledCount: 0, dnaCount: 0, issueCount: 0, untimedBlocks: 0, unpricedLegs: 0 };
+  return { workMin: 0, travelMin: 0, cancelledMin: 0, cancelledCount: 0, dnaCount: 0, issueCount: 0, heldShares: 0, heldMin: 0, bookedMin: 0, untimedBlocks: 0, unpricedLegs: 0 };
 }
 function bucket() { return { count: 0, minutes: 0, items: [] }; }
 function add(b, minutes, item) { b.count++; b.minutes = r2(b.minutes + (minutes || 0)); if (item && b.items.length < 50) b.items.push(item); }
@@ -116,7 +116,7 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
     if (!mine(ev.user_id)) continue;
     const m = blockMinutes(ev);
     const item = { eventId: ev.id, date: ev.local_date, title: ev.title || null, clientName: ev.client_name || null, minutes: m };
-    if (reason === 'not_yet_delivered') add(booked.sessions, m, item);
+    if (reason === 'not_yet_delivered') { add(booked.sessions, m, item); const d = dayOf(ev.local_date); d.bookedMin = r2(d.bookedMin + m); }
     else if (reason === 'awaiting_completion') add(notCounted.awaitingCompletion, m, item);
     else if (reason === 'did_not_attend') { add(notCounted.didNotAttend, m, item); const d = dayOf(ev.local_date); d.cancelledMin += m; d.cancelledCount++; d.dnaCount++; }
     else if (reason === 'cancelled') { add(notCounted.cancelled, m, item); const d = dayOf(ev.local_date); d.cancelledMin += m; d.cancelledCount++; }
@@ -125,6 +125,7 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
   for (const { block, group } of plan.notYet || []) {
     if (!mine(block.user_id)) continue;
     add(booked.blocks, blockMinutes(block), { eventId: block.id, date: block.local_date, title: block.title || null, group, minutes: blockMinutes(block) });
+    const bd = dayOf(block.local_date); bd.bookedMin = r2(bd.bookedMin + blockMinutes(block));
   }
   for (const { block, group, reason } of plan.skippedBlocks || []) {
     if (!mine(block.user_id)) continue;
@@ -148,11 +149,12 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
     if (!mine(s.ev.user_id) || !s.blocked) continue;
     add(notCounted.billingIssue, s.res.minutes || blockMinutes(s.ev), { eventId: s.ev.id, date: s.ev.local_date, clientName: s.ev.client_name || null,
       minutes: s.res.minutes || blockMinutes(s.ev), reasons: [...(issueTypesByEvent.get(s.ev.id) || [])] });
-    dayOf(s.ev.local_date).issueCount++;
+    const d = dayOf(s.ev.local_date); d.issueCount++; d.heldMin = r2(d.heldMin + (s.res.minutes || blockMinutes(s.ev)));
   }
   for (const n of plan.nf2f) {
     if (!mine(n.block.user_id) || !n.blocked) continue;
     add(notCounted.billingIssue, r2(n.part.seconds / 60), { eventId: n.block.id, date: n.block.local_date, clientName: n.part.clientName || null, minutes: r2(n.part.seconds / 60), reasons: ['RATE_UNAVAILABLE'] });
+    const d = dayOf(n.block.local_date); d.heldShares++; d.heldMin = r2(d.heldMin + n.part.seconds / 60);
   }
 
   // 4. Travel: the calendar's legs vs the billed lines.

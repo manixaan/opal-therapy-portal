@@ -57,7 +57,8 @@ function evaluateEvent(ev, { now = new Date(), completionRule = 'PAST_CONFIRMED'
   if (!ev.client_id) issues.push('EVENT_NO_CLIENT');
   if (ev.event_type !== 'therapy') issues.push('EVENT_NO_SERVICE_TYPE');
   const minutes = durationMinutes(ev);
-  if (!(minutes > 0) || minutes > MAX_SESSION_MINUTES) issues.push('INVALID_DURATION');
+  // No length (or an implausible one) is simply not billed — no Needs attention item (owner, 3 Dec 2026).
+  if (!(minutes > 0) || minutes > MAX_SESSION_MINUTES) return { state: 'SKIP', reason: 'invalid_duration' };
   const telehealth = isTelehealth(ev);
   const located = hasLocation != null ? hasLocation : !!(ev.location || (ev.manual_location && ev.manual_location.address));
   if (!telehealth && !located) issues.push('EVENT_NO_LOCATION');
@@ -108,7 +109,7 @@ function withDiscipline(label) {
 function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'Therapy Session', telehealth = false, mmmSnapshot = null, cancellation = false }) {
   const qtyE4 = M.minutesToHoursQty(minutes, 1);
   const unitCents = rate.sessionRateCents;
-  const amountCents = M.lineAmount(qtyE4, unitCents);
+  const amountCents = M.timeAmount(minutes, 1, unitCents);   // exact minutes (owner, 4 Dec 2026)
   return {
     component: 'SESSION',
     itemCode: claimCode(rate.rule.sessionItemCode, cancellation ? 'CANCELLATION' : telehealth ? 'TELEHEALTH' : null),
@@ -152,7 +153,7 @@ function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'The
 function buildSploseActivityLine({ serviceDate, minutes, rate, mmm, itemCode, serviceTitle, sploseActivityId, splosePricing = null, mmmSnapshot = null }) {
   const qtyE4 = M.minutesToHoursQty(minutes, 1);
   const unitCents = rate.sessionRateCents;
-  const amountCents = M.lineAmount(qtyE4, unitCents);
+  const amountCents = M.timeAmount(minutes, 1, unitCents);
   return {
     component: 'SPLOSE_ACTIVITY',
     itemCode: itemCode || rate.rule.sessionItemCode || null,
@@ -199,7 +200,7 @@ function buildNf2fLine({ serviceDate, seconds, rate, mmm, activity, sharePercent
   const ndia = claimType === 'NDIA_REPORT';
   const qtyE4 = M.minutesToHoursQty(seconds, 60);
   const unitCents = rate.sessionRateCents;
-  const amountCents = M.lineAmount(qtyE4, unitCents);
+  const amountCents = M.timeAmount(seconds, 60, unitCents);   // exact seconds
   const minutes = Math.round(seconds / 60);
   return {
     component: 'NF2F',
@@ -254,6 +255,10 @@ function buildTravelLines({ serviceDate, allocation, rate, practitionerName, leg
     returnMinutes: allocation.returnMinutes ?? null,
     clientsInDay: allocation.clientsInDay ?? null,
     rule: allocation.rule || null,
+    // Adjust travel (4 Dec 2026): the owner's split for the day, and what the rule book would give.
+    manualSplit: !!allocation.manualSplit,
+    ruleBookMinutes: allocation.ruleBookMinutes ?? null,
+    maxMinutes: allocation.maxMinutes ?? null,
     dayReport: allocation.dayReport || null,
     reviewNotes: allocation.reviewNotes || [],      // for the reviewer only: never printed, never sent to Xero
     legs: (legs || []).map(l => ({ id: l.id, kind: l.kind, included: l.included, reason: l.reason,

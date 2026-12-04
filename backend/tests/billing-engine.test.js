@@ -35,9 +35,41 @@ describe('money — decimal-safe', () => {
     expect(M.fromCents(19399)).toBe('193.99');
     expect(M.fromCents(-5)).toBe('-0.05');
   });
+  test('time is billed exactly: quantity 4 dp for reference, amount from exact minutes, rounded once (owner, 4 Dec 2026)', () => {
+    expect(M.minutesToHoursQty(74, 3)).toBe(4111);        // 24.67 min → 0.4111 h
+    expect(M.minutesToHoursQty(45)).toBe(7500);
+    expect(M.minutesToHoursQty(10)).toBe(1667);
+    expect(M.toQtyE4('0.3333')).toBe(3333);                // typed quantities are kept, not rounded to 2 dp
+    expect(M.toQtyE4('0.33335')).toBe(3334);               // half-up beyond 4 dp
+    expect(M.qtyToString(1667)).toBe('0.1667');
+    expect(M.qtyDisplay(1667)).toBe('0.17');               // shown at 2 dp
+    expect(M.qtyDisplay(10000)).toBe('1.00');
+    expect(M.qtyDisplay(-4150)).toBe('-0.42');
+    // The screenshot lines: 10 min and 50 min at $193.99/h.
+    expect(M.timeAmount(10, 1, 19399)).toBe(3233);         // $32.33 — not 0.17 h ($32.98) nor 0.1667 h ($32.34)
+    expect(M.timeAmount(50, 1, 19399)).toBe(16166);        // $161.66 — not 0.83 h ($161.01)
+    expect(M.timeAmount(40, 1, 19399)).toBe(12933);        // $129.33
+    expect(M.timeAmount(600, 60, 19399)).toBe(3233);       // 600 s = 10 min
+    expect(M.timeAmount(74, 3, 19399)).toBe(7975);         // 24⅔ min shared: 79.7514 → $79.75
+  });
+
+  test('Xero gets each line as quantity 1 at its exact amount, the hours and rate in the words (4 Dec 2026)', () => {
+    const XP = require('../billing/xero-invoice-push');
+    const inv = { invoice_number: 'INV-9', tax_treatment: 'GST_FREE', issue_date: '2026-12-04' };
+    const settings = { xeroSalesAccountCode: '200', xeroTaxTypeGstFree: 'EXEMPTOUTPUT' };
+    const p = XP.buildXeroInvoice(inv, [
+      { item_code: '15_617_0128_1_3_NF', description: '25 Nov 2026, 10 minutes, Case noting', quantity: '0.1667', unit_price: '193.99', amount: '32.33', duration_minutes: '10.00' },
+      { item_code: 'X', description: 'Trip', quantity: '1.0000', unit_price: '50.00', amount: '50.00', duration_minutes: null },
+    ], settings, 'c');
+    expect(p.LineItems[0]).toMatchObject({ Quantity: 1, UnitAmount: 32.33, LineAmount: 32.33 });
+    expect(p.LineItems[0].Description).toBe('15_617_0128_1_3_NF — 25 Nov 2026, 10 minutes, Case noting — 0.17 h × $193.99/h');
+    expect(p.LineItems[1]).toMatchObject({ Quantity: 1, UnitAmount: 50, LineAmount: 50, Description: 'X — Trip' });
+    // Whatever a line holds, Xero's Quantity × UnitAmount is its amount.
+    for (const l of p.LineItems) expect(l.Quantity * l.UnitAmount).toBe(l.LineAmount);
+  });
+
   test('a line amount is quantity × unit, half-up, no accumulation drift', () => {
     expect(M.lineAmount(5000, 29099)).toBe(14550); // 0.5 h × 290.99 = 145.495 → 145.50 (matches the CRM invoice)
-    expect(M.lineAmount(M.minutesToHoursQty(40), 19399)).toBe(12933);
     let sum = 0; for (let i = 0; i < 1000; i++) sum += M.toCents('0.10');
     expect(sum).toBe(10000);
   });
@@ -140,7 +172,8 @@ describe('travel allocation — the owner\'s NDIS rule book (21 Nov 2026)', () =
   test('wheatbelt 255 min, 4 clients → 63.75 each', () => {
     const out = alloc(255, 5, 4);
     expect(mins(out)).toEqual([63.75, 63.75, 63.75, 63.75]);
-    expect(out.allocations[0].hoursQtyE4).toBe(10625);                // 1.0625 h exactly
+    expect(out.allocations[0].hoursQtyE4).toBe(10625);                // 1.0625 h, exact
+    expect(out.allocations[0].labourCents).toBe(M.timeAmount(6375, 100, out.allocations[0].travelRateCents));   // 63.75 min, priced exactly
     expect(out.report.unbilledMinutes).toBe(0);
   });
   test('remote (MMM6–7) 20 h, 20 clients → 1 h each, no cap, at the remote travel rate', () => {
@@ -272,7 +305,8 @@ describe('eligibility', () => {
   test('missing inputs become issues, never guesses', () => {
     expect(S.evaluateEvent({ ...past, client_id: null, location: null, event_type: 'outlook' }, { now }).issues)
       .toEqual(['EVENT_NO_CLIENT', 'EVENT_NO_SERVICE_TYPE', 'EVENT_NO_LOCATION']);
-    expect(S.evaluateEvent({ ...past, end_time: past.start_time }, { now }).issues).toEqual(['INVALID_DURATION']);
+    // No length is simply not billed — no Needs attention item (3 Dec 2026).
+    expect(S.evaluateEvent({ ...past, end_time: past.start_time }, { now })).toEqual({ state: 'SKIP', reason: 'invalid_duration' });
     expect(S.evaluateEvent({ ...past, location: null, is_teams_meeting: true }, { now }).state).toBe('BILLABLE');
   });
 });
@@ -451,5 +485,31 @@ describe('NDIS claim-type suffixes (owner price list, 1 Dec 2026)', () => {
     expect(S.claimCode('15_617_0128_1_3', 'NDIA_REPORT')).toBe('15_617_0128_1_3_RR');
     expect(S.claimCode('15_617_0128_1_3_PT', 'TELEHEALTH')).toBe('15_617_0128_1_3_PT');
     expect(S.claimCode(null, 'TELEHEALTH')).toBeNull();
+  });
+});
+
+describe('interim: what Splose has already invoiced (4 Dec 2026)', () => {
+  const SB = require('../billing/splose-billing-source');
+  const tz = 'Australia/Perth';
+  test('issued invoices count (draft, void, archived do not); appointments by id and client-day; activities by kind', () => {
+    const w = SB.invoicedWork({
+      invoices: [
+        { id: 1, invoiceNumber: 'INV-2075', patientId: 5, status: 'Paid', invoiceItems: [{ type: 'appointment', typeId: 'A9' }, { type: 'supportActivity', typeId: 'S1', code: '15_617_0128_1_3_RR' }] },
+        { id: 2, invoiceNumber: 'INV-2076', patientId: 5, status: 'Draft', invoiceItems: [{ type: 'appointment', typeId: 'A8' }] },
+        { id: 3, invoiceNumber: 'INV-2077', patientId: 5, status: 'Voided', invoiceItems: [{ type: 'appointment', typeId: 'A7' }] },
+        { id: 4, invoiceNumber: 'INV-2078', patientId: 5, status: 'Awaiting Payment', isArchived: true, invoiceItems: [{ type: 'appointment', typeId: 'A6' }] },
+      ],
+      appointmentList: [
+        { id: 'A9', start: '2026-11-29T01:00:00Z', patients: [{ patientId: 5 }] },
+        { id: 'A8', start: '2026-11-30T01:00:00Z', patients: [{ patientId: 5, invoiceId: 2 }] },   // only a Splose draft
+        { id: 'A5', start: '2026-12-01T01:00:00Z', patients: [{ patientId: 6, invoiceId: 99 }] },  // invoice not in the list: Splose says invoiced
+      ],
+      activities: [{ id: 'S1', patientId: 5, start: '2026-11-26T05:00:00Z' }, { id: 'S2', patientId: 5, start: '2026-11-27T05:00:00Z', invoiceId: 1 }],
+    }, { tz });
+    expect(Object.fromEntries(w.byAppointment)).toEqual({ 'A9|5': 'INV-2075', 'A5|6': 'Splose invoice 99' });
+    expect(Object.fromEntries(w.byClientDay)).toEqual({
+      '5|2026-11-29|direct': 'INV-2075', '6|2026-12-01|direct': 'Splose invoice 99',
+      '5|2026-11-26|report': 'INV-2075', '5|2026-11-27|nf2f': 'INV-2075',
+    });
   });
 });

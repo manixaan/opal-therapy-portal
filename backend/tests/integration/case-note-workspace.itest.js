@@ -11,7 +11,11 @@ jest.mock('../../outlook-oauth', () => ({ MICROSOFT_OAUTH_CONFIG: { scopes: [] }
 jest.mock('../../splose-caseload', () => {
   const actual = jest.requireActual('../../splose-caseload');
   return { ...actual, loadOwnClient: jest.fn(async (req, id) => (['11', '12', '99'].includes(String(id))
-    ? { id: String(id), fullName: 'Client ' + id, formattedAddress: null } : null)) };
+    ? { id: String(id), fullName: 'Client ' + id, formattedAddress: null } : null)),
+  // Booking's caseload guard (contractor spec, 3 Dec 2026) is exercised for real
+  // in contractor-caseload.itest.js; here the same three clients are hers.
+  refuseOutsideCaseload: async (req, ids) => ((ids || []).every((id) => ['11', '12', '99'].includes(String(id))) ? null
+    : { status: 403, code: 'client_not_in_caseload', error: 'That client is not on your caseload' }) };
 });
 
 const express = require('express');
