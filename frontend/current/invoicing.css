@@ -312,6 +312,9 @@ body.inv-split #booking-panel-backdrop { right: 42vw; }
 .inv-attn-top .inv-pill { white-space: nowrap; }
 .inv-attn-who { font-weight: 700; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
 .inv-attn-top .inv-dismiss { margin-left: auto; font-size: 13px; padding: 6px 16px; min-height: 32px; }
+.inv-attn-top .inv-attn-goto { margin-left: auto; font-size: 13px; padding: 6px 14px; min-height: 32px; white-space: nowrap;
+  border-color: var(--accent); color: var(--accent); }
+.inv-attn-top .inv-attn-goto + .inv-dismiss { margin-left: 0; }
 .inv-attn-msg { margin-top: 6px; font-size: 13.5px; line-height: 1.45; color: var(--ink); }
 .inv-attn-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
 
@@ -323,12 +326,29 @@ body.inv-split #booking-panel-backdrop { right: 42vw; }
   .inv-attn-dayhead { grid-column: 1; grid-row: 1; padding-top: 12px; position: static; }
   .inv-attn-dayhead .inv-dim { display: block; font-weight: 400; }
   .inv-attn-card { grid-column: 2; display: grid; align-items: center; column-gap: 18px; row-gap: 2px;
-    grid-template-columns: 220px minmax(0, 1fr) minmax(170px, 260px) auto;
-    grid-template-areas: "pill who meta dismiss" "pill msg meta dismiss"; padding: 10px 14px 10px 16px; }
+    grid-template-columns: 220px minmax(0, 1fr) minmax(170px, 260px) auto auto;
+    grid-template-areas: "pill who meta goto dismiss" "pill msg meta goto dismiss"; padding: 10px 14px 10px 16px; }
   .inv-attn-top { display: contents; }
   .inv-attn-top .inv-pill { grid-area: pill; justify-self: start; white-space: normal; }
   .inv-attn-who { grid-area: who; }
   .inv-attn-msg { grid-area: msg; margin-top: 0; }
   .inv-attn-meta { grid-area: meta; margin-top: 0; flex-direction: column; gap: 2px; }
   .inv-attn-top .inv-dismiss { grid-area: dismiss; margin-left: 0; }
+  .inv-attn-top .inv-attn-goto { grid-area: goto; margin-left: 0; }
 }
+
+/* Travel breakdown under a provider-travel line (4 Dec 2026). */
+.inv-tb-btn { font-size: 12px; margin-top: 4px; }
+.calc-row > td { background: var(--panel-soft, #faf8f4); }
+.inv-tb { padding: 6px 4px 10px; font-size: 13px; line-height: 1.5; color: var(--ink); max-width: 760px; }
+.inv-tb ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
+.inv-tb li > b { display: block; margin-bottom: 2px; }
+.inv-tb p { margin: 2px 0; }
+.inv-tb-t { border-collapse: collapse; width: 100%; max-width: 520px; margin: 4px 0; font-size: 12.5px; }
+.inv-tb-t td { padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+.inv-tb-t td.num { text-align: right; white-space: nowrap; }
+.inv-tb-t tr.out td { color: var(--muted); }
+.inv-tb-t tr.me td { font-weight: 700; }
+.inv-tb-t tr.tot td { border-bottom: 0; font-weight: 600; }
+.inv-tb-notes { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft, #fdf3dc); font-size: 12.5px; }
+.inv-tb-notes ul { margin: 4px 0 0; padding-left: 18px; }

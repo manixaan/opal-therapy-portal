@@ -662,6 +662,109 @@
     return '<div class="calc"><div class="kv">' + rows.join('') + '</div>' + legs + ovr + '</div>';
   }
 
+  /* Travel breakdown (owner, 4 Dec 2026): how a provider-travel line's minutes
+     were worked out from the whole day, step by step, in plain words — so an
+     odd travel allocation can be traced. Read from the line's own calculation;
+     nothing is recomputed here. Only travel lines have one. */
+  function isTravelLine(l) {
+    var c = l.calculation || {};
+    return l.component === 'TRAVEL_LABOUR' || c.method === 'travel_block';
+  }
+  function mins(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return '—';
+    return (Math.round(n * 100) / 100).toString() + ' min';
+  }
+  var LEG_KIND = { OUTBOUND: 'Start of day → first client', BETWEEN: 'Between clients', RETURN: 'Last client → home' };
+  function travelBreakdownHtml(l, inv) {
+    var c = l.calculation || {};
+    var rep = c.dayReport || {};
+    var rate = c.travelHourlyRate != null ? c.travelHourlyRate : l.unit_price;
+    var hours = c.quantityHours != null ? c.quantityHours : l.quantity;
+    var steps = [];
+    function step(title, body) { steps.push('<li><b>' + esc(title) + '</b>' + body + '</li>'); }
+
+    if (c.method === 'travel_block') {
+      step('A travel block on the calendar', '<p>This line is a Travel block booked for this client' + (c.serviceDate ? ' on ' + dmy(c.serviceDate) : '') + ', not part of the day’s shared driving.</p>');
+      step('This line', '<p>' + esc(qtyText(hours)) + ' h × ' + aud(rate) + '/h = <b>' + aud(l.amount) + '</b></p>');
+      return '<div class="inv-tb"><ol>' + steps.join('') + '</ol></div>';
+    }
+    if (c.method !== 'ndis_rule_book_2026_11') return calcHtml(l);   // older lines keep the old table
+
+    // 1. The day's driving.
+    var legs = Array.isArray(c.legs) ? c.legs : [];
+    var legRows = legs.map(function (g) {
+      var label = LEG_KIND[g.kind] || String(g.kind || '').toLowerCase();
+      var why = String(g.reason || '').replace(/_/g, ' ');
+      var detour = (g.detourMinutes != null && g.directMinutes != null)
+        ? '<div class="inv-dim">Went via elsewhere (' + mins(g.detourMinutes) + '); billed the shorter direct drive (' + mins(g.directMinutes) + ').</div>' : '';
+      return '<tr class="' + (g.included ? '' : 'out') + '"><td>' + esc(label) + (g.included ? '' : '<div class="inv-dim">Not counted — ' + esc(why) + '</div>') + detour + '</td>' +
+        '<td class="num">' + (g.km != null ? esc(g.km) + ' km' : '') + '</td><td class="num">' + (g.included ? '' : '<s>') + mins(g.minutes) + (g.included ? '' : '</s>') + '</td></tr>';
+    }).join('');
+    step('The day’s driving' + (c.practitioner ? ' — ' + c.practitioner : '') + (c.serviceDate ? ', ' + dmy(c.serviceDate) : ''),
+      (legRows ? '<table class="inv-tb-t"><tbody>' + legRows + '</tbody></table>' : '') +
+      '<p>Travel counted for the day: <b>' + mins(rep.totalMinutes != null ? rep.totalMinutes : c.dayTotalMinutes) + '</b>' +
+      ' <span class="inv-dim">(client-to-client driving only, including the trip home)</span></p>');
+
+    // 2. The rule that shares it.
+    var N = Number(rep.clients != null ? rep.clients : c.clientsInDay) || 0;
+    var T = Number(rep.totalMinutes != null ? rep.totalMinutes : c.dayTotalMinutes) || 0;
+    var cap = rep.cap != null ? rep.cap : c.capMinutes;
+    var rule = String(rep.rule || c.rule || '');
+    var how;
+    if (rule.indexOf('rule_11') === 0) {
+      how = 'Remote (MMM6–7): there is no cap, so the day’s travel is shared equally between the ' + N + ' clients.';
+    } else if (rule.indexOf('rule_10') === 0) {
+      how = 'A day mixing metro and rural clients: each metro client is charged the shorter of the drive in and their normal commute (then the cap); the rural clients share the rest. The notes below show each comparison.';
+    } else if (rule.indexOf('rule_6') === 0) {
+      how = mins(T) + ' is within ' + N + ' client' + (N === 1 ? '' : 's') + ' × the ' + mins(cap) + ' cap (' + mins(N * cap) + '), so each client is charged an equal share: ' +
+        mins(T) + ' ÷ ' + N + ' = ' + mins(N ? T / N : 0) + '. No return is charged.';
+    } else if (rule.indexOf('rule_7') === 0) {
+      var R = Number(rep.returnMinutes != null ? rep.returnMinutes : 0);
+      var who = rule.indexOf('rule_8c') >= 0 ? 'charged to the last client of the day (the clients are at different addresses)'
+        : rule.indexOf('rule_8b') >= 0 ? 'shared equally (the clients are at the same address)'
+        : 'shared equally between the clients';
+      how = mins(T) + ' is more than ' + N + ' client' + (N === 1 ? '' : 's') + ' × the ' + mins(cap) + ' cap (' + mins(N * cap) + '), so each client is charged the cap, ' + mins(cap) +
+        ', plus a return of ' + mins(R) + ' — the smaller of what is left (' + mins(Math.max(0, T - N * cap)) + ') and one cap — ' + who + '.';
+    } else {
+      how = 'Rule applied: ' + rule.replace(/_/g, ' ') + '.';
+    }
+    var tail = '';
+    if (rep.ceiling != null) tail += '<p class="inv-dim">The most the day can bill is ' + mins(rep.ceiling) + ' (each client’s cap plus one return).</p>';
+    if (Number(rep.unbilledMinutes) > 0) tail += '<p><b>' + mins(rep.unbilledMinutes) + ' of the day’s travel is not billed to anyone</b> — it is above what the rule book allows.</p>';
+    step('How the NDIS rule shares it' + (c.zone ? ' (' + c.zone + ', ' + (cap == null ? 'no cap' : mins(cap) + ' cap per client') + ')' : ''), '<p>' + esc(how) + '</p>' + tail);
+
+    // 3. Who got what.
+    var shares = Array.isArray(rep.clientSplit) ? rep.clientSplit : [];
+    if (shares.length) {
+      var me = inv && inv.client_id != null ? String(inv.client_id) : null;
+      var rows = shares.map(function (x) {
+        var mine = me && String(x.clientId) === me;
+        var moved = x.ruleBookMinutes != null && Number(x.ruleBookMinutes) !== Number(x.minutes);
+        return '<tr class="' + (mine ? 'me' : '') + '"><td>' + esc(x.clientName || x.clientId) + (mine ? ' <span class="inv-dim">— this invoice</span>' : '') + '</td>' +
+          '<td class="num">' + mins(x.minutes) + (moved ? '<div class="inv-dim">rule book: ' + mins(x.ruleBookMinutes) + '</div>' : '') + '</td></tr>';
+      }).join('');
+      step('Each client’s share', '<table class="inv-tb-t"><tbody>' + rows +
+        '<tr class="tot"><td>Billed for the day</td><td class="num">' + mins(rep.billedMinutes) + '</td></tr></tbody></table>' +
+        (c.manualSplit ? '<p class="inv-dim">This day’s split was adjusted by hand (Adjust travel); the rule book’s figure is shown under any changed share.</p>' : ''));
+    }
+
+    // 4. This line.
+    var claim = c.claimableMinutes != null ? c.claimableMinutes : null;
+    step('This line', '<p>' + (Number(c.returnMinutes) ? mins(c.cappedMinutes) + ' + ' + mins(c.returnMinutes) + ' return = ' : '') + '<b>' + mins(claim) + '</b>' +
+      ' = ' + esc(qtyText(hours)) + ' h × ' + aud(rate) + '/h (travel rate) = <b>' + aud(l.amount) + '</b></p>');
+
+    var notes = (Array.isArray(c.reviewNotes) && c.reviewNotes.length ? c.reviewNotes : (rep.reviewNotes || []));
+    var flags = Array.isArray(rep.flags) ? rep.flags : [];
+    var extra = '';
+    if (notes.length || flags.indexOf('MIXED_ZONES') >= 0) {
+      extra = '<div class="inv-tb-notes"><b>Notes for checking</b> <span class="inv-dim">(never shown on the invoice)</span><ul>' +
+        notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') +
+        (flags.indexOf('MIXED_ZONES') >= 0 ? '<li>Clients in different MMM zones on this day.</li>' : '') + '</ul></div>';
+    }
+    return '<div class="inv-tb"><ol>' + steps.join('') + '</ol>' + extra + '</div>';
+  }
+
   async function renderInvoiceDetail(el, id, opts) {
     // A draft seen before (or prefetched on hover) draws at once from memory;
     // the fresh copy then replaces it without blanking the page.
@@ -740,12 +843,14 @@
         return ce ? '<span class="inv-ce' + (numeric ? ' num' : '') + '" contenteditable="true" spellcheck="' + !numeric + '" data-line="' + esc(l.id) + '" data-field="' + field + '"' + (numeric ? ' inputmode="decimal"' : '') + '>' + esc(text) + '</span>' : esc(text);
       };
       var qty = qtyText(l.quantity);   // 2 dp; the minutes beneath are what a time line is priced from
+      var travel = isTravelLine(l);   // only travel lines carry a breakdown
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
-        '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') + '</td>' +
+        '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') +
+          (travel ? '<div><button type="button" class="inv-link inv-tb-btn" data-inv="calc" data-line="' + esc(l.id) + '" aria-expanded="false" aria-controls="calc-' + esc(l.id) + '">Travel breakdown</button></div>' : '') + '</td>' +
         '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + minutesNote(l) + '</td>' +
         '<td class="num">' + Math.round(Number(l.gst_rate) * 100) + '%</td><td class="num"><b>' + money(l.amount) + '</b></td>' +
         '<td class="acts">' + acts + '</td></tr>' +
-        '<tr class="calc-row" id="calc-' + esc(l.id) + '" hidden><td colspan="7">' + calcHtml(l) + '</td></tr>';
+        (travel ? '<tr class="calc-row" id="calc-' + esc(l.id) + '" hidden><td colspan="7">' + travelBreakdownHtml(l, inv) + '</td></tr>' : '');
     }).join('');
 
     el.innerHTML =
@@ -1162,6 +1267,7 @@
           return '<div class="inv-attn-row inv-attn-card ' + (i.severity === 'BLOCKING' ? 'blocking' : 'warning') + '" data-inv="attn-row" data-id="' + esc(i.id) + '" data-event="' + esc(i.event_id || '') + '" tabindex="0" role="button" aria-label="' + esc(i.label + ': ' + i.message) + '">' +
             '<div class="inv-attn-top"><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span>' +
               '<span class="inv-attn-who">' + esc(attnWho(i)) + '</span>' +
+              (i.invoice_id ? '<button class="btn inv-attn-goto" data-inv="attn-goto" data-id="' + esc(i.id) + '" title="Open ' + esc(i.invoice_number || 'the invoice') + ' beside the calendar">Go to invoice</button>' : '') +
               '<button class="btn inv-dismiss" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button></div>' +
             '<div class="inv-attn-msg">' + esc(i.message) + '</div>' +
             ((ev || i.invoice_number) ? '<div class="inv-attn-meta">' + (ev ? '<span class="inv-attn-ev">' + ev + '</span>' : '') + (i.invoice_number ? '<span>Invoice ' + esc(i.invoice_number) + '</span>' : '') + '</div>' : '') +
@@ -2120,7 +2226,10 @@
         }
         case 'calc': {
           var row = document.getElementById('calc-' + btn.dataset.line);
-          if (row) { row.hidden = !row.hidden; btn.setAttribute('aria-expanded', String(!row.hidden)); }
+          if (row) {
+            row.hidden = !row.hidden; btn.setAttribute('aria-expanded', String(!row.hidden));
+            if (btn.classList.contains('inv-tb-btn')) btn.textContent = row.hidden ? 'Travel breakdown' : 'Hide travel breakdown';
+          }
           break;
         }
         case 'edit-line': {
@@ -2245,6 +2354,16 @@
           var fb = fx.firstElementChild;
           if (fb) { fb.style.display = 'none'; document.body.appendChild(fb); try { await act(fb); } finally { fb.remove(); } }
           else if (it.event_id) { btn.dataset.event = it.event_id; var src = document.createElement('button'); src.dataset.inv = 'open-event'; src.dataset.event = it.event_id; src.dataset.date = String(it.service_date || '').slice(0, 10); await act(src); }
+          break;
+        }
+        case 'attn-goto': {
+          // The invoice an item is about, opened in place (owner, 4 Dec 2026): beside
+          // the calendar with its event picked when the screen is wide enough.
+          var gi = state.issueCache[id];
+          if (!gi || !gi.invoice_id) break;
+          var gDate = String(gi.service_date || '').slice(0, 10) || null;
+          if (gi.event_id && split.canOpen()) split.open(gi.event_id, gDate);
+          openInvoice(gi.invoice_id, gi.event_id ? { eventId: gi.event_id } : undefined);
           break;
         }
         case 'split-details': {
