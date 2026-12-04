@@ -285,7 +285,7 @@ body.inv-split .detail-backdrop { right: 42vw; }
 
 /* Needs attention (4 Dec 2026): the whole row opens the item; Dismiss is the one, bigger, button. */
 /* Cards grouped by day — they read the same at full width and in the split screen. */
-.inv-attn-list { display: flex; flex-direction: column; gap: 18px; max-width: 980px; }
+.inv-attn-list { display: flex; flex-direction: column; gap: 18px; container-type: inline-size; width: 100%; box-sizing: border-box; }
 .inv-attn-day { display: flex; flex-direction: column; gap: 8px; }
 .inv-attn-dayhead { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); position: sticky; top: 0; z-index: 1;
   background: var(--bg); padding: 6px 0 4px; }
@@ -302,3 +302,21 @@ body.inv-split .detail-backdrop { right: 42vw; }
 .inv-attn-top .inv-dismiss { margin-left: auto; font-size: 13px; padding: 6px 16px; min-height: 32px; }
 .inv-attn-msg { margin-top: 6px; font-size: 13.5px; line-height: 1.45; color: var(--ink); }
 .inv-attn-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+
+/* Wide screens (4 Dec 2026): use the whole width. The day sits in a left rail,
+   and each card is one row: what | who + what to do | which event | Dismiss.
+   Narrow (split screen, phone) keeps the stacked card above. */
+@container (min-width: 900px) {
+  .inv-attn-day { display: grid; grid-template-columns: 150px minmax(0, 1fr); column-gap: 20px; row-gap: 8px; align-items: start; }
+  .inv-attn-dayhead { grid-column: 1; grid-row: 1; padding-top: 12px; position: static; }
+  .inv-attn-dayhead .inv-dim { display: block; font-weight: 400; }
+  .inv-attn-card { grid-column: 2; display: grid; align-items: center; column-gap: 18px; row-gap: 2px;
+    grid-template-columns: 220px minmax(0, 1fr) minmax(170px, 260px) auto;
+    grid-template-areas: "pill who meta dismiss" "pill msg meta dismiss"; padding: 10px 14px 10px 16px; }
+  .inv-attn-top { display: contents; }
+  .inv-attn-top .inv-pill { grid-area: pill; justify-self: start; white-space: normal; }
+  .inv-attn-who { grid-area: who; }
+  .inv-attn-msg { grid-area: msg; margin-top: 0; }
+  .inv-attn-meta { grid-area: meta; margin-top: 0; flex-direction: column; gap: 2px; }
+  .inv-attn-top .inv-dismiss { grid-area: dismiss; margin-left: 0; }
+}
