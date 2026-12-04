@@ -398,6 +398,27 @@ describe('draft buttons and background runs', () => {
     expect((await o.agent.get(`/api/invoicing/runs/jobs/${r.body.jobId}`)).status).toBe(404);
   });
 
+  test('the nightly tick also re-checks open "no longer matches" items from earlier weeks, by re-pricing their week', async () => {
+    const org = await seedOrganisation();
+    const app = buildApp();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.get('/api/invoicing/settings'); // creates the settings row
+    const pr = await practitioner(org.id, [day(0), day(14)]);
+    const old = await session_(pr, { clientId: 'o1', clientName: 'Ola Old', date: day(1) });
+    const cur = await session_(pr, { clientId: 'c1', clientName: 'Cal Current', date: day(14) });
+    const item = (ev, date, key) => db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, issue_type, severity, status, message, dedupe_key, calendar_event_id, service_date)
+       VALUES ($1,'INVOICED_LINE_DIFFERS','BLOCKING','OPEN','old rounding',$2,$3,$4)`, [org.id, key, ev, date]);
+    await item(old, day(1), 'k-old');
+    await item(cur, day(14), 'k-cur');   // this week: the nightly run itself covers it
+    const calls = [];
+    const fake = async (o) => { calls.push(o); return { runId: null, summary: { invoicesCreated: 0, invoicesUpdated: 0, itemsNeedAttention: 0, invoiceIds: [] } }; };
+    await RJ.autoDraftsTick({ pool: db.pool, now: new Date(`${day(16)}T14:00:00Z`), run: fake });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ from: day(14), to: day(16) });                         // the week so far
+    expect(calls[1]).toMatchObject({ from: day(0), to: day(6), practitionerIds: [pr.id] });  // the old item's week, re-priced
+  });
+
   test('the nightly tick drafts the week so far once a day, after the hour, and only when switched on', async () => {
     const org = await seedOrganisation();
     const app = buildApp();

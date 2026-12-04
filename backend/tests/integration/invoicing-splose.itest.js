@@ -32,7 +32,7 @@ setMapsProvider({
 let fake;
 function resetFake() {
   fake = {
-    connected: true, failInvoices: false,
+    connected: true, failInvoices: false, failAppointments: false, incompleteAppointments: false,
     patients: [], invoices: [], contacts: [], activities: [], appointments: [],
     services: [{ id: 127253, title: 'FCA', type: 'Report Writing' }, { id: 138841, title: 'Case Management', type: 'Occupational Therapy' }],
   };
@@ -45,7 +45,11 @@ SB.setSploseSource({
     return params.patientId ? fake.invoices.filter(i => String(i.patientId) === String(params.patientId)) : fake.invoices;
   },
   async getSupportActivities() { return fake.activities; },
-  async getAppointments() { return fake.appointments; },
+  async getAppointments() {
+    if (fake.failAppointments) fail();
+    if (fake.incompleteAppointments) { const l = fake.appointments.slice(0, 1); Object.defineProperty(l, '_fetchComplete', { value: false }); return l; }
+    return fake.appointments;
+  },
   async getContacts() { return fake.contacts; },
   async getPatientBillingDetails() { return fake.patients; },
   async getServices() { return fake.services; },
@@ -271,14 +275,47 @@ describe('sessions synced from Splose that Splose has already invoiced', () => {
     expect(dbl[0].invoice_id).toBe(inv.id);
     expect((await detail(agent, inv.id)).invoice.status).toBe('READY');
 
-    // Splose unreadable: the portal still drafts a new Splose-synced session, with a warning (not blocking).
+    // Splose unreadable: the portal still drafts a new Splose-synced session. Nothing goes
+    // to Needs attention — there is nothing to act on (owner, 4 Dec 2026); the run says why.
     await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(1), start: '13:00', sploseId: 'A3' });
     fake.failInvoices = true;
     s = await run(agent, day(1), day(1));
     expect(s.sessionsIncluded).toBe(1);
-    const un = await openIssues(org.id, 'SPLOSE_UNAVAILABLE');
-    expect(un).toHaveLength(1);
-    expect(un[0].severity).toBe('WARNING');
+    expect(s.splose).toBe('UNAVAILABLE');
+    expect(await openIssues(org.id, 'SPLOSE_UNAVAILABLE')).toHaveLength(0);
+  });
+
+  test('only the invoice list is required: appointments failing or cut short still checks Splose from its invoices', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const pr = await practitioner(org.id, 'Ann', [day(0), day(1)]);
+    fake.patients = [ROBERT]; fake.contacts = [NDSP];
+    const cid = String(ROBERT.id);
+    // Splose's invoice says, on its own line, that appointment B1 is invoiced.
+    fake.invoices = [{ ...sploseInvoice(3, 'INV-2010', ROBERT.id, NDSP.id, '2026-10-29T16:00:00.000Z'), status: 'Issued',
+      invoiceItems: [{ type: 'Appointment', typeId: 'B1' }] }];
+    fake.appointments = [{ id: 'B1', patients: [{ patientId: ROBERT.id, invoiceId: 3 }] }, { id: 'B2', patients: [{ patientId: ROBERT.id, invoiceId: null }] }];
+    await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(0), sploseId: 'B1' });
+    await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(1), sploseId: 'B2' });
+    // A stale "could not be checked" item from before is closed by the run.
+    await db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, issue_type, severity, status, message, dedupe_key)
+       VALUES ($1,'SPLOSE_UNAVAILABLE','WARNING','OPEN','old','old-splose')`, [org.id]);
+
+    fake.failAppointments = true;
+    let s = await run(agent, day(0), day(1));
+    expect(s.splose).toBe('OK');
+    expect(s.splosePartial).toEqual(['appointments']);
+    expect(s).toMatchObject({ sessionsIncluded: 1, invoicedInSplose: 1 });
+    expect(await openIssues(org.id, 'SPLOSE_UNAVAILABLE')).toHaveLength(0);
+
+    fake.failAppointments = false; fake.incompleteAppointments = true;
+    s = await run(agent, day(0), day(1));
+    expect(s.splose).toBe('OK');
+    expect(s.splosePartial).toEqual(['appointments']);
+    expect(s.invoicedInSplose).toBe(1);
   });
 });
 

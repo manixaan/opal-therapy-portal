@@ -309,20 +309,17 @@ async function prepare(q, orgId, opts) {
     // A scoped re-price (one practitioner's week after a calendar change) reuses
     // a sync from the last 10 minutes: it upserts every Splose invoice ever
     // issued, and doing that on every calendar change loaded production (4 Dec 2026).
-    if (payerSyncDue(orgId, opts)) {
+    if (splose.contactsComplete !== false && payerSyncDue(orgId, opts)) {
       summary.payerDirectory = await PD.syncFromSplose(q, orgId, { invoices: splose.invoices, contacts: splose.contactList }, opts.userId || null);
       payerSyncedAt.set(String(orgId), Date.now());
     }
   }
-  let sploseIssueRaised = false;
-  const raiseSploseUnavailable = () => {
-    if (sploseIssueRaised) return;
-    sploseIssueRaised = true;
-    issues.raise('SPLOSE_UNAVAILABLE', { serviceDate: opts.from, extraKey: 'splose',
-      message: 'Splose could not be read, so this run could not check for older sessions Splose already invoiced. Sessions were drafted anyway; any found invoiced in both will be flagged on the next run.',
-      fixTarget: { kind: 'settings' } });
-  };
-  if (splose.status === 'UNAVAILABLE' && !eventScoped) raiseSploseUnavailable();
+  // Splose unreadable is not a Needs attention item any more (owner, 4 Dec 2026):
+  // there is nothing to do about it — sessions are drafted anyway, and anything
+  // Splose also invoiced is flagged (SPLOSE_DOUBLE_BILLED) once it can be read.
+  // The reason is in the server log (splose-billing-source.js) and the run summary.
+  if (splose.status === 'UNAVAILABLE' && !eventScoped) summary.sploseReason = splose.reason || 'error';
+  if (splose.partial && splose.partial.length) summary.splosePartial = splose.partial;
   const sploseInvoicedEventIds = [];
   const sploseInvoicedActivityIds = [];
 
@@ -387,7 +384,7 @@ async function prepare(q, orgId, opts) {
     if (!sploseCheck || res.state === 'SKIP' || !ev.client_id) continue;
     // Splose unreadable: the portal still drafts the session (it is the invoicer);
     // a double claim with an old Splose invoice is flagged once Splose is readable.
-    if (sploseHeld) { if (ev.splose_id && splose.status === 'UNAVAILABLE') raiseSploseUnavailable(); continue; }
+    if (sploseHeld) continue;
     const pt = ev.splose_id ? splose.apptPatients.get(`${ev.splose_id}|${ev.client_id}`) : null;
     const number = ev.splose_id
       ? sploseWork.byAppointment.get(`${ev.splose_id}|${ev.client_id}`) || (pt && pt.invoiceId ? `Splose invoice ${pt.invoiceId}` : null)

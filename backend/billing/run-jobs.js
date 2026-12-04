@@ -102,6 +102,28 @@ function mondayOf(ymd) {
 }
 
 /**
+ * Open "line no longer matches the calendar" items from before this week are
+ * re-checked each night (owner, 4 Dec 2026): the nightly run covers only the
+ * current week, so an older item — e.g. one raised under a rounding rule that
+ * has since changed — otherwise stayed open for ever. Re-pricing the event
+ * re-runs its practitioner's week, which raises it again if the difference is
+ * real and closes it if not. A few events a night; never fails the nightly run.
+ */
+async function recheckLockedLineItems({ pool, orgId, before, run, now }) {
+  try {
+    const { rows } = await pool.query(
+      `SELECT DISTINCT calendar_event_id::text AS id FROM billing_issues
+        WHERE organisation_id = $1 AND status = 'OPEN' AND calendar_event_id IS NOT NULL
+          AND issue_type IN ('INVOICED_LINE_DIFFERS', 'CALENDAR_CHANGED_SINCE_EDIT')
+          AND (service_date IS NULL OR service_date < $2::date)
+        LIMIT 20`, [orgId, before]);
+    if (rows.length) await repriceNow({ pool, orgId, eventIds: rows.map(x => x.id), run, now });
+  } catch (e) {
+    console.error('invoicing nightly re-check of invoiced lines:', e && e.message);
+  }
+}
+
+/**
  * One pass: run every organisation that is due. Exposed for tests.
  * Due = auto drafts on, past the hour locally, and not yet run today.
  */
@@ -131,6 +153,7 @@ async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
           invoicesUpdated: out && out.summary ? out.summary.invoicesUpdated : null,
           itemsNeedAttention: out && out.summary ? out.summary.itemsNeedAttention : null })]);
       done.push({ orgId: r.organisation_id, from, to, ok: true });
+      await recheckLockedLineItems({ pool, orgId: r.organisation_id, before: from, run, now });
     } catch (e) {
       await pool.query(`UPDATE billing_settings SET auto_drafts_last_error = $2 WHERE organisation_id = $1`,
         [r.organisation_id, 'The overnight drafts could not finish; they will try again tomorrow night.']).catch(() => {});
