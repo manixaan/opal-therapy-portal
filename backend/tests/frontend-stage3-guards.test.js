@@ -565,7 +565,8 @@ describe('calendar workspace redesign', () => {
 
   test('week view shows the full Mon-Sun week by default; Settings can hide weekends', () => {
     expect(HTML).toContain('var showWeekends = s.showWeekends !== false; // full Mon-Sun week by default');
-    expect(HTML).toContain('.cal-col[data-day="sat"], .cal-col[data-day="sun"] { background: var(--panel-soft); }');
+    // Weekends look the same as weekdays (owner, 4 Dec 2026): no tint on the columns or headers.
+    expect(HTML).not.toMatch(/\.cal-(col|head)\[data-day="(sat|sun)"\][^{]*\{[^}]*background/);
     expect(HTML).toContain('Display Saturday and Sunday in week view'); // setting still there
   });
 
