@@ -94,7 +94,7 @@ async function fixtureWeek(org, user) {
   // Timer still running (no limit reached), 60-min block.
   const nfRun = await ev(user.id, { title: 'Emails C1', date: WED, start: '15:00', end: '16:00', type: 'admin', meta: nf2fMeta('emails', ['c1']) });
   await timer(nfRun.id, org.id, user.id, { status: 'RUNNING', accumulated_seconds: 60, limit_seconds: 999999999, run_started_at: new Date().toISOString() });
-  // Reports: one with BILL (120 min), one with no decision (90 min).
+  // Reports: one with BILL (120 min), one with no decision (90 min) — both bill (4 Dec 2026).
   const rBill = await ev(user.id, { title: 'FCA C1', date: WED, start: '16:00', end: '18:00', type: 'admin', meta: reportMeta('fca', 'c1') });
   await db.pool.query(`INSERT INTO billing_event_decisions (event_id, organisation_id, decision) VALUES ($1,$2,'BILL')`, [rBill.id, org.id]);
   await ev(user.id, { title: 'Progress C2', date: WED, start: '18:00', end: '19:30', type: 'admin', meta: reportMeta('progress-report', 'c2') });
@@ -143,17 +143,17 @@ test('parity: snapshot billable = the invoice lines a real run writes, per compo
   expect(q.travel).toBe(inv.travel);
   expect(q.total).toBe(inv.sessions + inv.nf2f + inv.reports + inv.travel);
 
-  // And the absolute figures: 60 + 90 + 45 tele + 50 charged cancellation; NF2F 60 (70/30) + 30; report 120; travel 20.
+  // And the absolute figures: 60 + 90 + 45 tele + 50 charged cancellation; NF2F 60 (70/30) + 30; reports 120 + 90; travel 20.
   expect(b.billable.sessions.hours).toBe('4.08');
   expect(b.billable.sessions).toMatchObject({ count: 4, telehealth: 1, chargedCancellations: 1 });
   expect(b.billable.nf2f.hours).toBe('1.50');
   expect(b.billable.nf2f.count).toBe(3);                        // c1 + c2 shares of one block, no double count
-  expect(b.billable.reports.hours).toBe('2.00');
+  expect(b.billable.reports.hours).toBe('3.50');
   expect(b.billable.travel.hours).toBe('0.33');     // two clients × 10 min, exact (4 Dec 2026): 20/60
 
   // Not counted yet, each with a reason.
   expect(b.notCounted.heldForReview).toMatchObject({ count: 1, minutes: 60 });
-  expect(b.notCounted.reportsAwaitingDecision).toMatchObject({ count: 1, minutes: 90 });
+  expect(b.notCounted.reportsAwaitingDecision.count || 0).toBe(0);   // reports bill without being asked
   expect(b.notCounted.nf2fTimerRunning).toMatchObject({ count: 1, minutes: 60 });
   expect(b.notCounted.cancelled).toMatchObject({ count: 1, minutes: 60 });
   expect(b.notCounted.didNotAttend).toMatchObject({ count: 1, minutes: 30 });

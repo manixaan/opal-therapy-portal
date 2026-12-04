@@ -291,6 +291,9 @@ body.inv-split .session.inv-split-pick { outline: 3px solid var(--accent); outli
 body.inv-split .detail-drawer { right: auto; left: 0; max-width: 58vw; transform: translateX(-102%); }
 body.inv-split .detail-drawer.show { transform: none; }
 body.inv-split .detail-backdrop { right: 42vw; }
+/* Drag on the calendar to book beside the invoice: the booking sheet opens on the left. */
+body.inv-split #booking-side-panel { max-width: 58vw; }
+body.inv-split #booking-panel-backdrop { right: 42vw; }
 
 /* Needs attention (4 Dec 2026): the whole row opens the item; Dismiss is the one, bigger, button. */
 /* Cards grouped by day — they read the same at full width and in the split screen. */

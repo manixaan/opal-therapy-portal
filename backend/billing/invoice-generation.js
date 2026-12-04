@@ -1272,26 +1272,19 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
     if (opts.clientIds && opts.clientIds.length && !opts.clientIds.includes(clientId)) continue;
     if (String(b.status || '').toLowerCase() === 'cancelled' || ['CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND'].includes(b.attendance)) { skippedBlocks.push({ block: b, group: 'report', reason: 'cancelled' }); continue; }
     if (new Date(b.end_time) > now) { notYet.push({ block: b, group: 'report' }); continue; }
-    // The portal bills every report block (nothing is left to Splose): it is billed
-    // or asked about. An old "Billed in Splose" answer no longer settles it.
+    // The portal bills every report block with a client (owner, 4 Dec 2026): a
+    // report is billable work, so it bills without being asked about. Only an
+    // explicit "Not billable" (or a cancelled block) keeps it off an invoice.
     if (b.decision === 'NOT_BILLABLE') { skippedBlocks.push({ block: b, group: 'report', reason: 'not_billable' }); continue; }
     const label = REPORT_KINDS[bk.kind] || 'Report writing';
     const secs = NF.blockSeconds(b);
-    if (b.decision === 'BILL') {
-      // Billed like non-face-to-face work: the block's length, at the MM1 session rate.
-      nf2fParts.push({ ev: { ...b, client_id: clientId, client_name: bk.clientName || null }, block: b,
-        part: { clientId, clientName: bk.clientName || null, seconds: secs, percent: 100 }, timed: secs,
-        alloc: { nonBillablePercent: 0 }, clientsOnBlock: 1, activity: label,
-        // Every report (FCA, AT, progress report, support letter) bills under the
-        // NDIA-requested-report claim, _RR (owner, 1 Dec 2026).
-        claimType: 'NDIA_REPORT' });
-      continue;
-    }
-    if (eventScoped) continue;
-    const mins = Math.round(secs / 60);
-    issues.raise('REPORT_NOT_BILLED', { eventId: b.id, clientId, practitionerId: b.user_id, serviceDate: b.local_date,
-      message: `${label} for ${bk.clientName || 'a client'} on ${S.displayDate(b.local_date)} (${mins} min, ${b.practitioner_name || 'clinician'}) is not billed anywhere yet.`,
-      fixTarget: { kind: 'report', eventId: b.id, clientId, clientName: bk.clientName || null, label, minutes: mins, date: b.local_date } });
+    // Billed like non-face-to-face work: the block's length, at the MM1 session rate.
+    nf2fParts.push({ ev: { ...b, client_id: clientId, client_name: bk.clientName || null }, block: b,
+      part: { clientId, clientName: bk.clientName || null, seconds: secs, percent: 100 }, timed: secs,
+      alloc: { nonBillablePercent: 0 }, clientsOnBlock: 1, activity: label,
+      // Every report (FCA, AT, progress report, support letter) bills under the
+      // NDIA-requested-report claim, _RR (owner, 1 Dec 2026).
+      claimType: 'NDIA_REPORT' });
   }
 }
 

@@ -205,39 +205,40 @@ describe('quick fix: recipient', () => {
 });
 
 describe('every billable calendar item is accounted for', () => {
-  test('a report-writing block is asked about once; "Bill it" bills its minutes in the background; "Not billable" is remembered; nothing is left to Splose', async () => {
+  test('a report-writing block bills itself — no question asked; only "Not billable" keeps it off; nothing is left to Splose', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
     await profile(agent, 'r1', planManaged('Rae One', 1));
     await profile(agent, 'r2', planManaged('Rob Two', 1));
+    await profile(agent, 'r3', planManaged('Ria Three', 1));
     const fca = await block(pr, { date: day(0), start: '10:00', minutes: 90, booking: { kind: 'fca', group: 'report', clientId: 'r1', clientName: 'Rae One' } });
     const pr2 = await block(pr, { date: day(0), start: '13:00', minutes: 60, booking: { kind: 'progress-report', group: 'report', clientId: 'r2', clientName: 'Rob Two' } });
-    await run(agent, day(0), day(4));
-    const asks = await openIssues(agent, 'REPORT_NOT_BILLED');
-    expect(asks.map(a => a.calendar_event_id).sort()).toEqual([fca, pr2].sort());
-    const a1 = asks.find(a => a.calendar_event_id === fca);
-    expect(a1.fix_target).toMatchObject({ kind: 'report', label: 'FCA report', minutes: 90 });
-    const bill = await agent.post(`/api/invoicing/issues/${a1.id}/quick-fix`).send({ decision: 'BILL' });
-    expect(bill.status).toBe(202);
-    expect((await waitJob(agent, bill.body.job.jobId)).state).toBe('DONE');
-    const rae = (await invoices(agent)).find(i => i.client_id === 'r1');
-    const lines = active((await detail(agent, rae.id)).lines);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({ component: 'NF2F', calendar_event_id: fca });
-    expect(Number(lines[0].quantity)).toBeCloseTo(1.5, 4);
-    const a2 = asks.find(a => a.calendar_event_id === pr2);
-    // "Billed in Splose" is no longer an answer: the portal invoices everything.
-    expect((await agent.post(`/api/invoicing/issues/${a2.id}/quick-fix`).send({ decision: 'SPLOSE' })).status).toBe(400);
-    // An answer saved before the change does not settle the block: it is asked about again.
+    const sl = await block(pr, { date: day(0), start: '15:00', minutes: 30, booking: { kind: 'support-letter', group: 'report', clientId: 'r3', clientName: 'Ria Three' } });
+    // An answer saved before the change ("Billed in Splose") does not stop the portal billing it.
     await db.pool.query(`INSERT INTO billing_event_decisions (event_id, organisation_id, decision) VALUES ($1,$2,'SPLOSE')`, [pr2, org.id]);
-    await run(agent, day(0), day(4));
-    expect((await openIssues(agent, 'REPORT_NOT_BILLED')).map(a => a.calendar_event_id)).toEqual([pr2]);
-    const a3 = (await openIssues(agent, 'REPORT_NOT_BILLED'))[0];
-    expect((await agent.post(`/api/invoicing/issues/${a3.id}/quick-fix`).send({ decision: 'NOT_BILLABLE' })).status).toBe(200);
+    // A report-writing item left open from before is closed by the next run.
+    await db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, issue_type, severity, status, message, dedupe_key, calendar_event_id)
+       VALUES ($1,'REPORT_NOT_BILLED','WARNING','OPEN','old ask','old-report-ask',$2)`, [org.id, sl]);
     await run(agent, day(0), day(4));
     expect(await openIssues(agent, 'REPORT_NOT_BILLED')).toHaveLength(0);
+    const all = await invoices(agent);
+    for (const [clientId, ev, hours] of [['r1', fca, 1.5], ['r2', pr2, 1], ['r3', sl, 0.5]]) {
+      const inv = all.find(i => i.client_id === clientId);
+      expect(inv).toBeDefined();
+      const lines = active((await detail(agent, inv.id)).lines);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatchObject({ component: 'NF2F', calendar_event_id: ev });
+      expect(Number(lines[0].quantity)).toBeCloseTo(hours, 4);
+    }
+    // "Not billable" is the one answer that keeps a report off an invoice.
+    await db.pool.query(`UPDATE billing_event_decisions SET decision = 'NOT_BILLABLE' WHERE event_id = $1`, [pr2]);
+    const rob = all.find(i => i.client_id === 'r2');
+    expect((await agent.delete(`/api/invoicing/invoices/${rob.id}`)).status).toBe(200);
+    await run(agent, day(0), day(4));
     expect((await invoices(agent)).find(i => i.client_id === 'r2')).toBeUndefined();
+    expect(await openIssues(agent, 'REPORT_NOT_BILLED')).toHaveLength(0);
   });
 
   test('a travel block with no client is asked about; a telehealth booking with no address is telehealth, not "no location"', async () => {

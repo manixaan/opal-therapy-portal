@@ -1723,6 +1723,16 @@
           var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
           var m = on && method !== 'GET' && /\/api\/(?:outlook\/)?events\/([0-9a-f-]{36})/i.exec(url);
           if (m) p.then(function (res) { if (res && res.ok) queueReprice(m[1]); }, function () {});
+          // A new event booked beside the invoice: price it from the id the save returns.
+          else if (on && method === 'POST' && /\/api\/(?:outlook\/)?events\/?(?:\?|$)/i.test(url)) {
+            p.then(function (res) {
+              if (!res || !res.ok) return;
+              res.clone().json().then(function (b) {
+                var id = b && (b.dbId || b.eventId || b.id || (b.event && (b.event.dbId || b.event.id)));
+                if (id) queueReprice(String(id));
+              }, function () {});
+            }, function () {});
+          }
         } catch (_) { /* never in the way of the request */ }
         return p;
       };
