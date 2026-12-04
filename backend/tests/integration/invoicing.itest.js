@@ -228,6 +228,18 @@ describe('normal invoicing', () => {
       expect(lab.calculation).toMatchObject({ method: 'ndis_rule_book_2026_11', dayTotalMinutes: 114, clientsInDay: 3, capMinutes: 30,
         claimableMinutes: Number(mins), dayReport: { totalMinutes: 114, billedMinutes: 114, unbilledMinutes: 0 } });
       expect(lab.calculation.legs.find(l => l.kind === 'RETURN')).toMatchObject({ included: true, reason: 'trip_home' });
+      // 5 Dec 2026: the travel line's source is the drive itself, timed — the session
+      // id stays as the claim key, but no drive is shown at the session's start time.
+      expect(lab.calendar_event_id).toBe(sess.calendar_event_id);
+      expect(lab.travel_source.legs).toHaveLength(lab.calculation.legs.length);
+      expect(lab.travel_source.own.length).toBeGreaterThan(0);
+      for (const g of lab.travel_source.own) {
+        expect(g.departAt).toBeTruthy(); expect(g.arriveAt).toBeTruthy();
+        expect([g.fromEventId, g.toEventId]).toContain(sess.calendar_event_id);
+        expect(new Date(g.departAt).getTime()).not.toBe(new Date(sess.event_start).getTime());
+        if (g.toEventId === sess.calendar_event_id) expect(new Date(g.arriveAt).getTime()).toBeLessThanOrEqual(new Date(sess.event_start).getTime());
+      }
+      expect(sess.travel_source).toBeUndefined();
       expect(byComp(lines, 'TRAVEL_KM')).toHaveLength(0);            // rule 13: no km line in any zone
       expect(invoice.total).toBe(total);
       expect(invoice.payer_name).toBe('MARS Plan Manager');

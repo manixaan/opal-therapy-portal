@@ -23,6 +23,7 @@ const S = require('./session-billing');
 const NIC = require('./ndis-item-codes');
 const log = require('../logger').createLogger('invoice-lifecycle');
 const BP = require('./billing-profiles');
+const { attachTravelSources } = require('./travel-line-source');
 const Settings = require('./billing-settings');
 const { recordAudit } = require('./billing-audit');
 const SB = require('./splose-billing-source');
@@ -208,6 +209,8 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
                  -- on an open draft, every item for the client not yet tied to an invoice
                  OR ($4::boolean AND b.invoice_id IS NULL))))
       ORDER BY b.created_at DESC`, [invoiceId, orgId, inv.client_id, ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status) && !inv.trip_id])]);
+  // Travel lines: the drive itself, timed — not the session that carries the claim.
+  await attachTravelSources(q, lines);
   const today = S.todayInTz(tz);
   return { invoice: { ...inv, display_status: S.displayStatus(inv, today) }, lines, payments, documents, issues };
 }

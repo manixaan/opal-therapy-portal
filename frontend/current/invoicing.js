@@ -676,6 +676,39 @@
     return (Math.round(n * 100) / 100).toString() + ' min';
   }
   var LEG_KIND = { OUTBOUND: 'Start of day → first client', BETWEEN: 'Between clients', RETURN: 'Last client → home' };
+  /* A travel line's stored event is the session that carries the claim, not when
+     the driving happened (5 Dec 2026). The server resolves each leg to its events
+     and times (line.travel_source); these read it. */
+  function hm(iso) { if (!iso) return '—'; var d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }); }
+  function legRoute(g) {
+    if (g.kind === 'OUTBOUND') return 'Drive to ' + (g.toTitle || 'the client');
+    if (g.kind === 'RETURN') return 'Drive back from ' + (g.fromTitle || 'the client');
+    return 'Drive ' + (g.fromTitle || '—') + ' → ' + (g.toTitle || '—');
+  }
+  function legWhen(g) {
+    var a = g.departAt || g.arriveAt;
+    return a ? dt(a) + (g.departAt && g.arriveAt ? ' → ' + hm(g.arriveAt) : '') : 'time unknown';
+  }
+  function legById(l, id) {
+    var legs = (l.travel_source && l.travel_source.legs) || [];
+    for (var i = 0; i < legs.length; i++) if (legs[i].legId === id) return legs[i];
+    return null;
+  }
+  // The "Source:" rows of an engine travel line: one per drive to or from this client.
+  function travelSourceHtml(l) {
+    var ts = l.travel_source;
+    var date = String(l.service_date || '').slice(0, 10);
+    var rows = (ts.own || []).map(function (g) {
+      var text = 'Source: travel · ' + esc(legWhen(g)) + (g.minutes != null ? ' · ' + esc(mins(g.minutes)) : '') + ' · ' + esc(legRoute(g));
+      var evId = g.kind === 'RETURN' ? g.fromEventId : (g.toEventId || g.fromEventId);
+      var gone = g.kind === 'RETURN' ? g.fromDeleted : g.toDeleted;
+      return '<div class="src inv-src-travel">' + (!evId || gone ? text + (gone ? ' (deleted)' : '')
+        : '<button type="button" class="inv-link" data-inv="open-event" data-event="' + esc(evId) + '" data-date="' + esc(date) + '" title="Open this drive’s client event in the calendar">' + text + '</button>') + '</div>';
+    });
+    if (!rows.length) rows.push('<div class="src inv-src-travel">Source: travel · this client’s share of the day’s driving' + (date ? ' on ' + esc(dmy(date)) : '') + ' — see Travel breakdown</div>');
+    if (l.event_title) rows.push('<div class="inv-dim inv-src-carried" style="color:#7a868a">Claimed with ' + esc(l.event_title) + (l.event_start ? ' (' + esc(hm(l.event_start)) + ')' : '') + '</div>');
+    return rows.join('');
+  }
   function travelBreakdownHtml(l, inv) {
     var c = l.calculation || {};
     var rep = c.dayReport || {};
@@ -698,7 +731,9 @@
       var why = String(g.reason || '').replace(/_/g, ' ');
       var detour = (g.detourMinutes != null && g.directMinutes != null)
         ? '<div class="inv-dim">Went via elsewhere (' + mins(g.detourMinutes) + '); billed the shorter direct drive (' + mins(g.directMinutes) + ').</div>' : '';
-      return '<tr class="' + (g.included ? '' : 'out') + '"><td>' + esc(label) + (g.included ? '' : '<div class="inv-dim">Not counted — ' + esc(why) + '</div>') + detour + '</td>' +
+      var r = legById(l, g.id);
+      var when = r ? '<div class="inv-dim">' + esc(legWhen(r)) + ' · ' + esc(legRoute(r)) + (r.mine ? ' · this client' : '') + '</div>' : '';
+      return '<tr class="' + (g.included ? '' : 'out') + '"><td>' + esc(label) + when + (g.included ? '' : '<div class="inv-dim">Not counted — ' + esc(why) + '</div>') + detour + '</td>' +
         '<td class="num">' + (g.km != null ? esc(g.km) + ' km' : '') + '</td><td class="num">' + (g.included ? '' : '<s>') + mins(g.minutes) + (g.included ? '' : '</s>') + '</td></tr>';
     }).join('');
     step('The day’s driving' + (c.practitioner ? ' — ' + c.practitioner : '') + (c.serviceDate ? ', ' + dmy(c.serviceDate) : ''),
@@ -829,7 +864,7 @@
       var removed = l.line_status === 'REMOVED';
       var srcText = 'Source: calendar event · ' + esc(l.event_title || '') + (l.event_start ? ' · ' + dt(l.event_start) : '');
       // Click → the calendar, on that event's week, with its side panel open.
-      var src = !l.calendar_event_id ? '' : (l.event_deleted ? '<div class="src">' + srcText + ' (deleted)</div>'
+      var src = l.travel_source ? travelSourceHtml(l) : !l.calendar_event_id ? '' : (l.event_deleted ? '<div class="src">' + srcText + ' (deleted)</div>'
         : '<div class="src"><button type="button" class="inv-link" data-inv="open-event" data-event="' + esc(l.calendar_event_id) + '" data-date="' + esc(String(l.service_date || '').slice(0, 10)) + '" title="Open this event in the calendar">' + srcText + '</button></div>');
       var acts = '';
       if (editing) {
