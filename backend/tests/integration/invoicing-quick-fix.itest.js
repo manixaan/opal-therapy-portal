@@ -227,22 +227,23 @@ describe('a line "edited" only by rounding is not an edit (migration 108)', () =
     expect((await agent.patch(`/api/invoicing/invoices/${a.inv.id}/lines/${a.line.id}`).send({ quantity: '0.83', reason: 'Edited on the invoice' })).status).toBe(200);
     // A real edit: a different price.
     expect((await agent.patch(`/api/invoicing/invoices/${b.inv.id}/lines/${b.line.id}`).send({ unitPrice: '150', reason: 'Agreed rate' })).status).toBe(200);
-    // Both sessions run longer on the calendar: 50 → 80 min.
-    await db.pool.query(`UPDATE events SET end_time = start_time + interval '80 minutes' WHERE id = ANY($1::uuid[])`, [[ev1, ev2]]);
-    await run(agent, day(0), day(4));
-    expect((await openIssues(agent, 'CALENDAR_CHANGED_SINCE_EDIT')).map(i => i.calendar_event_id).sort()).toEqual([ev1, ev2].sort());
-
+    // The data fix clears the rounding-only edit and leaves the real one.
     const sql = fs.readFileSync(path.join(__dirname, '../../migrations/108_invoicing_clear_rounding_only_overrides.sql'), 'utf8');
     await db.pool.query(sql);
+    const { rows: marks } = await db.pool.query(`SELECT id, is_overridden FROM invoice_lines WHERE id = ANY($1::uuid[])`, [[a.line.id, b.line.id]]);
+    expect(Object.fromEntries(marks.map(m => [m.id, m.is_overridden]))).toEqual({ [a.line.id]: false, [b.line.id]: true });
+    // Both sessions run longer on the calendar: 50 → 80 min. Both follow it (owner, 4 Dec 2026).
+    await db.pool.query(`UPDATE events SET end_time = start_time + interval '80 minutes' WHERE id = ANY($1::uuid[])`, [[ev1, ev2]]);
     await run(agent, day(0), day(4));
     const a2 = active((await detail(agent, a.inv.id)).lines).find(l => l.id === a.line.id);
     expect(a2.is_overridden).toBe(false);
     expect(Number(a2.quantity)).toBeCloseTo(1.3333, 4);         // priced from the calendar again: 80 min
     expect(Number(a2.amount)).toBeCloseTo(258.65, 2);           // 80/60 × $193.99
     const b2 = active((await detail(agent, b.inv.id)).lines).find(l => l.id === b.line.id);
-    expect(b2.is_overridden).toBe(true);                        // the owner's price stands
-    expect(Number(b2.unit_price)).toBe(150);
-    expect((await openIssues(agent, 'CALENDAR_CHANGED_SINCE_EDIT')).map(i => i.calendar_event_id)).toEqual([ev2]);
+    expect(b2.is_overridden).toBe(false);                       // the calendar changed: priced from it again
+    expect(Number(b2.amount)).toBeCloseTo(258.65, 2);
+    expect(b2.calculation.editReplacedByCalendar.edited.unit_price).toBe('150.00');
+    expect(await openIssues(agent, 'CALENDAR_CHANGED_SINCE_EDIT')).toHaveLength(0);
   });
 });
 

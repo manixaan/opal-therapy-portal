@@ -1174,6 +1174,37 @@ async function updateLine(tx, lineId, line, extra) {
       M.fromCents(line.amountCents), JSON.stringify(line.calculation || {}), extra.practitionerId || null, extra.sortOrder || 0]);
 }
 
+/**
+ * A hand-edited line on an open draft whose calendar has changed since the
+ * edit is priced from the calendar again (owner, 4 Dec 2026): the calendar is
+ * the source of truth, so a change there updates the invoice instead of asking.
+ * The edit is kept in the line's history (calculation.earlierEdits +
+ * editReplacedByCalendar) and the audit trail; `overrides` starts empty again,
+ * so a later edit is measured from this pricing. While the calendar still prices
+ * the line as it did when it was edited, the edit stands. Returns true when
+ * the line was re-priced.
+ */
+async function repriceEditedLine(tx, { orgId, userId, claim, line, extra }) {
+  const base = computedBaseline(claim);
+  if (!base) return false;                       // no record of what it was before the edit: leave it
+  const diff = describeDifference(base, line);
+  if (!diff) return false;                       // calendar unchanged since the edit: the edit stands
+  const prev = claim.calculation || {};
+  const edited = { quantity: claim.quantity, unit_price: claim.unit_price, amount: claim.amount,
+    description: claim.description, item_code: claim.item_code };
+  const calculation = { ...(line.calculation || {}),
+    overrides: [],
+    earlierEdits: [].concat(Array.isArray(prev.earlierEdits) ? prev.earlierEdits : [], Array.isArray(prev.overrides) ? prev.overrides : []),
+    editReplacedByCalendar: { at: new Date().toISOString(), change: diff, edited } };
+  await updateLine(tx, claim.id, { ...line, calculation }, extra);
+  await tx.query(`UPDATE invoice_lines SET is_overridden = FALSE WHERE id = $1`, [claim.id]);
+  await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_repriced_after_edit', entityType: 'invoice_line',
+    entityId: claim.id, invoiceId: claim.invoice_id, before: edited,
+    after: { quantity: M.qtyToString(line.quantityE4), unit_price: M.fromCents(line.unitCents), amount: M.fromCents(line.amountCents) },
+    reason: `The calendar changed since this line was edited (${diff}); priced from the calendar again` });
+  return true;
+}
+
 function sortKey(ev, component) {
   const t = Math.floor(new Date(ev.start_time).getTime() / 60000);
   return (t % 100000000) * 10 + ({ SESSION: 1, NF2F: 2, TRAVEL_LABOUR: 3, TRAVEL_KM: 4 }[component] || 5);
@@ -1470,7 +1501,8 @@ async function saveRun(q, opts, plan) {
           }
           if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
           book.touch(claim.invoice_id);
-          if (claim.is_overridden) { flagLockedLine(issues, claim, line, who); continue; } // owner's audited override stands
+          // An edited line: the edit stands until the calendar changes, then the calendar prices it again.
+          if (claim.is_overridden) { if (await repriceEditedLine(tx, { orgId, userId, claim, line, extra })) summary.linesUpdated++; continue; }
           await updateLine(tx, claim.id, line, extra);
           summary.linesUpdated++;
         } else {
@@ -1486,12 +1518,12 @@ async function saveRun(q, opts, plan) {
       if (s.travel || s.res.telehealth) {
         for (const comp of ['TRAVEL_LABOUR', 'TRAVEL_KM']) {
           const claim = claims.get(`${ev.id}|${comp}`);
-          if (claim && !plannedComponents.has(comp) && !s.travelByTrip
-              && (claim.is_overridden || !OPEN_STATUSES.includes(claim.invoice_status))) {
-            flagLockedLine(issues, claim, null, travelWho); // edited or finalised: flagged, never voided
+          if (claim && !plannedComponents.has(comp) && !s.travelByTrip && !OPEN_STATUSES.includes(claim.invoice_status)) {
+            flagLockedLine(issues, claim, null, travelWho); // finalised: flagged, never changed
           }
+          // On a draft it leaves, edited or not: the calendar decides (owner, 4 Dec 2026).
           if (claim && !plannedComponents.has(comp) && OPEN_STATUSES.includes(claim.invoice_status)
-              && claim.line_status === 'ACTIVE' && !claim.is_overridden) {
+              && claim.line_status === 'ACTIVE') {
             await tx.query(`UPDATE invoice_lines SET line_status = 'VOIDED', removed_reason = $2, removed_at = NOW(), updated_at = NOW() WHERE id = $1`,
               [claim.id, 'Recalculation produced no claimable amount for this component']);
             book.touch(claim.invoice_id);
@@ -1516,7 +1548,7 @@ async function saveRun(q, opts, plan) {
         if (!OPEN_STATUSES.includes(claim.invoice_status)) { summary.alreadyInvoiced++; flagLockedLine(issues, claim, line, nfWho); continue; }
         if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
         book.touch(claim.invoice_id);
-        if (claim.is_overridden) { flagLockedLine(issues, claim, line, nfWho); continue; }
+        if (claim.is_overridden) { if (await repriceEditedLine(tx, { orgId, userId, claim, line, extra })) summary.linesUpdated++; continue; }
         await updateLine(tx, claim.id, line, extra);
         summary.linesUpdated++;
       } else {
@@ -1540,7 +1572,7 @@ async function saveRun(q, opts, plan) {
               removed_at = NOW(), updated_at = NOW()
          FROM invoices i
         WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
-          AND l.line_status = 'ACTIVE' AND l.component = 'NF2F' AND l.is_overridden IS NOT TRUE
+          AND l.line_status = 'ACTIVE' AND l.component = 'NF2F'
           AND l.service_date BETWEEN $2::date AND $3::date
           AND NOT ((l.calendar_event_id::text || '|' || l.client_id) = ANY($4::text[]))${nfScope}
       RETURNING l.invoice_id, l.id, l.amount`, nfParams);
@@ -1549,7 +1581,7 @@ async function saveRun(q, opts, plan) {
       await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: d.id,
         invoiceId: d.invoice_id, before: { component: 'NF2F', amount: d.amount }, reason: 'Non-face-to-face time no longer billable for this client' });
     }
-    // Edited draft lines and sent/finalised lines the sweep above may not touch: flagged instead.
+    // Sent/finalised lines the sweep above may not touch: flagged instead.
     const { rows: nfLocked } = await tx.query(
       `SELECT l.*, i.status AS invoice_status, i.invoice_number, to_char(l.service_date,'YYYY-MM-DD') AS sd, bp.participant_name AS client_name
          FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id

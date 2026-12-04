@@ -1507,7 +1507,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     expect(nf.map(l => [l.client_id, Number(l.duration_minutes)])).toEqual([['f1', 21], ['f2', 7], ['f3', 7]]);
   });
 
-  test('edited, finalised and stale-travel lines are flagged, never changed', async () => {
+  test('an edited draft line follows a calendar change (edit kept in its history); finalised lines are flagged, never changed', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -1536,16 +1536,25 @@ describe('non-face-to-face billable time (migration 076)', () => {
     await db.pool.query(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [eGone]);
     await run(agent, day(0), day(1));
     const issues = (await agent.get('/api/invoicing/issues')).body.issues;
-    const changed = issues.find(i => i.issue_type === 'CALENDAR_CHANGED_SINCE_EDIT');
-    expect(changed).toBeTruthy();
-    expect(changed.message).toMatch(/quantity 1\.0000 → 0\.7500/);
-    expect(changed.fix_target).toMatchObject({ kind: 'invoice', invoiceId: edit.id });
+    // The calendar changed under the edited draft line: it is priced from the calendar again (owner, 4 Dec 2026).
+    expect(issues.find(i => i.issue_type === 'CALENDAR_CHANGED_SINCE_EDIT' && i.status === 'OPEN')).toBeFalsy();
+    const repriced = byComp((await detail(agent, edit.id)).lines, 'SESSION')[0];
+    expect(repriced.quantity).toBe('0.7500');
+    expect(repriced.is_overridden).toBe(false);
+    expect(repriced.calculation.editReplacedByCalendar).toMatchObject({ change: expect.stringMatching(/quantity 1\.0000 → 0\.7500/), edited: { quantity: '0.9000' } });
+    expect(repriced.calculation.earlierEdits).toHaveLength(1);
+    expect(repriced.calculation.overrides).toEqual([]);
+    const { rows: audit } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE entity_id = $1 AND action = 'invoice.line_repriced_after_edit'`, [sess.id]);
+    expect(audit).toHaveLength(1);
+    // A new edit after that stands until the calendar changes again.
+    expect((await agent.patch(`/api/invoicing/invoices/${edit.id}/lines/${sess.id}`).send({ quantity: '0.8000', reason: 'Owner call' })).status).toBe(200);
+    await run(agent, day(0), day(1));
+    expect(byComp((await detail(agent, edit.id)).lines, 'SESSION')[0].quantity).toBe('0.8000');
     const differs = issues.find(i => i.issue_type === 'INVOICED_LINE_DIFFERS');
     expect(differs).toBeTruthy();
     expect(differs.message).toContain(goneBefore.invoice.invoice_number);
     expect(differs.message).toMatch(/no longer bills it/);
-    // Neither line moved.
-    expect(byComp((await detail(agent, edit.id)).lines, 'SESSION')[0].quantity).toBe('0.9000');
+    // The finalised invoice did not move.
     const goneAfter = await detail(agent, gone.id);
     expect(goneAfter.invoice.total).toBe(goneBefore.invoice.total);
     expect(active(goneAfter.lines).length).toBe(active(goneBefore.lines).length);
