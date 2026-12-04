@@ -225,6 +225,37 @@ const NF2F_ACTIVITY = { 'case-noting': 'Case noting and documentation', 'case-ma
  * Evaluate everything that needs no transaction. Returns a plan the commit
  * phase applies. Exposed for tests and for a future "preview" endpoint.
  */
+const PAYER_SYNC_EVERY_MS = 10 * 60 * 1000;
+const payerSyncedAt = new Map();   // orgId → ms of the last payer-directory sync
+function payerSyncDue(orgId, opts) {
+  const scoped = !!((opts.practitionerIds && opts.practitionerIds.length) || (opts.clientIds && opts.clientIds.length) || (opts.eventIds && opts.eventIds.length));
+  if (!scoped) return true;
+  const at = payerSyncedAt.get(String(orgId));
+  return !at || Date.now() - at >= PAYER_SYNC_EVERY_MS;
+}
+
+/*
+ * One saving phase at a time per organisation, in this process. The database
+ * advisory lock below still serialises across instances, but a run waiting
+ * here holds no pooled connection — before, every queued re-price parked a
+ * connection on the lock and a burst ran the pool dry (4 Dec 2026).
+ */
+const orgTurns = new Map();   // orgId → tail promise
+async function inOrgTurn(orgId, fn) {
+  const key = String(orgId);
+  const prev = orgTurns.get(key) || Promise.resolve();
+  let release;
+  const mine = new Promise(r => { release = r; });
+  const tail = prev.then(() => mine);
+  orgTurns.set(key, tail);
+  await prev;
+  try { return await fn(); }
+  finally {
+    release();
+    if (orgTurns.get(key) === tail) orgTurns.delete(key);
+  }
+}
+
 async function prepare(q, orgId, opts) {
   const now = opts.now || new Date();
   // dryRun (the snapshot's preview): no Splose, no maps provider calls (cached
@@ -275,7 +306,13 @@ async function prepare(q, orgId, opts) {
   if (splose.status === 'OK') {
     await SB.recordSploseHigh(q, orgId, SB.highestNumber([...splose.invoiceNumbers], settings.invoicePrefix));
     // Keep the payer directory current with every Splose invoice (idempotent).
-    summary.payerDirectory = await PD.syncFromSplose(q, orgId, { invoices: splose.invoices, contacts: splose.contactList }, opts.userId || null);
+    // A scoped re-price (one practitioner's week after a calendar change) reuses
+    // a sync from the last 10 minutes: it upserts every Splose invoice ever
+    // issued, and doing that on every calendar change loaded production (4 Dec 2026).
+    if (payerSyncDue(orgId, opts)) {
+      summary.payerDirectory = await PD.syncFromSplose(q, orgId, { invoices: splose.invoices, contacts: splose.contactList }, opts.userId || null);
+      payerSyncedAt.set(String(orgId), Date.now());
+    }
   }
   let sploseIssueRaised = false;
   const raiseSploseUnavailable = () => {
@@ -1371,12 +1408,16 @@ async function previewPlan(orgId, opts, q = defaultPool) {
 
 async function runInvoicing(opts) {
   const q = opts.pool || defaultPool;
-  const { orgId, userId, from, to } = opts;
+  const { orgId, from, to } = opts;
   if (!validRange(from, to)) throw Object.assign(new Error('from/to must be YYYY-MM-DD with from <= to'), { status: 400 });
   const plan = await prepare(q, orgId, opts);
   if (opts.preparePhase) await opts.preparePhase(q, plan);
-  const { settings, sessions, nf2f, activities, issues, summary, profiles } = plan;
+  return inOrgTurn(orgId, () => saveRun(q, opts, plan));
+}
 
+async function saveRun(q, opts, plan) {
+  const { orgId, userId, from, to } = opts;
+  const { settings, sessions, nf2f, activities, issues, summary, profiles } = plan;
   const tx = await q.connect();
   try {
     if (opts.progress) opts.progress('Saving drafts');

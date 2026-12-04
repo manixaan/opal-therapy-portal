@@ -65,10 +65,15 @@ async function lockInvoice(tx, orgId, invoiceId) {
  * tied to an invoice. The card count, the list filter and the "N to fix" pill
  * all use this, so the card's number is what the filter shows (4 Dec 2026).
  */
-const OPEN_ITEM_FOR = `b.status = 'OPEN' AND (b.invoice_id = i.id
-    OR (i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.trip_id IS NULL AND b.invoice_id IS NULL
-        AND b.organisation_id = i.organisation_id AND b.client_id = i.client_id))`;
-const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status <> 'VOID' AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${OPEN_ITEM_FOR})))`;
+// The same test as two lookups the indexes can answer (migration 107): its own
+// open items, and its client's unattached ones. The two sets never overlap
+// (invoice_id = i.id vs invoice_id IS NULL), so counts can simply be added.
+const OWN_OPEN = `b.status = 'OPEN' AND b.invoice_id = i.id`;
+const CLIENT_OPEN = `b.status = 'OPEN' AND b.invoice_id IS NULL AND b.organisation_id = i.organisation_id AND b.client_id = i.client_id`;
+const CLIENT_OPEN_APPLIES = `i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.trip_id IS NULL`;
+const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status <> 'VOID' AND (
+    EXISTS (SELECT 1 FROM billing_issues b WHERE ${OWN_OPEN})
+    OR (${CLIENT_OPEN_APPLIES} AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${CLIENT_OPEN})))))`;
 
 const LIST_SORTS = { number: 'i.invoice_number', issue: 'i.issue_date', due: 'i.due_date', total: 'i.total', client: 'LOWER(i.client_name)' };
 
@@ -124,7 +129,8 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
-            (SELECT COUNT(*)::int FROM billing_issues b WHERE ${OPEN_ITEM_FOR}) AS open_issues,
+            ((SELECT COUNT(*)::int FROM billing_issues b WHERE ${OWN_OPEN})
+             + CASE WHEN ${CLIENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${CLIENT_OPEN}) ELSE 0 END) AS open_issues,
             COUNT(*) OVER() AS total_count
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
       WHERE ${where.join(' AND ')}

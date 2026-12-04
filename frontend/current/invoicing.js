@@ -42,8 +42,18 @@
   async function api(method, path, body) {
     var opt = { method: method, credentials: 'include', headers: {} };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-    var r = await fetch(API + path, opt);
+    // A request the server has not answered in 25 s is given up, so the page
+    // says so instead of showing loading rows until the gateway's 502.
+    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opt.signal = AbortSignal.timeout(25000);
+    var r;
+    try { r = await fetch(API + path, opt); }
+    catch (fe) {
+      var te = new Error(fe && (fe.name === 'TimeoutError' || fe.name === 'AbortError')
+        ? 'The server is taking too long to answer. Try again in a moment.' : 'Could not reach the server. Check the connection and try again.');
+      te.status = 0; throw te;
+    }
     var j = await r.json().catch(function () { return {}; });
+    if (r.status === 502 || r.status === 503 || r.status === 504) j.error = j.error || 'The server is busy right now. Try again in a moment.';
     if (!r.ok) { var e = new Error(j.error || ('Request failed (' + r.status + ')')); e.status = r.status; e.code = j.code; throw e; }
     return j;
   }
@@ -115,7 +125,21 @@
       '<div id="inv-section"></div>';
   }
 
-  async function loadOverview() {
+  /* One overview request at a time; a burst of calendar updates asks at most
+     once every 10 s (overviewSoon) instead of once per update (4 Dec 2026). */
+  var overviewInFlight = null, overviewAt = 0, overviewTimer = null;
+  function loadOverview() {
+    if (overviewInFlight) return overviewInFlight;
+    overviewAt = Date.now();
+    overviewInFlight = loadOverviewNow().finally(function () { overviewInFlight = null; });
+    return overviewInFlight;
+  }
+  function overviewSoon() {
+    if (overviewTimer) return;
+    var wait = Math.max(0, 10000 - (Date.now() - overviewAt));
+    overviewTimer = setTimeout(function () { overviewTimer = null; loadOverview(); }, wait);
+  }
+  async function loadOverviewNow() {
     try {
       var o = await get('/overview');
       state.overview = o;
@@ -170,7 +194,9 @@
       var r = await post('/sync-now', {});
       state.syncJob = r.job.jobId; state.syncStage = r.job.stage || '';
       renderSyncLine(state.overview || {});
+      var tries = 0;
       (function poll() {
+        if (++tries > 120) { state.syncJob = null; btn.disabled = false; btn.textContent = 'Sync now'; toast('Sync is still running', 'The drafts will update by themselves when it finishes.'); return; }
         get('/runs/jobs/' + encodeURIComponent(state.syncJob)).then(function (j) {
           state.syncStage = j.stage || '';
           if (j.state === 'RUNNING') { renderSyncLine(state.overview || {}); setTimeout(poll, 1500); return; }
@@ -181,7 +207,7 @@
           loadOverview();
           if (state.section === 'attention') go('attention');
           else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
-        }).catch(function () { setTimeout(poll, 3000); });
+        }).catch(function () { setTimeout(poll, Math.min(15000, 3000 * tries)); });
       })();
     } catch (e) { btn.disabled = false; btn.textContent = 'Sync now'; toast('Could not sync', e.message); }
   }
@@ -2398,11 +2424,12 @@
       var el = section();
       if (state.invoiceId && state.section === 'invoices') {
         if (invs.some(function (i) { return i.id === state.invoiceId; }) || flagged.some(function (f) { return f.invoice_id === state.invoiceId; })) refreshDetail();
-        else loadOverview();
+        else overviewSoon();
       } else {
-        if (el && state.section === 'invoices') renderInvoices(el).catch(function () {});
+        // Quietly: the rows on screen stay until the new ones arrive (no loading rows per update).
+        if (el && state.section === 'invoices') loadInvoiceList().catch(function () {});
         else if (el && state.section === 'attention') renderAttention(el).catch(function () {});
-        loadOverview();
+        overviewSoon();
       }
     }
     var cal = document.getElementById('view-calendar');
@@ -2418,23 +2445,37 @@
   // The shell has no socket client (CSP): ask every few seconds while the
   // Invoicing or Calendar tab is on screen. Someone without invoicing access
   // gets 403 once and stops asking.
-  var live = { seq: -1, off: false, busy: false };
+  var live = { seq: -1, off: false, busy: false, fails: 0, until: 0 };
+  function viewOn(id) { var v = document.getElementById(id); return !!(v && v.classList.contains('active')); }
   async function pollLive() {
     if (live.off || live.busy || document.hidden) return;
-    // Every 1.5 s beside the calendar (split screen), else every 5 s.
     var nowMs = Date.now();
-    if (!split.active() && live.last && nowMs - live.last < 4900) return;
+    if (nowMs < live.until) return;   // backing off after the server failed
+    // Every 1.5 s beside the calendar (split screen), every 5 s on Invoicing,
+    // every 15 s on the Calendar alone (it only shows a note).
+    var every = split.active() ? 0 : viewOn('view-invoicing') ? 4900 : 14900;
+    if (live.last && nowMs - live.last < every) return;
+    if (!viewOn('view-invoicing') && !viewOn('view-calendar')) return;
     live.last = nowMs;
-    var on = ['view-invoicing', 'view-calendar'].some(function (id) { var v = document.getElementById(id); return v && v.classList.contains('active'); });
-    if (!on) return;
     live.busy = true;
     try {
       var r = await get('/live?after=' + live.seq);
       var first = live.seq < 0;
       live.seq = r.seq;
-      if (!first) (r.pushes || []).forEach(function (p) { onInvoicingUpdated(p); });
+      live.fails = 0;
+      var pushes = first ? [] : (r.pushes || []);
+      // A burst of changes is one refresh, not one per change.
+      if (pushes.length) {
+        var seen = {}, merged = { invoices: [], flagged: [], at: pushes[pushes.length - 1].at };
+        pushes.slice().reverse().forEach(function (p) {   // newest first: the latest total wins
+          (p.invoices || []).forEach(function (i) { if (!seen['i' + i.id]) { seen['i' + i.id] = 1; merged.invoices.push(i); } });
+          (p.flagged || []).forEach(function (f) { if (!seen['f' + f.id]) { seen['f' + f.id] = 1; merged.flagged.push(f); } });
+        });
+        onInvoicingUpdated(merged);
+      }
     } catch (e) {
       if (e && (e.status === 403 || e.status === 401 || /403|401|permission|sign in/i.test(String(e.message || '')))) live.off = true;
+      else { live.fails++; live.until = Date.now() + Math.min(60000, 5000 * Math.pow(2, live.fails - 1)); }
     } finally { live.busy = false; }
   }
   setInterval(pollLive, 1500);

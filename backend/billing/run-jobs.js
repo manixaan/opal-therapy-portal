@@ -171,6 +171,7 @@ async function staleDrafts(q, orgId) {
         AND status IN ('DRAFT','NEEDS_ATTENTION') AND period_start IS NOT NULL AND period_end IS NOT NULL`, [orgId]);
   return rows.map(r => ({ invoiceId: r.id, version: r.v, clientId: String(r.client_id), from: r.from_date, to: r.to_date }));
 }
+const STALE_PER_PASS = 6;
 const staleTried = new Map();           // invoiceId → updated_at already retried (a draft a run cannot clear is not retried every pass)
 
 /** What changed for one organisation since `since`: [{userId, from, to}]. Exposed for tests. */
@@ -181,7 +182,7 @@ async function changedSince(q, orgId, since, now, tz) {
             to_char(MAX(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date), 'YYYY-MM-DD') AS to_date
        FROM events e JOIN users u ON u.id = e.user_id
       WHERE u.organisation_id = $1
-        AND (e.updated_at > $2 OR (e.end_time > $2 AND e.end_time <= $3))
+        AND e.end_time > $2 AND e.end_time <= $3
         AND e.start_time <= $3 AND e.start_time >= $3::timestamptz - make_interval(days => $5)
       GROUP BY e.user_id`,
     [orgId, since, now, tz, LIVE_LOOKBACK_DAYS]);
@@ -242,10 +243,15 @@ async function liveDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
         done.push({ orgId, ...c, ok: false });
       }
     }
-    // Then anything still marked stale (timer, allocation, quick fix, client change).
+    // Then anything still marked stale (timer, allocation, quick fix, client change),
+    // a few per pass: a migration that marks every draft stale must not turn
+    // one pass into dozens of back-to-back runs (4 Dec 2026).
+    let staleRuns = 0;
     for (const d of await staleDrafts(pool, orgId)) {
+      if (staleRuns >= STALE_PER_PASS) break;
       if (staleTried.get(d.invoiceId) === d.version) continue;
       staleTried.set(d.invoiceId, d.version);
+      staleRuns++;
       try {
         await run({ pool, orgId, userId: null, from: d.from, to: d.to, clientIds: [d.clientId], kind: 'NORMAL', now });
         done.push({ orgId, ...d, ok: true }); updated++;

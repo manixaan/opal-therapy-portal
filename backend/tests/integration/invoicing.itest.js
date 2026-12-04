@@ -751,6 +751,18 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
       // A save that changes nothing queues nothing.
       await db.pool.query(`UPDATE events SET end_time = end_time WHERE id = $1`, [ev]);
       expect(await queued()).toEqual([]);
+      // Sync bookkeeping is not a change either (migration 107): Outlook delta sync,
+      // the push sweep and Splose stamp these on every pass, and re-pricing for each
+      // stamp loaded production (4 Dec 2026).
+      await db.pool.query(
+        `UPDATE events SET updated_at = NOW(), synced_at = NOW(), last_synced_to_outlook = NOW(), last_synced_to_splose = NOW(),
+                sync_status = 'synced', outlook_change_key = 'ck-2', outlook_push_attempts = 3, write_error = NULL WHERE id = $1`, [ev]);
+      expect(await queued()).toEqual([]);
+      // …but a billing change made in the same write still is.
+      await db.pool.query(`UPDATE events SET updated_at = NOW(), location = 'Elsewhere, Perth WA 6000' WHERE id = $1`, [ev]);
+      expect((await queued()).map(r => r.event_id)).toEqual([ev]);
+      await db.pool.query(`UPDATE events SET location = 'Base, Perth WA 6000' WHERE id = $1`, [ev]);
+      await RJ.dirtyTick({ pool: db.pool, now: later() });
 
       // Finalised, then changed: the invoice is not touched; the change is flagged and the screens told.
       await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
