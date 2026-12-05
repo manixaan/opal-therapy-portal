@@ -1278,6 +1278,15 @@
     var d = new Date(iso); if (isNaN(d)) return '';
     return d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', timeZone: 'Australia/Perth' });
   }
+  /* A card's own buttons (6 Dec 2026): Fix (the fix pop-up or place) and Go to
+     invoice. The card itself only opens the calendar beside the list. */
+  function attnActions(i) {
+    var t = i.fix_target || {};
+    var fix = (t.kind === 'invoice' && i.invoice_id) ? '' : (fixButton(i) || '');
+    if (fix) fix = fix.replace('class="btn btn-xs primary"', 'class="btn inv-attn-fix"');
+    var go = i.invoice_id ? '<button class="btn inv-attn-goto" data-inv="attn-goto" data-id="' + esc(i.id) + '" title="Open ' + esc(i.invoice_number || 'the invoice') + ' beside the calendar">Go to invoice</button>' : '';
+    return (fix || go) ? '<span class="inv-attn-acts">' + fix + go + '</span>' : '';
+  }
   // Cards grouped by day (owner, 4 Dec 2026): the item and who it is about on
   // one line with Dismiss, the message full width beneath, then its event. The
   // whole card opens the item — its event slides in on the calendar beside the
@@ -1302,7 +1311,7 @@
           return '<div class="inv-attn-row inv-attn-card ' + (i.severity === 'BLOCKING' ? 'blocking' : 'warning') + '" data-inv="attn-row" data-id="' + esc(i.id) + '" data-event="' + esc(i.event_id || '') + '" tabindex="0" role="button" aria-label="' + esc(i.label + ': ' + i.message) + '">' +
             '<div class="inv-attn-top"><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span>' +
               '<span class="inv-attn-who">' + esc(attnWho(i)) + '</span>' +
-              (i.invoice_id ? '<button class="btn inv-attn-goto" data-inv="attn-goto" data-id="' + esc(i.id) + '" title="Open ' + esc(i.invoice_number || 'the invoice') + ' beside the calendar">Go to invoice</button>' : '') +
+              attnActions(i) +
               '<button class="btn inv-dismiss" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button></div>' +
             '<div class="inv-attn-msg">' + esc(i.message) + '</div>' +
             ((ev || i.invoice_number) ? '<div class="inv-attn-meta">' + (ev ? '<span class="inv-attn-ev">' + ev + '</span>' : '') + (i.invoice_number ? '<span>Invoice ' + esc(i.invoice_number) + '</span>' : '') + '</div>' : '') +
@@ -1802,6 +1811,12 @@
         else if (typeof renderCurrentWeek === 'function') { try { renderCurrentWeek(); } catch (_) { /* same */ } }
       }
       if (eventId) selectEvent(eventId, date);
+      else if (date) {
+        // An item about a day, not one event (a travel day, a practitioner's week): that week, nothing picked.
+        pickedEvent = null;
+        document.querySelectorAll('.inv-split-pick').forEach(function (x) { x.classList.remove('inv-split-pick'); });
+        if (typeof window.gotoWeekOf === 'function') { try { window.gotoWeekOf(String(date).slice(0, 10)); } catch (_) { /* stays */ } }
+      }
     }
     function close() {
       if (!on) return;
@@ -2383,8 +2398,11 @@
           btn.classList.add('picked');
           // An item about an event: the calendar slides in with it highlighted;
           // right-click it there → Open details to fix it, or fix it on the calendar.
-          if (it.event_id && split.canOpen()) { split.open(it.event_id, String(it.service_date || '').slice(0, 10) || null); split.markAttention(); break; }
-          // Anything else (or a narrow screen): its fix, as the Fix button did.
+          var itDay = String(it.service_date || '').slice(0, 10) || null;
+          if (it.event_id && split.canOpen()) { split.open(it.event_id, itDay); split.markAttention(); break; }
+          // An item about a day (no single event): the calendar on that week; its Fix button is on the card.
+          if (itDay && split.canOpen()) { split.open(null, itDay); btn.classList.add('picked'); break; }
+          // No event and no day (a client's payer / NDIS number), or a narrow screen: its fix.
           var fx = document.createElement('div'); fx.innerHTML = fixButton(it);
           var fb = fx.firstElementChild;
           if (fb) { fb.style.display = 'none'; document.body.appendChild(fb); try { await act(fb); } finally { fb.remove(); } }
