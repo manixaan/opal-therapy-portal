@@ -38,6 +38,7 @@ const PD = require('./billing/payer-directory');
 const XP = require('./billing/xero-invoice-push');
 const RJ = require('./billing/run-jobs');
 const QF = require('./billing/quick-fix');
+const ClientAddr = require('./client-addresses');
 const { recordAudit, listAudit } = require('./billing/billing-audit');
 const Delivery = require('./billing/invoice-delivery');
 const storage = require('./storage');
@@ -634,6 +635,36 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     if (body.decision !== 'NOT_BILLABLE') return res.status(400).json({ error: 'Choose an answer' });
     return res.json(await Life.withTx(pool, tx => QF.decideEvent(tx, { orgId: o, userId: u, eventId: it.event_id, decision: 'NOT_BILLABLE' })));
   }
+  // A session with no location (owner, 6 Dec 2026): the address goes on the
+  // session itself — the calendar, its travel and its invoice all read it there —
+  // and, when the client has no address yet, becomes the client's address too
+  // (which their other sessions with no location take). The calendar → invoicing
+  // trigger re-prices the changed sessions within seconds.
+  if (it.issue_type === 'EVENT_NO_LOCATION') {
+    const address = String(body.address || '').trim().slice(0, 500);
+    if (address.length < 5) return res.status(400).json({ error: 'Enter the session address' });
+    const out = await Life.withTx(pool, async tx => {
+      const { rows: [ev] } = await tx.query(
+        `UPDATE events e SET location = $3 FROM users u
+          WHERE u.id = e.user_id AND e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE
+          RETURNING e.id::text AS id, e.client_id`, [it.event_id, o, address]);
+      if (!ev) return null;
+      let clientSessions = [];
+      if (body.saveForClient !== false && ev.client_id) {
+        const p = await BP.getProfile(tx, o, String(ev.client_id));
+        if (!(p && p.service_address && String(p.service_address).trim())) {
+          await BP.upsertProfile(tx, o, String(ev.client_id), u, { serviceAddress: address });
+          clientSessions = await ClientAddr.applyToClientEvents(tx, { orgId: o, clientId: String(ev.client_id), address });
+        }
+      }
+      await recordAudit(tx, { orgId: o, actorUserId: u, action: 'event.location_set', entityType: 'event', entityId: ev.id,
+        after: { address, savedForClient: clientSessions.length > 0 || body.saveForClient !== false, otherSessions: clientSessions.length },
+        reason: 'Needs attention fix' });
+      return { eventId: ev.id, otherSessions: clientSessions.length };
+    });
+    if (!out) return res.status(404).json({ error: 'Session not found' });
+    return res.json({ ok: true, ...out });
+  }
   // A session's zone: set it, and remember it for the address (migration 097).
   if (it.issue_type === 'SESSION_MMM_UNRESOLVED' || it.issue_type === 'SESSION_MMM_REVIEW') {
     const zone = SessionMmm.validZone(body.zone);
@@ -749,6 +780,15 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
       await recordAudit(tx, { orgId: orgId(req), actorUserId: req.user.id, action: 'billing_profile.updated', entityType: 'billing_profile',
         entityId: clientId, before: Object.fromEntries(Object.entries(changed).map(([k, v]) => [k, v.from])),
         after: Object.fromEntries(Object.entries(changed).map(([k, v]) => [k, v.to])) });
+    }
+    // One address everywhere (owner, 6 Dec 2026): the client's sessions with no
+    // location take it too, so the calendar, travel and invoicing agree.
+    if (changed.serviceAddress && r.after.service_address) {
+      const ids = await ClientAddr.applyToClientEvents(tx, { orgId: orgId(req), clientId, address: r.after.service_address });
+      if (ids.length) {
+        await recordAudit(tx, { orgId: orgId(req), actorUserId: req.user.id, action: 'client.address_applied_to_sessions', entityType: 'billing_profile',
+          entityId: clientId, after: { sessions: ids.length }, reason: 'Sessions with no location took the client address' });
+      }
     }
     return r.after;
   });

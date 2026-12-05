@@ -71,7 +71,7 @@ function toClient(p) {
 /** The caller's clients, sorted by name. */
 async function listOwnClients(req) {
   const allowed = await allowedPatientIds(req);
-  const patients = await sploseApi.getPatients();
+  const patients = await require('./client-addresses').overlayAddresses(await sploseApi.getPatients(), req.user && req.user.organisation_id);
   const mine = allowed ? patients.filter((p) => allowed.has(String(p.id))) : patients;
   const clients = mine.map(toClient)
     .sort((a, b) => String(a.fullName || '').localeCompare(String(b.fullName || ''), 'en-AU'));
@@ -100,6 +100,7 @@ async function loadOwnClient(req, clientId) {
     }
   }
   if (!p || p._raw?.archived || p._raw?.deletedAt) return null;
+  [p] = await require('./client-addresses').overlayAddresses([p], req.user && req.user.organisation_id);
   return toClient(p);
 }
 

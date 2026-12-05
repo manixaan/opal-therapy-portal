@@ -487,3 +487,55 @@ describe('draft buttons and background runs', () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+describe('one address everywhere (owner, 6 Dec 2026)', () => {
+  const ClientAddr = require('../../client-addresses');
+  const locOf = async id => (await db.pool.query(`SELECT location FROM events WHERE id = $1`, [id])).rows[0].location;
+
+  test('a session with no location: fixed from Needs attention, on the session and as the client\'s address; other sessions with none take it', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0), day(1)]);
+    await profile(agent, 'a1', { participantName: 'Ada One', ndisNumber: '431793102', managementType: 'PLAN_MANAGED', payerType: 'PLAN_MANAGER', payerName: 'MARS Plan Manager', payerEmail: 'mars@pm.test' });
+    const s1 = await session_(pr, { clientId: 'a1', clientName: 'Ada One', date: day(0), location: '' });
+    const s2 = await session_(pr, { clientId: 'a1', clientName: 'Ada One', date: day(1), location: '' });
+    const tele = await session_(pr, { clientId: 'a1', clientName: 'Ada One', date: day(1), start: '13:00', location: '', booking: { kind: 'telehealth-session' } });
+    const placed = await session_(pr, { clientId: 'a1', clientName: 'Ada One', date: day(1), start: '15:00', location: 'Clinic, Perth WA 6000' });
+    await run(agent, day(0), day(1));
+    const items = await openIssues(agent, 'EVENT_NO_LOCATION');
+    expect(items.map(i => i.event_id).sort()).toEqual([s1, s2].sort());
+    const it = items.find(i => i.event_id === s1);
+    // Guarded like every invoicing route.
+    const ther = await login(app, 'therapist', org.id);
+    expect((await ther.agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '9 Nine St, Perth WA 6000' })).status).toBe(403);
+    expect((await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: 'x' })).status).toBe(400);
+    const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '12 Test St, Willetton WA 6155', saveForClient: true });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ ok: true, eventId: s1, otherSessions: 1 });
+    expect(await locOf(s1)).toBe('12 Test St, Willetton WA 6155');
+    expect(await locOf(s2)).toBe('12 Test St, Willetton WA 6155');        // the client's other session with none
+    expect(await locOf(tele)).toBe('');                                     // telehealth keeps none
+    expect(await locOf(placed)).toBe('Clinic, Perth WA 6000');              // a session's own place is never replaced
+    const { rows: [p] } = await db.pool.query(`SELECT service_address FROM billing_profiles WHERE organisation_id = $1 AND client_id = 'a1'`, [org.id]);
+    expect(p.service_address).toBe('12 Test St, Willetton WA 6155');
+    // The calendar's client lists take it where Splose has none; a Splose address is never replaced.
+    const out = await ClientAddr.overlayAddresses([{ id: 'a1', fullName: 'Ada One', formattedAddress: '' }, { id: 'zz', formattedAddress: 'Splose St' }], org.id);
+    expect(out[0]).toMatchObject({ formattedAddress: '12 Test St, Willetton WA 6155', addressSource: 'portal' });
+    expect(out[1]).toEqual({ id: 'zz', formattedAddress: 'Splose St' });
+    expect(await ClientAddr.overlayAddresses([{ id: 'a1' }], null)).toEqual([{ id: 'a1' }]);   // no organisation: untouched
+    // Both sessions bill now (the calendar → invoicing trigger re-prices them; a run shows it).
+    await run(agent, day(0), day(1));
+    expect(await openIssues(agent, 'EVENT_NO_LOCATION')).toHaveLength(0);
+  });
+
+  test('an address saved on the client (Client address missing, the Clients page) reaches their sessions with no location', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    const s1 = await session_(pr, { clientId: 'b1', clientName: 'Bea Two', date: day(0), location: '' });
+    await profile(agent, 'b1', { serviceAddress: '7 Seven Rd, Perth WA 6000' });
+    expect(await locOf(s1)).toBe('7 Seven Rd, Perth WA 6000');
+    const { rows } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'client.address_applied_to_sessions' AND entity_id = 'b1'`);
+    expect(rows).toHaveLength(1);
+  });
+});

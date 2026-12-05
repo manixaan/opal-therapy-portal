@@ -947,7 +947,7 @@
   // already have them; block answers are remembered per calendar block.
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
     'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
-    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP'];
+    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION'];
   state.issueCache = state.issueCache || {};
   function zoneSelect(only) {
     var o = '<option value="">Choose…</option>';
@@ -960,7 +960,9 @@
       return '<button class="btn' + (i === list.length - 1 ? ' primary' : '') + '" data-inv="qf-answer" data-answer="' + esc(b[0]) + '">' + esc(b[1]) + '</button>';
     }).join('');
   }
-  async function openQuickFix(issueId) {
+  /* host: a Needs attention card's expanded panel (6 Dec 2026) — the fix is
+     drawn inside the card beside the calendar instead of in a pop-up. */
+  async function openQuickFix(issueId, host) {
     var i = state.issueCache[issueId];
     if (!i) return;
     var t = i.fix_target || {};
@@ -995,8 +997,17 @@
         foot = qfButtons([['save', 'Save']]); break;
       case 'CLIENT_ADDRESS_MISSING':
         title = 'Where are ' + (who ? who + "'s" : 'the') + ' sessions?';
-        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label class="wide">Address<input name="serviceAddress" autocomplete="off" placeholder="Start typing…" required></label></form>';
+        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label class="wide">Address<input name="serviceAddress" autocomplete="off" placeholder="Start typing…" required></label></form>' +
+          '<div class="inv-dim">Saved as ' + esc(who || 'the client') + '’s address everywhere: the calendar, booking, travel and invoices. Their sessions with no location take it too.</div>';
         foot = qfButtons([['save', 'Save']]); break;
+      case 'EVENT_NO_LOCATION': {
+        var cname = i.client_name || t.clientName || '';
+        title = 'Where was this session?' + (i.event_start ? ' ' + dt(i.event_start) : '');
+        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label class="wide">Session address<input name="address" autocomplete="off" placeholder="Start typing…" required></label>' +
+          (cname ? '<label class="inv-qf-check"><input type="checkbox" name="saveForClient" checked> Also ' + esc(cname) + '’s address, if they have none yet (their other sessions with no location take it too)</label>' : '') +
+          '</form><div class="inv-dim">Saved on the session itself, so the calendar, its travel and its invoice all use it.</div>';
+        foot = qfButtons([['save', 'Save']]); break;
+      }
       case 'MMM_UNRESOLVED': case 'MMM_REVIEW':
         title = 'Which MMM zone' + (who ? ' is ' + who + ' in' : '') + '?';
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Zone' + zoneSelect() + '</label></form>';
@@ -1028,10 +1039,23 @@
         foot = qfButtons([['NOT_BILLABLE', 'Not billable'], ['trip', 'Create a trip']]); break;
       default: return;
     }
-    modal(title, html + '<div id="inv-qf-msg"></div>', foot);
+    if (host) {
+      // Inside the card: Cancel folds it away instead of closing a pop-up.
+      state.qf.host = host;
+      host.innerHTML = '<div class="inv-attn-fixtitle">' + esc(title) + '</div>' + html + '<div id="inv-qf-msg"></div>' +
+        '<div class="inv-attn-fixfoot">' + foot.replace('data-inv="close-modal">Cancel', 'data-inv="attn-collapse">Close') + '</div>';
+      var hf = host.querySelector('#inv-qf-form');
+      if (hf) hf.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var sv = host.querySelector('[data-inv="qf-answer"][data-answer="save"]');
+        if (sv) act(sv);
+      });
+    } else {
+      modal(title, html + '<div id="inv-qf-msg"></div>', foot);
+    }
     var first = document.querySelector('#inv-qf-form input, #inv-qf-form select');
     if (first) first.focus();
-    var addrIn = document.querySelector('#inv-qf-form [name="serviceAddress"]');
+    var addrIn = document.querySelector('#inv-qf-form [name="serviceAddress"], #inv-qf-form [name="address"]');
     if (addrIn) {
       // Google address suggestions (server-side proxy; the key never reaches the browser).
       if (typeof window.attachPlacesAutocomplete === 'function') window.attachPlacesAutocomplete(addrIn, function () {});
@@ -1075,6 +1099,10 @@
           out = await post('/issues/' + i.id + '/quick-fix'); break;
         case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW':
           out = await post('/issues/' + i.id + '/quick-fix', { zone: v('zone') }); break;
+        case 'EVENT_NO_LOCATION':
+          out = await post('/issues/' + i.id + '/quick-fix', { address: v('address'),
+            saveForClient: !!(f && f.elements.saveForClient && f.elements.saveForClient.checked) });
+          break;
         case 'CASE_NOTE_MISSING':
           if (ans === 'calendar') { closeModal(); if (typeof window.switchTab === 'function') window.switchTab('calendar'); return; }
           out = await post('/issues/' + i.id + '/quick-fix', { leaveOff: true }); break;
@@ -1091,7 +1119,9 @@
           out = await post('/issues/' + i.id + '/quick-fix', { decision: ans });
       }
       closeModal();
-      toast('Fixed', out && out.job ? 'The client\'s drafts are being updated in the background' : (out && out.stillMissing && out.stillMissing.length ? 'Something else is still missing for this client' : 'Saved for next time too'));
+      if (q.host) { collapseAttn(); }
+      if (i.event_id && split.active()) split.open(i.event_id, String(i.service_date || '').slice(0, 10) || null);   // the calendar shows the fix
+      toast('Fixed', out && out.otherSessions ? out.otherSessions + ' more of the client\'s sessions took the address too' : out && out.job ? 'The client\'s drafts are being updated in the background' : (out && out.stillMissing && out.stillMissing.length ? 'Something else is still missing for this client' : 'Saved for next time too'));
       if (out && out.job) watchJob(out.job.jobId, null);
       loadOverview();
       // Stay where the click was: no skeleton, no jump to the top.
@@ -1100,6 +1130,34 @@
         if (del0) renderInvoiceDetail(del0, state.invoiceId, { quiet: true }).then(function () { window.scrollTo(0, y); }).catch(function () {});
       } else if (state.section === 'attention') removeIssueRow(i.id);
     } catch (e) { btn.disabled = false; if (msg) msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+  }
+
+  /* Needs attention cards expand in place (owner, 6 Dec 2026): a click opens the
+     calendar beside the list AND unfolds the card with what is needed to fix it.
+     One card open at a time. */
+  function collapseAttn() {
+    document.querySelectorAll('#view-invoicing .inv-attn-card.expanded').forEach(function (c) {
+      c.classList.remove('expanded'); c.setAttribute('aria-expanded', 'false');
+      var x = c.querySelector('.inv-attn-expand'); if (x) x.remove();
+    });
+    if (state.qf && state.qf.host) state.qf = null;
+  }
+  async function expandAttn(card, it) {
+    if (card.classList.contains('expanded')) return;
+    collapseAttn();
+    card.classList.add('expanded'); card.setAttribute('aria-expanded', 'true');
+    var host = document.createElement('div');
+    host.className = 'inv-attn-expand';
+    card.appendChild(host);
+    if (QUICK_FIX.indexOf(it.issue_type) >= 0 && it.issue_type !== 'NF2F_UNTIMED') {
+      await openQuickFix(it.id, host);
+      if (host.innerHTML) return;
+    }
+    // No form for this one: say where it is fixed, with its button.
+    var fix = fixButton(it) || '';
+    var how = it.event_id ? 'Fix it on the calendar beside this list: right-click the highlighted event → Open details.' : '';
+    host.innerHTML = '<div class="inv-attn-fixfoot">' + (fix ? fix.replace('>Fix</button>', '>Open the fix</button>') : '') +
+      '<button class="btn" data-inv="attn-collapse">Close</button></div>' + (how ? '<div class="inv-dim">' + esc(how) + '</div>' : '');
   }
 
   /** Drop a fixed/dismissed item's row in place; the empty message only when none are left. */
@@ -1278,12 +1336,12 @@
     var d = new Date(iso); if (isNaN(d)) return '';
     return d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', timeZone: 'Australia/Perth' });
   }
-  /* A card's own buttons (6 Dec 2026): Fix (the fix pop-up or place) and Go to
-     invoice. The card itself only opens the calendar beside the list. */
+  /* A card's own buttons: Go to invoice. A click on the card opens the calendar
+     beside the list and unfolds the fix inside the card (6 Dec 2026). */
   function attnActions(i) {
     var t = i.fix_target || {};
-    var fix = (t.kind === 'invoice' && i.invoice_id) ? '' : (fixButton(i) || '');
-    if (fix) fix = fix.replace('class="btn btn-xs primary"', 'class="btn inv-attn-fix"');
+    var fix = '';   // the fix opens inside the card when it is clicked (6 Dec 2026)
+    void t;
     var go = i.invoice_id ? '<button class="btn inv-attn-goto" data-inv="attn-goto" data-id="' + esc(i.id) + '" title="Open ' + esc(i.invoice_number || 'the invoice') + ' beside the calendar">Go to invoice</button>' : '';
     return (fix || go) ? '<span class="inv-attn-acts">' + fix + go + '</span>' : '';
   }
@@ -1308,7 +1366,7 @@
         list.map(function (i) {
           state.issueCache[i.id] = i;
           var ev = i.event_title ? esc(i.event_title) + (i.event_start ? ' · ' + esc(attnTime(i.event_start)) : '') : '';
-          return '<div class="inv-attn-row inv-attn-card ' + (i.severity === 'BLOCKING' ? 'blocking' : 'warning') + '" data-inv="attn-row" data-id="' + esc(i.id) + '" data-event="' + esc(i.event_id || '') + '" tabindex="0" role="button" aria-label="' + esc(i.label + ': ' + i.message) + '">' +
+          return '<div class="inv-attn-row inv-attn-card ' + (i.severity === 'BLOCKING' ? 'blocking' : 'warning') + '" data-inv="attn-row" data-id="' + esc(i.id) + '" data-event="' + esc(i.event_id || '') + '" tabindex="0" role="button" aria-expanded="false" aria-label="' + esc(i.label + ': ' + i.message) + '">' +
             '<div class="inv-attn-top"><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span>' +
               '<span class="inv-attn-who">' + esc(attnWho(i)) + '</span>' +
               attnActions(i) +
@@ -2396,19 +2454,18 @@
           if (!it) break;
           document.querySelectorAll('.inv-attn-row.picked').forEach(function (x) { x.classList.remove('picked'); });
           btn.classList.add('picked');
-          // An item about an event: the calendar slides in with it highlighted;
-          // right-click it there → Open details to fix it, or fix it on the calendar.
+          // 1. The calendar slides in beside the list: on the item's event (highlighted), else its day.
           var itDay = String(it.service_date || '').slice(0, 10) || null;
-          if (it.event_id && split.canOpen()) { split.open(it.event_id, itDay); split.markAttention(); break; }
-          // An item about a day (no single event): the calendar on that week; its Fix button is on the card.
-          if (itDay && split.canOpen()) { split.open(null, itDay); btn.classList.add('picked'); break; }
-          // No event and no day (a client's payer / NDIS number), or a narrow screen: its fix.
-          var fx = document.createElement('div'); fx.innerHTML = fixButton(it);
-          var fb = fx.firstElementChild;
-          if (fb) { fb.style.display = 'none'; document.body.appendChild(fb); try { await act(fb); } finally { fb.remove(); } }
-          else if (it.event_id) { btn.dataset.event = it.event_id; var src = document.createElement('button'); src.dataset.inv = 'open-event'; src.dataset.event = it.event_id; src.dataset.date = String(it.service_date || '').slice(0, 10); await act(src); }
+          if (split.canOpen()) {
+            if (it.event_id) { split.open(it.event_id, itDay); split.markAttention(); btn.classList.add('picked'); }
+            else if (itDay) split.open(null, itDay);
+          }
+          // 2. The card unfolds with what is needed to fix it.
+          await expandAttn(btn, it);
           break;
         }
+        case 'attn-collapse': collapseAttn(); break;
+        case 'attn-panel': break;
         case 'attn-goto': {
           // The invoice an item is about, opened in place (owner, 4 Dec 2026): beside
           // the calendar with its event picked when the screen is wide enough.
@@ -2522,6 +2579,8 @@
     if (t) prefetchDetail(t.dataset.id);
   });
   document.addEventListener('click', function (e) {
+    // Typing, ticking and choosing inside an unfolded attention card are not a click on the card.
+    if (e.target.closest && e.target.closest('.inv-attn-expand') && !e.target.closest('button[data-inv]')) return;
     var t = e.target.closest && e.target.closest('[data-inv]');
     if (t && (t.closest('#view-invoicing') || t.closest('#inv-backdrop') || t.closest('#inv-cal-billing'))) {
       if (t.tagName === 'TR' && e.target.closest('button, a, select, input')) return;

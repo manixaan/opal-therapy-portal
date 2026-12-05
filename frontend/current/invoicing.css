@@ -319,8 +319,18 @@ body.inv-split #booking-panel-backdrop { right: 42vw; }
 .inv-attn-top .inv-attn-acts { margin-left: auto; display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .inv-attn-top .inv-attn-acts .inv-attn-goto { margin-left: 0; }
 .inv-attn-top .inv-attn-acts + .inv-dismiss { margin-left: 0; }
-.inv-attn-top .inv-attn-fix { font-size: 13px; padding: 6px 14px; min-height: 32px; white-space: nowrap;
-  background: var(--accent, #0f766e); border-color: var(--accent, #0f766e); color: #fff; }
+/* An unfolded card (6 Dec 2026): what is needed to fix it, inside the card. */
+.inv-attn-card.expanded { cursor: default; background: var(--panel); border-color: var(--accent, #0f766e);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, .08); }
+.inv-attn-expand { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); display: flex;
+  flex-direction: column; gap: 8px; cursor: auto; }
+.inv-attn-fixtitle { font-weight: 700; font-size: 14px; color: var(--ink); }
+.inv-attn-expand .inv-form { margin: 0; }
+.inv-attn-expand .inv-form label.wide, .inv-attn-expand .inv-form input[name="address"],
+.inv-attn-expand .inv-form input[name="serviceAddress"] { width: 100%; box-sizing: border-box; }
+.inv-attn-fixfoot { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.inv-form label.inv-qf-check, .inv-qf-check { display: flex; flex-direction: row; gap: 8px; align-items: flex-start; font-weight: 400; font-size: 13px; margin-top: 6px; }
+.inv-qf-check input { margin-top: 2px; }
 .inv-attn-msg { margin-top: 6px; font-size: 13.5px; line-height: 1.45; color: var(--ink); }
 .inv-attn-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
 
@@ -342,6 +352,7 @@ body.inv-split #booking-panel-backdrop { right: 42vw; }
   .inv-attn-top .inv-dismiss { grid-area: dismiss; margin-left: 0; }
   .inv-attn-top .inv-attn-goto { grid-area: goto; margin-left: 0; }
   .inv-attn-top .inv-attn-acts { grid-area: goto; margin-left: 0; justify-content: flex-end; }
+  .inv-attn-card .inv-attn-expand { grid-column: 1 / -1; grid-row: 3; }
 }
 
 /* Travel breakdown under a provider-travel line (4 Dec 2026). */

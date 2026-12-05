@@ -1669,7 +1669,7 @@ router.get('/api/splose/appointments', requireAuth, denySploseToReadOnly, scopeS
     const appointments = await sploseApi.getAppointments(startDate, endDate, practitionerId || null);
     let patients = [], suppItems = [], locations = [];
     await Promise.allSettled([
-      sploseApi.getPatients().then(r => { patients  = r; }).catch(e => console.warn('patients fetch (non-fatal):', e.message)),
+      sploseApi.getPatients().then(r => require('./client-addresses').overlayAddresses(r, req.user.organisation_id)).then(r => { patients  = r; }).catch(e => console.warn('patients fetch (non-fatal):', e.message)),
       sploseApi.getSupportItems().then(r => { suppItems = r; }).catch(() => {}),
       sploseApi.getLocations().then(r => { locations = r; }).catch(() => {}),
     ]);
@@ -2045,7 +2045,8 @@ router.post('/api/splose/busy-times', requireAuth, denySploseToReadOnly, scopeSp
  */
 router.get('/api/splose/patients', requireAuth, requireSploseAdmin, async (req, res) => {
   try {
-    const patients = await sploseApi.getPatients();
+    // A client Splose has no address for takes the one entered in the portal (6 Dec 2026).
+    const patients = await require('./client-addresses').overlayAddresses(await sploseApi.getPatients(), req.user.organisation_id);
     res.json({ data: patients, count: patients.length });
   } catch (err) {
     console.error('Splose patients error:', err.message);
@@ -2064,7 +2065,7 @@ router.get('/api/splose/patients', requireAuth, requireSploseAdmin, async (req, 
 router.get('/api/splose/my-patients', requireAuth, denySploseToReadOnly, scopeSplosePractitioner('query'), async (req, res) => {
   try {
     const own = (req.user.role === 'owner' || req.user.role === 'admin') ? null : String(req.query.practitionerId);
-    const patients = await sploseApi.getPatients();
+    const patients = await require('./client-addresses').overlayAddresses(await sploseApi.getPatients(), req.user.organisation_id);
     let mine = patients;
     if (own) {
       // fresh: a case the therapist just opened in Splose must show straight
