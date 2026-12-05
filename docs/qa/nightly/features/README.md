@@ -1,9 +1,12 @@
 # Nightly audit — feature folder index
 
-One row per tracker idea. "Addressed" = the real window `5a27679..172c30d`
-(2026-12-03 → 2026-12-04) touched its located files — see each
-STATUS.md and the daily brief's Technical detail for why the window is
-computed this way rather than from this checkout's own `docs/qa/nightly/`.
+One row per tracker idea. "Addressed" = the real window `172c30d..2d81cc7`
+(2026-12-04 → 2026-12-05, the one commit since the last audit) touched its
+located files — see each STATUS.md and the 2026-12-05 daily brief's §1/§7
+for why the window is computed this way rather than from a fresh checkout's
+own `docs/qa/nightly/`. Every label below was independently re-verified
+2026-12-05 (fresh guard reads + fresh test runs against commit `2d81cc7`)
+and is unchanged from 2026-12-04.
 
 | Folder | Tracker stage | Evidence label | Addressed this window | START.md |
 |---|---|---|---|---|
@@ -17,8 +20,8 @@ computed this way rather than from this checkout's own `docs/qa/nightly/`.
 | [inductions](inductions/STATUS.md) | idea | proven | no | [START](inductions/START.md) |
 | [clinical-resources](clinical-resources/STATUS.md) | idea | proven (stale browser check) | no | [START](clinical-resources/START.md) |
 | [portal-onboarding-workflow](portal-onboarding-workflow/STATUS.md) | idea | tab-unproven (Stage 1) / needs-refinement (Stage 2) / built-untested (Stage 3) | no | [START](portal-onboarding-workflow/START.md) |
-| [automated-reminders](automated-reminders/STATUS.md) | idea | needs-refinement (Snapshot) / untouched (Appt Reminders) | yes (Snapshot) | [START](automated-reminders/START.md) |
-| [portal-splose-outlook-integration-works](portal-splose-outlook-integration-works/STATUS.md) | idea | tab-unproven | yes, lightly | [START](portal-splose-outlook-integration-works/START.md) |
+| [automated-reminders](automated-reminders/STATUS.md) | idea | needs-refinement (Snapshot) / untouched (Appt Reminders) | no | [START](automated-reminders/START.md) |
+| [portal-splose-outlook-integration-works](portal-splose-outlook-integration-works/STATUS.md) | idea | tab-unproven | no | [START](portal-splose-outlook-integration-works/START.md) |
 | [opa-mobile-companion](opa-mobile-companion/STATUS.md) | idea | tab-unproven | no | [START](opa-mobile-companion/START.md) |
 
 **Never delete a folder.** Each STATUS.md is rewritten nightly; START.md

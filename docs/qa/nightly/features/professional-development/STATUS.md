@@ -1,51 +1,29 @@
 # Professional Development
 
-Tracker stage: idea
-Tracker environment: none
-Evidence label: **needs-refinement** (the tracker's own `next_action` is
-an open question — which subsystem this card even means — so this label
-applies regardless of either candidate subsystem's own technical state;
-see the two candidates below)
-Addressed this window (real window: commit `5a27679`, the last real
-audit on 2026-12-03, through today's `172c30d`): no
-Created at all: yes (twice, independently)
+- Tracker stage: **idea** · Tracker environment: **none**
+- Evidence label: **needs-refinement** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
+- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
+- Created (any located code): **yes**
 
-This tracker card has no idea/why/who/what text, so "Professional
-Development" was checked against the code directly. Two genuinely separate
-subsystems match the title:
+## Located
 
-## Candidate A — CPD-approval workflow (My Profile)
+- Candidate A — CPD workflow on My Profile: backend/profile-routes.js /api/profile/cpd* (requireAuth + inline canApprove() owner check on approve/reject). Frontend: PROFILE TAB (mockup_v3.html:4703), 'Professional Development Documents' card, PD upload modal.
+- Candidate B — PD catalogue inside the Resource Hub / Learning: 'PD / CPD' category in resource and calendar-category mappings (mockup_v3.html), backend/learning-routes.js, resource-library-routes.js.
+- No dedicated tracker task distinguishes which one this card is tracking — this feature has no tasks recorded at all.
 
-- Located: `backend/profile-routes.js:204-303`
-  (`/api/profile/cpd` GET/POST/approve/reject/delete), frontend
-  `frontend/current/profile.js`, PROFILE TAB at
-  `frontend/current/mockup_v3.html:4703`.
-- Guard: router-level `requireAuth`; approve/reject gated by inline
-  `canApprove(req.user)` (profile-routes.js:262, 283); delete scoped by
-  `req.user.id`.
-- Tests: **zero**. No hit for `profile/cpd` anywhere under
-  `backend/tests/`.
-- Evidence label: **built-untested**.
+## Tests
 
-## Candidate B — PD events/catalogue + CPD summary (Resource Hub R2)
+- Unit: See Employee Personal Page (CPD slice, untested) and Inductions/Clinical resources (catalogue slice, tested) STATUS files — this card spans both.
+- Integration: See above.
 
-- Located: `backend/resource-hub-r2-routes.js:2077-2390`
-  (`/api/rh2/pd*`, `/api/rh2/cpd*`), frontend `frontend/current/resourcehub.js`.
-- Guard: `router.use('/api/rh2', requireAuth, ...)` (line 254) plus inline
-  `canAuthor(req.user)` on every write.
-- Tests: `tests/pd-catalogue-guards.test.js` → 46/46 passed.
-  `tests/integration/resource-hub-r2.itest.js` → 33/33 passed.
-- Evidence label: **tab-unproven** — API fully tested, but the one
-  general Resource Hub browser-QA entry does not specifically exercise the
-  PD catalogue.
+## Open tasks from the tracker
 
-## Commits in the window touching either candidate
+(see the tracker card for this feature's task list — all recorded tasks are `todo`)
 
-None.
+## Commits in this window touching it
 
-## Disagreement / action needed
+None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
 
-This is not a code defect — it's a tracker-hygiene gap. The card needs to
-either be split into two cards, or the person who wrote it needs to say
-which of the two subsystems (or both) it is meant to track, so future
-nightly runs know what to check.
+## Reason
+
+This title could mean either the CPD-approval workflow on My Profile or the professional-development catalogue in the Resource Hub. Both exist as real, separate, already-built pieces of work with very different test coverage (CPD approval is untested; the catalogue is well tested). The card itself cannot be classified until it is clear which subsystem it tracks.

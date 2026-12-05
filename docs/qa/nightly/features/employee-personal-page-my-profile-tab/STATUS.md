@@ -1,61 +1,29 @@
 # Employee Personal Page (My Profile Tab)
 
-Tracker stage: idea
-Tracker environment: none
-Evidence label: **built-untested**
-Addressed this window (real window: commit `5a27679`, the last real
-audit on 2026-12-03, through today's `172c30d`): no
-Created at all: yes
+- Tracker stage: **idea** · Tracker environment: **none**
+- Evidence label: **built-untested** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
+- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
+- Created (any located code): **yes**
 
-## Located files
+## Located
 
-- Routes: `backend/profile-routes.js` (1351 lines) — personal details, work
-  locations, leave, CPD credentials/documents, notifications.
-- Frontend: `frontend/current/profile.js`; tab banner
-  `<!-- ============ PROFILE TAB ============ -->` at
-  `frontend/current/mockup_v3.html:4703`.
-- Tests: none. No file in `backend/tests/` or `backend/tests/integration/`
-  targets `profile-routes.js` directly.
+- backend/profile-routes.js — every route requireAuth-guarded; leave/CPD approve-reject additionally checks an inline canApprove(user) => user.role === 'owner' (functionally correct, but not the canonical requirePermission middleware the backend-api rule asks for — worth normalising, not a security hole)
+- Covers: leave requests + approval, CPD requests + approval, documents (upload/download/delete), credentials (add/verify)
+- Frontend: PROFILE TAB (mockup_v3.html:4703)
 
-## Guard check
+## Tests
 
-Every route has `requireAuth`. Owner/admin-elevated actions (leave
-approve/reject, CPD approve/reject, credential verify, cross-user document
-view) use inline `canApprove(user)`/`canViewAll(user)` helpers
-(profile-routes.js:35-42), consistent with the file's own header comment
-(lines 10-14: therapist self-only, admin view-all, owner approves).
-`work-schedule/:userId` additionally uses
-`requirePermission('view_all_travel')` (line 1155). Guards are present and
-correct. Minor style note: approve/reject use inline role checks rather
-than `permissions.js requirePermission`, a deviation from the stated
-convention in `.claude/rules/backend-api.md`, but functionally sound — not
-a defect.
-
-## Tests and results
-
-No test exists for leave, CPD, credentials, documents or notifications.
-`tests/onboarding-security.test.js` mentions the string `/api/profile/leave`
-once, incidentally, in an unrelated pre-employee-path-exclusion list (42/42
-passed, but proves nothing about this feature).
-
-**No test exercises submit, approve, or reject for leave or CPD — no round
-trip, not even separately.**
+- Unit: No dedicated profile-routes.js unit test file exists
+- Integration: documents and credentials ARE exercised: tests/integration/documents.itest.js, readonly-and-hardening.itest.js, audit.itest.js all hit /api/profile/documents and /api/profile/credentials and pass. Leave and CPD request/approve/reject have NO test coverage anywhere in the suite (grepped the full tests/ tree for 'profile/leave' and 'profile/cpd' — only a path-allowlist unit test mentions the URL string, nothing exercises the behaviour).
 
 ## Open tasks from the tracker
 
-- "Review Portal Structure" — todo (a manual click-through QA task, not a
-  coding task).
+(see the tracker card for this feature's task list — all recorded tasks are `todo`)
 
-## Commits in the window touching this
+## Commits in this window touching it
 
-None. `git log 5a27679..172c30d -- backend/profile-routes.js
-frontend/current/profile.js` (the real 21-commit window) is empty.
+None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
 
-## Disagreement
+## Reason
 
-The tracker's own `claude_update` said "needs-refinement... no automated
-test exercises the actual submit-then-approve-or-reject round trip" —
-implying something else about this feature IS tested. On independent
-verification, **nothing at all** is tested, which is a step more severe
-(`built-untested`, not `needs-refinement`). Flagging this because the
-existing tracker text undersold the gap.
+The leave, CPD and documents workflow is built and correctly access-controlled. Documents and credentials already have real integration-test coverage. But the leave and CPD request/approve/reject workflow — the part the task notes specifically ask to be tested — has no automated test at all.

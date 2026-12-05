@@ -1,95 +1,33 @@
 # Portal - Splose - Outlook | Integration Works
 
-Tracker stage: idea
-Tracker environment: none
-Evidence label: **tab-unproven**
-Addressed this window (real window: commit `5a27679`, the last real
-audit on 2026-12-03, through today's `172c30d` — see the daily brief's
-Technical detail for why the window had to be recomputed): yes, lightly —
-2 of the 21 real-window commits touch a located file:
-`frontend/current/splose-sync.js` (the "saved but not synced" indicator)
-via `c21ac2d`, and `mockup_v3.html`'s Smart Booking/Early Intervention
-switch via `3186b9b`. Not the "149 commits, heavy continuous activity"
-an earlier pass in this run found under a mistakenly wide 14-day lookback.
-Created at all: yes
+- Tracker stage: **idea** · Tracker environment: **none**
+- Evidence label: **tab-unproven** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
+- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
+- Created (any located code): **yes**
 
-## Located files
+## Located
 
-- Routes: `backend/calendar-routes.js`, `backend/routes.js:2330-2460`
-  (`POST /api/outlook/events`, the real booking-create path via
-  `createBookingCore`), `backend/travel-routes.js`,
-  `backend/travel-sync-routes.js`, `backend/splose-sync-routes.js`,
-  `backend/splose-match.js`, `backend/maps-routes.js` (Google Routes API
-  proxy), `backend/booking-apply.js`/`booking-rules.js`.
-- Frontend: `frontend/current/travel.js`, `splose-sync.js`,
-  `booking-route.js`, `calendar-bill-icon.js`, `outlook-tab.js`; Calendar
-  tab banner at `mockup_v3.html:5287`.
-- Tests: 53 matching unit files, 18 matching integration files.
+- backend/calendar-routes.js — /api/calendar/*, /api/therapists* (requireAuth + requireMasterCalendarAccess per route)
+- backend/routes.js — legacy POST/PUT /api/events (requireAuth)
+- backend/splose-sync-routes.js, splose-link-routes.js — Splose draft sync + practitioner linking (requireAuth + role/permission guards)
+- backend/travel-sync-routes.js, travel-routes.js — travel-time calc + Outlook mirror (requireAuth + requireAnyPermission)
+- backend/block-review-routes.js, sync-settings-routes.js — Outlook block review + sync preferences (requireAuth + denyReadOnly)
+- backend/outlook-oauth.js, outlook-embed.js, outlook-push-sweep.js — Outlook integration
+- Frontend: CALENDAR TAB (mockup_v3.html:5287), travel.js, splose-sync.js, outlook-tab.js/.html
 
-## Guard check
+## Tests
 
-`calendar-routes.js:247` `GET /api/calendar/events` → `requireAuth` only
-(read, own data). `routes.js:2343` `POST /api/outlook/events` (the real
-booking-create route) → `requireAuth` only at router level; role/caseload
-restriction is done **inline inside `createBookingCore`**, not via
-`requirePermission` middleware — a deviation from the house convention in
-`.claude/rules/backend-api.md`, but it does enforce (read_only/pre_employee
-refused, Splose-caseload scoped). `splose-sync-routes.js:128` and
-`travel-sync-routes.js:26-27` apply `router.use(path, requireAuth, …)`
-path-scoped middleware. No unguarded route found.
-
-## Behaviour verified against the tracker's own described design
-
-- Travel auto-calc: confirmed — `maps-routes.js:8`
-  `POST /api/maps/routes` proxies Google Routes API, consumed by
-  `travel.js`.
-- "Saved but not synced" indicator: confirmed —
-  `splose-sync.js:227` toggles a `splose-unsynced` CSS class on tiles.
-- Two-way Portal/Splose match: confirmed — `splose-match.js`
-  `findMatches`/`computeMatches`/`planBulkLink`.
-- Outlook: **not simply read-only** as the tracker's idea text speculated —
-  it is two-way at the event level. Portal pushes to Outlook
-  (`outlook-push-sweep.js`, push sweep with backoff), and outside-Outlook
-  bookings pull into the portal's "To check" tab via a Sync button
-  (commit `caf5584`).
-
-## Tests and results
-
-Unit — 53/53 suites, 929/929 tests passed. Integration — 18/18 suites,
-138/138 tests passed (fresh `therapy_scheduler_audit_splose_test`, 106
-migrations applied cleanly).
-
-## Browser/E2E coverage
-
-`docs/qa/BROWSER_QA_RESULTS.md`, dated **2026-08-01**, build
-`188334d`/`b7e3308`, staging only, production untested. Covers
-Outlook-not-connected states and Splose 403 boundaries but not the
-booking/travel/sync workflow itself.
+- Unit: 52 files incl. all calendar-*.test.js, splose-*.test.js, sync*.test.js, travel-*.test.js, outlook-*.test.js, block-review*.test.js — 764/764 pass
+- Integration: 15 files incl. block-review*.itest.js, calendar-category-colours.itest.js, calendar-local-first.itest.js, event-travel-plan.itest.js, events-sync.itest.js, outlook-*.itest.js, splose-*.itest.js, sync-settings.itest.js, travel-*.itest.js — 155/155 pass
 
 ## Open tasks from the tracker
 
-- "Multi Calendar Rules" — todo (confirm the workflow rules are in
-  operation; a verification task, not a coding task).
+(see the tracker card for this feature's task list — all recorded tasks are `todo`)
 
-## Commits in the window touching this
+## Commits in this window touching it
 
-In the real window (`5a27679..172c30d`, 21 commits total, 2026-12-03 to
-2026-12-04): `c21ac2d` (touches `frontend/current/splose-sync.js`) and
-`3186b9b` (touches the Smart Booking/Early Intervention switch inside
-`mockup_v3.html`). Note: this subsystem's surrounding invoicing/billing
-module is extremely active (most of the 21-commit window is invoicing),
-but that module has no tracker card of its own — see the daily brief's
-"What changed since last audit."
+None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
 
-## Disagreement
+## Reason
 
-The tracker's `claude_update` called this "fully built... but nobody has
-walked through it in a real browser since the recent calendar rewrite" —
-consistent with this run's finding. The existing browser check is 4
-months old (2026-08-01); the calendar/booking/travel/Splose/Outlook code
-itself is stable in the real window (only the 2 commits above), so the
-"recent calendar rewrite" the tracker refers to is further in the past
-than 2 days — the staleness of the browser check is the real issue, not
-a recent rewrite. The tracker's own idea text says Outlook's behaviour
-"hasn't yet [been] decided" — independently found this to be stale;
-concrete two-way push/pull behaviour already exists in code.
+The booking workflow — travel-time auto-calc, the saved-but-not-synced indicator, the two-way Portal/Splose match — is fully built with a large, fully passing automated test suite. But the only recorded browser check (docs/qa/BROWSER_QA_RESULTS.md, dated 2026-08-01) predates almost all of this subsystem's December rework (split-screen calendar, travel-line sourcing, production-load fixes) and only exercises permission boundaries, not the booking workflow itself.

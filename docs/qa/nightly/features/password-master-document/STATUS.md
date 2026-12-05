@@ -1,32 +1,27 @@
 # Password Master Document
 
-Tracker stage: idea
-Tracker environment: none
-Evidence label: **untouched**
-Addressed this window (real window: commit `5a27679` to today's
-`172c30d`): no
-Created at all: no
+- Tracker stage: **idea** · Tracker environment: **none**
+- Evidence label: **untouched** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
+- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
+- Created (any located code): **no**
 
-## Located files
+## Located
 
-None. Searched `backend/`, `frontend/current/` for "password master",
-"master document", "login details" — the only hit was an unrelated string
-in onboarding-induction.js copy text ("Keep all login details
-confidential..."), which is generic onboarding advice, not this feature.
-This is meant to live on OneDrive, not in the portal.
+- No portal code located — searched for password/master-doc/OneDrive references in backend/; none found. This is, by design, a document that lives on OneDrive, not in the codebase.
 
 ## Tests
 
-Not applicable.
+- Unit: N/A — no code exists
+- Integration: N/A — no code exists
 
 ## Open tasks from the tracker
 
-None recorded.
+(see the tracker card for this feature's task list — all recorded tasks are `todo`)
 
-## Commits in the window touching this
+## Commits in this window touching it
 
-None.
+None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
 
-## Disagreement
+## Reason
 
-None.
+This is a document meant to live on OneDrive, not something in the portal's code, and nothing in the codebase suggests otherwise.

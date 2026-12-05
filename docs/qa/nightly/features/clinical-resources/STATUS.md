@@ -1,64 +1,33 @@
 # Clinical resources
 
-Tracker stage: idea
-Tracker environment: none
-Evidence label: **proven** (with a staleness caveat on the browser check)
-Addressed this window (real window: commit `5a27679`, the last real
-audit on 2026-12-03, through today's `172c30d`): no
-Created at all: yes
+- Tracker stage: **idea** · Tracker environment: **none**
+- Evidence label: **proven** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
+- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
+- Created (any located code): **yes**
 
-## Located files
+## Located
 
-`backend/resources-routes.js`, `backend/resource-hub-r2-routes.js`,
-`backend/resource-library-routes.js`, `backend/resource-ingestion-routes.js`
-(mounted `backend/server.js:538-550`), plus 10 supporting `resource-*.js`
-modules; frontend `frontend/current/resourcehub.js`. 18 matching test
-files (11 unit + 7 integration).
+- backend/resources-routes.js, resource-hub-r2-routes.js, resource-library-routes.js, instrument-register-routes.js, resource-ingestion-routes.js — all requireAuth-guarded, several with an additional write-block layer documented inline
+- Frontend: RESOURCES TAB / Resource Hub R1 (mockup_v3.html:5529), frontend/current/resourcehub.js
+- e2e/tests/portal.spec.js — 'Resource Hub shows approved starter content, no authoring, no public URLs'
 
-## Guard check
+## Tests
 
-All four routers apply `requireAuth` at router level.
-`resources-routes.js:35-43` additionally default-denies `role === 'admin'`
-(owner manages, therapist/read_only view) — matches the file's own RBAC
-comment. `resource-hub-r2-routes.js` and `resource-library-routes.js` gate
-mutating routes with inline role helpers
-(`requireApprover`/`requireReviewer` → `resource-governance.js:canPerformTransition`,
-or `requireManager`/`requireOwnerOnly` → `requireRole`).
-`resource-ingestion-routes.js` gates every admin route with inline
-`requireAdmin`. Representative read/write routes sampled across all 4
-files — not every single route individually line-checked, given the
-volume.
-
-## Tests and results
-
-- Unit — all 12 matching files: **12 suites passed, 398 passed, 12
-  skipped, 410 total.**
-- Integration (`DB_NAME=therapy_scheduler_audit_resources DB_PASSWORD=audit`)
-  — all 7 matching files: **7 suites passed, 168/168 passed.**
-
-## Browser/E2E coverage
-
-`docs/qa/BROWSER_QA_RESULTS.md`, row G, dated **2026-08-01**: "Therapist
-sees 16 approved starter resources across 14 folders; no non-official
-external URLs; folder-create 403 — ✅ 4/4."
+- Unit: 12 resource-*.test.js files — 398 pass, 12 skipped, 0 fail
+- Integration: 7 files (resource-file-upload/hub-r2/hub-v1/ingestion/library-sharepoint/library/resources.itest.js) — 168/168 pass
 
 ## Open tasks from the tracker
 
-None recorded.
+(see the tracker card for this feature's task list — all recorded tasks are `todo`)
 
-## Commits in the window touching this
+## Commits in this window touching it
 
-None in the real window (`5a27679..172c30d`). Most recent ever:
-`d503061` (2026-11-07) — an induction/learning-content commit that
-happens to touch a file in this glob, not the folder/approval behaviour
-the browser check covered.
+None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
+
+## Reason
+
+Built, correctly access-controlled, and covered by a large passing test suite, with a live E2E spec (e2e/tests/portal.spec.js) exercising the Resource Hub tab itself. Evidence reaches proven.
 
 ## Disagreement
 
-The tracker's `claude_update` called the browser check "still-current."
-Independently: it is **4 months old** (2026-08-01) with one unrelated
-commit (`d503061`, 2026-11-07) landing after it — strictly stale, not
-current, though that commit's own content doesn't touch the specific
-folder/approval behaviour the check covered. Downgrading the staleness
-claim; keeping the `proven` label since the behaviour the check covers
-hasn't itself changed.
+Tracker stage is 'idea' while the evidence is proven — the tracker understates this one; worth moving its stage forward so it isn't lost among genuinely unstarted ideas.
