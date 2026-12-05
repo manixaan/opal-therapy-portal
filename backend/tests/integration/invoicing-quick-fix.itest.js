@@ -232,7 +232,8 @@ describe('a line "edited" only by rounding is not an edit (migration 108)', () =
     await db.pool.query(sql);
     const { rows: marks } = await db.pool.query(`SELECT id, is_overridden FROM invoice_lines WHERE id = ANY($1::uuid[])`, [[a.line.id, b.line.id]]);
     expect(Object.fromEntries(marks.map(m => [m.id, m.is_overridden]))).toEqual({ [a.line.id]: false, [b.line.id]: true });
-    // Both sessions run longer on the calendar: 50 → 80 min. Both follow it (owner, 4 Dec 2026).
+    // Both sessions run longer on the calendar: 50 → 80 min. The un-edited line follows it;
+    // the real edit is held as edited (owner, 5 Dec 2026) and nothing is asked.
     await db.pool.query(`UPDATE events SET end_time = start_time + interval '80 minutes' WHERE id = ANY($1::uuid[])`, [[ev1, ev2]]);
     await run(agent, day(0), day(4));
     const a2 = active((await detail(agent, a.inv.id)).lines).find(l => l.id === a.line.id);
@@ -240,9 +241,9 @@ describe('a line "edited" only by rounding is not an edit (migration 108)', () =
     expect(Number(a2.quantity)).toBeCloseTo(1.3333, 4);         // priced from the calendar again: 80 min
     expect(Number(a2.amount)).toBeCloseTo(258.65, 2);           // 80/60 × $193.99
     const b2 = active((await detail(agent, b.inv.id)).lines).find(l => l.id === b.line.id);
-    expect(b2.is_overridden).toBe(false);                       // the calendar changed: priced from it again
-    expect(Number(b2.amount)).toBeCloseTo(258.65, 2);
-    expect(b2.calculation.editReplacedByCalendar.edited.unit_price).toBe('150.00');
+    expect(b2.is_overridden).toBe(true);                        // held as edited
+    expect(b2.unit_price).toBe('150.00');
+    expect(Number(b2.amount)).toBeCloseTo(Number(b.line.quantity) * 150, 1);
     expect(await openIssues(agent, 'CALENDAR_CHANGED_SINCE_EDIT')).toHaveLength(0);
   });
 });

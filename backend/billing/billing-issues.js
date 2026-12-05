@@ -51,7 +51,9 @@ const RETIRED_ISSUE_TYPES = Object.freeze(['CLIENT_PROFILE_MISSING', 'EARLY_INTE
   // Report blocks bill automatically (owner, 4 Dec 2026) — nothing left to ask.
   'REPORT_NOT_BILLED',
   // Splose unreadable is logged, not shown (owner, 4 Dec 2026) — nothing to act on.
-  'SPLOSE_UNAVAILABLE']);
+  'SPLOSE_UNAVAILABLE',
+  // A hand-edited line is held as edited (owner, 5 Dec 2026): a calendar change no longer asks about it.
+  'CALENDAR_CHANGED_SINCE_EDIT']);
 
 async function closeRetired(q, orgId) {
   await q.query(

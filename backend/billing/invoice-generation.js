@@ -53,6 +53,32 @@ const RECIPIENT_ISSUES = new Set(['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING']
 const FINAL_STATUSES = ['READY', 'SENT', 'PART_PAID', 'PAID'];
 const COMPONENT_WORDS = { SESSION: 'session', NF2F: 'non-face-to-face', TRAVEL_LABOUR: 'travel time', TRAVEL_KM: 'travel km' };
 
+/*
+ * The calendar is the truth (owner, 5 Dec 2026): an invoice follows every
+ * calendar change by itself until it has gone out — a draft, or a finalised
+ * (Ready) invoice not yet emailed / SMSed / copied to Xero / paid. Only a sent
+ * invoice is held, and only then does a change raise "no longer matches".
+ * The test mirrors invoice-delivery.js revert(): what can be reverted can be updated.
+ */
+const UPDATABLE_SQL = a => `(${a}.status IN ('DRAFT','NEEDS_ATTENTION') OR (${a}.status = 'READY'
+  AND (${a}.sent_status = 'NOT_SENT' OR (${a}.sent_status = 'FAILED' AND COALESCE(${a}.email_send_count, 0) = 0))
+  AND COALESCE(${a}.sms_status, 'NOT_SENT') NOT IN ('SENT','SENDING')
+  AND COALESCE(${a}.amount_paid, 0) = 0
+  AND NOT EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = ${a}.id AND xl.state IN ('PUSHED','PENDING'))))`;
+/** A claim's invoice still follows the calendar (loadClaims sets invoice_updatable). */
+function isUpdatable(claim) {
+  return !!claim && (claim.invoice_updatable === true || (claim.invoice_updatable == null && OPEN_STATUSES.includes(claim.invoice_status)));
+}
+/** A finalised-but-unsent invoice's line: only a real change is written (no PDF churn). */
+function lineChanged(claim, line) {
+  return String(claim.item_code || '') !== String(line.itemCode || '')
+    || String(claim.description || '') !== String(line.description || '').slice(0, 500)
+    || M.toQtyE4(claim.quantity) !== line.quantityE4
+    || M.toCents(claim.unit_price) !== line.unitCents
+    || M.toCents(claim.amount) !== line.amountCents
+    || Number(claim.duration_minutes ?? -1) !== Number(line.durationMinutes ?? -1);
+}
+
 /**
  * What an existing line was last computed as: for an owner-edited line, the
  * values the first edit replaced (calculation.overrides[0].from); otherwise
@@ -79,15 +105,16 @@ function describeDifference(base, line) {
 }
 
 /**
- * A line the run must not change — an owner-edited draft line, or a line on a
- * finalised/sent invoice — whose source the calendar now prices differently
+ * A line the run must not change — a line on an invoice that has gone out
+ * (sent, in Xero, paid) — whose source the calendar now prices differently
  * (line) or no longer bills (line = null). Raises an issue; never edits the line.
  */
 function flagLockedLine(issues, claim, line, who) {
   if (!claim || claim.line_status !== 'ACTIVE') return;
-  const open = OPEN_STATUSES.includes(claim.invoice_status);
-  if (open && !claim.is_overridden) return;
-  if (!open && !FINAL_STATUSES.includes(claim.invoice_status)) return;
+  // An invoice that still follows the calendar was updated instead; a hand-edited
+  // line on it is held as edited (owner, 5 Dec 2026) — neither raises anything.
+  if (isUpdatable(claim)) return;
+  if (!FINAL_STATUSES.includes(claim.invoice_status)) return;
   let diff;
   if (line) {
     const base = computedBaseline(claim);
@@ -98,10 +125,8 @@ function flagLockedLine(issues, claim, line, who) {
     diff = 'the calendar no longer bills it (cancelled, deleted or marked not billable)';
   }
   const what = `${COMPONENT_WORDS[claim.component] || 'line'} line for ${who.clientName || 'the client'} on ${S.displayDate(who.serviceDate)}`;
-  const type = open ? 'CALENDAR_CHANGED_SINCE_EDIT' : 'INVOICED_LINE_DIFFERS';
-  const message = open
-    ? `The edited ${what} was left as edited, but the calendar has changed since: ${diff}. Check the line on the draft.`
-    : `Invoice ${claim.invoice_number || ''} (${String(claim.invoice_status).toLowerCase().replace('_', ' ')}) has a ${what} that no longer matches the calendar: ${diff}. The invoice was not changed; credit or re-bill it if needed.`;
+  const type = 'INVOICED_LINE_DIFFERS';
+  const message = `Invoice ${claim.invoice_number || ''} (${String(claim.invoice_status).toLowerCase().replace('_', ' ')}) has a ${what} that no longer matches the calendar: ${diff}. The invoice was not changed; credit or re-bill it if needed.`;
   issues.raise(type, { eventId: who.eventId, clientId: who.clientId, practitionerId: who.practitionerId, serviceDate: who.serviceDate,
     invoiceId: claim.invoice_id, extraKey: claim.id, message,
     fixTarget: { kind: 'invoice', invoiceId: claim.invoice_id, eventId: who.eventId, date: who.serviceDate } });
@@ -1042,7 +1067,7 @@ function claimKey(eventId, component, clientId) {
 async function loadClaims(tx, eventIds) {
   if (!eventIds.length) return new Map();
   const { rows } = await tx.query(
-    `SELECT l.*, i.status AS invoice_status, i.invoice_number
+    `SELECT l.*, i.status AS invoice_status, i.invoice_number, ${UPDATABLE_SQL('i')} AS invoice_updatable
        FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
       WHERE l.calendar_event_id = ANY($1::uuid[]) AND l.line_status IN ('ACTIVE','REMOVED')`, [eventIds]);
   return new Map(rows.map(r => [claimKey(r.calendar_event_id, r.component, r.client_id), r]));
@@ -1174,34 +1199,25 @@ async function updateLine(tx, lineId, line, extra) {
       M.fromCents(line.amountCents), JSON.stringify(line.calculation || {}), extra.practitionerId || null, extra.sortOrder || 0]);
 }
 
-/**
- * A hand-edited line on an open draft whose calendar has changed since the
- * edit is priced from the calendar again (owner, 4 Dec 2026): the calendar is
- * the source of truth, so a change there updates the invoice instead of asking.
- * The edit is kept in the line's history (calculation.earlierEdits +
- * editReplacedByCalendar) and the audit trail; `overrides` starts empty again,
- * so a later edit is measured from this pricing. While the calendar still prices
- * the line as it did when it was edited, the edit stands. Returns true when
- * the line was re-priced.
+/*
+ * A hand-edited line is held as edited (owner, 5 Dec 2026): the calendar no
+ * longer re-prices it (the 4 Dec 2026 re-price-after-edit rule is retired).
+ * Its work leaving the calendar (cancelled, deleted, no longer billable)
+ * still takes it off the invoice; the owner can restore it.
  */
-async function repriceEditedLine(tx, { orgId, userId, claim, line, extra }) {
-  const base = computedBaseline(claim);
-  if (!base) return false;                       // no record of what it was before the edit: leave it
-  const diff = describeDifference(base, line);
-  if (!diff) return false;                       // calendar unchanged since the edit: the edit stands
-  const prev = claim.calculation || {};
-  const edited = { quantity: claim.quantity, unit_price: claim.unit_price, amount: claim.amount,
-    description: claim.description, item_code: claim.item_code };
-  const calculation = { ...(line.calculation || {}),
-    overrides: [],
-    earlierEdits: [].concat(Array.isArray(prev.earlierEdits) ? prev.earlierEdits : [], Array.isArray(prev.overrides) ? prev.overrides : []),
-    editReplacedByCalendar: { at: new Date().toISOString(), change: diff, edited } };
-  await updateLine(tx, claim.id, { ...line, calculation }, extra);
-  await tx.query(`UPDATE invoice_lines SET is_overridden = FALSE WHERE id = $1`, [claim.id]);
-  await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_repriced_after_edit', entityType: 'invoice_line',
-    entityId: claim.id, invoiceId: claim.invoice_id, before: edited,
-    after: { quantity: M.qtyToString(line.quantityE4), unit_price: M.fromCents(line.unitCents), amount: M.fromCents(line.amountCents) },
-    reason: `The calendar changed since this line was edited (${diff}); priced from the calendar again` });
+
+/**
+ * Write the calendar's version of a claimed line. On a draft it is always
+ * written; on a finalised-but-unsent invoice only when something on the line
+ * changed — that invoice is then re-totalled and its final PDF made again.
+ * Returns true when the line was written.
+ */
+async function writeClaimLine(tx, book, claim, line, extra) {
+  if (claim.invoice_status === 'READY') {
+    if (!lineChanged(claim, line)) return false;
+  }
+  book.touch(claim.invoice_id);
+  await updateLine(tx, claim.id, line, extra);
   return true;
 }
 
@@ -1252,6 +1268,24 @@ async function refreshDraft(tx, invoiceId, { profile, payer, recipientIssues }) 
        FROM invoice_lines l LEFT JOIN users u ON u.id = l.practitioner_user_id WHERE l.invoice_id = $1`, [invoiceId]);
   const t = S.invoiceTotals(lines);
   const practitioners = [...new Set(lines.filter(l => l.line_status === 'ACTIVE' && l.practitioner_name).map(l => l.practitioner_name))];
+  // A finalised, unsent invoice the calendar changed (owner, 5 Dec 2026): it stays
+  // Ready with its number and recipient; totals follow, and its old final PDF is
+  // kept as history (the caller makes a new one after commit). With no work left
+  // on it, it goes back to a draft.
+  const { rows: [cur] } = await tx.query(`SELECT status FROM invoices WHERE id = $1`, [invoiceId]);
+  if (cur && cur.status === 'READY') {
+    const active = lines.some(l => l.line_status === 'ACTIVE');
+    await tx.query(
+      `UPDATE invoices SET subtotal = $2, gst_total = $3, total = $4, practitioner_names = COALESCE($5, practitioner_names),
+              is_stale = FALSE, stale_reason = NULL, source_changed_after_finalise = FALSE,
+              status = CASE WHEN $6 THEN 'READY' ELSE 'DRAFT' END,
+              finalised_at = CASE WHEN $6 THEN finalised_at END, finalised_by_user_id = CASE WHEN $6 THEN finalised_by_user_id END,
+              updated_at = NOW()
+        WHERE id = $1 AND status = 'READY'`,
+      [invoiceId, M.fromCents(t.subtotalCents), M.fromCents(t.gstCents), M.fromCents(t.totalCents), practitioners.join(', ') || null, active]);
+    await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
+    return { ...t, followedCalendar: active ? 'READY' : 'DRAFT' };
+  }
   const status = recipientIssues && recipientIssues.length ? 'NEEDS_ATTENTION' : 'DRAFT';
   await tx.query(
     `UPDATE invoices SET subtotal = $2, gst_total = $3, total = $4, practitioner_names = $5,
@@ -1460,7 +1494,7 @@ async function saveRun(q, opts, plan) {
       const { rows: gone } = await tx.query(
         `UPDATE invoice_lines l SET line_status = 'VOIDED', removed_reason = $3, removed_at = NOW(), updated_at = NOW()
            FROM invoices i
-          WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
+          WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND ${UPDATABLE_SQL('i')}
             AND l.calendar_event_id = $2 AND l.line_status = 'ACTIVE' AND l.is_overridden IS NOT TRUE
             AND ($4::text IS NULL OR l.client_id = $4::text)
         RETURNING l.invoice_id, l.id, l.component, l.amount`, [orgId, m.eventId, `Invoiced in Splose (${m.number})`, m.clientId]);
@@ -1487,24 +1521,21 @@ async function saveRun(q, opts, plan) {
         const claim = claims.get(`${ev.id}|${line.component}`);
         const extra = { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id, taxTreatment: settings.defaultTaxTreatment,
           tripId: opts.trip ? opts.trip.id : null, sortOrder: sortKey(ev, line.component) };
-        if (line.component !== 'SESSION' && !allocationId && (!claim || OPEN_STATUSES.includes(claim.invoice_status))) {
+        if (line.component !== 'SESSION' && !allocationId && (!claim || isUpdatable(claim))) {
           allocationId = await insertAllocation(tx, orgId, runId, s, settings);
           summary.travelAllocations++;
         }
         extra.travelAllocationId = line.component === 'SESSION' ? null : allocationId;
         const who = { eventId: ev.id, clientId: ev.client_id, clientName: ev.client_name, practitionerId: ev.user_id, serviceDate: ev.local_date };
         if (claim) {
-          if (!OPEN_STATUSES.includes(claim.invoice_status)) {
+          if (!isUpdatable(claim)) {
             if (!alreadyCounted.has(ev.id)) { alreadyCounted.add(ev.id); summary.alreadyInvoiced++; }
-            flagLockedLine(issues, claim, line, who); // a sent/finalised line is never changed, only flagged
+            flagLockedLine(issues, claim, line, who); // a sent line is never changed, only flagged
             continue;
           }
           if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
-          book.touch(claim.invoice_id);
-          // An edited line: the edit stands until the calendar changes, then the calendar prices it again.
-          if (claim.is_overridden) { if (await repriceEditedLine(tx, { orgId, userId, claim, line, extra })) summary.linesUpdated++; continue; }
-          await updateLine(tx, claim.id, line, extra);
-          summary.linesUpdated++;
+          if (claim.is_overridden) { if (claim.invoice_status !== 'READY') book.touch(claim.invoice_id); continue; }   // held as edited
+          if (await writeClaimLine(tx, book, claim, line, extra)) summary.linesUpdated++;
         } else {
           const invoiceId = await book.forClient(ev.client_id, s.profile, s.payer, { from, to, tripId: opts.trip ? opts.trip.id : null });
           await insertLine(tx, orgId, invoiceId, line, extra);
@@ -1518,11 +1549,11 @@ async function saveRun(q, opts, plan) {
       if (s.travel || s.res.telehealth) {
         for (const comp of ['TRAVEL_LABOUR', 'TRAVEL_KM']) {
           const claim = claims.get(`${ev.id}|${comp}`);
-          if (claim && !plannedComponents.has(comp) && !s.travelByTrip && !OPEN_STATUSES.includes(claim.invoice_status)) {
-            flagLockedLine(issues, claim, null, travelWho); // finalised: flagged, never changed
+          if (claim && !plannedComponents.has(comp) && !s.travelByTrip && !isUpdatable(claim)) {
+            flagLockedLine(issues, claim, null, travelWho); // sent: flagged, never changed
           }
-          // On a draft it leaves, edited or not: the calendar decides (owner, 4 Dec 2026).
-          if (claim && !plannedComponents.has(comp) && OPEN_STATUSES.includes(claim.invoice_status)
+          // On an invoice that follows the calendar it leaves, edited or not (owner, 4–5 Dec 2026).
+          if (claim && !plannedComponents.has(comp) && isUpdatable(claim)
               && claim.line_status === 'ACTIVE') {
             await tx.query(`UPDATE invoice_lines SET line_status = 'VOIDED', removed_reason = $2, removed_at = NOW(), updated_at = NOW() WHERE id = $1`,
               [claim.id, 'Recalculation produced no claimable amount for this component']);
@@ -1545,12 +1576,10 @@ async function saveRun(q, opts, plan) {
         tripId: null, sortOrder: sortKey(nf2fAnchor(sessions, clientId, n.block), 'NF2F') };
       const nfWho = { eventId: n.block.id, clientId, clientName: n.part.clientName, practitionerId: n.block.user_id, serviceDate: n.block.local_date };
       if (claim) {
-        if (!OPEN_STATUSES.includes(claim.invoice_status)) { summary.alreadyInvoiced++; flagLockedLine(issues, claim, line, nfWho); continue; }
+        if (!isUpdatable(claim)) { summary.alreadyInvoiced++; flagLockedLine(issues, claim, line, nfWho); continue; }
         if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
-        book.touch(claim.invoice_id);
-        if (claim.is_overridden) { if (await repriceEditedLine(tx, { orgId, userId, claim, line, extra })) summary.linesUpdated++; continue; }
-        await updateLine(tx, claim.id, line, extra);
-        summary.linesUpdated++;
+        if (claim.is_overridden) { if (claim.invoice_status !== 'READY') book.touch(claim.invoice_id); continue; }   // held as edited
+        if (await writeClaimLine(tx, book, claim, line, extra)) summary.linesUpdated++;
       } else {
         const invoiceId = await book.forClient(clientId, n.profile, n.payer, { from, to, tripId: null });
         await insertLine(tx, orgId, invoiceId, line, extra);
@@ -1571,7 +1600,7 @@ async function saveRun(q, opts, plan) {
       `UPDATE invoice_lines l SET line_status = 'VOIDED', removed_reason = 'Non-face-to-face time no longer billable for this client',
               removed_at = NOW(), updated_at = NOW()
          FROM invoices i
-        WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
+        WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND ${UPDATABLE_SQL('i')}
           AND l.line_status = 'ACTIVE' AND l.component = 'NF2F'
           AND l.service_date BETWEEN $2::date AND $3::date
           AND NOT ((l.calendar_event_id::text || '|' || l.client_id) = ANY($4::text[]))${nfScope}
@@ -1587,7 +1616,7 @@ async function saveRun(q, opts, plan) {
          FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
          LEFT JOIN billing_profiles bp ON bp.organisation_id = l.organisation_id AND bp.client_id = l.client_id
         WHERE i.organisation_id = $1 AND l.line_status = 'ACTIVE' AND l.component = 'NF2F' AND l.calendar_event_id IS NOT NULL
-          AND (i.status IN ('READY','SENT','PART_PAID','PAID') OR (i.status IN ('DRAFT','NEEDS_ATTENTION') AND l.is_overridden IS TRUE))
+          AND i.status IN ('READY','SENT','PART_PAID','PAID') AND NOT ${UPDATABLE_SQL('i')}
           AND l.service_date BETWEEN $2::date AND $3::date
           AND NOT ((l.calendar_event_id::text || '|' || l.client_id) = ANY($4::text[]))${nfScope}`, nfParams);
     for (const c of nfLocked) {
@@ -1602,7 +1631,7 @@ async function saveRun(q, opts, plan) {
       const { rows: replaced } = await tx.query(
         `UPDATE invoice_lines l SET line_status = 'REMOVED', removed_reason = 'Replaced by the calendar case-noting block', removed_at = NOW(), updated_at = NOW()
            FROM invoices i, invoice_lines s
-          WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
+          WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND ${UPDATABLE_SQL('i')}
             AND l.line_status = 'ACTIVE' AND l.client_id = $2 AND l.calculation->>'method' = 'case_note'
             AND s.calendar_event_id::text = l.calculation->>'caseNoteFor' AND s.component = 'SESSION'
             AND s.service_date BETWEEN $3::date - 7 AND $3::date
@@ -1619,7 +1648,8 @@ async function saveRun(q, opts, plan) {
     const actClaims = new Map();
     if (actIds.length) {
       const { rows } = await tx.query(
-        `SELECT l.*, i.status AS invoice_status, i.invoice_number FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+        `SELECT l.*, i.status AS invoice_status, i.invoice_number, ${UPDATABLE_SQL('i')} AS invoice_updatable
+           FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
           WHERE l.organisation_id = $1 AND l.splose_activity_id = ANY($2::text[]) AND l.line_status IN ('ACTIVE','REMOVED')`, [orgId, actIds]);
       for (const r of rows) actClaims.set(r.splose_activity_id, r);
     }
@@ -1635,12 +1665,10 @@ async function saveRun(q, opts, plan) {
       const extra = { clientId: a.clientId, practitionerId: a.practitioner.userId, taxTreatment: settings.defaultTaxTreatment,
         tripId: null, sortOrder: sortKey({ start_time: a.activity.start }, 'SPLOSE_ACTIVITY'), sploseActivityId: a.id };
       if (claim) {
-        if (!OPEN_STATUSES.includes(claim.invoice_status)) { summary.alreadyInvoiced++; continue; }
+        if (!isUpdatable(claim)) { summary.alreadyInvoiced++; continue; }
         if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
-        book.touch(claim.invoice_id);
-        if (claim.is_overridden) continue;
-        await updateLine(tx, claim.id, line, extra);
-        summary.linesUpdated++;
+        if (claim.is_overridden) { if (claim.invoice_status !== 'READY') book.touch(claim.invoice_id); continue; }
+        if (await writeClaimLine(tx, book, claim, line, extra)) summary.linesUpdated++;
       } else {
         const invoiceId = await book.forClient(a.clientId, a.profile, a.payer, { from, to, tripId: null });
         await insertLine(tx, orgId, invoiceId, line, extra);
@@ -1660,7 +1688,7 @@ async function saveRun(q, opts, plan) {
         `UPDATE invoice_lines l SET line_status = 'VOIDED', removed_reason = 'Splose support activity no longer billable here',
                 removed_at = NOW(), updated_at = NOW()
            FROM invoices i
-          WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
+          WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND ${UPDATABLE_SQL('i')}
             AND l.line_status = 'ACTIVE' AND l.component = 'SPLOSE_ACTIVITY' AND l.is_overridden IS NOT TRUE
             AND l.service_date BETWEEN $2::date AND $3::date
             AND NOT (l.splose_activity_id = ANY($4::text[]))${aScope}
@@ -1678,13 +1706,13 @@ async function saveRun(q, opts, plan) {
       const { rows } = await tx.query(
         `SELECT l.invoice_id, l.client_id, l.service_date, l.calendar_event_id::text AS source_id, i.invoice_number
            FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-          WHERE l.calendar_event_id = ANY($1::uuid[]) AND l.line_status = 'ACTIVE' AND i.status NOT IN ('DRAFT','NEEDS_ATTENTION','VOID')`,
+          WHERE l.calendar_event_id = ANY($1::uuid[]) AND l.line_status = 'ACTIVE' AND i.status <> 'VOID' AND NOT ${UPDATABLE_SQL('i')}`,
         [plan.splose.invoicedEventIds]);
       doubleClaims.push(...rows);
     }
     for (const id of plan.splose.invoicedActivityIds) {
       const c = actClaims.get(id);
-      if (c && c.line_status === 'ACTIVE' && !OPEN_STATUSES.includes(c.invoice_status) && c.invoice_status !== 'VOID') {
+      if (c && c.line_status === 'ACTIVE' && !isUpdatable(c) && c.invoice_status !== 'VOID') {
         doubleClaims.push({ invoice_id: c.invoice_id, client_id: c.client_id, service_date: c.service_date, source_id: id, invoice_number: c.invoice_number });
       }
     }
@@ -1705,7 +1733,7 @@ async function saveRun(q, opts, plan) {
       `UPDATE invoice_lines l SET line_status = 'VOIDED', removed_reason = 'Source calendar event is no longer billable',
               removed_at = NOW(), updated_at = NOW()
          FROM invoices i
-        WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND i.status IN ('DRAFT','NEEDS_ATTENTION')
+        WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND ${UPDATABLE_SQL('i')}
           AND l.line_status = 'ACTIVE' AND l.component IN ('SESSION','TRAVEL_LABOUR','TRAVEL_KM')
           AND l.service_date BETWEEN $2::date AND $3::date
           AND (l.calendar_event_id IS NULL OR NOT (l.calendar_event_id = ANY($4::uuid[])))${dropScope}
@@ -1715,14 +1743,14 @@ async function saveRun(q, opts, plan) {
       await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: d.id,
         invoiceId: d.invoice_id, before: { component: d.component, amount: d.amount }, reason: 'Source calendar event is no longer billable' });
     }
-    // Edited draft lines and sent/finalised lines whose event no longer bills: flagged, never changed.
+    // Sent lines whose event no longer bills: flagged, never changed.
     if (!opts.eventIds || !opts.eventIds.length) {
       const { rows: locked } = await tx.query(
         `SELECT l.*, i.status AS invoice_status, i.invoice_number, to_char(l.service_date,'YYYY-MM-DD') AS sd, bp.participant_name AS client_name
            FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
            LEFT JOIN billing_profiles bp ON bp.organisation_id = l.organisation_id AND bp.client_id = l.client_id
           WHERE i.organisation_id = $1 AND l.line_status = 'ACTIVE' AND l.component IN ('SESSION','TRAVEL_LABOUR','TRAVEL_KM')
-            AND (i.status IN ('READY','SENT','PART_PAID','PAID') OR (i.status IN ('DRAFT','NEEDS_ATTENTION') AND l.is_overridden IS TRUE))
+            AND i.status IN ('READY','SENT','PART_PAID','PAID') AND NOT ${UPDATABLE_SQL('i')}
             AND l.service_date BETWEEN $2::date AND $3::date
             AND l.calendar_event_id IS NOT NULL AND NOT (l.calendar_event_id = ANY($4::uuid[]))${dropScope}`, dropParams);
       for (const c of locked) {
@@ -1735,6 +1763,7 @@ async function saveRun(q, opts, plan) {
     if (opts.extraPhase) await opts.extraPhase(tx, { runId, book, plan, summary, clientRecipient, profiles });
 
     // Totals, status and recipient snapshot for every touched draft.
+    const refinal = [];   // finalised, unsent invoices the calendar changed: a new final PDF after commit
     await book.mergeSplits();
     for (const [invoiceId, info] of book.touched) {
       const { rows: [inv] } = await tx.query(`SELECT client_id, total FROM invoices WHERE id = $1`, [invoiceId]);
@@ -1748,6 +1777,13 @@ async function saveRun(q, opts, plan) {
       }
       const before = M.toCents(inv.total);
       const t = await refreshDraft(tx, invoiceId, rec);
+      if (t.followedCalendar === 'READY') refinal.push(invoiceId);
+      if (t.followedCalendar) {
+        await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.followed_calendar', entityType: 'invoice', entityId: invoiceId,
+          invoiceId, before: { status: 'READY', total: M.fromCents(before) }, after: { status: t.followedCalendar, total: M.fromCents(t.totalCents), runId },
+          reason: t.followedCalendar === 'READY' ? 'Finalised but not sent: updated from the calendar; final PDF made again'
+            : 'Finalised but not sent: none of its calendar work bills any more, so it is a draft again' });
+      }
       if (info.created) summary.invoicesCreated++;
       else summary.invoicesUpdated++;
       summary.totalCents += t.totalCents;
@@ -1780,6 +1816,7 @@ async function saveRun(q, opts, plan) {
       after: { kind: opts.kind || 'NORMAL', from, to, practitionerIds: opts.practitionerIds || 'all',
         invoicesCreated: summary.invoicesCreated, invoicesUpdated: summary.invoicesUpdated, total: summary.total } });
     await tx.query('COMMIT');
+    summary.refinalised = await remakeFinalPdfs(q, orgId, userId, refinal);
     return { runId, summary };
   } catch (err) {
     await tx.query('ROLLBACK').catch(() => {});
@@ -1789,5 +1826,23 @@ async function saveRun(q, opts, plan) {
   }
 }
 
+/**
+ * A new final PDF for each finalised, unsent invoice the run just updated.
+ * After the commit (rendering is slow); a failure leaves the invoice Ready
+ * without a final PDF, and the next view/send makes one (lifecycle.currentPdf
+ * → ensureFinalPdf). Never fails the run.
+ */
+async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
+  if (!invoiceIds.length) return 0;
+  const Life = require('./invoice-lifecycle');
+  let n = 0;
+  for (const id of invoiceIds) {
+    try { if (await Life.ensureFinalPdf({ pool: q, orgId, userId, invoiceId: id })) n++; }
+    catch (e) { console.error('invoicing: final PDF not remade after a calendar change:', e && e.message); }
+  }
+  return n;
+}
+
 module.exports = {
+  UPDATABLE_SQL, isUpdatable, lineChanged,
   isEarlyIntervention, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

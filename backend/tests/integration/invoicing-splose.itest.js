@@ -265,15 +265,27 @@ describe('sessions synced from Splose that Splose has already invoiced', () => {
     expect(s).toMatchObject({ sessionsIncluded: 1, invoicedInSplose: 1 });
     expect(live(await allLines(agent), 'SESSION').map(l => l.service_date.slice(0, 10))).toEqual([day(1)]);
 
-    // Finalise A2's invoice in Opal; Splose then invoices A2 too → double billing is flagged, never rewritten.
+    // Finalise A2's invoice in Opal (not sent); Splose then invoices A2 too → the unsent
+    // invoice follows (owner, 5 Dec 2026): the work leaves it, and with nothing left it is a draft again.
     const [inv] = await invoices(agent);
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    fake.appointments[1].patients[0].invoiceId = 888;
+    s = await run(agent, day(0), day(1));
+    expect(await openIssues(org.id, 'SPLOSE_DOUBLE_BILLED')).toHaveLength(0);
+    let d = await detail(agent, inv.id);
+    expect(d.invoice.status).toBe('DRAFT');
+    expect(live(d.lines, 'SESSION')).toHaveLength(0);
+
+    // Once sent, the same thing is double billing: flagged, never rewritten.
+    fake.appointments[1].patients[0].invoiceId = null;
+    await db.pool.query(`UPDATE invoice_lines SET line_status = 'ACTIVE', removed_reason = NULL, removed_at = NULL WHERE invoice_id = $1`, [inv.id]);
+    await db.pool.query(`UPDATE invoices SET status = 'SENT', sent_status = 'SENT', sent_at = NOW(), finalised_at = NOW() WHERE id = $1`, [inv.id]);
     fake.appointments[1].patients[0].invoiceId = 888;
     s = await run(agent, day(0), day(1));
     const dbl = await openIssues(org.id, 'SPLOSE_DOUBLE_BILLED');
     expect(dbl).toHaveLength(1);
     expect(dbl[0].invoice_id).toBe(inv.id);
-    expect((await detail(agent, inv.id)).invoice.status).toBe('READY');
+    expect((await detail(agent, inv.id)).invoice.status).toBe('SENT');
 
     // Splose unreadable: the portal still drafts a new Splose-synced session. Nothing goes
     // to Needs attention — there is nothing to act on (owner, 4 Dec 2026); the run says why.

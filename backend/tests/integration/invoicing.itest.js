@@ -409,7 +409,8 @@ describe('normal invoicing', () => {
     await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
     const third = await run(agent, day(0), day(4));
-    expect(third).toMatchObject({ invoicesCreated: 0, alreadyInvoiced: 3, linesAdded: 0 });
+    // Finalised but not sent: it still follows the calendar (owner, 5 Dec 2026) — never a second invoice.
+    expect(third).toMatchObject({ invoicesCreated: 0, alreadyInvoiced: 0, linesAdded: 0 });
     expect(await invoices(agent)).toHaveLength(1);
   });
 
@@ -684,7 +685,7 @@ describe('normal invoicing', () => {
     expect(after.map(s => s.unit_price).sort()).toEqual(['193.99', '200.00']);
   });
 
-  test('L — event change: draft goes stale and regenerates; finalised is flagged, never rewritten', async () => {
+  test('L — event change: draft goes stale and regenerates; a finalised, unsent invoice follows the calendar with a new final PDF', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -712,11 +713,34 @@ describe('normal invoicing', () => {
     expect(d.invoice.is_stale).toBe(false);
     expect(byComp(d.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.7500', amount: '145.49' });
 
-    const f = await detail(agent, fin.id);
+    // Finalised, not sent (owner, 5 Dec 2026): no "changed after finalisation" alarm; the next run updates it.
+    let f = await detail(agent, fin.id);
+    expect(f.invoice.source_changed_after_finalise).toBe(false);
+    expect(f.issues.map(i => i.issue_type)).not.toContain('SOURCE_CHANGED_AFTER_FINALISE');
+    expect(finalBefore.documents.filter(x => x.is_final)).toHaveLength(1);
+    await run(agent, day(0), day(1));
+    f = await detail(agent, fin.id);
+    expect(f.invoice).toMatchObject({ status: 'READY', invoice_number: finalBefore.invoice.invoice_number, total: '145.49' });
+    expect(byComp(f.lines, 'SESSION')[0]).toMatchObject({ quantity: '0.7500', amount: '145.49' });
+    const finals = f.documents.filter(x => x.is_final);
+    expect(finals).toHaveLength(1);                                       // a new final PDF …
+    expect(finals[0].version).toBeGreaterThan(finalBefore.documents[0].version);
+    expect(f.documents.length).toBe(finalBefore.documents.length + 1);   // … the old one kept as history
+    const { rows: audit } = await db.pool.query(`SELECT action FROM billing_audit_events WHERE entity_id = $1 AND action IN ('invoice.followed_calendar','invoice.final_pdf_remade')`, [fin.id]);
+    expect(audit.map(a => a.action).sort()).toEqual(['invoice.final_pdf_remade', 'invoice.followed_calendar']);
+    // A run that changes nothing does not make another PDF.
+    await run(agent, day(0), day(1));
+    expect((await detail(agent, fin.id)).documents.length).toBe(f.documents.length);
+
+    // Sent: the change is flagged and the invoice is never rewritten.
+    expect((await agent.post(`/api/invoicing/invoices/${fin.id}/mark-sent`).send({ sentTo: 'pm@example.test' })).status).toBe(200);
+    await db.pool.query(`UPDATE events SET end_time = end_time - INTERVAL '15 minutes' WHERE id = $1`, [eFinal]);
+    f = await detail(agent, fin.id);
     expect(f.invoice.source_changed_after_finalise).toBe(true);
-    expect(f.invoice.total).toBe(finalBefore.invoice.total);
-    expect(byComp(f.lines, 'SESSION')[0].amount).toBe('193.99');
     expect(f.issues.map(i => i.issue_type)).toContain('SOURCE_CHANGED_AFTER_FINALISE');
+    await run(agent, day(0), day(1));
+    f = await detail(agent, fin.id);
+    expect(f.invoice.total).toBe('145.49');
   });
 });
 
@@ -776,13 +800,20 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
       await db.pool.query(`UPDATE events SET location = 'Base, Perth WA 6000' WHERE id = $1`, [ev]);
       await RJ.dirtyTick({ pool: db.pool, now: later() });
 
-      // Finalised, then changed: the invoice is not touched; the change is flagged and the screens told.
+      // Finalised but not sent, then changed: it follows the calendar at once (owner, 5 Dec 2026).
       await agent.put('/api/invoicing/settings').send({ abn: '49 699 791 958' });
       expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
       await db.pool.query(`UPDATE events SET end_time = start_time + interval '30 minutes' WHERE id = $1`, [ev]);
       out = await RJ.dirtyTick({ pool: db.pool, now: later() });
       inv = (await detail(agent, inv.id)).invoice;
-      expect(inv).toMatchObject({ status: 'READY', total: '193.99' });
+      expect(inv).toMatchObject({ status: 'READY', total: '97.00' });
+      expect(out[0].flagged).toEqual([]);
+      // Sent, then changed: not touched; the change is flagged and the screens told.
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/mark-sent`).send({ sentTo: 'pm@example.test' })).status).toBe(200);
+      await db.pool.query(`UPDATE events SET end_time = start_time + interval '45 minutes' WHERE id = $1`, [ev]);
+      out = await RJ.dirtyTick({ pool: db.pool, now: later() });
+      inv = (await detail(agent, inv.id)).invoice;
+      expect(inv).toMatchObject({ status: 'SENT', total: '97.00' });
       expect(out[0].flagged.map(f => f.issue_type)).toEqual(['INVOICED_LINE_DIFFERS']);
       expect(told[told.length - 1].flagged[0].invoice_number).toBe(inv.invoice_number);
 
@@ -802,6 +833,39 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
       expect(await RJ.dirtyTick({ pool: db.pool, now: later() })).toEqual([]);
       expect(await queued()).toEqual([]);
     } finally { RJ.setNotifier(null); }
+  });
+
+  test('migration 109: open alarms on finalised, unsent invoices close and their events are queued once; sent ones are untouched', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'u', planManaged('Unsent Client', 1));
+    await profile(agent, 's', planManaged('Sent Client', 1));
+    const eU = await event(pr, { clientId: 'u', clientName: 'Unsent Client', date: day(0), location: 'Base, Perth WA 6000', minutes: 50 });
+    const eS = await event(pr, { clientId: 's', clientName: 'Sent Client', date: day(0), start: '13:00', location: 'Base, Perth WA 6000', minutes: 50 });
+    await run(agent, day(0), day(0));
+    const list = await invoices(agent);
+    const unsent = list.find(i => i.client_id === 'u'), sent = list.find(i => i.client_id === 's');
+    for (const i of [unsent, sent]) expect((await agent.post(`/api/invoicing/invoices/${i.id}/finalise`)).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${sent.id}/mark-sent`).send({ sentTo: 'pm@example.test' })).status).toBe(200);
+    // The 2–3 Dec state: both carry an old alarm and the "changed after finalisation" flag.
+    for (const [i, ev] of [[unsent, eU], [sent, eS]]) {
+      await db.pool.query(`UPDATE invoices SET source_changed_after_finalise = TRUE WHERE id = $1`, [i.id]);
+      await db.pool.query(
+        `INSERT INTO billing_issues (organisation_id, issue_type, severity, status, message, dedupe_key, calendar_event_id, invoice_id, service_date)
+         VALUES ($1,'INVOICED_LINE_DIFFERS','BLOCKING','OPEN','old rounding',$2,$3,$4,$5)`, [org.id, `k-${i.id}`, ev, i.id, day(0)]);
+    }
+    await db.pool.query(`DELETE FROM invoicing_dirty_events`);
+    await db.pool.query(require('fs').readFileSync(require('path').join(__dirname, '../../migrations/109_invoicing_follow_calendar_until_sent.sql'), 'utf8'));
+    const { rows: iss } = await db.pool.query(`SELECT invoice_id, status FROM billing_issues WHERE dedupe_key LIKE 'k-%'`);
+    expect(Object.fromEntries(iss.map(r => [r.invoice_id, r.status]))).toEqual({ [unsent.id]: 'RESOLVED', [sent.id]: 'OPEN' });
+    const { rows: flags } = await db.pool.query(`SELECT id, source_changed_after_finalise AS f FROM invoices WHERE id = ANY($1::uuid[])`, [[unsent.id, sent.id]]);
+    expect(Object.fromEntries(flags.map(r => [r.id, r.f]))).toEqual({ [unsent.id]: false, [sent.id]: true });
+    expect((await queued()).map(r => r.event_id)).toEqual([eU]);
+    // Re-runnable.
+    await db.pool.query(require('fs').readFileSync(require('path').join(__dirname, '../../migrations/109_invoicing_follow_calendar_until_sent.sql'), 'utf8'));
   });
 
   test('a fix made outside the events table (a case-noting timer, attendance) queues its event too (migration 106)', async () => {
@@ -1519,7 +1583,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     expect(nf.map(l => [l.client_id, Number(l.duration_minutes)])).toEqual([['f1', 21], ['f2', 7], ['f3', 7]]);
   });
 
-  test('an edited draft line follows a calendar change (edit kept in its history); finalised lines are flagged, never changed', async () => {
+  test('an edited line is held as edited; a finalised unsent invoice follows the calendar; only a sent one is flagged (5 Dec 2026)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -1527,49 +1591,47 @@ describe('non-face-to-face billable time (migration 076)', () => {
     const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0), day(1)]);
     await profile(agent, 'e', planManaged('Edit Client', 1));
     await profile(agent, 'g', planManaged('Gone Client', 1));
+    await profile(agent, 's', planManaged('Sent Client', 1));
     const eEdit = await event(pr, { clientId: 'e', clientName: 'Edit Client', date: day(0), location: 'Base, Perth WA 6000', minutes: 60 });
     const eGone = await event(pr, { clientId: 'g', clientName: 'Gone Client', date: day(1), location: 'Base, Perth WA 6000', minutes: 60 });
+    const eSent = await event(pr, { clientId: 's', clientName: 'Sent Client', date: day(1), start: '13:00', location: 'Base, Perth WA 6000', minutes: 60 });
     await run(agent, day(0), day(1));
     const list = await invoices(agent);
     const edit = list.find(i => i.client_id === 'e');
     const gone = list.find(i => i.client_id === 'g');
+    const sent = list.find(i => i.client_id === 's');
     const sess = byComp((await detail(agent, edit.id)).lines, 'SESSION')[0];
     expect((await agent.patch(`/api/invoicing/invoices/${edit.id}/lines/${sess.id}`).send({ quantity: '0.9000', reason: 'Owner call' })).status).toBe(200);
     expect((await agent.post(`/api/invoicing/invoices/${gone.id}/finalise`)).status).toBe(200);
-    const goneBefore = await detail(agent, gone.id);
+    expect((await agent.post(`/api/invoicing/invoices/${sent.id}/finalise`)).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${sent.id}/mark-sent`).send({ sentTo: 'pm@example.test' })).status).toBe(200);
+    const sentBefore = await detail(agent, sent.id);
 
-    // No calendar change: an edit alone is not flagged.
-    await run(agent, day(0), day(1));
-    let types = (await agent.get('/api/invoicing/issues')).body.issues.map(i => i.issue_type);
-    expect(types).not.toContain('CALENDAR_CHANGED_SINCE_EDIT');
-    expect(types).not.toContain('INVOICED_LINE_DIFFERS');
-
-    await db.pool.query(`UPDATE events SET end_time = end_time - INTERVAL '15 minutes' WHERE id = $1`, [eEdit]);
+    await db.pool.query(`UPDATE events SET end_time = end_time - INTERVAL '15 minutes' WHERE id = ANY($1::uuid[])`, [[eEdit, eSent]]);
     await db.pool.query(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [eGone]);
     await run(agent, day(0), day(1));
     const issues = (await agent.get('/api/invoicing/issues')).body.issues;
-    // The calendar changed under the edited draft line: it is priced from the calendar again (owner, 4 Dec 2026).
-    expect(issues.find(i => i.issue_type === 'CALENDAR_CHANGED_SINCE_EDIT' && i.status === 'OPEN')).toBeFalsy();
-    const repriced = byComp((await detail(agent, edit.id)).lines, 'SESSION')[0];
-    expect(repriced.quantity).toBe('0.7500');
-    expect(repriced.is_overridden).toBe(false);
-    expect(repriced.calculation.editReplacedByCalendar).toMatchObject({ change: expect.stringMatching(/quantity 1\.0000 → 0\.7500/), edited: { quantity: '0.9000' } });
-    expect(repriced.calculation.earlierEdits).toHaveLength(1);
-    expect(repriced.calculation.overrides).toEqual([]);
-    const { rows: audit } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE entity_id = $1 AND action = 'invoice.line_repriced_after_edit'`, [sess.id]);
-    expect(audit).toHaveLength(1);
-    // A new edit after that stands until the calendar changes again.
-    expect((await agent.patch(`/api/invoicing/invoices/${edit.id}/lines/${sess.id}`).send({ quantity: '0.8000', reason: 'Owner call' })).status).toBe(200);
-    await run(agent, day(0), day(1));
-    expect(byComp((await detail(agent, edit.id)).lines, 'SESSION')[0].quantity).toBe('0.8000');
-    const differs = issues.find(i => i.issue_type === 'INVOICED_LINE_DIFFERS');
+    const types = issues.map(i => i.issue_type);
+    expect(types).not.toContain('CALENDAR_CHANGED_SINCE_EDIT');
+    // The edited line keeps the owner's numbers.
+    const held = byComp((await detail(agent, edit.id)).lines, 'SESSION')[0];
+    expect(held).toMatchObject({ quantity: '0.9000', is_overridden: true });
+    // Finalised but never sent, and its only session deleted: the line leaves and it is a draft again.
+    const g = await detail(agent, gone.id);
+    expect(active(g.lines)).toHaveLength(0);
+    expect(g.invoice.status).toBe('DRAFT');
+    expect(issues.filter(i => i.invoice_id === gone.id).map(i => i.issue_type)).not.toContain('INVOICED_LINE_DIFFERS');
+    // Sent: never changed, flagged.
+    const sentAfter = await detail(agent, sent.id);
+    expect(sentAfter.invoice.total).toBe(sentBefore.invoice.total);
+    const differs = issues.find(i => i.issue_type === 'INVOICED_LINE_DIFFERS' && i.invoice_id === sent.id);
     expect(differs).toBeTruthy();
-    expect(differs.message).toContain(goneBefore.invoice.invoice_number);
-    expect(differs.message).toMatch(/no longer bills it/);
-    // The finalised invoice did not move.
-    const goneAfter = await detail(agent, gone.id);
-    expect(goneAfter.invoice.total).toBe(goneBefore.invoice.total);
-    expect(active(goneAfter.lines).length).toBe(active(goneBefore.lines).length);
+    expect(differs.message).toContain(sentBefore.invoice.invoice_number);
+
+    // A held edit whose session is then deleted leaves the draft (the owner can restore it).
+    await db.pool.query(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [eEdit]);
+    await run(agent, day(0), day(1));
+    expect(active((await detail(agent, edit.id)).lines)).toHaveLength(0);
   });
 
   test('no clients = not billable; a running timer is a warning, not a charge; nothing timed bills nothing', async () => {

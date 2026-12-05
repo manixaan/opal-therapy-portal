@@ -515,8 +515,13 @@ async function readDocument(q, orgId, docId) {
  * exists, otherwise a freshly rendered draft (stored as a new draft version).
  */
 async function currentPdf({ pool = defaultPool, orgId, userId, invoiceId, store = true }) {
-  const { rows: [finalDoc] } = await pool.query(
+  let { rows: [finalDoc] } = await pool.query(
     `SELECT id FROM invoice_documents WHERE invoice_id = $1 AND organisation_id = $2 AND is_final`, [invoiceId, orgId]);
+  // A finalised invoice whose final PDF was retired by a calendar update (and not yet remade): make it now.
+  if (!finalDoc) {
+    const made = await ensureFinalPdf({ pool, orgId, userId, invoiceId });
+    if (made) finalDoc = { id: made.id };
+  }
   if (finalDoc) {
     const r = await readDocument(pool, orgId, finalDoc.id);
     return { bytes: r.bytes, fileName: r.doc.file_name, final: true };
@@ -579,6 +584,33 @@ async function finaliseStep(step, fn) {
     log.error('finalise failed', { step, error: e });
     throw out;
   }
+}
+
+/**
+ * The final PDF of a finalised invoice that has none — after the calendar
+ * updated a finalised, unsent invoice (owner, 5 Dec 2026), its earlier final
+ * PDF is kept as history and this makes the new one from the current lines.
+ * Rendered outside the lock, stored under it only if nothing moved meanwhile.
+ * Returns the stored document, or null when there is nothing to make.
+ */
+async function ensureFinalPdf({ pool = defaultPool, orgId, userId, invoiceId }) {
+  const { rows: [pre] } = await pool.query(
+    `SELECT i.status, i.total, EXISTS (SELECT 1 FROM invoice_documents d WHERE d.invoice_id = i.id AND d.is_final) AS has_final
+       FROM invoices i WHERE i.id = $1 AND i.organisation_id = $2`, [invoiceId, orgId]);
+  if (!pre || pre.has_final || !FINAL_STATUSES.includes(pre.status)) return null;
+  const { vm } = await pdfViewModel(pool, orgId, invoiceId);
+  vm.draft = false;
+  const bytes = await renderInvoicePdf(vm);
+  return withTx(pool, async tx => {
+    const inv = await lockInvoice(tx, orgId, invoiceId);
+    if (!FINAL_STATUSES.includes(inv.status) || inv.total !== pre.total) return null;
+    const { rows: [has] } = await tx.query(`SELECT 1 FROM invoice_documents WHERE invoice_id = $1 AND is_final`, [invoiceId]);
+    if (has) return null;
+    const doc = await storeDocument(tx, orgId, userId, inv, bytes, true);
+    await recordAudit(tx, { orgId, actorUserId: userId || null, action: 'invoice.final_pdf_remade', entityType: 'invoice', entityId: invoiceId, invoiceId,
+      after: { total: inv.total, documentSha256: doc.sha256, version: doc.version }, reason: 'The calendar updated this finalised, unsent invoice' });
+    return doc;
+  });
 }
 
 async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
@@ -917,7 +949,7 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
 }
 
 module.exports = {
-  voidAndReissue,
+  voidAndReissue, ensureFinalPdf,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
   voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided,
