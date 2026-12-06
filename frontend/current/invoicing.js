@@ -36,7 +36,9 @@
   function mondayOf(d) { var x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
   var STATUS_LABEL = { DRAFT: 'Draft', NEEDS_ATTENTION: 'Needs attention', READY: 'Finalised', SENT: 'Awaiting payment', PART_PAID: 'Part paid', PAID: 'Paid', OVERDUE: 'Overdue', VOID: 'Void' };
   function pill(status) { return '<span class="inv-pill ' + esc(status) + '">' + esc(STATUS_LABEL[status] || status) + '</span>'; }
-  function toast(msg, sub) { if (typeof window.showToast === 'function') window.showToast(msg, sub || ''); }
+  function toast(msg, sub, kind) { if (typeof window.showToast === 'function') window.showToast(msg, sub || '', kind); }
+  // A failure or refusal reads as one (6 Dec 2026): red, announced, kept on screen longer.
+  function fail(msg, sub) { toast(msg, sub, 'warn'); }
   function skel(n) { var h = ''; for (var i = 0; i < (n || 4); i++) h += '<div class="inv-skel" style="width:' + (60 + (i * 13) % 40) + '%"></div>'; return h; }
 
   // ── Motion (6 Dec 2026) ──────────────────────────────────────────────────
@@ -331,7 +333,7 @@
           else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
         }).catch(function () { setTimeout(poll, Math.min(15000, 3000 * tries)); });
       })();
-    } catch (e) { btn.disabled = false; btn.textContent = 'Sync now'; toast('Could not sync', e.message); }
+    } catch (e) { btn.disabled = false; btn.textContent = 'Sync now'; fail('Could not sync', e.message); }
   }
 
   function go(sec, opts) {
@@ -947,7 +949,10 @@
       actions.push('<button class="btn' + (editing ? ' primary' : '') + '" data-inv="toggle-edit" data-id="' + esc(inv.id) + '" aria-pressed="' + editing + '">' + (editing ? 'Done editing' : 'Edit') + '</button>');
       // Undo (3 Dec 2026): reverses the latest hand edit, one step per press (audited).
       if (d.undo) actions.push('<button class="btn inv-undo" data-inv="undo" data-id="' + esc(inv.id) + '" title="' + esc(d.undo.label) + '" aria-label="' + esc(d.undo.label) + '">' + UNDO_ICON + 'Undo</button>');
-      if (!editing) actions.push('<button class="btn primary" data-inv="finalise" data-id="' + esc(inv.id) + '">Finalise</button>');
+      // The server never finalises a Needs attention invoice: say so on the button
+      // instead of offering a click that is always refused (6 Dec 2026).
+      if (!editing && inv.status === 'NEEDS_ATTENTION') actions.push('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Fix the items below first, then finalise">Finalise</button><span class="inv-sent-note">Fix the items below first</span>');
+      else if (!editing) actions.push('<button class="btn primary" data-inv="finalise" data-id="' + esc(inv.id) + '">Finalise</button>');
     }
     actions.push('<a class="btn" href="' + API + '/invoices/' + encodeURIComponent(inv.id) + '/pdf?disposition=inline" target="_blank" rel="noopener">Preview PDF</a>');
     actions.push('<a class="btn" href="' + API + '/invoices/' + encodeURIComponent(inv.id) + '/pdf" download>Download PDF</a>');
@@ -2198,12 +2203,12 @@
           return;
         }
         // More than a handful for one event means the filter was not applied (an old server): say so, guess nothing.
-        if (list.length > 4) { toast('Could not find its invoice', 'The server did not filter by event — restart it, then click the event again.'); return; }
+        if (list.length > 4) { fail('Could not find its invoice', 'The server did not filter by event — restart it, then click the event again.'); return; }
         // Prefer an open draft, then the latest.
         var pick = list.find(function (i) { return i.status === 'DRAFT' || i.status === 'NEEDS_ATTENTION'; }) || list[0];
         openInvoice(pick.id, { eventId: eventId, quiet: true });
         if (list.length > 1) toast('On ' + list.length + ' invoices', list.map(function (i) { return i.invoice_number; }).join(', '));
-      }).catch(function (e) { toast('Could not find its invoice', e.message || ''); });
+      }).catch(function (e) { fail('Could not find its invoice', e.message || ''); });
       return true;
     }
     /* An invoice opened while split: highlight the line, select its event. */
@@ -2776,7 +2781,7 @@
         default: return;
       }
     } catch (e) {
-      toast(e.message || 'Something went wrong');
+      fail(e.message || 'Something went wrong');
       if (btn.disabled) { btn.disabled = false; }
     }
   }
@@ -2818,7 +2823,7 @@
     if (t.id === 'inv-att-sel') {
       put('/events/' + t.dataset.event + '/attendance', { attendance: t.value || null, reason: 'Set from the calendar' })
         .then(function () { toast('Billing mark saved', 'Linked drafts are flagged for regeneration'); })
-        .catch(function (err) { toast(err.message); });
+        .catch(function (err) { fail(err.message); });
       return;
     }
     if (t.id === 'inv-mmm-sel') {
@@ -2832,13 +2837,13 @@
             row.outerHTML = mmmRow(t.dataset.event, r.mmm);
           }
         })
-        .catch(function (err) { toast(err.message); });
+        .catch(function (err) { fail(err.message); });
       return;
     }
     if (t.dataset && t.dataset.invCostMode) {
       put('/trips/' + t.dataset.trip + '/costs/' + t.dataset.invCostMode, { billableMode: t.value })
         .then(function () { toast('Cost classified'); if (state.tripId) openTrip(state.tripId, 'costs'); })
-        .catch(function (err) { toast(err.message); });
+        .catch(function (err) { fail(err.message); });
       return;
     }
     if (t.dataset && t.dataset.invReceipt) {
@@ -2850,7 +2855,7 @@
         var b64 = String(reader.result).split(',')[1] || '';
         post('/trips/' + t.dataset.trip + '/costs/' + t.dataset.invReceipt + '/receipt', { fileName: file.name, mime: file.type, base64: b64 })
           .then(function () { toast('Receipt attached'); openTrip(t.dataset.trip, 'costs'); })
-          .catch(function (err) { toast(err.message); });
+          .catch(function (err) { fail(err.message); });
       };
       reader.readAsDataURL(file);
     }

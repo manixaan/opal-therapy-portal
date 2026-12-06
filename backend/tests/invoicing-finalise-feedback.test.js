@@ -1,0 +1,61 @@
+'use strict';
+
+/**
+ * Finalise on a Needs attention invoice (6 Dec 2026). The server always
+ * refuses it (invoice-lifecycle.js, NEEDS_ATTENTION), so the page greys the
+ * button out with the reason instead of offering a click that "does nothing";
+ * and every failure on the Invoicing tab reads as one — red, announced, and
+ * on screen long enough to read.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const FRONTEND = path.join(__dirname, '../../frontend/current');
+const JS = fs.readFileSync(path.join(FRONTEND, 'invoicing.js'), 'utf8');
+const CSS = fs.readFileSync(path.join(FRONTEND, 'invoicing.css'), 'utf8');
+const SHELL = fs.readFileSync(path.join(FRONTEND, 'mockup_v3.html'), 'utf8');
+
+test('Needs attention: Finalise is disabled with the reason; a draft keeps a live Finalise', () => {
+  expect(JS).toMatch(/inv\.status === 'NEEDS_ATTENTION'\) actions\.push\('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Fix the items below first, then finalise">Finalise<\/button><span class="inv-sent-note">Fix the items below first<\/span>'\)/);
+  expect(JS).toMatch(/else if \(!editing\) actions\.push\('<button class="btn primary" data-inv="finalise" data-id="/);
+  expect(CSS).toMatch(/\.btn\.primary\[disabled\] \{[^}]*cursor: not-allowed;/);
+});
+
+test('failures on the Invoicing tab go out as warnings, never as a plain status line', () => {
+  expect(JS).toContain("function fail(msg, sub) { toast(msg, sub, 'warn'); }");
+  expect(JS).toContain("fail(e.message || 'Something went wrong');");
+  expect(JS).not.toMatch(/toast\(e\.message \|\| 'Something went wrong'\)/);
+  expect(JS).not.toMatch(/catch\(function \(err\) \{ toast\(err\.message\); \}\)/);
+  expect(JS).toContain("fail('Could not sync', e.message)");
+});
+
+describe('showToast', () => {
+  const { JSDOM } = require('jsdom');
+  const start = SHELL.indexOf('function showToast(msg, isErrorOrSub, kind) {');
+  const src = SHELL.slice(start, SHELL.indexOf('\n}\n', start) + 2);
+  function load() {
+    const dom = new JSDOM('<body></body>', { runScripts: 'outside-only' });
+    const timers = [];
+    dom.window.setTimeout = (fn, ms) => { timers.push(ms); return timers.length; };
+    dom.window.eval(src);
+    return { w: dom.window, timers };
+  }
+
+  test('a warning with a message under it is red, an alert, and stays up 8 s', () => {
+    const { w, timers } = load();
+    w.showToast('Resolve the attention items (recipient / NDIS number) first', '', 'warn');
+    const t = w.document.getElementById('admin-toast');
+    expect(t.getAttribute('role')).toBe('alert');
+    expect(t.style.background).toMatch(/rgb\(194, 65, 46\)|#c2412e/);
+    expect(timers.pop()).toBe(8000);
+  });
+
+  test('news is unchanged: dark status line, 3 s (4.5 s with a second line)', () => {
+    const { w, timers } = load();
+    w.showToast('Invoice finalised');
+    expect(w.document.getElementById('admin-toast').getAttribute('role')).toBe('status');
+    expect(timers.pop()).toBe(3000);
+    w.showToast('Invoice finalised', 'Number 2135');
+    expect(timers.pop()).toBe(4500);
+  });
+});
