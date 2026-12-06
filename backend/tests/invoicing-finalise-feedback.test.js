@@ -40,6 +40,18 @@ test('Finalise shows it is working and is pressed once; a refusal puts the butto
   expect(block.indexOf('refreshDetail()')).toBeGreaterThan(block.indexOf("post('/invoices/' + id + '/finalise')"));
 });
 
+test('"Email is not configured" reads as a warning, not as news', () => {
+  expect(JS).toContain("toast(mr.sent ? 'Invoice emailed' : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent', mr.sent ? undefined : 'warn')");
+  expect(JS).toContain("toast(er.sent ? 'Invoice emailed' : 'Email is not configured', er.sent ? addr : 'Send it yourself and use Mark sent', er.sent ? undefined : 'warn')");
+});
+
+test('split screen: the "not on this invoice" note says why and leaves with the split view', () => {
+  expect(JS).not.toContain('The server may be out of date');
+  expect(JS).toContain('The event you clicked is not on this invoice yet. It is billed once its open items are fixed — see Needs attention.');
+  const i = JS.indexOf('    function close() {');
+  expect(JS.slice(i, JS.indexOf('    function picked()', i))).toContain("var mm = document.getElementById('inv-split-mismatch'); if (mm) mm.remove();");
+});
+
 describe('showToast', () => {
   const { JSDOM } = require('jsdom');
   const start = SHELL.indexOf('function showToast(msg, isErrorOrSub, kind) {');

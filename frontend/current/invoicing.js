@@ -2066,6 +2066,7 @@
       var b = document.getElementById('inv-split-bar'); if (b) b.remove();
       var ib = document.getElementById('inv-split-invbar'); if (ib) ib.remove();
       var n = document.getElementById('inv-attn-pick'); if (n) n.remove();
+      var mm = document.getElementById('inv-split-mismatch'); if (mm) mm.remove();   // belongs to the split view only
       document.querySelectorAll('.inv-attn-row.picked, #inv-section tr.inv-line-pick').forEach(function (x) { x.classList.remove('picked', 'inv-line-pick'); });
       if (typeof window.closeBlockDetail === 'function') { try { window.closeBlockDetail(); } catch (_) { /* none open */ } }
     }
@@ -2241,8 +2242,9 @@
       document.querySelectorAll('#inv-section tr.inv-line-pick').forEach(function (x) { x.classList.remove('inv-line-pick'); });
       if (eventId && !target && lines.length && !document.getElementById('inv-split-mismatch')) {
         var sec = section(), warn = document.createElement('div');
-        warn.id = 'inv-split-mismatch'; warn.className = 'inv-warn';
-        warn.textContent = 'This invoice does not carry the event you clicked. The server may be out of date — restart it, then click the event again.';
+        warn.id = 'inv-split-mismatch'; warn.className = 'inv-note';
+        // Usually the event is not billed yet (an open item such as a missing location holds it), 6 Dec 2026.
+        warn.textContent = 'The event you clicked is not on this invoice yet. It is billed once its open items are fixed — see Needs attention.';
         if (sec) sec.insertBefore(warn, sec.firstChild);
       }
       if (!target) return;
@@ -2472,7 +2474,7 @@
           btn.disabled = true;
           try {
             var mr = await post('/invoices/' + id + '/email', { to: mf.elements.to.value, subject: mf.elements.subject.value, body: mf.elements.body.value });
-            closeModal(); toast(mr.sent ? 'Invoice emailed' : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent'); refreshDetail();
+            closeModal(); toast(mr.sent ? 'Invoice emailed' : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent', mr.sent ? undefined : 'warn'); refreshDetail();
           } catch (e) { btn.disabled = false; document.getElementById('inv-mail-msg').innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
           break;
         }
@@ -2512,7 +2514,7 @@
           var addr = await ask('Email the final PDF to:', { value: (inv && inv.payer_email) || '' });
           if (!addr) return;
           var er = await post('/invoices/' + id + '/email', { to: addr, resend: resend });
-          toast(er.sent ? 'Invoice emailed' : 'Email is not configured', er.sent ? addr : 'Send it yourself and use Mark sent');
+          toast(er.sent ? 'Invoice emailed' : 'Email is not configured', er.sent ? addr : 'Send it yourself and use Mark sent', er.sent ? undefined : 'warn');
           refreshDetail(); break;
         }
         case 'payment': {

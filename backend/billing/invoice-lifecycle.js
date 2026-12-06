@@ -76,7 +76,9 @@ const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status <> 'VOID
     EXISTS (SELECT 1 FROM billing_issues b WHERE ${OWN_OPEN})
     OR (${CLIENT_OPEN_APPLIES} AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${CLIENT_OPEN})))))`;
 
-const LIST_SORTS = { number: 'i.invoice_number', issue: 'i.issue_date', due: 'i.due_date', total: 'i.total', client: 'LOWER(i.client_name)' };
+// Invoice numbers in number order, not text order: INV-10 after INV-9, not beside INV-1 (6 Dec 2026).
+const NUMBER_ORDER = "NULLIF(substring(i.invoice_number from '([0-9]+)$'), '')::numeric";
+const LIST_SORTS = { number: NUMBER_ORDER, issue: 'i.issue_date', due: 'i.due_date', total: 'i.total', client: 'LOWER(i.client_name)' };
 
 async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
   const params = [orgId];
@@ -135,7 +137,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             COUNT(*) OVER() AS total_count
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
       WHERE ${where.join(' AND ')}
-      ORDER BY ${sort} ${dir} NULLS LAST, i.invoice_number DESC
+      ORDER BY ${sort} ${dir} NULLS LAST, ${NUMBER_ORDER} DESC NULLS LAST, i.invoice_number DESC
       LIMIT ${limit} OFFSET ${offset}`, params);
   return {
     total: rows.length ? Number(rows[0].total_count) : 0,
