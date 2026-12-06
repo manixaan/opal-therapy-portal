@@ -123,3 +123,53 @@ describe('ACCOUNTS-9 invite modal never shows the previous invite link', () => {
     expect(submit.indexOf('clearInviteLinkBox()')).toBeLessThan(submit.indexOf("fetch('/api/invites'"));
   });
 });
+
+describe('DECISION ACCOUNTS-12 the Contractor switch shows only for therapists', () => {
+  const BASE = {
+    kind: 'user', id: '22222222-2222-4222-8222-222222222222', email: 'p@x.test', name: 'Pat',
+    role: 'therapist', accountStatus: 'active', isActive: true, emailVerified: true,
+    therapistProfile: { exists: true }, splosePractitionerId: null, employmentType: 'full_time',
+    pendingTimesheets: 0, outlook: { connected: false }, invite: null, isMe: false,
+  };
+  async function panelFor(over) {
+    const person = { ...BASE, ...over };
+    const dom = new JSDOM('<!doctype html><body><div id="people-root"></div></body>', { runScripts: 'outside-only', url: 'http://localhost/' });
+    const window = dom.window;
+    window.APP_USER = { role: 'owner', id: 'owner-1' };
+    window.showToast = jest.fn();
+    window.portalConfirm = jest.fn(() => Promise.resolve(true));
+    window.fetch = jest.fn((url) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(
+      String(url).includes('/api/admin/people') ? { people: [person] } : { data: [] }) }));
+    window.eval(PEOPLE_JS);
+    await window.People.load();
+    window.People.open(person.id);
+    await flush();
+    const doc = window.document;
+    return {
+      contractorBtn: doc.querySelector('[data-act="employment"][data-type="contractor"]'),
+      fullTimeBtn: doc.querySelector('[data-act="employment"][data-type="full_time"]'),
+    };
+  }
+
+  test('an active therapist gets the Contractor button', async () => {
+    const r = await panelFor({});
+    expect(r.contractorBtn).not.toBeNull();
+  });
+
+  test.each(['admin', 'read_only', 'pre_employee'])('a full-time %s gets no Employment section', async (role) => {
+    const r = await panelFor({ role });
+    expect(r.contractorBtn).toBeNull();
+    expect(r.fullTimeBtn).toBeNull();
+  });
+
+  test('a deactivated therapist gets no Contractor button', async () => {
+    const r = await panelFor({ accountStatus: 'deactivated', isActive: false });
+    expect(r.contractorBtn).toBeNull();
+  });
+
+  test.each(['admin', 'read_only'])('an existing %s Contractor is offered only the move to Full time', async (role) => {
+    const r = await panelFor({ role, employmentType: 'contractor' });
+    expect(r.contractorBtn).toBeNull();
+    expect(r.fullTimeBtn).not.toBeNull();
+  });
+});

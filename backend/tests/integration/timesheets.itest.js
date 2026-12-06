@@ -267,7 +267,7 @@ describe('access', () => {
   test('only the owner flips the switch, never for an owner; it is audited and shown in Users & Roles', async () => {
     const r = await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' });
     expect(r.status).toBe(200);
-    expect((await owner.agent.patch(`/api/admin/users/${owner.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(404);
+    expect((await owner.agent.patch(`/api/admin/users/${owner.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(409); // ACCOUNTS-12
     expect((await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'casual' })).status).toBe(400);
     const people = (await owner.agent.get('/api/admin/people')).body.people;
     expect(people.find(p => p.id === hui.user.id)).toMatchObject({ employmentType: 'full_time', pendingTimesheets: 0 });

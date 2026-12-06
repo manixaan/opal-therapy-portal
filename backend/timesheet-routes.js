@@ -197,16 +197,41 @@ for (const action of ['approve', 'reject', 'unapprove']) {
 
 // ── The Contractor / Full time switch ────────────────────────────────────────
 
+// ACCOUNTS-12 (owner decision, 7 Dec 2026): only a therapist may be a
+// Contractor. Every other role (admin, read_only, pre_employee, owner) and a
+// deactivated account is refused with 409 contractor_therapists_only. The
+// owner is never switched either way (owners have no timesheet). Switching
+// anyone else to Full time stays allowed, so a person who is already a
+// non-therapist Contractor (set before this rule, or a contractor therapist
+// whose role later changed) is left exactly as stored until the owner moves
+// them to Full time — nothing is rewritten behind her back.
 router.patch('/api/admin/users/:id/employment-type', requireAuth, requireRole('owner'), safe(async (req, res) => {
   const { id } = req.params;
   const type = req.body && req.body.employmentType;
   if (!UUID_RE.test(String(id))) return res.status(404).json({ error: 'User not found' });
   if (!['contractor', 'full_time'].includes(type)) return res.status(400).json({ error: 'employmentType must be contractor or full_time' });
+  const orgId = req.user.organisation_id || null;
+  const { rows: [target] } = await db.pool.query(
+    `SELECT id, role, account_status, is_active FROM users
+      WHERE id = $1 AND ($2::uuid IS NULL OR organisation_id = $2)`, [id, orgId]);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  const refuse = (code, error) => res.status(409).json({ error, code });
+  if (target.role === 'owner') return refuse('owner_has_no_employment_type', 'An owner has no employment type');
+  const deactivated = target.account_status === 'deactivated' || target.is_active === false;
+  if (type === 'contractor' && (target.role !== 'therapist' || deactivated)) {
+    return refuse('contractor_therapists_only', deactivated
+      ? 'A deactivated account cannot be made a Contractor'
+      : 'Only a therapist can be a Contractor');
+  }
+  // Re-check the rule in the write itself, so a role change or deactivation
+  // racing this request cannot slip a non-therapist through.
   const { rows: [u] } = await db.pool.query(
     `UPDATE users SET employment_type = $1, updated_at = NOW()
       WHERE id = $2 AND role <> 'owner' AND ($3::uuid IS NULL OR organisation_id = $3)
-      RETURNING id, employment_type`, [type, id, req.user.organisation_id || null]);
-  if (!u) return res.status(404).json({ error: 'User not found' });
+        AND ($1 <> 'contractor' OR (role = 'therapist' AND is_active IS NOT FALSE
+             AND account_status IS DISTINCT FROM 'deactivated'))
+      RETURNING id, employment_type`, [type, id, orgId]);
+  if (!u) return refuse('contractor_therapists_only', 'Only a therapist can be a Contractor');
   await db.logAuditEvent({
     actorUserId: req.user.id, action: 'user.employment_type_changed', targetType: 'user', targetId: id,
     ipAddress: req.ip, metadata: { employmentType: type },

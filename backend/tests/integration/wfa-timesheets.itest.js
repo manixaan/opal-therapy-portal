@@ -493,7 +493,7 @@ describe.each(ROUNDS)('round %i — the Contractor / Full time switch', (round) 
     expect((await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'casual' })).status).toBe(400);
     expect((await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({})).status).toBe(400);
     expect((await owner.agent.patch('/api/admin/users/nope/employment-type').send({ employmentType: 'full_time' })).status).toBe(404);
-    expect((await owner.agent.patch(`/api/admin/users/${owner.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(404);
+    expect((await owner.agent.patch(`/api/admin/users/${owner.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(409); // ACCOUNTS-12
   });
 
   // TIMESHEETS-1 — owner decision 6 Dec 2026: a Full time person keeps a rejected or

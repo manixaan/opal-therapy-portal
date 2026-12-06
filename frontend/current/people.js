@@ -237,7 +237,7 @@
       html += section('Role when they join', '<p>' + esc(ROLE_LABEL[p.role] || p.role) + '</p><p class="ppl-quiet">Set on the invite. Change it after they have created their account.</p>');
     } else {
       html += section('Account', accountBlock(p));
-      if (p.role !== 'owner' && p.role !== 'pre_employee' && !p.isMe) html += section('Employment', employmentBlock(p));
+      if (showsEmployment(p)) html += section('Employment', employmentBlock(p));
       if (CALENDAR_ROLES[p.role]) {
         html += section('Splose practitioner', sploseBlock(p));
         html += section('Outlook calendar', outlookBlock(p));
@@ -338,9 +338,22 @@
     return html;
   }
 
+  /** ACCOUNTS-12: only an active therapist can be switched to Contractor. A
+   *  non-therapist who is already a Contractor (set before the rule) still gets
+   *  the section, offering only the move to Full time. */
+  function canBeContractor(p) { return p.role === 'therapist' && p.accountStatus !== 'deactivated' && p.isActive !== false; }
+  function showsEmployment(p) {
+    if (p.kind !== 'user' || p.role === 'owner' || p.isMe) return false;
+    return canBeContractor(p) || p.employmentType === 'contractor';
+  }
+
   /** The Contractor / Full time switch (owner only): Contractor gets the Timesheets tab. */
   function employmentBlock(p) {
     var type = p.employmentType === 'contractor' ? 'contractor' : 'full_time';
+    if (!canBeContractor(p)) {
+      return '<p>Contractor</p><p class="ppl-quiet">Only an active therapist can be a Contractor. Move them to Full time to remove their Timesheets tab.</p>' +
+        '<div class="ppl-inline"><button type="button" class="btn" data-act="employment" data-type="full_time">Set to Full time</button></div>';
+    }
     var html = '<div class="ppl-inline" role="radiogroup" aria-label="Employment type">';
     [['contractor', 'Contractor'], ['full_time', 'Full time']].forEach(function (o) {
       html += '<button type="button" class="btn' + (o[0] === type ? ' primary' : '') + '" role="radio" aria-checked="' + (o[0] === type) + '"' +

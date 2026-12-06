@@ -358,16 +358,80 @@ describe('W8 employment type (PATCH /api/admin/users/:id/employment-type)', () =
     expect(await audits('user.employment_type_changed', t.id)).toHaveLength(3);
   });
 
-  test.each(RUNS)('guards: owner target 404, bad type 400, bad id 404, non-owner 403, self (owner) 404 (run %i)', async () => {
+  test.each(RUNS)('guards: owner target 409 (ACCOUNTS-12), bad type 400, bad id 404, non-owner 403, self (owner) 409 (run %i)', async () => {
     const { org, owner, ownerAgent } = await world();
     const o2 = await person('owner', org.id);
     const t = await person('therapist', org.id);
-    expect((await ownerAgent.patch(`/api/admin/users/${o2.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(404);
-    expect((await ownerAgent.patch(`/api/admin/users/${owner.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(404);
+    expect((await ownerAgent.patch(`/api/admin/users/${o2.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(409);
+    expect((await ownerAgent.patch(`/api/admin/users/${owner.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(409);
     expect((await ownerAgent.patch(`/api/admin/users/${t.id}/employment-type`).send({ employmentType: 'casual' })).status).toBe(400);
     expect((await ownerAgent.patch('/api/admin/users/xyz/employment-type').send({ employmentType: 'contractor' })).status).toBe(404);
     const tAgent = await login(t);
     expect((await tAgent.patch(`/api/admin/users/${t.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(403);
+    expect((await userRow(t.id)).employment_type).toBe('full_time');
+  });
+});
+
+// ═══ DECISION ACCOUNTS-12 — only therapists may be Contractors (owner, 7 Dec 2026) ═══
+describe('DECISION ACCOUNTS-12 only a therapist can be switched to Contractor', () => {
+  const sw = (agent, id, employmentType) => agent.patch(`/api/admin/users/${id}/employment-type`).send({ employmentType });
+
+  test.each(RUNS)('DECISION ACCOUNTS-12 an active therapist can be switched to Contractor and back (run %i)', async () => {
+    const { org, ownerAgent } = await world();
+    const t = await person('therapist', org.id);
+    expect((await sw(ownerAgent, t.id, 'contractor')).status).toBe(200);
+    expect((await userRow(t.id)).employment_type).toBe('contractor');
+    expect((await sw(ownerAgent, t.id, 'full_time')).status).toBe(200);
+    expect((await userRow(t.id)).employment_type).toBe('full_time');
+  });
+
+  test.each(RUNS)('DECISION ACCOUNTS-12 admin, read_only, pre_employee, deactivated therapist and owner are refused 409, untouched, unaudited (run %i)', async () => {
+    const { org, owner, ownerAgent } = await world();
+    const targets = {
+      admin: await person('admin', org.id),
+      read_only: await person('read_only', org.id),
+      pre_employee: await person('pre_employee', org.id),
+      deactivated: await person('therapist', org.id, { is_active: false, account_status: 'deactivated' }),
+      otherOwner: await person('owner', org.id),
+      self: owner,
+    };
+    for (const [label, u] of Object.entries(targets)) {
+      const r = await sw(ownerAgent, u.id, 'contractor');
+      expect([label, r.status]).toEqual([label, 409]);
+      expect(r.body.code).toBe(['otherOwner', 'self'].includes(label) ? 'owner_has_no_employment_type' : 'contractor_therapists_only');
+      expect(r.body.error).toEqual(expect.any(String));
+      expect(JSON.stringify(r.body)).not.toMatch(/SELECT|UPDATE|users\b/);
+      expect((await userRow(u.id)).employment_type).toBe('full_time');
+      expect(await audits('user.employment_type_changed', u.id)).toHaveLength(0);
+    }
+    // the owner can never be switched to Full time either
+    expect((await sw(ownerAgent, owner.id, 'full_time')).status).toBe(409);
+  });
+
+  test.each(RUNS)('DECISION ACCOUNTS-12 an existing non-therapist Contractor is left as stored and can only be moved to Full time (run %i)', async () => {
+    const { org, ownerAgent } = await world();
+    const a = await person('admin', org.id);
+    const ro = await person('read_only', org.id);
+    // legacy rows written before the rule (or a contractor therapist whose role later changed)
+    await db.pool.query(`UPDATE users SET employment_type = 'contractor' WHERE id = ANY($1)`, [[a.id, ro.id]]);
+    // nothing rewrites them: the people list still reports them as Contractors
+    const people = (await ownerAgent.get('/api/admin/people')).body.people;
+    expect(people.find((p) => p.id === a.id).employmentType).toBe('contractor');
+    expect(people.find((p) => p.id === ro.id).employmentType).toBe('contractor');
+    // re-asserting Contractor is refused; Full time is the clean-up path
+    expect((await sw(ownerAgent, a.id, 'contractor')).status).toBe(409);
+    expect((await userRow(a.id)).employment_type).toBe('contractor');
+    expect((await sw(ownerAgent, a.id, 'full_time')).status).toBe(200);
+    expect((await userRow(a.id)).employment_type).toBe('full_time');
+    expect(await audits('user.employment_type_changed', a.id)).toHaveLength(1);
+    expect((await userRow(ro.id)).employment_type).toBe('contractor');
+  });
+
+  test.each(RUNS)('DECISION ACCOUNTS-12 a therapist later demoted to read_only can no longer be made a Contractor (run %i)', async () => {
+    const { org, ownerAgent } = await world();
+    const t = await person('therapist', org.id);
+    await db.pool.query(`UPDATE users SET role = 'read_only' WHERE id = $1`, [t.id]);
+    expect((await sw(ownerAgent, t.id, 'contractor')).status).toBe(409);
     expect((await userRow(t.id)).employment_type).toBe('full_time');
   });
 });
@@ -795,7 +859,7 @@ describe('R2 retest probes', () => {
   test.each(RUNS)('R2 the Contractor switch refuses an owner target even with an UPPER-CASE id (run %i)', async () => {
     const { owner, ownerAgent } = await world();
     const r = await ownerAgent.patch(`/api/admin/users/${owner.id.toUpperCase()}/employment-type`).send({ employmentType: 'contractor' });
-    expect(r.status).toBe(404);
+    expect(r.status).toBe(409); // ACCOUNTS-12: refused clearly, not hidden as 404
     expect((await userRow(owner.id)).employment_type).not.toBe('contractor');
   });
 });
