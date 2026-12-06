@@ -666,3 +666,70 @@ describe('W13 two owners act on each other at the same moment', () => {
     expect(outcomes.filter((n) => n < 1)).toEqual([]);
   });
 });
+
+// ═══ R1 — Retest round 1 probes (added by the auditor after the fixes) ═════
+describe('R1 retest probes', () => {
+  async function activeOwners(orgId) {
+    const { rows } = await db.pool.query(
+      `SELECT COUNT(*)::int AS n FROM users WHERE organisation_id = $1 AND role = 'owner' AND is_active = TRUE AND account_status = 'active'`, [orgId]);
+    return rows[0].n;
+  }
+
+  test.each(RUNS)('ACCOUNTS-R1-1 a sole owner cannot demote / suspend / deactivate herself via an UPPER-CASE copy of her own id (run %i)', async () => {
+    const seen = [];
+    for (const [path, body] of [['role', { role: 'therapist' }], ['suspend', { reason: 'x' }], ['deactivate', {}]]) {
+      await truncateAll();
+      const { org, owner, ownerAgent } = await world();
+      const r = await ownerAgent.patch(`/api/admin/users/${owner.id.toUpperCase()}/${path}`).send(body);
+      seen.push({ path, status: r.status, owners: await activeOwners(org.id) });
+    }
+    expect(seen.filter((x) => x.owners !== 1 || x.status < 400)).toEqual([]);
+  });
+
+  test.each(RUNS)('ACCOUNTS-7 holds for concurrent suspend and deactivate as well as role (run %i)', async () => {
+    const outcomes = [];
+    for (const [p1, p2] of [['suspend', 'suspend'], ['deactivate', 'deactivate'], ['role', 'deactivate']]) {
+      const org = await seedOrganisation('Opal ' + p1 + p2);
+      const o1 = await person('owner', org.id);
+      const o2 = await person('owner', org.id);
+      const a1 = await login(o1); const a2 = await login(o2);
+      const body = (p) => (p === 'role' ? { role: 'therapist' } : {});
+      const [r1, r2] = await Promise.all([
+        a1.patch(`/api/admin/users/${o2.id}/${p1}`).send(body(p1)),
+        a2.patch(`/api/admin/users/${o1.id}/${p2}`).send(body(p2)),
+      ]);
+      outcomes.push({ p1, p2, owners: await activeOwners(org.id), codes: [r1.status, r2.status].sort() });
+    }
+    for (const o of outcomes) expect(o.owners).toBeGreaterThanOrEqual(1);
+  });
+
+  test.each(RUNS)('ACCOUNTS-2 org scoping: cross-org owner gets 404 for role/approve/suspend/activate/deactivate/release-outlook and target unchanged (run %i)', async () => {
+    const { ownerAgent } = await world();
+    const other = await seedOrganisation('Elsewhere');
+    const victim = await person('therapist', other.id);
+    const pend = await person('therapist', other.id, { account_status: 'pending_approval', is_active: false });
+    const before = await userRow(victim.id);
+    const calls = [
+      ['patch', `/api/admin/users/${victim.id}/role`, { role: 'admin' }],
+      ['patch', `/api/admin/users/${pend.id}/approve`, {}],
+      ['patch', `/api/admin/users/${victim.id}/suspend`, {}],
+      ['patch', `/api/admin/users/${victim.id}/deactivate`, {}],
+      ['post', `/api/admin/users/${victim.id}/release-outlook`, {}],
+    ];
+    for (const [m, u, b] of calls) expect([u, (await ownerAgent[m](u).send(b)).status]).toEqual([u, 404]);
+    await db.pool.query(`UPDATE users SET account_status='suspended', is_active=FALSE WHERE id=$1`, [victim.id]);
+    expect((await ownerAgent.patch(`/api/admin/users/${victim.id}/activate`)).status).toBe(404);
+    const after = await userRow(victim.id);
+    expect(after.role).toBe(before.role);
+    expect((await userRow(pend.id)).account_status).toBe('pending_approval');
+  });
+
+  test.each(RUNS)('ACCOUNTS-5 calendar/therapist 500s carry no DB text; malformed profile id 404 for GET and PUT (run %i)', async () => {
+    const { ownerAgent } = await world();
+    for (const m of ['get', 'put']) {
+      const r = await ownerAgent[m]('/api/therapists/not-a-uuid').send({ displayName: 'x' });
+      expect(r.status).toBe(404);
+      expect(JSON.stringify(r.body)).not.toMatch(/uuid|syntax/i);
+    }
+  });
+});

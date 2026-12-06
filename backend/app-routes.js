@@ -1383,10 +1383,17 @@ const emailSvcAdmin = require('./email');
 // cast (audit ACCOUNTS-6). Runs after requireAuth/requireRole so an
 // anonymous or non-owner caller still gets 401/403 first.
 const ADMIN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+//
+// The id is then canonicalised to lower case (audit ACCOUNTS-R1-1). Postgres
+// matches a uuid in any case, but the handlers' self-checks
+// (`id === req.user.id`), ownerGuardedUpdate's last-owner test and the
+// session purge compare strings — an UPPER-CASE copy of the caller's own id
+// used to slip past all three and let a sole owner remove herself.
 function requireUserIdParam(req, res, next) {
   if (!ADMIN_UUID_RE.test(String(req.params.id || ''))) {
     return res.status(404).json({ error: 'User not found' });
   }
+  req.params.id = String(req.params.id).toLowerCase();
   next();
 }
 
@@ -1661,14 +1668,17 @@ async function ownerGuardedUpdate(req, targetId, sql, params) {
           AND role = 'owner' AND is_active = TRUE AND account_status = 'active'
         ORDER BY id
         FOR UPDATE`, [orgId]);
-    const ownerIds = owners.rows.map((r) => String(r.id));
-    if (!ownerIds.includes(String(req.user.id))) {
+    // uuids compared case-insensitively — Postgres treats them that way, so
+    // the last-owner test must too (audit ACCOUNTS-R1-1).
+    const ownerIds = owners.rows.map((r) => String(r.id).toLowerCase());
+    const target = String(targetId).toLowerCase();
+    if (!ownerIds.includes(String(req.user.id).toLowerCase())) {
       await client.query('ROLLBACK');
       return { refused: { status: 409, body: {
         error: 'Your owner access changed while this was being saved. Nothing was changed — reload the page.',
         code: 'caller_not_owner' } } };
     }
-    if (!ownerIds.some((oid) => oid !== String(targetId)) ) {
+    if (!ownerIds.some((oid) => oid !== target)) {
       await client.query('ROLLBACK');
       return { refused: { status: 409, body: {
         error: 'The practice must always keep at least one active owner. Nothing was changed.',
