@@ -66,7 +66,7 @@
 <link rel="stylesheet" href="/time-picker.css?v=1" />
 <script src="/time-picker.js?v=1" defer></script>
 <link rel="stylesheet" href="/scheduler.css?v=p10" />
-<script src="/scheduler.js?v=p10" defer></script>
+<script src="/scheduler.js?v=p11" defer></script>
 <script>
 /* Development-only load profiler. On localhost, records long main-thread
    tasks from the first byte (sampling the thread where the browser cannot
@@ -15886,6 +15886,125 @@ function resolveSessionId(id) {
   return hit || null;
 }
 
+/* ── Another therapist's event, opened from the Master Scheduler ──────────
+   (owner decision OWNERCAL-7, 7 Dec 2026). SESSIONS holds only the viewer's
+   own calendar, so a click on someone else's block loads that one event by
+   id (GET /api/calendar/events/:id) and opens the normal side panel on it.
+   The entry is "off grid": it has no tile here, it is never part of this
+   calendar's conflicts or travel, and it leaves SESSIONS when the panel
+   closes. forUser names the calendar it is on; every action the panel
+   offers goes to that event by its id, so it lands on that therapist's
+   calendar (the edit routes check owner/admin of the same practice). Actions
+   that would book on the viewer's own calendar (Book follow-up, Swap type)
+   are not offered. A read_only viewer gets the panel view-only. */
+function __offGridSessionFromEvent(ev, cal, canEdit) {
+  if (!ev || !ev.id || typeof groupEventsByDay !== 'function') return null;
+  const grouped = groupEventsByDay([ev]);
+  const day = Object.keys(grouped).find(k => grouped[k] && grouped[k].length);
+  if (!day) return null;
+  const g = grouped[day][0];
+  const [startH, startM] = String(g.start || '0:0').split(':').map(Number);
+  const endTot = startH * 60 + startM + (Number.isFinite(g.durMin) ? g.durMin : 60);
+  const c = cal || {};
+  return {
+    id: 'X-' + String(ev.id).replace(/[^A-Za-z0-9-]/g, ''),
+    // day matches no column, so this calendar's day lists (travel, conflicts,
+    // case-note checks) never count it; dayKey is its weekday for the panel.
+    day: 'offgrid', dayKey: day, startH, startM, endH: Math.floor(endTot / 60), endM: endTot % 60,
+    type: g.type || 'outlook', title: g.title,
+    address: g.location || null, location: g.location || null,
+    locationObj: g.locationObj || { isMissing: true, source: 'unknown' },
+    categories: g.categories || [], outlookId: g.outlookId, dbId: g.dbId,
+    startTimeIso: g.startTimeIso, endTimeIso: g.endTimeIso,
+    travel: g.travel || null, booking: g.booking || null, notesHtml: g.notesHtml || '',
+    clientName: g.clientName || null, clientId: g.clientId || null,
+    seriesId: g.seriesId || null, seriesIndex: g.seriesIndex,
+    cancelled: !!g.cancelled, cancellation: g.cancellation || null,
+    element: null, col: null,
+    offGrid: true,
+    viewOnly: !canEdit,
+    forUser: { userId: c.userId || null, name: c.displayName || 'another therapist', isOwn: !!c.isOwn, colour: c.colour || null },
+  };
+}
+function __dropOffGridSession() {
+  const k = window.__offGridSessionId;
+  window.__offGridSessionId = null;
+  if (k && SESSIONS[k] && SESSIONS[k].offGrid) delete SESSIONS[k];
+  return k;
+}
+async function openOffGridEventDetail(dbId) {
+  let r = null, j = {};
+  try {
+    r = await fetch('/api/calendar/events/' + encodeURIComponent(String(dbId)), { credentials: 'include' });
+    j = await r.json().catch(() => ({}));
+  } catch (_) { r = null; }
+  const s = r && r.ok && j && j.event ? __offGridSessionFromEvent(j.event, j.calendar, !!j.canEdit) : null;
+  if (!s) {
+    const why = r && r.status === 404 ? 'It may have been deleted, or it is not on a calendar you can see.'
+      : (j && j.error) || 'Check your connection and try again.';
+    showToast('Could not open this appointment', why, 'warn');
+    return false;
+  }
+  __dropOffGridSession();
+  SESSIONS[s.id] = s;
+  window.__offGridSessionId = s.id;
+  openBlockDetail(s.id, { details: true });
+  return true;
+}
+/* Save a new start/end on an off-grid event (same day or another date). */
+async function __bdPatchOffGridTimes(s, ymd, startMin, endMin) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const startIso = `${ymd}T${pad(Math.floor(startMin / 60))}:${pad(startMin % 60)}:00+08:00`;
+  const endIso = `${ymd}T${pad(Math.floor(endMin / 60))}:${pad(endMin % 60)}:00+08:00`;
+  const r = await fetch('/api/outlook/events/' + encodeURIComponent(s.dbId), {
+    method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ startTime: startIso, endTime: endIso }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'The change could not be saved');
+  return j;
+}
+function __offGridWhose(s) {
+  return s && s.forUser && !s.forUser.isOwn ? ` on ${s.forUser.name}'s calendar` : '';
+}
+async function bdApplyOffGridTime(id, startMin, endMin) {
+  const s = SESSIONS[id];
+  if (!s || !s.dbId || s.viewOnly) return false;
+  const btn = document.getElementById('bd-apply'); if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  try {
+    await __bdPatchOffGridTimes(s, bdPerthDate(s.startTimeIso), startMin, endMin);
+    closeBlockDetail();
+    showToast('Session updated', `${fmtTime(Math.floor(startMin / 60), startMin % 60)} – ${fmtTime(Math.floor(endMin / 60), endMin % 60)} · ${endMin - startMin} min` + __offGridWhose(s));
+    return true;
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Apply change →'; }
+    showToast('Not saved', err.message || 'Check your connection and try again.', 'warn');
+    return false;
+  }
+}
+async function bdDeleteOffGrid(id) {
+  const s = SESSIONS[id];
+  if (!s || !s.dbId || s.viewOnly) return;
+  const label = s.patient || s.title || 'this event';
+  let cascadeCount = 0;
+  try {
+    const r = await fetch(`/api/outlook/events/${encodeURIComponent(s.dbId)}?dryRun=1`, { method: 'DELETE', credentials: 'include' });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.dryRun) cascadeCount = j.travelBlocksDeleted || 0;
+  } catch (_) { /* the confirm still shows, without the count */ }
+  openDeleteEventModal(label, cascadeCount, async () => {
+    try {
+      const r = await fetch(`/api/outlook/events/${encodeURIComponent(s.dbId)}`, { method: 'DELETE', credentials: 'include' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'The event could not be deleted');
+      closeBlockDetail();
+      showToast('Event deleted', `"${label}" was removed` + __offGridWhose(s) + '.');
+    } catch (err) {
+      showToast('Not deleted', err.message || 'Check your connection and try again.', 'warn');
+    }
+  });
+}
+
 /* ---------- Detail drawer ---------- */
 function openBlockDetail(id, opts) {
   // Invoicing split screen (4 Dec 2026): calendar on the left, the invoice on
@@ -15898,6 +16017,10 @@ function openBlockDetail(id, opts) {
   // A database id (the Scheduler) or a stable E-<dbId> key both resolve here.
   const _rid = resolveSessionId(id);
   if (!_rid) {
+    // Master Scheduler (OWNERCAL-7): a block that is not on this calendar —
+    // another therapist's, or an own event outside the loaded weeks — is
+    // loaded by id and opened off grid. A failed load says so (a toast).
+    if (opts && opts.fromScheduler && id != null && typeof id !== 'object') { openOffGridEventDetail(id); return; }
     // A deep link (#…!event/<id>) restored before the events have loaded:
     // open it once they have (see __openPendingEventDetail).
     if (id != null && typeof id !== 'object') window.__pendingEventDetailId = String(id);
@@ -15905,20 +16028,24 @@ function openBlockDetail(id, opts) {
   }
   id = _rid;
   window.__pendingEventDetailId = null;
+  // Opening any other event retires an off-grid one shown before it.
+  if (window.__offGridSessionId && window.__offGridSessionId !== id) __dropOffGridSession();
   const s = SESSIONS[id];
+  // Off grid (OWNERCAL-7): no tile here; view-only for a read_only viewer.
+  const _off = !!s.offGrid, _ro = !!s.viewOnly;
   // highlight selection
   document.querySelectorAll('.session.selected').forEach(x => x.classList.remove('selected'));
   if (s.element) s.element.classList.add('selected');
   if (window.__sheetFocus) window.__sheetFocus.showing(s.element);
 
   const swatch = document.getElementById('bd-swatch');
-  swatch.style.background = (s.element && (s.element.style.background || s.element.style.getPropertyValue('--cat-border'))) || '';
+  swatch.style.background = (s.element && (s.element.style.background || s.element.style.getPropertyValue('--cat-border'))) || (_off && s.forUser && s.forUser.colour) || '';
 
   // Same title as the tile (sessionTitleText), plus any client it does not name.
   document.getElementById('bd-title').textContent = sessionDrawerTitle(s);
   document.getElementById('bd-subtitle').textContent = s.allDay
-    ? `${DAY_FULL[s.day] || s.day} · All day`
-    : `${DAY_FULL[s.day] || s.day} · ${fmtTime(s.startH, s.startM)} – ${fmtClockTime(s.endH, s.endM)} AWST · ${durMin(s)} min`;
+    ? `${DAY_FULL[s.dayKey || s.day] || s.dayKey || s.day} · All day`
+    : `${DAY_FULL[s.dayKey || s.day] || s.dayKey || s.day} · ${fmtTime(s.startH, s.startM)} – ${fmtClockTime(s.endH, s.endM)} AWST · ${durMin(s)} min`;
 
   // Decluttered 14 Nov 2026: no billing / location tags, Splose resource,
   // client section, Location heading or invoicing block — only Cancelled.
@@ -15926,19 +16053,24 @@ function openBlockDetail(id, opts) {
   if (s.cancelled) tags.push('<span class="detail-tag" style="background:var(--danger-soft);color:var(--danger-ink);">Cancelled</span>');
 
   const rows = [];
+  // Whose calendar an off-grid event is on — every change lands there.
+  if (_off && s.forUser) {
+    rows.push(row('Calendar', escapeHtml(s.forUser.isOwn ? 'Your calendar' : s.forUser.name + "'s calendar")
+      + (_ro ? ' <span class="bd-view-only" style="color:var(--ink-soft);">· view only</span>' : '')));
+  }
   // Swap type (25 Nov 2026): booked as the wrong type (Case Noting for a
   // session) — rebook the same slot as the right one; the old goes once the new saves.
-  rows.push(row('Session type', escapeHtml(sessionKindLabel(s)) + (bdCanSwapType(s)
+  rows.push(row('Session type', escapeHtml(sessionKindLabel(s)) + (!_off && bdCanSwapType(s)
     ? ` <button type="button" class="btn btn-xs" id="bd-swap-btn" onclick="bdSwapType('${id}')">Swap type</button>
        <div id="bd-swap" hidden style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;"></div>`
     : '')));
   // Day, with "Change" (19 Nov 2026): move the event to another date — same
   // start time, same duration.
-  const _canMoveDay = MOVABLE_TYPES.has(s.type) && !s.cancelled && !s.allDay && s.endH < 24 && !!s.dbId && !!s.startTimeIso;
+  const _canMoveDay = !_ro && MOVABLE_TYPES.has(s.type) && !s.cancelled && !s.allDay && s.endH < 24 && !!s.dbId && !!s.startTimeIso;
   rows.push(`<div class="row bd-day-row">
       <div class="k">Day</div>
       <div class="v">
-        <div class="bd-day-view"><span>${escapeHtml(DAY_FULL[s.day] + ' · ' + sessionDateLabel(s))}</span>${_canMoveDay
+        <div class="bd-day-view"><span>${escapeHtml(DAY_FULL[s.dayKey || s.day] + ' · ' + sessionDateLabel(s))}</span>${_canMoveDay
           ? ` <button type="button" class="btn btn-xs bd-day-change" onclick="bdDayEdit('${id}', true)">Change</button>` : ''}</div>
         ${_canMoveDay ? `<div class="bd-day-edit" hidden>
           <input type="date" id="bd-day-input" value="${bdPerthDate(s.startTimeIso)}" aria-label="New date" oninput="bdDayPreview('${id}')">
@@ -15950,7 +16082,7 @@ function openBlockDetail(id, opts) {
     </div>`);
   // Editable time row for movable sessions — change duration or shift start in place.
   // Not for an all-day event, nor one that runs past midnight (the inputs hold one day).
-  const _movableTime = MOVABLE_TYPES.has(s.type) && !s.cancelled && !s.allDay && s.endH < 24;
+  const _movableTime = !_ro && MOVABLE_TYPES.has(s.type) && !s.cancelled && !s.allDay && s.endH < 24;
   if (_movableTime) {
     const startT = String(s.startH).padStart(2,'0') + ':' + String(s.startM || 0).padStart(2,'0');
     const endT   = String(s.endH).padStart(2,'0')   + ':' + String(s.endM   || 0).padStart(2,'0');
@@ -15974,10 +16106,14 @@ function openBlockDetail(id, opts) {
   } else {
     rows.push(row('Time',  `${fmtTime(s.startH, s.startM)} – ${fmtClockTime(s.endH, s.endM)}  (${durMin(s)} min)`));
   }
-  if (window.TravelBlock) rows.push(...TravelBlock.detailRows(s, row));
+  // Travel rows read this calendar's day — not for an off-grid event.
+  if (window.TravelBlock && !_off) rows.push(...TravelBlock.detailRows(s, row));
 
   // ── Location rows — shown for ALL event types (no section heading) ────
-  __bdLocationRows(rows, s, id);
+  if (_ro) {
+    const _addr = s.address || s.location || (s.locationObj && s.locationObj.formattedAddress) || '';
+    rows.push(row('Address', _addr ? escapeHtml(_addr) : '<span style="color:var(--ink-soft);">No address</span>'));
+  } else __bdLocationRows(rows, s, id);
 
   if (s.note) {
     rows.push(row('<span class="section-head" style="margin:0;">Note</span>', '', true));
@@ -16009,7 +16145,12 @@ function openBlockDetail(id, opts) {
   // footer actions per type
   const footer = document.getElementById('bd-footer');
   const parts = [];
-  if (s.patientId && !s.cancelled) {
+  if (_ro) {
+    // View only (read_only): no action buttons at all.
+    parts.push(`<button class="btn" onclick="closeBlockDetail()">Close</button>`);
+  } else {
+  // Book follow-up books on the viewer's own calendar — not from an off-grid event.
+  if (!_off && s.patientId && !s.cancelled) {
     parts.push(`<button class="btn" onclick="closeBlockDetail(); quickBook('${s.patientId}')">＋ Book follow-up</button>`);
   }
   // Online session (29 Nov 2026): travel can still be drawn (a café for a video
@@ -16047,22 +16188,33 @@ function openBlockDetail(id, opts) {
 
   if (s.cancelled && s.dbId) {
     parts.push(`<button class="btn primary" onclick="SessionCancel.reinstate('${id}')">Reinstate session</button>`);
-  } else if (s.cancelled) {
+  } else if (s.cancelled && !_off) {
     parts.push(`<button class="btn primary" onclick="closeBlockDetail(); switchTab('reschedule')">Open reschedule inbox</button>`);
   } else {
     // Close dismisses — no fill: the footer's emphasis is for an action (U-10).
     parts.push(`<button class="btn" onclick="closeBlockDetail()">Close</button>`);
   }
+  }
   footer.innerHTML = parts.join('');
 
   // Load any saved notes into the inline box
   notesLoadForSession(id);
+  // View only: the notes box neither edits nor formats.
+  const _notesEd = document.getElementById('notes-editor');
+  if (_notesEd && _ro) {
+    _notesEd.contentEditable = 'false';
+    const _ns = document.getElementById('notes-save-status'); if (_ns) _ns.textContent = 'View only';
+  }
+  document.querySelectorAll('#detail-drawer .notes-fmt-btn').forEach(b => { b.hidden = _ro; });
 
   // The invoicing block (invoice numbers, billing mark) is left out of the
   // panel for now (14 Nov 2026); invoicingDecorateDetail stays in invoicing.js.
-  if (typeof window.recurrenceDecorateDetail === 'function') window.recurrenceDecorateDetail(s);
-  if (typeof window.nf2fDecorateDetail === 'function') window.nf2fDecorateDetail(s);
-  if (typeof window.flightDecorateDetail === 'function') window.flightDecorateDetail(s);
+  // These read and act on this calendar's own series / blocks — not off grid.
+  if (!_off) {
+    if (typeof window.recurrenceDecorateDetail === 'function') window.recurrenceDecorateDetail(s);
+    if (typeof window.nf2fDecorateDetail === 'function') window.nf2fDecorateDetail(s);
+    if (typeof window.flightDecorateDetail === 'function') window.flightDecorateDetail(s);
+  }
 
   document.getElementById('detail-backdrop').classList.add('show');
   document.getElementById('detail-drawer').classList.add('show');
@@ -16094,6 +16246,7 @@ function row(k, v, rawKey) {
 function bdDeleteEvent(id) {
   const s = SESSIONS[id];
   if (!s || !s.dbId) return;
+  if (s.offGrid) { bdDeleteOffGrid(id); return; }
   deleteEventFlow(id);
 }
 
@@ -16345,6 +16498,10 @@ function closeBlockDetail() {
   document.getElementById('detail-drawer').classList.remove('show');
   document.body.classList.remove('dd-open');
   document.querySelectorAll('.session.selected').forEach(x => x.classList.remove('selected'));
+  // An off-grid event (OWNERCAL-7) leaves SESSIONS with its panel, and the
+  // Master Scheduler redraws so a change made from the panel shows there.
+  const _offK = __dropOffGridSession();
+  if (_offK && window.__calendarMode === 'master' && window.OpalScheduler && typeof OpalScheduler.refresh === 'function') OpalScheduler.refresh();
 }
 
 // With the drawer open, a press on the grid outside any tile closes the
@@ -16397,7 +16554,7 @@ function bdSaveAddress(id) {
   // hidden inputEl.value. The visible input is the PAE element; we read from
   // the hidden input (which attachPlacesAutocomplete keeps in sync).
   const newAddr = input.value.trim();
-  if (!newAddr) return;
+  if (!newAddr || s.viewOnly) return;
   // Cmd+Z: remember the address this save replaces (travel.js registers the undo).
   const addrBefore = typeof captureSessionAddress === 'function' ? captureSessionAddress(s) : null;
 
@@ -16525,6 +16682,8 @@ function bdSaveAddress(id) {
   // never written anywhere: this used to push every segment (free-time gaps
   // included) to Outlook as travel events, keyed "[object Object]", so each
   // reload pushed them again and the imported copies sat beside the legs.
+  // Off grid (OWNERCAL-7): not on this calendar's day — nothing to re-plan here.
+  if (s.offGrid) return;
   if (typeof refreshDayOverlays === 'function') refreshDayOverlays(s.day);
   if (addrBefore && typeof registerSessionAddressUndo === 'function') registerSessionAddressUndo(s, addrBefore);
 }
@@ -16831,8 +16990,10 @@ async function bdApplyDay(id) {
   if (!s || !i || !i.value) return;
   const ymd = i.value;
   if (ymd === bdPerthDate(s.startTimeIso)) return;
+  if (s.viewOnly) return;
   const startMin = s.startH * 60 + (s.startM || 0), dur = durMin(s);
-  const key = _bdDayKeyFor(ymd);
+  // Off grid (OWNERCAL-7): never this calendar's week — always the plain save.
+  const key = s.offGrid ? null : _bdDayKeyFor(ymd);
   if (key) {
     // In the week on screen: exactly like dragging the tile to that day.
     const impact = evaluateMove(id, key, startMin, dur);
@@ -16856,8 +17017,8 @@ async function bdApplyDay(id) {
     if (!r.ok) throw new Error(j.error || 'The move could not be saved');
     closeBlockDetail();
     const label = new Date(ymd + 'T00:00:00+08:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Australia/Perth' });
-    showToast('Moved to ' + label, `${fmtTime(s.startH, s.startM)} – ${fmtClockTime(s.endH, s.endM)} · ${dur} min` + (j.savedToOutlook ? ' · Outlook updated' : ''));
-    if (typeof loadOutlookEventsToCalendar === 'function') loadOutlookEventsToCalendar();
+    showToast('Moved to ' + label, `${fmtTime(s.startH, s.startM)} – ${fmtClockTime(s.endH, s.endM)} · ${dur} min` + (s.offGrid ? __offGridWhose(s) : '') + (j.savedToOutlook ? ' · Outlook updated' : ''));
+    if (!s.offGrid && typeof loadOutlookEventsToCalendar === 'function') loadOutlookEventsToCalendar();
     if (window.SploseSync && window.SploseSync.refresh) window.SploseSync.refresh();
   } catch (err) {
     if (btn) { btn.disabled = false; btn.textContent = 'Move'; }
@@ -16949,6 +17110,8 @@ function bdApplyEdit(id) {
   const endMin   = eh * 60 + em;
   const dur      = endMin - startMin;
   if (validateTimeRange(startMin, endMin)) { bdRecalc(id); return; }
+  // Off grid (OWNERCAL-7): no tile here to move — save on its own calendar.
+  if (s.offGrid) { bdApplyOffGridTime(id, startMin, endMin); return; }
 
   // Single timing pipeline: evaluateMove → commitMove. commitMove is the only
   // writer of startH/startM/endH/endM on SESSIONS[id], so drag, edge-resize, and

@@ -1100,7 +1100,13 @@
         if (evBtn) {
           var id = evBtn.dataset.eid;
           mapEmphasiseEvent(id);
-          if (typeof global.openBlockDetail === 'function') { try { global.openBlockDetail(id); } catch (err) { /* detail optional */ } }
+          // OWNERCAL-7: the normal side panel. fromScheduler lets the panel
+          // load an event that is not on the viewer's own calendar (another
+          // therapist's) by id; a failed load shows a toast, never silence.
+          if (typeof global.openBlockDetail === 'function') {
+            try { global.openBlockDetail(id, { fromScheduler: true }); }
+            catch (err) { if (typeof global.showToast === 'function') global.showToast('Could not open this appointment', 'Try again in a moment.', 'warn'); }
+          }
           return;
         }
         if (e.target.closest('.sm-bandseg')) return;

@@ -379,6 +379,79 @@ router.get('/api/calendar/events', requireAuth, async (req, res) => {
 });
 
 /**
+ * GET /api/calendar/events/:eventId
+ * One event, by its database id, for the event side panel opened from the
+ * Master Scheduler (owner decision OWNERCAL-7, 7 Dec 2026). The scheduler
+ * draws every therapist's day, but the caller's own calendar only holds her
+ * own events, so a click on someone else's block loads it from here.
+ *
+ *   - Your own event: always (canEdit unless read_only / pre_employee).
+ *   - Someone else's: owner/admin/read_only of the SAME practice
+ *     (canViewMasterCalendar). canEdit only for owner/admin — the rule the
+ *     edit routes themselves enforce (eventCalendarScope, OWNERCAL-6).
+ *   - Anyone else, another practice, a deleted or missing row, or a
+ *     malformed id: 404 (never a 403 that confirms the event exists).
+ *
+ * The row comes back in the shape GET /api/events returns (the calendar's
+ * own feed), so the panel reads it exactly as it reads an own event, plus
+ * whose calendar it is on. A read_only viewer gets no side-panel notes and
+ * no account id — the panel is view-only for them.
+ */
+const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PANEL_EVENT_FIELDS = [
+  'id', 'title', 'start_time', 'end_time', 'location', 'event_type', 'source', 'outlook_id',
+  'splose_id', 'categories', 'custom_metadata', 'client_name', 'client_id', 'series_id',
+  'series_index', 'status', 'manual_location', 'is_manual_location_override',
+];
+router.get('/api/calendar/events/:eventId', requireAuth, async (req, res) => {
+  const notFound = () => res.status(404).json({ error: 'Event not found' });
+  try {
+    if (!EVENT_ID_RE.test(String(req.params.eventId || ''))) return notFound();
+    const { rows: [ev] } = await db.pool.query(
+      `SELECT e.*, u.organisation_id AS calendar_org_id,
+              COALESCE(tp.display_name, u.display_name, u.name, u.email) AS calendar_name,
+              tp.id AS calendar_profile_id, tp.colour AS calendar_colour
+         FROM events e
+         JOIN users u ON u.id = e.user_id
+         LEFT JOIN therapist_profiles tp ON tp.id::text = COALESCE(e.therapist_profile_id::text, u.therapist_profile_id)
+        WHERE e.id = $1 AND (e.is_deleted IS NULL OR e.is_deleted = FALSE)`,
+      [req.params.eventId]);
+    if (!ev) return notFound();
+
+    const role = req.user.role;
+    const isOwn = String(ev.user_id) === String(req.session.userId);
+    if (!isOwn) {
+      if (!canViewMasterCalendar(req.user) || !req.user.organisation_id
+          || String(ev.calendar_org_id ?? '') !== String(req.user.organisation_id)) return notFound();
+    }
+    const canEdit = isOwn ? !['read_only', 'pre_employee'].includes(role) : ['owner', 'admin'].includes(role);
+
+    const event = {};
+    PANEL_EVENT_FIELDS.forEach(k => { if (k in ev) event[k] = ev[k]; });
+    let meta = event.custom_metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (_) { meta = {}; } }
+    meta = { ...(meta || {}) };
+    if (!canEdit) delete meta.notes;
+    event.custom_metadata = meta;
+
+    res.json({
+      event: stripFinancials(event, req.user),
+      calendar: {
+        isOwn,
+        therapistProfileId: ev.calendar_profile_id || null,
+        displayName: ev.calendar_name || null,
+        colour: ev.calendar_colour || null,
+        ...(canEdit ? { userId: String(ev.user_id) } : {}),
+      },
+      canEdit,
+    });
+  } catch (err) {
+    console.error('GET /api/calendar/events/:eventId error:', err.message);
+    res.status(500).json({ error: 'Could not load that appointment' });
+  }
+});
+
+/**
  * GET /api/calendar/master
  * Owner/Admin only. Returns all events across all therapists in the org,
  * merged and tagged with therapist identity for the Master Calendar view.

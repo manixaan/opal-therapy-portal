@@ -1010,3 +1010,86 @@ describe('OWNERCAL-R2 retest edges (requireEventUuid, eca9b08)', () => {
     }
   });
 });
+
+// ═══ DECISION OWNERCAL-7 — the Master Scheduler opens another therapist's event (owner, 7 Dec 2026) ═══
+describe('DECISION OWNERCAL-7 GET /api/calendar/events/:id loads one event for the side panel', () => {
+  test('owner/admin of the same practice get it editable, with whose calendar it is; read_only view-only without notes or account id', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      await db.pool.query(
+        `UPDATE events SET custom_metadata = '{"notes":{"html":"<p>private note</p>"},"travel":{"online":true}}'::jsonb, client_name = 'Hers Only' WHERE id = $1`, [id]);
+      for (const who of [w.owner, w.admin]) {
+        const r = await who.agent.get(`/api/calendar/events/${id}`);
+        expect(r.status).toBe(200);
+        expect(r.body.canEdit).toBe(true);
+        expect(r.body.calendar).toMatchObject({ isOwn: false, displayName: 'Hui Hui', therapistProfileId: w.hui.tp.id, userId: String(w.hui.user.id) });
+        expect(r.body.event).toMatchObject({ id, title: 'Client Appointment — Hers Only', client_name: 'Hers Only', event_type: 'therapy' });
+        expect(new Date(r.body.event.start_time).toISOString()).toBe(w.s.start);
+        expect(r.body.event.custom_metadata.notes.html).toBe('<p>private note</p>');
+        expect(r.body.event.custom_metadata.travel).toEqual({ online: true });
+        // Only the panel's fields — no tokens, no sync bookkeeping.
+        expect(Object.keys(r.body.event)).not.toEqual(expect.arrayContaining(['user_id']));
+      }
+      const ro = await w.ro.agent.get(`/api/calendar/events/${id}`);
+      expect(ro.status).toBe(200);
+      expect(ro.body.canEdit).toBe(false);
+      expect(ro.body.calendar.userId).toBeUndefined();
+      expect(ro.body.calendar.displayName).toBe('Hui Hui');
+      expect(ro.body.event.custom_metadata.notes).toBeUndefined();
+      expect(ro.body.event.custom_metadata.travel).toEqual({ online: true });
+      expect(JSON.stringify(ro.body)).not.toContain('private note');
+      // The therapist herself: her own event, editable.
+      const own = await w.hui.agent.get(`/api/calendar/events/${id}`);
+      expect(own.status).toBe(200);
+      expect(own.body).toMatchObject({ canEdit: true, calendar: { isOwn: true } });
+    }
+  });
+
+  test('another therapist, another practice, a deleted or missing row and a malformed id are all 404; unauthenticated 401', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      for (const who of [w.ann, w.ownerB, w.tb]) {
+        const r = await who.agent.get(`/api/calendar/events/${id}`);
+        expect(r.status).toBe(404);
+        expect(JSON.stringify(r.body)).not.toContain('Hers Only');
+      }
+      // Practice B's owner reads her own practice's event, never practice A's.
+      expect((await w.ownerB.agent.get(`/api/calendar/events/${w.evB.id}`)).status).toBe(200);
+      expect((await w.owner.agent.get(`/api/calendar/events/${w.evB.id}`)).status).toBe(404);
+      expect((await w.owner.agent.get('/api/calendar/events/not-a-uuid')).status).toBe(404);
+      expect((await w.owner.agent.get('/api/calendar/events/00000000-0000-4000-8000-000000000000')).status).toBe(404);
+      await db.pool.query(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [w.evAnn.id]);
+      expect((await w.owner.agent.get(`/api/calendar/events/${w.evAnn.id}`)).status).toBe(404);
+      expect((await request(SERVER).get(`/api/calendar/events/${id}`)).status).toBe(401);
+      // An UPPER-CASE copy of the id is the same event.
+      expect((await w.admin.agent.get(`/api/calendar/events/${id.toUpperCase()}`)).status).toBe(200);
+    }
+  });
+
+  test('the panel actions an owner takes on the loaded event land on the therapist\'s calendar, never the owner\'s', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      const got = await w.owner.agent.get(`/api/calendar/events/${id}`);
+      expect(got.status).toBe(200);
+      const s9 = slot(9);
+      expect((await w.owner.agent.patch(`/api/outlook/events/${id}`).send({ startTime: s9.start, endTime: s9.end })).status).toBe(200);
+      expect((await w.owner.agent.patch(`/api/events/${id}/notes`).send({ notes: '<p>from the scheduler</p>' })).status).toBe(200);
+      const { rows: [row] } = await db.pool.query(`SELECT user_id, start_time FROM events WHERE id = $1`, [id]);
+      expect(String(row.user_id)).toBe(String(w.hui.user.id));
+      expect(new Date(row.start_time).toISOString()).toBe(s9.start);
+      const { rows: ownerRows } = await db.pool.query(`SELECT id FROM events WHERE user_id = $1`, [w.owner.user.id]);
+      expect(ownerRows).toEqual([]);
+      const { rows: aud } = await db.pool.query(
+        `SELECT actor_user_id, metadata FROM audit_logs WHERE target_id = $1 AND action = 'calendar.event_updated'`, [String(id)]);
+      expect(aud.length).toBe(1);
+      expect(String(aud[0].actor_user_id)).toBe(String(w.owner.user.id));
+      expect(aud[0].metadata.forUser).toBe(String(w.hui.user.id));
+      // read_only can load it but every write is refused.
+      expect((await w.ro.agent.get(`/api/calendar/events/${id}`)).status).toBe(200);
+      expect((await w.ro.agent.patch(`/api/outlook/events/${id}`).send({ title: 'x' })).status).toBe(403);
+    }
+  });
+});

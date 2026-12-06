@@ -922,7 +922,7 @@ describe('master scheduler phase 1', () => {
 
   test('scheduler assets are linked and the root container exists', () => {
     expect(HTML).toContain('<link rel="stylesheet" href="/scheduler.css?v=p10" />');
-    expect(HTML).toContain('<script src="/scheduler.js?v=p10" defer></script>');
+    expect(HTML).toContain('<script src="/scheduler.js?v=p11" defer></script>');
     expect(HTML).toContain('id="scheduler-root"');
   });
 

@@ -212,7 +212,7 @@ describe('side panel: change the day', () => {
   const SHELL2 = fs2.readFileSync(require('path').join(__dirname, '../../frontend/current/mockup_v3.html'), 'utf8');
   const day = SHELL2.slice(SHELL2.indexOf('function bdPerthDate(iso) {'), SHELL2.indexOf('/* ---------- Editable-time flow inside detail drawer ---------- */'));
   test('the Day row offers Change for a movable, saved, timed event', () => {
-    expect(SHELL2).toContain("const _canMoveDay = MOVABLE_TYPES.has(s.type) && !s.cancelled && !s.allDay && s.endH < 24 && !!s.dbId && !!s.startTimeIso;");
+    expect(SHELL2).toContain("const _canMoveDay = !_ro && MOVABLE_TYPES.has(s.type) && !s.cancelled && !s.allDay && s.endH < 24 && !!s.dbId && !!s.startTimeIso;");
     expect(SHELL2).toContain(`onclick="bdDayEdit('\${id}', true)">Change</button>`);
   });
   test('this week: the drag path (evaluateMove → commitMove / openMoveImpact) at the same start and duration', () => {

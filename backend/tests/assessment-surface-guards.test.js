@@ -959,7 +959,7 @@ describe('calendar move persistence — the shell state splose-sync.js depends o
   test('the event drawer and move dialog label a block by its booking leaf, not its broad type', () => {
     expect(SHELL).toMatch(/function sessionKindLabel\(s\)/);
     // + the Swap type button (25 Nov 2026) on events that can be rebooked.
-    expect(SHELL).toMatch(/rows\.push\(row\('Session type', escapeHtml\(sessionKindLabel\(s\)\) \+ \(bdCanSwapType\(s\)/);
+    expect(SHELL).toMatch(/rows\.push\(row\('Session type', escapeHtml\(sessionKindLabel\(s\)\) \+ \(!_off && bdCanSwapType\(s\)/);
     expect(SHELL).toMatch(/function __bspFinishSwap\(newDbId\)/);
     expect(SHELL).toContain('?cascade=0');
     expect(SHELL).not.toMatch(/rows\.push\(row\('Session type', TYPE_LABEL\[s\.type\]/);
