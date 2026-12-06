@@ -542,7 +542,8 @@ async function prepare(q, orgId, opts) {
             fixTarget: { kind: 'event', eventId: ev.id, date: ev.local_date, address: DR.eventAddress(ev) || null, zones: (zone.lookup && zone.lookup.zones) || [] } });
         } else {
           const type = !p.service_address ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
-          issues.raise(type, { clientId: ev.client_id, message: issueMessage(type, ev, p), fixTarget: { kind: 'client', clientId: ev.client_id } });
+          issues.raise(type, { clientId: ev.client_id, message: issueMessage(type, ev, p),
+            fixTarget: { kind: 'client', clientId: ev.client_id, heldFrom: ev.local_date, heldTo: ev.local_date } });
         }
       } else {
         entry.rate = RC.resolveRule(cards, { serviceDate: ev.local_date, mmm, discipline: 'OT' });
@@ -578,7 +579,8 @@ async function prepare(q, orgId, opts) {
       if (cz == null) {
         entry.blocked = true;
         const type = !(p && p.service_address) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
-        issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p), fixTarget: { kind: 'client', clientId: n.part.clientId } });
+        issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p),
+          fixTarget: { kind: 'client', clientId: n.part.clientId, heldFrom: n.block.local_date, heldTo: n.block.local_date } });
       } else {
         mmm = cz;
         entry.mmmSnapshot = { ...MMM.mmmSnapshot(p), zone: cz, source: `${NF2F_ACTIVITY[kind] || 'case work'} — the client's own zone (MM${cz})` };

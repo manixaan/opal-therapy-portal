@@ -421,6 +421,30 @@ describe('CLIENT_ADDRESS_MISSING — client with no address seen in person outsi
     expect((await issueRow(it.id)).status).toBe('OPEN');
   });
 
+  test.each(ROUNDS)('[ATTENTION-2] held in two weeks: the list fix after a week-2 run bills BOTH weeks and clears the item (round %i)', async () => {
+    const app = buildApp(); const { agent, pr, ev, it } = await setup(app);
+    const ev2 = await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(7), location: KUNU });
+    await run(agent, day(7), day(11));
+    expect((await issueRow(it.id)).status).toBe('OPEN');
+    const { rows: [ft] } = await db.pool.query(`SELECT fix_target FROM billing_issues WHERE id = $1`, [it.id]);
+    expect(ft.fix_target).toMatchObject({ heldFrom: day(0), heldTo: day(7) });
+    await profile(agent, 'k1', { serviceAddress: 'Kit home, Zone MM7' });
+    const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({});
+    expect(r.status).toBe(202);
+    expect((await waitJob(agent, r.body.job.jobId)).state).toBe('DONE');
+    expect((await issueRow(it.id)).status).toBe('RESOLVED');
+    expect(await activeLines(ev)).toHaveLength(1);
+    expect(await activeLines(ev2)).toHaveLength(1);
+  });
+
+  test.each(ROUNDS)('[ATTENTION-2] a run covering the held week still closes the item once the address is fixed (round %i)', async () => {
+    const app = buildApp(); const { agent, ev, it } = await setup(app);
+    await profile(agent, 'k1', { serviceAddress: 'Kit home, Zone MM7' });
+    await run(agent, day(0), day(11));
+    expect((await issueRow(it.id)).status).toBe('RESOLVED');
+    expect(await activeLines(ev)).toHaveLength(1);
+  });
+
   test.each(ROUNDS)('[DECISION ATTENTION-3] Dismiss on a BLOCKING client item silently stops billing that client\'s later sessions too (round %i)', async () => {
     const app = buildApp(); const { agent, pr, it } = await setup(app);
     expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})).status).toBe(200);

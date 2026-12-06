@@ -71,8 +71,17 @@ class IssueCollector {
     if (!def) throw new Error(`Unknown billing issue type ${type}`);
     const key = [type, fields.clientId || '', fields.eventId || '', fields.tripId || '',
       fields.serviceDate || '', fields.extraKey || ''].join('|');
-    if (!this.items.has(key)) {
-      this.items.set(key, { type, severity: fields.severity || def.severity, dedupeKey: key, ...fields });
+    const prev = this.items.get(key);
+    if (!prev) {
+      this.items.set(key, { type, severity: fields.severity || def.severity, dedupeKey: key, ...fields,
+        ...(fields.fixTarget ? { fixTarget: { ...fields.fixTarget } } : {}) });
+    } else {
+      // A client-level item raised by several held sessions spans all their dates.
+      const a = prev.fixTarget, b = fields.fixTarget;
+      if (a && b && a.heldFrom && b.heldFrom) {
+        if (b.heldFrom < a.heldFrom) a.heldFrom = b.heldFrom;
+        if (b.heldTo > a.heldTo) a.heldTo = b.heldTo;
+      }
     }
     return key;
   }
@@ -93,7 +102,13 @@ async function upsertIssue(q, orgId, runId, it) {
      ON CONFLICT (organisation_id, dedupe_key) WHERE status = 'OPEN'
      DO UPDATE SET last_seen_at = NOW(), run_id = EXCLUDED.run_id, message = EXCLUDED.message,
                    invoice_id = COALESCE(EXCLUDED.invoice_id, billing_issues.invoice_id),
-                   fix_target = EXCLUDED.fix_target
+                   -- A client-level item keeps the dates of every session it still holds
+                   -- (heldFrom..heldTo), across runs of different weeks [ATTENTION-2].
+                   fix_target = CASE WHEN billing_issues.fix_target ? 'heldFrom' AND EXCLUDED.fix_target ? 'heldFrom'
+                     THEN EXCLUDED.fix_target || jsonb_build_object(
+                       'heldFrom', LEAST(billing_issues.fix_target->>'heldFrom', EXCLUDED.fix_target->>'heldFrom'),
+                       'heldTo', GREATEST(billing_issues.fix_target->>'heldTo', EXCLUDED.fix_target->>'heldTo'))
+                     ELSE EXCLUDED.fix_target END
      RETURNING id`,
     [orgId, runId || null, it.type, it.severity, it.eventId || null, it.clientId || null,
       it.practitionerId || null, it.tripId || null, it.invoiceId || null, it.serviceDate || null,
@@ -109,9 +124,14 @@ async function upsertIssue(q, orgId, runId, it) {
 async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId, raisedKeys, clientIds = [], onlyClientIds = null }) {
   const params = [orgId, raisedKeys, runId || null, clientIds];
   // Client-level issues (no service date) are in scope for the clients this run looked at.
+  // A client-level item that records the dates of the sessions it holds
+  // (heldFrom..heldTo) is only vouched for by a run that covered all of them: a
+  // run of a later week must not close the item still holding an earlier
+  // week's unbilled session [ATTENTION-2].
+  const covered = (f, t) => `NOT (fix_target ? 'heldFrom') OR ((fix_target->>'heldFrom')::date >= ${f} AND (fix_target->>'heldTo')::date <= ${t})`;
   let scope;
-  if (tripId) { params.push(tripId, from, to); scope = `(trip_id = $5 OR service_date BETWEEN $6 AND $7 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[])))`; }
-  else { params.push(from, to); scope = `(service_date BETWEEN $5 AND $6 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[])))`; }
+  if (tripId) { params.push(tripId, from, to); scope = `(trip_id = $5 OR service_date BETWEEN $6 AND $7 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[]) AND (${covered('$6', '$7')})))`; }
+  else { params.push(from, to); scope = `(service_date BETWEEN $5 AND $6 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[]) AND (${covered('$5', '$6')})))`; }
   // A run limited to some clients (quick fix, stale-draft catch-up, reprocess) can
   // only vouch for those clients' items: other clients' items stay as they are.
   let only = '';

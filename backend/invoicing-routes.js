@@ -92,6 +92,7 @@ router.post('/api/mmm-zone/lookup', requireAuth, async (req, res) => {
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function orgId(req) { return req.user && req.user.organisation_id ? req.user.organisation_id : null; }
@@ -718,8 +719,13 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     const { rows: [p] } = await pool.query(
       `SELECT to_char(period_start,'YYYY-MM-DD') AS f, to_char(period_end,'YYYY-MM-DD') AS t FROM invoice_runs
         WHERE id = $1 AND organisation_id = $2`, [it.run_id, o]);
-    const from = it.sd || (p && p.f) || RJ.mondayOf(new Date().toISOString().slice(0, 10));
-    const to = it.sd || (p && p.t) || new Date().toISOString().slice(0, 10);
+    // Every session the item holds (heldFrom..heldTo), so the run can vouch for all of them [ATTENTION-2].
+    const ft = it.fix_target || {};
+    const held = YMD_RE.test(String(ft.heldFrom || '')) && YMD_RE.test(String(ft.heldTo || ''));
+    const earliest = [held && ft.heldFrom, p && p.f].filter(Boolean).sort()[0];
+    const latest = [held && ft.heldTo, p && p.t].filter(Boolean).sort().pop();
+    const from = it.sd || earliest || RJ.mondayOf(new Date().toISOString().slice(0, 10));
+    const to = it.sd || latest || new Date().toISOString().slice(0, 10);
     const job = RJ.startRun({ pool, orgId: o, userId: u, from: from <= to ? from : to, to: from <= to ? to : from,
       clientIds: it.client_id ? [it.client_id] : null });
     return res.status(202).json({ job });
@@ -744,6 +750,12 @@ router.post('/api/invoicing/issues/:id/reprocess', uuidParam('id'), safe(async (
     const end = new Date(it.last_seen_at).toISOString().slice(0, 10);
     from = (p && p.f) || new Date(Date.parse(end) - 31 * 86400000).toISOString().slice(0, 10);
     to = (p && p.t) || end;
+    // A client-level item that held sessions: cover every one of them [ATTENTION-2].
+    const ft = it.fix_target || {};
+    if (YMD_RE.test(String(ft.heldFrom || '')) && YMD_RE.test(String(ft.heldTo || ''))) {
+      if (ft.heldFrom < from) from = ft.heldFrom;
+      if (ft.heldTo > to) to = ft.heldTo;
+    }
   }
   const result = await Gen.runInvoicing({ pool, orgId: orgId(req), userId: req.user.id, from, to,
     clientIds: it.client_id && !it.sd ? [it.client_id] : null,
