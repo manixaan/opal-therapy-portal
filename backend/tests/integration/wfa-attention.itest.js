@@ -505,8 +505,25 @@ describe('recipient items — NDIS number / payer', () => {
     } else {
       expect(put.status).toBe(400);
     }
+    // The draft is held for the payer — never addressed to a blank name — and no blank payer joins the directory.
     const { rows: [inv] } = await db.pool.query(`SELECT status, payer_name FROM invoices WHERE client_id = 'n1'`);
-    expect(String(inv.payer_name || '').trim()).not.toBe('');
+    expect(inv.payer_name == null || String(inv.payer_name).trim() !== '').toBe(true);
+    expect(inv.status).toBe('NEEDS_ATTENTION');
+    const { rows: blank } = await db.pool.query(`SELECT 1 FROM billing_payers WHERE btrim(name) = ''`);
+    expect(blank).toHaveLength(0);
+  });
+
+  test.each(ROUNDS)('[ATTENTION-4] a spaces-only service address is no address: CLIENT_ADDRESS_MISSING, not an MMM item (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'k2', { ...planManaged('Kai Two', 7), serviceAddress: '   ' });
+    const { rows: [p] } = await db.pool.query(`SELECT service_address FROM billing_profiles WHERE client_id = 'k2'`);
+    expect(p.service_address).toBeNull();
+    await session_(pr, { clientId: 'k2', clientName: 'Kai Two', date: day(0), location: '9 Coolibah Dr, Kununurra WA 6743' });
+    await run(agent, day(0), day(4));
+    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(1);
+    expect(await openIssues(agent, 'MMM_UNRESOLVED')).toHaveLength(0);
   });
 
   test.each(ROUNDS)('a dismissed missing payer comes back and still holds the draft (round %i)', async () => {

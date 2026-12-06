@@ -36,7 +36,9 @@ function validateProfilePatch(patch) {
   const values = {};
   for (const [k, raw] of Object.entries(patch || {})) {
     if (!(k in EDITABLE)) continue;
-    const v = raw === '' ? null : raw;
+    // Text is trimmed and blank text is no value: a payer called "   " is no payer [ATTENTION-4].
+    const t = typeof raw === 'string' ? raw.trim() : raw;
+    const v = t === '' ? null : t;
     switch (k) {
       case 'ndisNumber':
         if (v != null && !/^\d{9}$/.test(String(v).replace(/\s+/g, ''))) errors.push('NDIS number must be 9 digits');
@@ -72,18 +74,22 @@ function validateProfilePatch(patch) {
  * Who the invoice goes to. Returns null when the profile cannot say — the
  * caller raises CLIENT_MISSING_PAYER rather than guessing.
  */
+const text = s => (s == null ? null : String(s).trim() || null);
+
 function resolvePayer(p) {
   if (!p) return null;
   const type = p.payer_type || (p.management_type === 'SELF_MANAGED' ? 'PARTICIPANT' : null);
   if (!type) return null;
+  // A blank (spaces-only) name stored before names were trimmed is still no name [ATTENTION-4].
   if (type === 'PARTICIPANT') {
-    const name = p.payer_name || p.participant_name;
+    const name = text(p.payer_name) || text(p.participant_name);
     if (!name) return null;
     return { type, name, email: p.payer_email || null, reference: p.payer_reference || null,
       address: p.payer_address || p.participant_billing_address || null };
   }
-  if (!p.payer_name) return null;
-  return { type, name: p.payer_name, email: p.payer_email || null, reference: p.payer_reference || null,
+  const name = text(p.payer_name);
+  if (!name) return null;
+  return { type, name, email: p.payer_email || null, reference: p.payer_reference || null,
     address: p.payer_address || null };
 }
 
