@@ -1802,6 +1802,13 @@ async function saveRun(q, opts, plan) {
     const refinal = [];   // finalised, unsent invoices the calendar changed: a new final PDF after commit
     await book.mergeSplits();
     for (const [invoiceId, info] of book.touched) {
+      // The stated service period always covers every line on it: a session moved
+      // to a date outside it widens it, never sits outside it (audit C3).
+      await tx.query(
+        `UPDATE invoices i SET period_start = LEAST(i.period_start, x.lo), period_end = GREATEST(i.period_end, x.hi)
+           FROM (SELECT MIN(service_date) AS lo, MAX(service_date) AS hi FROM invoice_lines WHERE invoice_id = $1 AND line_status = 'ACTIVE') x
+          WHERE i.id = $1 AND x.lo IS NOT NULL AND (x.lo < i.period_start OR x.hi > i.period_end)
+            AND i.status IN ('DRAFT','NEEDS_ATTENTION','READY')`, [invoiceId]);
       const { rows: [inv] } = await tx.query(`SELECT client_id, total FROM invoices WHERE id = $1`, [invoiceId]);
       let rec = clientRecipient.get(inv.client_id);
       if (!rec) {

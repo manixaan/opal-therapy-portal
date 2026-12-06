@@ -666,3 +666,27 @@ describe('B1/B6/A12 — Needs attention fixes only close on a real answer; wordi
     expect(rv.body.error).not.toMatch(/reissue/i);
   });
 });
+
+describe('C3 — a session moved before its draft\'s period widens the period', () => {
+  test('moved back two weeks: the line follows it and the stated period covers it (3 sessions)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const { pr, e1 } = await sharedDay(agent, org);
+    const more = [];
+    for (const [k, start] of [[2, '09:00'], [3, '09:00']]) {
+      more.push(await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: day(k), start, location: 'A home, Perth WA 6000' }));
+    }
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    for (const [n, ev] of [[0, e1], [1, more[0]], [2, more[1]]]) {
+      await db.pool.query(`UPDATE events SET start_time = start_time - interval '${14 + n} days', end_time = end_time - interval '${14 + n} days' WHERE id = $1`, [ev]);
+      await run(agent, day(-14 - n - 2), day(4), pr.id);
+      const d = await detail(agent, inv.id);
+      const line = byComp(d.lines, 'SESSION').find(l => l.calendar_event_id === ev);
+      expect(line).toBeTruthy();
+      expect(d.invoice.period_start <= line.service_date).toBe(true);
+      expect(d.invoice.period_end >= line.service_date).toBe(true);
+    }
+  });
+});
