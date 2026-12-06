@@ -2602,6 +2602,54 @@ function cleanTravelOffset(v) {
   if (typeof v !== 'number' || !Number.isInteger(v) || Math.abs(v) > 12 * 60) return undefined;
   return v;
 }
+/**
+ * Whose calendar an event is on, and may this caller change it?
+ * (Owner decision 6 Dec 2026, audit OWNERCAL-6.) The event's own calendar,
+ * or an owner/admin of the SAME practice — the rule cancel/reinstate
+ * (event-cancel-routes) and repeat (series-routes) already use. Therapists
+ * and contractors stay own-only.
+ *
+ * Returns { userId, forOther }: the calendar each route then scopes its own
+ * queries to (`... AND user_id = scope.userId`), so a caller who may not
+ * touch the row still gets the route's ordinary 404. Only an owner/admin
+ * costs an extra lookup; for anyone else, and for an owner/admin on their
+ * own row, another practice's row or a row that does not exist, the scope is
+ * the caller's own calendar — exactly the own-only behaviour from before.
+ * Deleted rows are included: each route keeps its own is_deleted rule, and
+ * undo needs the tombstone.
+ *
+ * Every change made on someone else's calendar is audit-logged with the
+ * actor and forUser (auditForOther below), as a cancel is. Anything the
+ * calendar itself does — sync settings, Splose queue, Outlook token — stays
+ * the calendar owner's (scope.userId), never the actor's.
+ */
+const EVENT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function eventCalendarScope(req, dbId) {
+  const own = { userId: String(req.session.userId), forOther: false };
+  if (!req.user || !['owner', 'admin'].includes(req.user.role) || !req.user.organisation_id) return own;
+  if (!EVENT_UUID_RE.test(String(dbId || ''))) return own;
+  const { rows: [ev] } = await db.pool.query(
+    `SELECT e.user_id, u.organisation_id AS owner_org
+       FROM events e JOIN users u ON u.id = e.user_id
+      WHERE e.id = $1`, [dbId]);
+  if (!ev || String(ev.user_id) === String(req.session.userId)) return own;
+  if (String(ev.owner_org) !== String(req.user.organisation_id)) return own;
+  return { userId: String(ev.user_id), forOther: true };
+}
+/**
+ * Audit a change made on another person's calendar (identifiers only). As
+ * cancel does: the change is already saved, so a failed audit write is
+ * logged loudly rather than turning a saved change into a 500.
+ */
+async function auditForOther(req, scope, action, dbId, metadata = {}) {
+  if (!scope || !scope.forOther) return;
+  await db.logAuditEvent({
+    actorUserId: req.session.userId, organisationId: req.user && req.user.organisation_id || null,
+    action, targetType: 'event', targetId: String(dbId), ipAddress: req.ip,
+    metadata: { forUser: scope.userId, ...metadata },
+  }).catch(err => console.error(`⚠️  Audit ${action} for ${dbId} failed:`, err.message));
+}
+
 router.patch('/api/events/:dbId/travel', requireAuth, async (req, res) => {
   try {
     if (req.user.role === 'read_only' || req.user.role === 'pre_employee') {
@@ -2647,6 +2695,7 @@ router.patch('/api/events/:dbId/travel', requireAuth, async (req, res) => {
     if ('noDriveBefore' in body) { replaced.push('noDriveBefore'); if (noDriveBefore) travel.noDriveBefore = true; }
     if ('noDriveAfter'  in body) { replaced.push('noDriveAfter');  if (noDriveAfter)  travel.noDriveAfter  = true; }
     if ('online' in body) { replaced.push('online'); if (online) travel.online = true; }
+    const scope = await eventCalendarScope(req, req.params.dbId);
     const r = await db.pool.query(
       `UPDATE events
           SET custom_metadata = COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('travel',
@@ -2654,9 +2703,10 @@ router.patch('/api/events/:dbId/travel', requireAuth, async (req, res) => {
               updated_at = NOW()
         WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)
         RETURNING id, custom_metadata`,
-      [req.params.dbId, req.session.userId, JSON.stringify(travel), replaced]
+      [req.params.dbId, scope.userId, JSON.stringify(travel), replaced]
     );
     if (!r.rows.length) return res.status(404).json({ error: 'Event not found' });
+    await auditForOther(req, scope, 'calendar.event_travel_changed', req.params.dbId, { fields: replaced });
     res.json({ ok: true, travel: (r.rows[0].custom_metadata || {}).travel || {} });
   } catch (err) {
     console.error('Event travel plan error:', err.message);
@@ -2670,7 +2720,8 @@ router.patch('/api/events/:dbId/travel', requireAuth, async (req, res) => {
  * browser's localStorage under the tile's per-load id, so they vanished on
  * every reload. Stored on the event (custom_metadata.notes), portal-only —
  * never sent to Outlook or Splose. Cleaned to the editor's own formatting
- * (rich-notes.js) before storing. Own events only; read-only refused.
+ * (rich-notes.js) before storing. Own events, or an owner/admin of the same
+ * practice (OWNERCAL-6, audited); read-only refused.
  */
 router.patch('/api/events/:dbId/notes', requireAuth, async (req, res) => {
   try {
@@ -2686,18 +2737,20 @@ router.patch('/api/events/:dbId/notes', requireAuth, async (req, res) => {
     // Refused, never truncated (a cut garbled the end and still said "Saved").
     if (html.length > MAX_LEN) return res.status(400).json({ error: `Notes are too long — keep them under ${MAX_LEN.toLocaleString('en-AU')} characters`, code: 'too_long' });
     const empty = !textLength(html);
+    const scope = await eventCalendarScope(req, req.params.dbId);
     const r = await db.pool.query(
       `UPDATE events
           SET custom_metadata = CASE WHEN $3::boolean
                 THEN COALESCE(custom_metadata, '{}'::jsonb) - 'notes'
-                ELSE COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('notes', jsonb_build_object('html', $4::text, 'updatedAt', NOW(), 'updatedBy', $2::text))
+                ELSE COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('notes', jsonb_build_object('html', $4::text, 'updatedAt', NOW(), 'updatedBy', $5::text))
               END,
               updated_at = NOW()
         WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)
         RETURNING id`,
-      [req.params.dbId, req.session.userId, empty, html]
+      [req.params.dbId, scope.userId, empty, html, String(req.session.userId)]
     );
     if (!r.rows.length) return res.status(404).json({ error: 'Event not found' });
+    await auditForOther(req, scope, 'calendar.event_notes_changed', req.params.dbId, { cleared: empty });
     res.json({ ok: true, notes: empty ? null : { html } });
   } catch (err) {
     console.error('Event notes save error:', err.message);
@@ -2725,17 +2778,21 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
     // Ownership BEFORE the write (10 Oct 2026): the address used to be saved
     // first, so a 404 for someone else's event came after their row already
     // carried the new address and the override that stops Outlook repairing it.
+    // Own calendar, or an owner/admin of the same practice (OWNERCAL-6).
+    const scope = await eventCalendarScope(req, dbId);
     const ev = await db.pool.query(
       'SELECT outlook_id FROM events WHERE id = $1 AND user_id = $2',
-      [dbId, req.session.userId]
+      [dbId, scope.userId]
     );
     if (!ev.rows.length) return res.status(404).json({ error: 'Event not found' });
 
     // Persist to local DB (sets is_manual_location_override = TRUE)
     await db.updateEventManualLocation(dbId, { address: location, lat: lat || null, lng: lng || null });
     // A zone picked at booking was for the old address; billing re-reads the new one.
-    await require('./billing/session-mmm-store').clearBookingZone(db.pool, { eventId: dbId, userId: req.session.userId })
+    await require('./billing/session-mmm-store').clearBookingZone(db.pool, { eventId: dbId, userId: scope.userId })
       .catch(e => console.warn('⚠️  Session MMM zone not cleared (non-fatal):', e.message));
+    // Identifiers only — the address itself is not copied into the audit log.
+    await auditForOther(req, scope, 'calendar.event_location_changed', dbId);
 
     const outlookId = ev.rows[0].outlook_id;
     if (!outlookId) {
@@ -2745,14 +2802,15 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
     }
 
     // Sync settings (081): portal → Outlook switched off or manual-only.
-    const locPrefs = await require('./sync-preferences').effectiveOrNull(db, req.session.userId);
+    const locPrefs = await require('./sync-preferences').effectiveOrNull(db, scope.userId);
     if (!require('./sync-preferences').allowsLinked(locPrefs, 'portal_to_outlook')) {
       return res.json({ ok: true, savedToDb: true, savedToOutlook: false, reason: 'sync_held' });
     }
 
-    // The location is saved; Outlook is a best-effort mirror.
+    // The location is saved; Outlook is a best-effort mirror — through the
+    // calendar owner's own token (the row lives in their mailbox).
     try {
-      const user = await db.getUser(req.session.userId);
+      const user = await db.getUser(scope.userId);
       const accessToken = await getValidAccessToken(user);
       await outlookApi.updateOutlookEvent(accessToken, outlookId, { location });
     } catch (mirrorErr) {
@@ -2812,6 +2870,10 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
  * Outlook write-back switched off, is still edited in the portal — the
  * calendar works without Outlook. Only the mirror step is skipped.
  *
+ * Own calendar, or an owner/admin of the same practice (OWNERCAL-6): the
+ * change is made on the owner's calendar (their sync settings, Splose queue
+ * and Outlook) and audited with the actor and forUser.
+ *
  * Body: { title?, startTime?, endTime?, location? }
  */
 router.patch('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
@@ -2819,17 +2881,21 @@ router.patch('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
     const { dbId } = req.params;
     const { title, startTime, endTime, location } = req.body;
 
+    const scope = await eventCalendarScope(req, dbId);
     const ev = await db.pool.query(
       'SELECT outlook_id FROM events WHERE id = $1 AND user_id = $2',
-      [dbId, req.session.userId]
+      [dbId, scope.userId]
     );
     if (!ev.rows.length) return res.status(404).json({ error: 'Event not found' });
 
     // The save itself (local-first write, Splose queue, Outlook mirror) lives
     // in event-move.js so the phone's move takes exactly the same road.
     const r = await require('./event-move').moveEvent({
-      userId: req.session.userId, actorId: req.session.userId, dbId,
+      userId: scope.userId, actorId: req.session.userId, dbId,
       outlookId: ev.rows[0].outlook_id, fields: { title, startTime, endTime, location },
+    });
+    await auditForOther(req, scope, 'calendar.event_updated', dbId, {
+      fields: ['title', 'startTime', 'endTime', 'location'].filter(k => req.body[k] !== undefined),
     });
     // Same response the portal has always had.
     const { splose, ...body } = r;
@@ -2858,7 +2924,10 @@ router.patch('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
  */
 router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
   try {
+    // Own calendar, or an owner/admin of the same practice (OWNERCAL-6).
+    const scope = await eventCalendarScope(req, req.params.dbId);
     const r = await deleteEventCore(req, req.params.dbId, {
+      calendarUserId: scope.userId,
       dryRun: req.query.dryRun === '1' || req.query.dryRun === 'true',
       // ?cascade=0 — a "Swap type" replacement (25 Nov 2026): the new booking
       // sits in the very same slot, so the travel around it still serves it.
@@ -2874,15 +2943,23 @@ router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
 
 /**
  * Remove one of the caller's events (the DELETE route above, and the phone's
- * rebook — mobile-event-edit.js). Same order as ever: Splose cancel queued,
- * Outlook copies removed best-effort, local soft-delete, audit.
+ * rebook — mobile-event-edit.js). The DELETE route may pass calendarUserId:
+ * an event on a calendar the caller manages, already checked by
+ * eventCalendarScope (OWNERCAL-6); the actor stays the signed-in user.
+ * Same order as ever: Splose cancel queued, Outlook copies removed
+ * best-effort, local soft-delete, audit.
  * Returns { status, body }; throws only for an unexpected failure.
  */
-async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, reasonId = null } = {}) {
+async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, reasonId = null, calendarUserId = null } = {}) {
   {
+    // Whose calendar the row is on. Only the DELETE route passes another
+    // person's id, after eventCalendarScope; every other caller (the phone's
+    // rebook) removes the signed-in user's own row.
+    const calUserId = calendarUserId || req.session.userId;
+    const actorId = req.session.userId;
     const ev = await db.pool.query(
       'SELECT outlook_id, title, start_time, end_time, splose_id, user_id FROM events WHERE id = $1 AND user_id = $2',
-      [dbId, req.session.userId]
+      [dbId, calUserId]
     );
     if (!ev.rows.length) return { status: 404, body: { error: 'Event not found' } };
 
@@ -2896,7 +2973,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
     // pure — see travel-cascade.js.
     let cascade = [];
     if (!noCascade) try {
-      const params = [req.session.userId, dbId];
+      const params = [calUserId, dbId];
       let windowSql = '';
       if (startTime && endTime) {
         windowSql = `OR (start_time >= $3::timestamptz - interval '1 day'
@@ -2939,7 +3016,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
     // never reached Splose is simply discarded. The local soft-delete below
     // still happens, so the queue row survives via the events FK (soft delete).
     // Sync settings (081): a direction switched off leaves the other side as it is.
-    const delPrefs = await require('./sync-preferences').effectiveOrNull(db, req.session.userId);
+    const delPrefs = await require('./sync-preferences').effectiveOrNull(db, calUserId);
     if (flagsDraft().isSploseDraftSyncEnabled()
         && require('./sync-preferences').allowsLinked(delPrefs, 'portal_to_splose', { manual: true })) {
       try {
@@ -2947,11 +3024,11 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
           `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','failed') LIMIT 1`, [dbId]);
         if (sploseLinkedId || live.rows.length) {
           const qrow = await draftSync.enqueueChange(db, {
-            userId: req.session.userId, createdBy: req.session.userId, eventId: dbId, action: 'cancel',
+            userId: calUserId, createdBy: actorId, eventId: dbId, action: 'cancel',
             payload: { reasonId: reasonId ? Number(reasonId) : null, summary: title,
                        start: startTime ? new Date(startTime).toISOString() : null, end: endTime ? new Date(endTime).toISOString() : null },
           });
-          if (qrow) require('./splose-sync-routes').notifyQueued(req.session.userId);
+          if (qrow) require('./splose-sync-routes').notifyQueued(calUserId);
         }
       } catch (qErr) { console.warn('⚠️  Splose draft queue (cancel) failed (non-fatal):', qErr.message); }
     }
@@ -2974,7 +3051,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
       // miss (404) or act on that person's calendar instead.
       let accessToken = null;
       try {
-        accessToken = await getValidAccessToken(await db.getUser(req.session.userId));
+        accessToken = await getValidAccessToken(await db.getUser(calUserId));
       } catch (tokenErr) {
         console.warn(`⚠️ Outlook delete skipped (non-fatal): ${tokenErr.message}`);
       }
@@ -3001,7 +3078,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
       UPDATE events
       SET is_deleted = TRUE, deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
       WHERE id = $1 AND user_id = $2
-    `, [dbId, req.session.userId]);
+    `, [dbId, calUserId]);
 
     // Soft-delete the cascaded travel blocks (user-scoped, same tombstone shape)
     if (travelBlockIds.length) {
@@ -3009,14 +3086,14 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
         UPDATE events
         SET is_deleted = TRUE, deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
         WHERE id = ANY($1) AND user_id = $2
-      `, [travelBlockIds, req.session.userId]);
+      `, [travelBlockIds, calUserId]);
     }
 
     // Audit (identifiers only — established pattern)
     await db.logAuditEvent({
-      actorUserId: req.session.userId, action: 'calendar.event_deleted',
+      actorUserId: actorId, action: 'calendar.event_deleted',
       targetType: 'event', targetId: dbId, ipAddress: req.ip,
-      metadata: { travelBlocksDeleted: travelBlockIds.length, travelBlockIds },
+      metadata: { forUser: calUserId, travelBlocksDeleted: travelBlockIds.length, travelBlockIds },
     }).catch(() => {});
 
     return { status: 200, body: {
@@ -3049,11 +3126,14 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
   try {
     const { dbId } = req.params;
 
-    // Own-event check (same shape as the delete route)
+    // Own calendar, or an owner/admin of the same practice (OWNERCAL-6) —
+    // the delete route's rule, so an owner's delete can be undone.
+    const scope = await eventCalendarScope(req, dbId);
+    const calUserId = scope.userId;
     const ev = await db.pool.query(
       `SELECT id, outlook_id, title, start_time, end_time, location, categories, is_deleted
        FROM events WHERE id = $1 AND user_id = $2`,
-      [dbId, req.session.userId]
+      [dbId, calUserId]
     );
     if (!ev.rows.length) return res.status(404).json({ error: 'Event not found' });
     if (!ev.rows[0].is_deleted) {
@@ -3072,7 +3152,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
            FROM events
            WHERE id = ANY($1) AND user_id = $2
              AND event_type = 'travel' AND is_deleted = TRUE`,
-          [requestedIds, req.session.userId]
+          [requestedIds, calUserId]
         );
         travelRows = tb.rows || [];
       } catch (valErr) {
@@ -3089,7 +3169,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
       `UPDATE events
        SET is_deleted = FALSE, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
        WHERE id = ANY($1) AND user_id = $2`,
-      [restoreIds, req.session.userId]
+      [restoreIds, calUserId]
     );
 
     // ── Best-effort Graph re-creates for rows that HAD an Outlook event ─────
@@ -3109,7 +3189,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
       // duplicate appointment on their calendar. No token → rows stay pending.
       let accessToken = null;
       try {
-        accessToken = await getValidAccessToken(await db.getUser(req.session.userId));
+        accessToken = await getValidAccessToken(await db.getUser(calUserId));
       } catch (tokenErr) {
         console.warn(`⚠️ Outlook restore skipped (non-fatal): ${tokenErr.message}`);
       }
@@ -3135,7 +3215,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
             await db.updateEventOutlookId(target.dbRowId, created.outlookId);
             await db.pool.query(
               `UPDATE events SET last_modified_by = 'app' WHERE id = $1 AND user_id = $2`,
-              [target.dbRowId, req.session.userId]
+              [target.dbRowId, calUserId]
             );
             await db.pool.query(
               `INSERT INTO sync_log (event_id, action, source, target, status) VALUES ($1, 'created', 'app', 'outlook', 'success')`,
@@ -3158,7 +3238,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
           outlookPending += 1;
           await db.pool.query(
             `UPDATE events SET sync_status = 'pending' WHERE id = $1 AND user_id = $2`,
-            [target.dbRowId, req.session.userId]
+            [target.dbRowId, calUserId]
           ).catch(() => {});
         }
       }
@@ -3170,6 +3250,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
       actorUserId: req.session.userId, action: 'calendar.event_restored',
       targetType: 'event', targetId: dbId, ipAddress: req.ip,
       metadata: {
+        forUser: calUserId,
         travelBlocksRestored: travelBlockIds.length, travelBlockIds,
         outlookRecreated, outlookPending,
       },
