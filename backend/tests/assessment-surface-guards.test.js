@@ -687,6 +687,9 @@ describe('changed assets are cache-busted', () => {
       // dialog.css 2: the confirm/alert layer moved above the Splose sync
       // panel (9000) so its questions are answerable.
       ['dialog.js', 1], ['dialog.css', 2],
+      // 1: time-picker is new — Outlook-style 15-minute time list on the
+      // booking sheet, event panel, drawer and quick-add time fields.
+      ['time-picker.js', 1], ['time-picker.css', 1],
       // 7: the Onboarding three-tab consolidation changed the sub-view route
       // grammar (OB_VIEWS is now track/packages/start, bare address = track).
       // 8: '#onboarding/record/<id>' — the journey record carries an id.

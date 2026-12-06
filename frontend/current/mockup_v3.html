@@ -63,6 +63,8 @@
 </script>
 <link rel="stylesheet" href="/dialog.css?v=2" />
 <script src="/dialog.js?v=1"></script>
+<link rel="stylesheet" href="/time-picker.css?v=1" />
+<script src="/time-picker.js?v=1" defer></script>
 <link rel="stylesheet" href="/scheduler.css?v=p10" />
 <script src="/scheduler.js?v=p10" defer></script>
 <script>
@@ -5194,14 +5196,14 @@ window.opIcon = function (name, size) {
           <div class="bsp-time-row">
             <div class="bsp-time-field">
               <label class="bsp-field-label">Start</label>
-              <input type="time" id="bsp-start" step="60" value="09:00" oninput="bspOnStartChange()">
+              <input type="time" id="bsp-start" data-time-picker step="60" value="09:00" oninput="bspOnStartChange()">
             </div>
             <div class="bsp-time-arrow">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
             </div>
             <div class="bsp-time-field">
               <label class="bsp-field-label">End</label>
-              <input type="time" id="bsp-end" step="60" value="10:00" oninput="bspOnEndChange()" aria-describedby="bsp-time-error">
+              <input type="time" id="bsp-end" data-time-picker data-time-from="bsp-start" step="60" value="10:00" oninput="bspOnEndChange()" aria-describedby="bsp-time-error">
             </div>
           </div>
           <div class="bsp-time-error" id="bsp-time-error" role="alert" hidden></div>
@@ -8051,7 +8053,7 @@ window.opIcon = function (name, size) {
           </div>
           <div class="form-field">
             <label>Start <span class="req">*</span></label>
-            <input type="time" id="qa-start" value="09:00" step="60">
+            <input type="time" id="qa-start" data-time-picker value="09:00" step="60">
           </div>
           <div class="form-field">
             <label>Duration</label>
@@ -12289,7 +12291,7 @@ function showEventCreationPopup(dayLabel, startTime, endTime, day, startMinutes,
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
       <div>
         <label style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--muted);display:block;margin-bottom:5px;">Start</label>
-        <input id="ecp-start" type="time" step="60" value="${startVal}" style="
+        <input id="ecp-start" type="time" data-time-picker step="60" value="${startVal}" style="
           width:100%;padding:10px 12px;font-size:15px;font-weight:700;color:var(--accent-deep);
           background:var(--accent-soft);border:1.5px solid var(--accent);border-radius:8px;outline:none;
           font-family:inherit;cursor:pointer;
@@ -12297,7 +12299,7 @@ function showEventCreationPopup(dayLabel, startTime, endTime, day, startMinutes,
       </div>
       <div>
         <label style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--muted);display:block;margin-bottom:5px;">End</label>
-        <input id="ecp-end" type="time" step="60" value="${endVal}" style="
+        <input id="ecp-end" type="time" data-time-picker data-time-from="ecp-start" step="60" value="${endVal}" style="
           width:100%;padding:10px 12px;font-size:15px;font-weight:700;color:var(--accent-deep);
           background:var(--accent-soft);border:1.5px solid var(--accent);border-radius:8px;outline:none;
           font-family:inherit;cursor:pointer;
@@ -15946,9 +15948,9 @@ function openBlockDetail(id, opts) {
       <div class="k">Time</div>
       <div class="v" style="display:flex;flex-direction:column;gap:2px;">
         <div class="time-edit">
-          <input type="time" id="bd-start" value="${startT}" step="60" onchange="bdRecalc('${id}')" oninput="bdRecalc('${id}')">
+          <input type="time" id="bd-start" data-time-picker value="${startT}" step="60" onchange="bdRecalc('${id}')" oninput="bdRecalc('${id}')">
           <span class="sep">–</span>
-          <input type="time" id="bd-end"   value="${endT}"   step="60" onchange="bdRecalc('${id}')" oninput="bdRecalc('${id}')">
+          <input type="time" id="bd-end" data-time-picker data-time-from="bd-start" value="${endT}"   step="60" onchange="bdRecalc('${id}')" oninput="bdRecalc('${id}')">
           <span class="dur-pill" id="bd-dur">${durMin(s)} min</span>
         </div>
         <div class="time-edit-actions">
