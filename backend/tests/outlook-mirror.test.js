@@ -65,7 +65,7 @@ const db         = require('../database');
 const outlookApi = require('../outlook-oauth');
 
 const USER_ID = 'user-mirror-001';
-const DB_ID   = 'evt-db-0001';
+const DB_ID   = '0e1d0b1a-0000-4000-8000-000000000001'; // events.id is a UUID (requireEventUuid)
 const OL_ID   = 'AAMkMirror123==';
 
 const ACTIVE_USER = {

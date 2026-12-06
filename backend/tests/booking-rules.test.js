@@ -302,8 +302,8 @@ describe('POST /api/outlook/events', () => {
 describe('PATCH /api/events/:dbId/travel — a moved leg', () => {
   test('an offset alone changes only the offset', async () => {
     as('therapist');
-    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1', custom_metadata: { travel: { after: { kind: 'base', id: 'home-1' }, afterOffsetMin: 30 } } }] });
-    const r = await request(app()).patch('/api/events/e1/travel').send({ afterOffsetMin: 30 });
+    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1a00000-0000-4000-8000-0000000000e1', custom_metadata: { travel: { after: { kind: 'base', id: 'home-1' }, afterOffsetMin: 30 } } }] });
+    const r = await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ afterOffsetMin: 30 });
     expect(r.status).toBe(200);
     const [sql, params] = db.pool.query.mock.calls.find(([t]) => /UPDATE events/.test(t));
     expect(sql).toMatch(/- \$4::text\[\]/);
@@ -314,38 +314,38 @@ describe('PATCH /api/events/:dbId/travel — a moved leg', () => {
 
   test('null clears it; nonsense is refused; read-only accounts cannot move travel', async () => {
     as('therapist');
-    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1', custom_metadata: {} }] });
-    await request(app()).patch('/api/events/e1/travel').send({ beforeOffsetMin: null });
+    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1a00000-0000-4000-8000-0000000000e1', custom_metadata: {} }] });
+    await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ beforeOffsetMin: null });
     const [, params] = db.pool.query.mock.calls.find(([t]) => /UPDATE events/.test(t));
     expect(JSON.parse(params[2])).toEqual({});
     expect(params[3]).toEqual(['beforeOffsetMin']);
     for (const v of [1.5, 'soon', 13 * 60]) {
-      expect((await request(app()).patch('/api/events/e1/travel').send({ afterOffsetMin: v })).status).toBe(400);
+      expect((await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ afterOffsetMin: v })).status).toBe(400);
     }
     as('read_only');
-    expect((await request(app()).patch('/api/events/e1/travel').send({ afterOffsetMin: 30 })).status).toBe(403);
+    expect((await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ afterOffsetMin: 30 })).status).toBe(403);
   });
 
   test('the gap choice (direct / home / automatic) is stored on its own; nonsense and read-only are refused', async () => {
     as('therapist');
-    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1', custom_metadata: {} }] });
-    await request(app()).patch('/api/events/e1/travel').send({ next: 'home', afterOffsetMin: null });
+    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1a00000-0000-4000-8000-0000000000e1', custom_metadata: {} }] });
+    await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ next: 'home', afterOffsetMin: null });
     let [, params] = db.pool.query.mock.calls.find(([t]) => /UPDATE events/.test(t));
     expect(JSON.parse(params[2])).toEqual({ next: 'home' });
     expect(params[3]).toEqual(['afterOffsetMin', 'next']);
     db.pool.query.mockClear();
-    await request(app()).patch('/api/events/e1/travel').send({ next: null });
+    await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ next: null });
     [, params] = db.pool.query.mock.calls.find(([t]) => /UPDATE events/.test(t));
     expect([JSON.parse(params[2]), params[3]]).toEqual([{}, ['next']]);
-    expect((await request(app()).patch('/api/events/e1/travel').send({ next: 'teleport' })).status).toBe(400);
+    expect((await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ next: 'teleport' })).status).toBe(400);
     as('read_only');
-    expect((await request(app()).patch('/api/events/e1/travel').send({ next: 'home' })).status).toBe(403);
+    expect((await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ next: 'home' })).status).toBe(403);
   });
 
   test('the existing before/after body still replaces both answers', async () => {
     as('therapist');
-    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1', custom_metadata: {} }] });
-    await request(app()).patch('/api/events/e1/travel').send({ before: null, after: { kind: 'base', id: 'home-1' } });
+    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1a00000-0000-4000-8000-0000000000e1', custom_metadata: {} }] });
+    await request(app()).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ before: null, after: { kind: 'base', id: 'home-1' } });
     const [, params] = db.pool.query.mock.calls.find(([t]) => /UPDATE events/.test(t));
     expect(params[3]).toEqual(['before', 'after']);
     expect(JSON.parse(params[2])).toEqual({ after: { kind: 'base', id: 'home-1' } });
