@@ -1840,16 +1840,51 @@ router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), 
 router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   try {
+    // One Splose practitioner, one ACTIVE account (splose-link-routes). While
+    // someone is suspended or deactivated their practitioner counts as free,
+    // so the owner may have linked it to someone else since. Restoring them
+    // then would put two live accounts on one caseload (audit ACCOUNTS-4) —
+    // refuse it, say who holds the practitioner, and change nothing. The
+    // owner disconnects one of the two in Users & Roles and restores again.
     const { rows } = await pool.query(
       `UPDATE users SET account_status = 'active', is_active = TRUE,
                         suspended_by_user_id = NULL, suspended_at = NULL, suspended_reason = NULL,
                         updated_at = NOW()
          WHERE id = $1 AND account_status IN ('suspended','deactivated')
            AND organisation_id IS NOT DISTINCT FROM $2
+           AND NOT EXISTS (
+             SELECT 1 FROM therapist_profiles mine
+               JOIN therapist_profiles other
+                 ON other.splose_practitioner_id = mine.splose_practitioner_id
+                AND other.user_id <> mine.user_id
+               JOIN users ou ON ou.id = other.user_id
+              WHERE mine.user_id = users.id
+                AND mine.splose_practitioner_id IS NOT NULL
+                AND ou.is_active = TRUE
+                AND ou.organisation_id IS NOT DISTINCT FROM $2)
          RETURNING id, email, name`,
       [id, req.user.organisation_id || null]
     );
-    if (!rows[0]) return res.status(404).json({ error: 'User not found or already active' });
+    if (!rows[0]) {
+      const clash = await pool.query(
+        `SELECT ou.name, ou.display_name, mine.splose_practitioner_id
+           FROM users u
+           JOIN therapist_profiles mine ON mine.user_id = u.id AND mine.splose_practitioner_id IS NOT NULL
+           JOIN therapist_profiles other ON other.splose_practitioner_id = mine.splose_practitioner_id AND other.user_id <> u.id
+           JOIN users ou ON ou.id = other.user_id AND ou.is_active = TRUE
+                        AND ou.organisation_id IS NOT DISTINCT FROM $2
+          WHERE u.id = $1 AND u.organisation_id IS NOT DISTINCT FROM $2
+            AND u.account_status IN ('suspended','deactivated')
+          LIMIT 1`, [id, req.user.organisation_id || null]);
+      if (clash.rows[0]) {
+        const who = clash.rows[0].display_name || clash.rows[0].name || 'another account';
+        return res.status(409).json({
+          error: `Their Splose practitioner is now linked to ${who}. Disconnect it from one of them in Users & Roles, then restore this account. Nothing was changed.`,
+          code: 'practitioner_now_linked_elsewhere',
+        });
+      }
+      return res.status(404).json({ error: 'User not found or already active' });
+    }
 
     const dbMod = require('./database');
     await dbMod.logAuditEvent({
