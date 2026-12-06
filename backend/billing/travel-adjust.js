@@ -24,14 +24,14 @@ const { pool: defaultPool } = require('../database');
 const M = require('./money');
 const { recordAudit } = require('./billing-audit');
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const S_isYmd = require('./session-billing').isYmd;   // a real day, not just its shape (audit E8)
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function err(status, message, code) { return Object.assign(new Error(message), { status, code }); }
 const r2 = n => Math.round(Number(n) * 100) / 100;
 
 /** The day, for every practitioner with something on it. */
 async function getDay(q, orgId, date, { tz = 'Australia/Perth' } = {}) {
-  if (!DATE_RE.test(String(date || ''))) throw err(400, 'Pick a day');
+  if (!S_isYmd(date)) throw err(400, 'Pick a day');
   const { rows: events } = await q.query(
     `SELECT e.id::text, e.user_id::text, e.title, e.start_time, e.end_time, e.client_id, e.client_name, e.event_type, e.status,
             e.location, e.custom_metadata->'booking'->>'kind' AS kind, e.custom_metadata->'booking'->>'group' AS grp,
@@ -134,7 +134,7 @@ async function saveSplit({ pool = defaultPool, orgId, userId, date, practitioner
 }
 
 async function clearSplit({ pool = defaultPool, orgId, userId, date, practitionerId, run, tz }) {
-  if (!UUID_RE.test(String(practitionerId || '')) || !DATE_RE.test(String(date || ''))) throw err(400, 'Choose the practitioner and day');
+  if (!UUID_RE.test(String(practitionerId || '')) || !S_isYmd(date)) throw err(400, 'Choose the practitioner and day');
   const { rows } = await pool.query(
     `DELETE FROM travel_day_adjustments WHERE organisation_id = $1 AND practitioner_user_id = $2 AND service_date = $3::date RETURNING client_minutes`,
     [orgId, practitionerId, date]);

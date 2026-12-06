@@ -157,7 +157,7 @@ function ymd(v) {
 }
 
 function validRange(from, to) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(from || '') && /^\d{4}-\d{2}-\d{2}$/.test(to || '') && from <= to;
+  return S.isYmd(from) && S.isYmd(to) && from <= to;
 }
 
 // ── Phase A ────────────────────────────────────────────────────────────────

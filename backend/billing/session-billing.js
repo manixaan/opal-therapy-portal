@@ -328,6 +328,14 @@ function todayInTz(tz, now = new Date()) {
 }
 
 /** Display status: OVERDUE is derived (sent/part-paid, past due, money owing). */
+/** A real calendar day as YYYY-MM-DD (2026-02-30 and 2026-13-01 are not — audit A4/E8). */
+function isYmd(v) {
+  const s = String(v == null ? '' : v);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
 function displayStatus(inv, today) {
   const outstanding = M.toCents(inv.total) - M.toCents(inv.amount_paid);
   if (['SENT', 'PART_PAID', 'READY'].includes(inv.status) && inv.due_date && outstanding > 0) {
@@ -339,5 +347,5 @@ function displayStatus(inv, today) {
 
 module.exports = {
   MAX_SESSION_MINUTES, isTelehealth, durationMinutes, evaluateEvent, displayDate, gstFor,
-  CLAIM_SUFFIX, claimCode, minutesText, buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus,
+  CLAIM_SUFFIX, claimCode, minutesText, buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus, isYmd,
 };

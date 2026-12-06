@@ -203,7 +203,8 @@ async function markPaid({ pool, orgId, userId, invoiceId, reason, paidOn }) {
     const outstanding = M.toCents(inv.total) - M.toCents(inv.amount_paid);
     const { rows: [lk] } = await tx.query(`SELECT state, xero_amount_paid FROM xero_invoice_links WHERE invoice_id = $1 FOR UPDATE`, [invoiceId]);
     const inXero = lk && ['PUSHED', 'PENDING'].includes(lk.state);
-    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(paidOn || '')) ? paidOn : new Date().toISOString().slice(0, 10);
+    if (paidOn != null && paidOn !== '' && !S.isYmd(paidOn)) throw err(400, 'Enter the real day it was paid', 'BAD_DATE');
+    const day = paidOn ? paidOn : new Date().toISOString().slice(0, 10);
     if (!inXero && outstanding > 0) {
       await tx.query(`INSERT INTO invoice_payments (invoice_id, organisation_id, amount, paid_on, method, reference, recorded_by_user_id)
                       VALUES ($1,$2,$3,$4,'Manual','Marked as paid',$5)`, [invoiceId, orgId, M.fromCents(outstanding), day, userId]);

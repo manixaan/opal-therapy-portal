@@ -92,7 +92,7 @@ router.post('/api/mmm-zone/lookup', requireAuth, async (req, res) => {
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const S = require('./billing/session-billing');   // S.isYmd: a real calendar day
 
 function orgId(req) { return req.user && req.user.organisation_id ? req.user.organisation_id : null; }
 
@@ -211,7 +211,7 @@ router.post('/api/invoicing/sync-now', safe(async (req, res) => {
 
 router.post('/api/invoicing/runs', safe(async (req, res) => {
   const { from, to, practitionerId } = req.body || {};
-  if (!DATE_RE.test(from || '') || !DATE_RE.test(to || '') || from > to) return res.status(400).json({ error: 'Choose a valid date range' });
+  if (!S.isYmd(from) || !S.isYmd(to) || from > to) return res.status(400).json({ error: 'Choose a valid date range' });
   const days = (Date.parse(to) - Date.parse(from)) / 86400000;
   if (days > 93) return res.status(400).json({ error: 'An invoicing run covers at most three months' });
   let practitionerIds = null;
@@ -253,8 +253,10 @@ router.get('/api/invoicing/invoices', safe(async (req, res) => {
   const f = { ...req.query };
   if (f.practitionerId && !UUID_RE.test(f.practitionerId)) delete f.practitionerId;
   if (f.tripId && !UUID_RE.test(f.tripId)) delete f.tripId;
-  if (f.from && !DATE_RE.test(f.from)) delete f.from;
-  if (f.to && !DATE_RE.test(f.to)) delete f.to;
+  // A date filter that is not a real day is refused, never dropped silently or sent to the database (audit E8).
+  if ((f.from && !S.isYmd(f.from)) || (f.to && !S.isYmd(f.to))) return res.status(400).json({ error: 'Choose a valid date' });
+  if (f.limit != null && !(/^\d+$/.test(String(f.limit)) && Number(f.limit) >= 1)) return res.status(400).json({ error: 'limit must be a whole number of at least 1' });
+  if (f.offset != null && !/^\d+$/.test(String(f.offset))) return res.status(400).json({ error: 'offset must be a whole number' });
   if (f.mmm && !/^[1-7]$/.test(String(f.mmm))) delete f.mmm;
   res.json(await Life.listInvoices(pool, orgId(req), f, { tz: await tz(req) }));
 }));

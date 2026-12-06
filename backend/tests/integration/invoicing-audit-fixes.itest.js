@@ -463,3 +463,65 @@ describe('D1–D8 — Xero copies: frozen once Xero may hold one, honest voids, 
     expect(texts).toHaveLength(1);
   });
 });
+
+describe('A11 — a number that went to a payer is never hard-deleted', () => {
+  test('finalise → mark sent → void → restore → delete is refused, 3 times over; a never-sent draft still deletes', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const list = await invoices(agent);
+    const sentOne = list.find(i => i.client_id === 'c1');
+    for (let t = 0; t < 3; t++) {
+      expect((await agent.post(`/api/invoicing/invoices/${sentOne.id}/finalise`)).status).toBe(200);
+      if (t === 0) expect((await agent.post(`/api/invoicing/invoices/${sentOne.id}/mark-sent`).send({ sentTo: 'payer@example.test' })).status).toBe(200);
+      expect((await agent.post(`/api/invoicing/invoices/${sentOne.id}/void`).send({ reason: 'Audit A11' })).status).toBe(200);
+      expect((await agent.post(`/api/invoicing/invoices/${sentOne.id}/restore`).send({ reason: 'Audit A11' })).status).toBe(200);
+      const del = await agent.delete(`/api/invoicing/invoices/${sentOne.id}`);
+      expect(del.status).toBe(409);
+      expect(del.body.code).toBe('ALREADY_SENT');
+      const { rows } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM invoice_documents WHERE invoice_id = $1`, [sentOne.id]);
+      expect(rows[0].n).toBeGreaterThan(0);
+    }
+    const other = list.find(i => i.client_id === 'c2');
+    expect((await agent.delete(`/api/invoicing/invoices/${other.id}`)).status).toBe(200);
+  });
+});
+
+describe('A4/A9/E8 — impossible values are refused clearly, never a 500', () => {
+  test('line price/quantity bounds, real dates, due not before issue, list filters, runs and travel-day', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const [inv] = await invoices(agent);
+    const d = await detail(agent, inv.id);
+    const line = byComp(d.lines, 'SESSION')[0];
+    for (let t = 0; t < 3; t++) {
+      let r = await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ unitPrice: '99999999999', reason: 'Audit A4' });
+      expect(r.status).toBe(400); expect(r.body.error).toMatch(/Unit price is too large/);
+      r = await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '5000', reason: 'Audit A4' });
+      expect(r.status).toBe(400); expect(r.body.error).toMatch(/Quantity is too large/);
+      r = await agent.post(`/api/invoicing/invoices/${inv.id}/lines`).send({ description: 'x', unitPrice: '99999999999', reason: 'Audit A4' });
+      expect(r.status).toBe(400);
+      r = await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ dueDate: '2026-13-45' });
+      expect(r.status).toBe(400); expect(r.body.code).toBe('BAD_DATE');
+      r = await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ dueDate: '1999-01-01' });
+      expect(r.status).toBe(400); expect(r.body.code).toBe('DUE_BEFORE_ISSUE');
+      r = await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ dueDate: '' });
+      expect(r.status).toBe(400); expect(r.body.code).toBe('DATE_REQUIRED');
+      expect((await agent.post('/api/invoicing/runs').send({ from: '2026-02-30', to: '2026-03-02' })).status).toBe(400);
+      expect((await agent.post('/api/invoicing/runs').send({ from: '2026-02-30', to: '2026-03-02', background: true })).status).toBe(400);
+      expect((await agent.get('/api/invoicing/invoices?from=2026-02-30')).status).toBe(400);
+      expect((await agent.get('/api/invoicing/invoices?to=2026-13-01')).status).toBe(400);
+      expect((await agent.get('/api/invoicing/invoices?limit=-5')).status).toBe(400);
+      expect((await agent.get('/api/invoicing/travel-day?date=2026-02-30')).status).toBe(400);
+    }
+    const after = await detail(agent, inv.id);
+    expect(byComp(after.lines, 'SESSION')[0].unit_price).toBe(line.unit_price);
+    expect(after.invoice.due_date).toBe(d.invoice.due_date);
+  });
+});

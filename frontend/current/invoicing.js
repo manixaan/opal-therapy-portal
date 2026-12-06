@@ -984,7 +984,9 @@
     if (inv.status !== 'VOID') {
       actions.push('<button class="btn" data-inv="void" data-id="' + esc(inv.id) + '">Void</button>');
     }
-    if (editable && !inv.finalised_at) actions.push('<button class="btn danger" data-inv="delete-draft" data-id="' + esc(inv.id) + '">Delete</button>');
+    // Never offered for a number that has gone to a payer (the server refuses it too — audit A11).
+    var everSent = !!(inv.sent_at || inv.sms_sent_at || Number(inv.email_send_count) > 0);
+    if (editable && !inv.finalised_at && !everSent) actions.push('<button class="btn danger" data-inv="delete-draft" data-id="' + esc(inv.id) + '">Delete</button>');
     if (inv.status === 'VOID') actions.push('<button class="btn primary" data-inv="restore" data-id="' + esc(inv.id) + '">Restore</button>');
 
     var banners = '';

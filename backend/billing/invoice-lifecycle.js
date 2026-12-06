@@ -146,7 +146,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
   }
   const sort = LIST_SORTS[f.sort] || 'i.issue_date';
   const dir = f.dir === 'asc' ? 'ASC' : 'DESC';
-  const limit = Math.min(Number(f.limit) || 200, 1000);
+  const limit = Math.max(1, Math.min(Math.floor(Number(f.limit)) || 200, 1000));
   const offset = Math.max(Number(f.offset) || 0, 0);
   const { rows } = await q.query(
     `SELECT i.id, i.invoice_number, i.client_id, i.client_name, i.ndis_number, i.payer_name, i.payer_type,
@@ -266,6 +266,14 @@ async function refreshTotals(tx, invoiceId) {
   return t;
 }
 
+// Upper bounds a typed line may carry (audit A4): a clear refusal, never a database overflow.
+const MAX_UNIT_CENTS = 10000000;      // $100,000.00
+const MAX_QTY_E4 = 10000000;          // 1,000
+function boundLine(qE4, unitCents) {
+  if (qE4 != null && qE4 > MAX_QTY_E4) throw err(400, 'Quantity is too large (at most 1,000)', 'TOO_LARGE');
+  if (unitCents != null && unitCents > MAX_UNIT_CENTS) throw err(400, 'Unit price is too large (at most $100,000.00)', 'TOO_LARGE');
+}
+
 function requireReason(reason) {
   if (!reason || String(reason).trim().length < 3) throw err(400, 'A reason is required for this change');
   return String(reason).trim().slice(0, 1000);
@@ -295,11 +303,13 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
     if (patch.quantity != null) {
       let qE4; try { qE4 = M.toQtyE4(patch.quantity); } catch (_) { throw err(400, 'Quantity is invalid'); }
       if (!(qE4 > 0)) throw err(400, 'Quantity must be positive');
+      boundLine(qE4, null);
       next.quantity = M.qtyToString(qE4);
     }
     if (patch.unitPrice != null) {
       let c; try { c = M.toCents(patch.unitPrice); } catch (_) { throw err(400, 'Unit price is invalid'); }
       if (!(c >= 0)) throw err(400, 'Unit price must not be negative');
+      boundLine(null, c);
       next.unit_price = M.fromCents(c);
     }
     const reason = financial ? requireReason(patch.reason) : (patch.reason ? String(patch.reason).slice(0, 1000) : null);
@@ -357,7 +367,8 @@ async function addManualLine({ pool = defaultPool, orgId, userId, invoiceId, inp
     let qE4, unit;
     try { qE4 = M.toQtyE4(input.quantity ?? 1); unit = M.toCents(input.unitPrice); } catch (_) { throw err(400, 'Quantity or unit price is invalid'); }
     if (!(qE4 > 0) || !(unit >= 0)) throw err(400, 'Quantity must be positive and unit price not negative');
-    if (input.serviceDate && !/^\d{4}-\d{2}-\d{2}$/.test(input.serviceDate)) throw err(400, 'serviceDate must be YYYY-MM-DD');
+    boundLine(qE4, unit);
+    if (input.serviceDate && !S.isYmd(input.serviceDate)) throw err(400, 'Enter a real service date');
     if (input.itemCode && !NIC.isKnownItemCode(String(input.itemCode).trim())) throw err(400, 'Choose an item code from the list');
     const amount = M.lineAmount(qE4, unit);
     const gst = S.gstFor(amount, inv.tax_treatment);
@@ -471,13 +482,23 @@ async function updateDraftHeader({ pool = defaultPool, orgId, userId, invoiceId,
     const before = {}; const after = {};
     const set = (col, v) => { params.push(v); sets.push(`${col} = $${params.length}`); before[col] = inv[col]; after[col] = v; };
     if ('notes' in patch) set('notes', patch.notes ? String(patch.notes).slice(0, 2000) : null);
+    // Real days only, and never due before issued (audit A4/A9): a clear refusal, nothing saved.
     if ('dueDate' in patch) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(patch.dueDate || ''))) throw err(400, 'dueDate must be YYYY-MM-DD');
+      if (!patch.dueDate) throw err(400, 'Enter a due date — an invoice always has one', 'DATE_REQUIRED');
+      if (!S.isYmd(patch.dueDate)) throw err(400, 'Enter a real due date', 'BAD_DATE');
       set('due_date', patch.dueDate);
     }
     if ('issueDate' in patch) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(patch.issueDate || ''))) throw err(400, 'issueDate must be YYYY-MM-DD');
+      if (!patch.issueDate) throw err(400, 'Enter an issue date — an invoice always has one', 'DATE_REQUIRED');
+      if (!S.isYmd(patch.issueDate)) throw err(400, 'Enter a real issue date', 'BAD_DATE');
       set('issue_date', patch.issueDate);
+    }
+    if ('dueDate' in patch || 'issueDate' in patch) {
+      // The saved dates as text (a DATE read through a JS Date can shift a day outside UTC).
+      const { rows: [cur] } = await tx.query(`SELECT to_char(issue_date,'YYYY-MM-DD') AS i, to_char(due_date,'YYYY-MM-DD') AS d FROM invoices WHERE id = $1`, [invoiceId]);
+      const issue = 'issueDate' in patch ? patch.issueDate : cur.i;
+      const due = 'dueDate' in patch ? patch.dueDate : cur.d;
+      if (issue && due && due < issue) throw err(400, `The due date cannot be before the issue date (${S.displayDate(issue)})`, 'DUE_BEFORE_ISSUE');
     }
     const recipientKeys = ['payerName', 'payerEmail', 'payerReference', 'payerAddress', 'payerType'];
     let reason = null;
@@ -718,7 +739,7 @@ async function recordPayment({ pool = defaultPool, orgId, userId, invoiceId, inp
     if (!(cents > 0)) throw err(400, 'Amount must be positive');
     const outstanding = M.toCents(inv.total) - M.toCents(inv.amount_paid);
     if (cents > outstanding) throw err(400, `Amount exceeds the outstanding ${M.formatAud(outstanding)}`, 'OVERPAYMENT');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.paidOn || ''))) throw err(400, 'paidOn must be YYYY-MM-DD');
+    if (!S.isYmd(input.paidOn)) throw err(400, 'Enter the real day it was paid');
     const { rows: [p] } = await tx.query(
       `INSERT INTO invoice_payments (invoice_id, organisation_id, amount, paid_on, method, reference, recorded_by_user_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,

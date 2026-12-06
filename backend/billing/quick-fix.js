@@ -103,6 +103,12 @@ async function deleteDraft(tx, { orgId, userId, invoiceId }) {
   if (!EDITABLE.includes(inv.status) || inv.finalised_at) throw err(409, 'Only a draft can be deleted. Void a finalised invoice instead.', 'INVOICE_LOCKED');
   const { rows: [x] } = await tx.query(`SELECT 1 FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
   if (x) throw err(409, 'This invoice is linked to Xero; void it instead.', 'INVOICE_LOCKED');
+  // A number that has ever gone to a payer (emailed, texted or marked sent — then
+  // voided and restored, or reverted) is never hard-deleted with its sent PDF (audit A11).
+  const { rows: [sent] } = await tx.query(
+    `SELECT 1 FROM invoices i WHERE i.id = $1 AND (i.sent_at IS NOT NULL OR i.sms_sent_at IS NOT NULL OR COALESCE(i.email_send_count, 0) > 0
+        OR EXISTS (SELECT 1 FROM billing_audit_events a WHERE a.invoice_id = i.id AND a.action = 'invoice.sent'))`, [invoiceId]);
+  if (sent) throw err(409, `${inv.invoice_number} has already been sent to a payer, so it cannot be deleted. Void it instead.`, 'ALREADY_SENT');
   await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.draft_deleted', entityType: 'invoice', entityId: invoiceId, invoiceId,
     before: { invoice_number: inv.invoice_number, client_id: inv.client_id, total: inv.total, status: inv.status }, reason: 'Draft deleted' });
   // A travel block billed onto this draft goes back to being asked about.
