@@ -932,3 +932,69 @@ describe('Retest round 1 probes', () => {
     expect(rows.every(r => r.status === 'NEEDS_ATTENTION')).toBe(true);
   });
 });
+
+// ───────────────────────────────────────────────────────────────────────────
+// FINAL RETEST (resume round 1) probes — auditor only, not committed.
+describe('Final retest probes', () => {
+  const KUNU = '9 Coolibah Dr, Kununurra WA 6743';
+  const heldDates = ft => (ft.held || []).map(h => h.date).sort();
+
+  test.each(ROUNDS)('[F1 ATTENTION-5] list fix with ANOTHER unroutable address: old item closes, a new item asks about the new address, travel still held (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'm1', planManaged('Mo Metro', 1));
+    const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx qqqq' });
+    await run(agent, day(0), day(4));
+    const [it] = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
+    expect(it).toBeTruthy();                                       // a single-session day also raises
+    const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: 'zzqx still wrong' });
+    expect(r.status).toBe(200);
+    await tick();
+    expect((await issueRow(it.id)).status).not.toBe('OPEN');
+    const open = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
+    expect(open).toHaveLength(1);
+    expect(open[0].fix_target).toMatchObject({ address: 'zzqx still wrong', eventId: bad });
+  });
+
+  test.each(ROUNDS)('[F1 ATTENTION-5] client address the same unroutable one: the fix also corrects the client (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'm1', { ...planManaged('Mo Metro', 1), serviceAddress: 'zzqx qqqq', mmmZone: 1 });
+    const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx qqqq' });
+    await run(agent, day(0), day(4));
+    // The client address cannot be zoned either, so the session zone is asked first; answer it.
+    const [mmm] = await openIssues(agent, 'SESSION_MMM_UNRESOLVED');
+    if (mmm) {
+      const z = await agent.post(`/api/invoicing/issues/${mmm.id}/quick-fix`).send({ zone: 1 });
+      expect([200, 202]).toContain(z.status);
+      if (z.body.job) expect((await waitJob(agent, z.body.job.jobId)).state).toBe('DONE');
+      await run(agent, day(0), day(4));
+    }
+    const items = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
+    if (!items.length) { const all = await openIssues(agent); throw new Error('no TRAVEL_ROUTE_FAILED after zone answered; open: ' + all.map(i => i.issue_type).join(',') + '; travel lines ' + JSON.stringify((await db.pool.query(`SELECT component FROM invoice_lines WHERE line_status='ACTIVE' AND calendar_event_id=$1`, [bad])).rows)); }
+    const r = await agent.post(`/api/invoicing/issues/${items[0].id}/quick-fix`).send({ address: '5 Fixed St, Perth WA 6000' });
+    expect(r.status).toBe(200);
+    expect(r.body.clientAddressUpdated).toBe(true);
+    expect(await locOf(bad)).toBe('5 Fixed St, Perth WA 6000');
+  });
+
+  test.each(ROUNDS)('[F1 ATTENTION-3] Dismiss then the SAME session moved to another day: it raises again (not covered by the dismissal) (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0), day(1)]);
+    await profile(agent, 'k1', { ...planManaged('Kit Kununurra', 7), serviceAddress: null });
+    const ev = await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(0), location: KUNU });
+    await run(agent, day(0), day(4));
+    const [it] = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})).status).toBe(200);
+    await run(agent, day(0), day(4));
+    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
+    // record only: what happens when the dismissed session is moved within the week
+    await calendarEdit(ev, `start_time = start_time + interval '1 day', end_time = end_time + interval '1 day'`);
+    await run(agent, day(0), day(4));
+    const open = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect(open.map(o => heldDates(o.fix_target))).toEqual([[day(1)]]);
+  });
+});

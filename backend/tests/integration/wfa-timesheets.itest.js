@@ -697,3 +697,48 @@ describe.each(ROUNDS)('round %i — retest 2: week-date edges exact', () => {
     expect(me.status).toBe(200);
   });
 });
+
+// ════════════════════════════════════════════════════════════════════════════
+// Final retest (resume round 1) probes — TIMESHEETS-1 with several sheets at once.
+describe.each(ROUNDS)('round %i — F1 full time with several open sheets', (round) => {
+  const WEEK = WEEKS[round];
+
+  test('F1 rejected + pending + draft: only the two open ones reach her; she edits/adds/removes lines on the rejected one; draft stays closed; access ends when both are approved', async () => {
+    const a = await submitted(WEEK);                       // will be rejected
+    const b = await submitted(plusDays(WEEK, 21));         // stays pending
+    const c = await draftWithAdmin(plusDays(WEEK, 42));    // a draft from contractor days
+    await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
+    await owner.agent.post(`/api/timesheets/${a.id}/reject`).send({ comment: 'Fix it' }).expect(200);
+    const me = (await hui.agent.get('/api/timesheets/me')).body;
+    expect(me.access).toBe('pending-only');
+    expect(me.timesheets.map(t => t.id).sort()).toEqual([a.id, b.id].sort());
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${WEEK}`)).body.timesheet.id).toBe(a.id);
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, 21)}`)).body.timesheet).toMatchObject({ id: b.id, status: 'pending', editable: false });
+    // The draft is not open: no view, no edit, no submit, no week open.
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, 42)}`)).status).toBe(403);
+    expect((await hui.agent.get(`/api/timesheets/${c.id}`)).status).toBe(403);
+    expect((await hui.agent.put(`/api/timesheets/${c.id}/lines/${c.lineId}/days/0`).send({ hours: 5 })).status).toBe(403);
+    expect((await hui.agent.post(`/api/timesheets/${c.id}/submit`)).status).toBe(403);
+    expect((await statusOf(c.id)).status).toBe('draft');
+    // The pending one is not editable.
+    expect((await hui.agent.put(`/api/timesheets/${b.id}/lines/${b.lineId}/days/0`).send({ hours: 5 })).status).toBe(409);
+    // Add + remove a line on the rejected one.
+    const add = await hui.agent.post(`/api/timesheets/${a.id}/lines`).send({ clientId: null, activity: 'Supervision' });
+    expect(add.status).toBe(200);
+    expect((await hui.agent.delete(`/api/timesheets/${a.id}/lines/${add.body.lineId}`)).status).toBe(200);
+    // Revoke the pending one: still hers.
+    expect((await hui.agent.post(`/api/timesheets/${b.id}/revoke`)).status).toBe(200);
+    expect((await hui.agent.get('/api/timesheets/me')).body.timesheets.map(t => t.status).sort()).toEqual(['rejected', 'revoked']);
+    await hui.agent.post(`/api/timesheets/${a.id}/submit`).expect(200);
+    await hui.agent.post(`/api/timesheets/${b.id}/submit`).expect(200);
+    await owner.agent.post(`/api/timesheets/${a.id}/approve`).expect(200);
+    expect((await hui.agent.get('/api/timesheets/me')).body.access).toBe('pending-only');
+    await owner.agent.post(`/api/timesheets/${b.id}/approve`).expect(200);
+    expect((await hui.agent.get('/api/timesheets/me')).body).toEqual({ access: 'none', timesheets: [] });
+    // Owner unapprove reopens one (pending): access comes back for that sheet only.
+    await owner.agent.post(`/api/timesheets/${a.id}/unapprove`).expect(200);
+    const back = (await hui.agent.get('/api/timesheets/me')).body;
+    expect(back.access).toBe('pending-only');
+    expect(back.timesheets.map(t => t.id)).toEqual([a.id]);
+  });
+});
