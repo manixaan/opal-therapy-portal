@@ -271,6 +271,15 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
       ORDER BY b.created_at DESC`, [invoiceId, orgId, inv.client_id, ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status) && !inv.trip_id])]);
   // Travel lines: the drive itself, timed — not the session that carries the claim.
   await attachTravelSources(q, lines);
+  // A line whose session an open blocking item holds (no location, a place
+  // nobody can find, no client…) is named as held, with the item's words: it is
+  // what the calendar said before, not a price the calendar now gives (audit B202).
+  const holding = new Map();
+  for (const b of issues) if (b.severity === 'BLOCKING' && b.calendar_event_id && !holding.has(String(b.calendar_event_id))) holding.set(String(b.calendar_event_id), b);
+  for (const l of lines) {
+    const b = l.line_status === 'ACTIVE' && l.calendar_event_id ? holding.get(String(l.calendar_event_id)) : null;
+    l.held_by_issue = b ? { id: b.id, type: b.issue_type, message: b.message } : null;
+  }
   const today = S.todayInTz(tz);
   const blocking = issues.filter(b => b.severity === 'BLOCKING').length;
   const withCount = { ...inv, open_issues: issues.length, blocking_issues: blocking };

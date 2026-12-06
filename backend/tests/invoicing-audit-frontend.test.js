@@ -69,7 +69,7 @@ test('B1: a quick-fix field of spaces is refused in red; nothing is sent', () =>
 test('B2/B5: a live update or a finished fix job never folds a card being worked on; the list catches up when it closes', () => {
   expect(fn('function attnBusy()')).toContain('.inv-attn-card.expanded');
   const r = fn('function refreshAttention()');
-  expect(r).toContain('if (attnBusy()) { state.attnStale = true; return; }');
+  expect(r).toContain('if (attnBusy()) { state.attnStale = true; closeIfFixedElsewhere(); return; }');
   expect(fn('function onInvoicingUpdated(p)')).toContain("else if (el && state.section === 'attention') refreshAttention();");
   expect(fn('function onInvoicingUpdated(p)')).not.toContain('renderAttention(el)');
   expect(fn('function watchJob(jobId, ui)')).toContain('refreshAttention();');
@@ -101,4 +101,14 @@ test('E9: Bulk send keeps its own label after a refusal; nothing ticked is said'
   expect(f).toContain("if (!btn.dataset.label) btn.dataset.label = btn.textContent;");
   expect(f).toContain("btn.textContent = btn.dataset.label || 'Finalise & send';");
   expect(caseBlock('bulk-go')).toContain('Tick at least one invoice to send.');
+});
+
+// ── Round 3 (6 Dec 2026) ──
+test('B203: Dismiss is one request per press — the button is disabled while it is on its way', () => {
+  const c = caseBlock('dismiss');
+  expect(c).toMatch(/if \(btn\.disabled\) break;\s*btn\.disabled = true;\s*try \{ await post\('\/issues\/' \+ id \+ '\/dismiss', \{\}\); \} catch \(de\) \{ btn\.disabled = false; throw de; \}/);
+});
+
+test('B202: a line held by an open item about its session says Held, with the item\'s words', () => {
+  expect(JS).toContain("(!removed && l.held_by_issue ? '<div class=\"inv-held\" role=\"note\"><b>Held</b> — not billable until fixed: ' + esc(l.held_by_issue.message || '') + '</div>' : '')");
 });

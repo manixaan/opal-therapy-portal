@@ -1094,6 +1094,8 @@
       var travel = isTravelLine(l);   // only travel lines carry a breakdown
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
         '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') +
+          // Held by an open item about its session (audit B202): the price is from before, not the calendar now.
+          (!removed && l.held_by_issue ? '<div class="inv-held" role="note"><b>Held</b> — not billable until fixed: ' + esc(l.held_by_issue.message || '') + '</div>' : '') +
           (travel ? '<div><button type="button" class="inv-link inv-tb-btn" data-inv="calc" data-line="' + esc(l.id) + '" aria-expanded="false" aria-controls="calc-' + esc(l.id) + '">Travel breakdown</button></div>' : '') + '</td>' +
         '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + minutesNote(l) + '</td>' +
         '<td class="num">' + Math.round(Number(l.gst_rate) * 100) + '%</td><td class="num"><b>' + money(l.amount) + '</b></td>' +
@@ -2799,7 +2801,11 @@
           } else if (di.severity === 'BLOCKING') {
             if (!(await confirmIt('Dismissing this means what it holds back will NOT be billed, and you will not be asked again. To bill it, open the item and fix it instead. Dismiss anyway?'))) break;
           }
-          await post('/issues/' + id + '/dismiss', {}); loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
+          // One dismissal per press: a second click while it is on its way does nothing (audit B203).
+          if (btn.disabled) break;
+          btn.disabled = true;
+          try { await post('/issues/' + id + '/dismiss', {}); } catch (de) { btn.disabled = false; throw de; }
+          loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
         case 'manual-route': {
           modal('Enter route manually', '<div class="inv-note">Google could not route this leg. Enter the drive time and distance you verified; it is stored for future runs and audited.</div><div class="inv-kv"><div class="k">From</div><div>' + esc(btn.dataset.o) + '</div><div class="k">To</div><div>' + esc(btn.dataset.d) + '</div></div>' +

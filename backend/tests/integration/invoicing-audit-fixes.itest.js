@@ -1046,3 +1046,71 @@ describe('A201/C201 — undo and finalised-unsent invoices keep following the ca
     }
   });
 });
+
+describe('B201/B202/B203 — a junk calendar location can be fixed from Needs attention; held lines say so; Dismiss twice is fine', () => {
+  async function setup() {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const { e1 } = await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    return { agent, org, e1, inv };
+  }
+  const openItem = async (type) => (await db.pool.query(`SELECT id, status FROM billing_issues WHERE issue_type = $1 ORDER BY created_at DESC LIMIT 1`, [type])).rows[0];
+  // The calendar's own writer: a typed location is kept as the manual override billing reads first.
+  const typeOnCalendar = (ev, text) => db.updateEventManualLocation(ev, { address: text, lat: null, lng: null });
+
+  test('B201 — the Needs attention fix replaces a location typed on the calendar, and the item closes (3 times)', async () => {
+    const { agent, e1 } = await setup();
+    for (const junk of ['qwerty zxcvb nowhere', 'asdf jkl nowhere', '!!! ??? 123']) {
+      await typeOnCalendar(e1, junk);
+      await run(agent, day(0), day(4));
+      const it = await openItem('EVENT_NO_LOCATION');
+      expect(it.status).toBe('OPEN');
+      const ok = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: 'A home, Perth WA 6000' });
+      expect(ok.status).toBe(200);
+      const { rows: [ev] } = await db.pool.query(`SELECT location, manual_location FROM events WHERE id = $1`, [e1]);
+      expect(ev.location).toBe('A home, Perth WA 6000');
+      expect(DR.eventAddress(ev)).toBe('A home, Perth WA 6000');
+      await run(agent, day(0), day(4));
+      expect((await db.pool.query(`SELECT status FROM billing_issues WHERE id = $1`, [it.id])).rows[0].status).toBe('RESOLVED');
+    }
+  });
+
+  test('B202 — a held session\'s lines are marked held on the invoice; Update from calendar clears the changed notice (3 times)', async () => {
+    const { agent, e1, inv } = await setup();
+    for (const junk of ['qwerty zxcvb nowhere', 'asdf jkl nowhere', 'zzzz yyyy xxxx']) {
+      await typeOnCalendar(e1, junk);   // the calendar trigger marks the draft as changed
+      const { rows: [st] } = await db.pool.query(`SELECT is_stale FROM invoices WHERE id = $1`, [inv.id]);
+      expect(st.is_stale).toBe(true);
+      const r = await agent.post(`/api/invoicing/invoices/${inv.id}/regenerate`).send({});
+      expect(r.status).toBe(200);
+      const d = await detail(agent, inv.id);
+      expect(d.invoice.is_stale).toBe(false);
+      const held = active(d.lines).filter(l => l.calendar_event_id === e1);
+      expect(held.length).toBeGreaterThan(0);
+      for (const l of held) expect(l.held_by_issue).toMatchObject({ type: 'EVENT_NO_LOCATION' });
+      expect(held[0].held_by_issue.message).toContain(junk);
+      // Other lines are not held.
+      for (const l of active(d.lines).filter(x => x.calendar_event_id !== e1)) expect(l.held_by_issue).toBeNull();
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
+    }
+  });
+
+  test('B203 — Dismiss pressed twice: one dismissal, and the second press is a quiet success (3 items)', async () => {
+    const { agent, org } = await setup();
+    for (let k = 0; k < 3; k++) {
+      const { rows: [it] } = await db.pool.query(
+        `INSERT INTO billing_issues (organisation_id, issue_type, severity, client_id, message, dedupe_key)
+         VALUES ($1, 'CASE_NOTE_MISSING', 'WARNING', 'c1', 'No case noting', $2) RETURNING id`, [org.id, `B203|${k}`]);
+      const [a, b] = await Promise.all([agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({}),
+        agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})]);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      const { rows: audits } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'issue.dismissed' AND entity_id = $1`, [it.id]);
+      expect(audits).toHaveLength(1);
+      expect((await db.pool.query(`SELECT status FROM billing_issues WHERE id = $1`, [it.id])).rows[0].status).toBe('DISMISSED');
+    }
+    expect((await agent.post(`/api/invoicing/issues/00000000-0000-4000-8000-000000000000/dismiss`).send({})).status).toBe(404);
+  });
+});

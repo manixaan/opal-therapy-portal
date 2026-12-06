@@ -1905,6 +1905,16 @@ async function saveRun(q, opts, plan) {
     if (opts.extraPhase) await opts.extraPhase(tx, { runId, book, plan, summary, clientRecipient, profiles });
 
     // Totals, status and recipient snapshot for every touched draft.
+    // Who a draft is addressed to: this run's answer for the client, else their profile now.
+    const recipientOf = async (clientId) => {
+      const known = clientRecipient.get(clientId);
+      if (known) return known;
+      const p = profiles.get(clientId) || await BP.getProfile(tx, orgId, clientId);
+      const recipientIssues = [];
+      if (!BP.resolvePayer(p)) recipientIssues.push('CLIENT_MISSING_PAYER');
+      if (BP.ndisNumberRequired(p) && !(p && p.ndis_number)) recipientIssues.push('NDIS_NUMBER_MISSING');
+      return { profile: p, payer: BP.resolvePayer(p), recipientIssues };
+    };
     const refinal = [];   // finalised, unsent invoices the calendar changed: a new final PDF after commit
     await book.mergeSplits();
     for (const [invoiceId, info] of book.touched) {
@@ -1916,14 +1926,7 @@ async function saveRun(q, opts, plan) {
           WHERE i.id = $1 AND x.lo IS NOT NULL AND (x.lo < i.period_start OR x.hi > i.period_end)
             AND i.status IN ('DRAFT','NEEDS_ATTENTION','READY')`, [invoiceId]);
       const { rows: [inv] } = await tx.query(`SELECT client_id, total FROM invoices WHERE id = $1`, [invoiceId]);
-      let rec = clientRecipient.get(inv.client_id);
-      if (!rec) {
-        const p = profiles.get(inv.client_id) || await BP.getProfile(tx, orgId, inv.client_id);
-        const recipientIssues = [];
-        if (!BP.resolvePayer(p)) recipientIssues.push('CLIENT_MISSING_PAYER');
-        if (BP.ndisNumberRequired(p) && !(p && p.ndis_number)) recipientIssues.push('NDIS_NUMBER_MISSING');
-        rec = { profile: p, payer: BP.resolvePayer(p), recipientIssues };
-      }
+      const rec = await recipientOf(inv.client_id);
       const before = M.toCents(inv.total);
       const t = await refreshDraft(tx, invoiceId, rec);
       if (t.followedCalendar === 'READY') refinal.push(invoiceId);
@@ -1963,6 +1966,19 @@ async function saveRun(q, opts, plan) {
       if (!s.blocked) continue;
       const c = claims.get(`${s.ev.id}|SESSION`);
       if (c && c.line_status === 'ACTIVE' && isUpdatable(c)) heldByEvent.set(s.ev.id, c.invoice_id);
+    }
+    // This run has judged every held session (its line stays, held by the item
+    // tied to its draft), so the draft is no longer "changed since calculated":
+    // re-total it, which clears that notice, or Update from calendar could never
+    // clear it (audit B202). A finalised one is not re-made for this.
+    const heldDrafts = [...new Set(heldByEvent.values())].filter(id => !book.touched.has(id));
+    if (heldDrafts.length) {
+      const { rows: stale } = await tx.query(
+        `SELECT i.id, i.client_id, i.total FROM invoices i WHERE i.id = ANY($1::uuid[]) AND i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.is_stale`, [heldDrafts]);
+      for (const d of stale) {
+        await refreshDraft(tx, d.id, await recipientOf(d.client_id));
+        summary.invoicesUpdated++;
+      }
     }
     for (const it of issues.list()) {
       if (RECIPIENT_ISSUES.has(it.type) && invoiceByClient.has(it.clientId)) it.invoiceId = invoiceByClient.get(it.clientId);

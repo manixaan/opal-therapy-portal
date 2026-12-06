@@ -591,7 +591,14 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
       entityId: it.id, invoiceId: it.invoice_id, after: { issueType: it.issue_type }, reason });
     return it;
   });
-  if (!r) return res.status(404).json({ error: 'Attention item not found' });
+  if (!r) {
+    // Already closed (a second press of Dismiss, or fixed meanwhile): say what it is now,
+    // not "not found" — the item is no longer open either way (audit B203).
+    const { rows: [now] } = await pool.query(
+      `SELECT status FROM billing_issues WHERE id = $1 AND organisation_id = $2`, [req.params.id, orgId(req)]);
+    if (!now) return res.status(404).json({ error: 'Attention item not found' });
+    return res.json({ ok: true, already: now.status });
+  }
   res.json({ ok: true });
 }));
 
@@ -671,8 +678,15 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
       return res.status(400).json({ error: 'That address could not be found. Enter the street, suburb and postcode (e.g. 12 Smith St, Perth WA 6000).', code: 'ADDRESS_NOT_FOUND' });
     }
     const out = await Life.withTx(pool, async tx => {
+      // A location typed on the calendar is kept as its manual override
+      // (manual_location), which billing reads first: the answer replaces that
+      // too, or the run would keep reading the old text and raise the item again
+      // (audit B201). Its old pin was for the old text, so it goes.
       const { rows: [ev] } = await tx.query(
-        `UPDATE events e SET location = $3 FROM users u
+        `UPDATE events e SET location = $3::text,
+                manual_location = CASE WHEN e.manual_location IS NULL OR e.manual_location::text IN ('', 'null', '""', '{}') THEN e.manual_location
+                                       ELSE jsonb_build_object('address', $3::text, 'lat', NULL, 'lng', NULL) END
+           FROM users u
           WHERE u.id = e.user_id AND e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE
           RETURNING e.id::text AS id, e.client_id`, [it.event_id, o, address]);
       if (!ev) return null;
