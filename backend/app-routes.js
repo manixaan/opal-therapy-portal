@@ -1827,10 +1827,29 @@ router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'
     const { rows } = await pool.query(
       `UPDATE users SET account_status = 'deactivated', is_active = FALSE, updated_at = NOW()
          WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2
+           AND account_status IN ('active','suspended')
          RETURNING id, email, name, m365_object_id, m365_disabled_at`,
       [id, req.user.organisation_id || null]
     );
-    if (!rows[0]) return res.status(404).json({ error: 'User not found' });
+    if (!rows[0]) {
+      // Only a live (active or suspended) account can be deactivated — the
+      // only states the panel offers it in (audit ACCOUNTS-3). Deactivating
+      // a pending registration and then "restoring" it used to make an
+      // unverified mailbox a live account, and a repeat deactivate re-ran the
+      // audit and the Microsoft 365 offboarding.
+      const cur = await pool.query(
+        'SELECT account_status FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2',
+        [id, req.user.organisation_id || null]);
+      const status = cur.rows[0]?.account_status;
+      if (!status) return res.status(404).json({ error: 'User not found' });
+      if (status === 'deactivated') {
+        return res.status(409).json({ error: 'This account is already deactivated.', code: 'already_deactivated' });
+      }
+      return res.status(409).json({
+        error: 'Only an active or suspended account can be deactivated. A registration that has not been approved or verified cannot sign in already.',
+        code: 'not_deactivatable',
+      });
+    }
 
     await pool.query(`DELETE FROM sessions WHERE sess->>'userId' = $1`, [id]).catch(() => {});
     await releaseOutlookConnection(id).catch((e) => console.error('deactivate: Outlook release failed:', e.message));
