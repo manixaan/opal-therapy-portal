@@ -703,12 +703,17 @@ async function markSent({ pool = defaultPool, orgId, userId, invoiceId, sentTo, 
  * still in flight (SENDING, under 10 minutes old) is refused.
  */
 const SENDING_STALE_MS = 10 * 60 * 1000;
+/** An email send claimed under SENDING_STALE_MS ago — still in flight. Older, it never finished. */
+function sendInFlight(inv) {
+  return inv.sent_status === 'SENDING' && !!inv.email_attempted_at
+    && Date.now() - new Date(inv.email_attempted_at).getTime() < SENDING_STALE_MS;
+}
 async function claimSend({ pool, orgId, invoiceId, resend = false, batchId = null }) {
   return withTx(pool, async tx => {
     const inv = await lockInvoice(tx, orgId, invoiceId);
     if (!FINAL_STATUSES.includes(inv.status)) throw err(409, 'Finalise the invoice before emailing it', 'NOT_FINAL');
     if (inv.sent_status === 'SENDING') {
-      if (inv.email_attempted_at && Date.now() - new Date(inv.email_attempted_at).getTime() < SENDING_STALE_MS) {
+      if (sendInFlight(inv)) {
         throw err(409, 'This invoice is being sent right now', 'SEND_IN_PROGRESS');
       }
       // An attempt that never finished: the email may have gone. Only a deliberate resend sends it.
@@ -840,7 +845,10 @@ async function sendBatch({ pool = defaultPool, orgId, userId, ids, mailer, pause
 function voidRefusal(inv) {
   if (inv.status === 'VOID') return err(409, 'Invoice is already void');
   if (M.toCents(inv.amount_paid) > 0) return err(409, 'Refund or reverse the recorded payments before voiding', 'HAS_PAYMENTS');
-  if (inv.sent_status === 'SENDING') return err(409, 'This invoice is being emailed; void it once that has finished', 'SEND_IN_PROGRESS');
+  // Only an attempt still in flight blocks a void. One older than SENDING_STALE_MS never finishes (the process
+  // stopped, or markSent failed after the mail went): claimSend treats it as finished with an unknown outcome, and
+  // so does void — otherwise the invoice could never be corrected.
+  if (sendInFlight(inv)) return err(409, 'This invoice is being emailed; void it once that has finished', 'SEND_IN_PROGRESS');
   return null;
 }
 async function assertVoidable({ pool = defaultPool, orgId, invoiceId, reason }) {
