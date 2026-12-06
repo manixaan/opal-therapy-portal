@@ -218,7 +218,7 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
             ri.invoice_number AS reissue_of_number,
             (SELECT r.invoice_number FROM invoices r WHERE r.reissue_of_invoice_id = i.id ORDER BY r.created_at DESC LIMIT 1) AS reissued_as_number,
             (SELECT r.id FROM invoices r WHERE r.reissue_of_invoice_id = i.id ORDER BY r.created_at DESC LIMIT 1) AS reissued_as_id,
-            xl.state AS xero_state, COALESCE(${HELD_LINK('xl')}, FALSE) AS xero_held, xl.xero_status, xl.last_error AS xero_error, xl.pushed_at AS xero_pushed_at, xl.payments_synced_at AS xero_payments_synced_at
+            xl.state AS xero_state, COALESCE(${HELD_LINK('xl')}, FALSE) AS xero_held, (xl.xero_invoice_id IS NOT NULL) AS xero_copy_known, xl.xero_status, xl.last_error AS xero_error, xl.pushed_at AS xero_pushed_at, xl.payments_synced_at AS xero_payments_synced_at
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
        LEFT JOIN xero_invoice_links xl ON xl.invoice_id = i.id
        LEFT JOIN users fu ON fu.id = i.finalised_by_user_id LEFT JOIN users vu ON vu.id = i.voided_by_user_id

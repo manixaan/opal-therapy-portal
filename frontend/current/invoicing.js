@@ -1151,6 +1151,7 @@
     if (inv.sent_status === 'SENT') bits.push('Sent ' + dt(inv.sent_at) + (inv.sent_to ? ' to ' + esc(inv.sent_to) : ''));
     else if (inv.sent_status === 'FAILED') bits.push('<span class="inv-save-bad">Not sent: ' + esc(inv.email_last_error || 'email failed') + '</span>');
     if (inv.xero_state === 'PUSHED') bits.push('In Xero as ' + esc(inv.invoice_number) + (inv.xero_status ? ' (' + esc(String(inv.xero_status).toLowerCase()) + ')' : '') + ' — paid status follows Xero' + (inv.xero_error ? ' · <span class="inv-save-bad">' + esc(inv.xero_error) + '</span>' : ''));
+    else if (inv.xero_state === 'FAILED' && inv.xero_held && inv.xero_copy_known) bits.push('<span class="inv-save-bad">Xero holds a copy that does not match: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; void that copy (Void here, or in Xero), then send again.</span>');
     else if (inv.xero_state === 'FAILED' && inv.xero_held) bits.push('<span class="inv-save-bad">May already be in Xero: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; Email invoice again to finish the copy (Opal takes over the copy Xero holds), or Void it.</span>');
     else if (inv.xero_state === 'FAILED') bits.push('<span class="inv-save-bad">Not in Xero: ' + esc(inv.xero_error || 'copy failed') + '</span>');
     else if (['READY', 'SENT', 'PART_PAID', 'PAID'].indexOf(inv.status) >= 0) bits.push('Not in Xero yet');
@@ -2546,7 +2547,12 @@
           btn.disabled = true;
           try {
             var xp = await post('/xero/sync-payments', {});
-            toast('Payments updated from Xero', xp.updated + ' of ' + xp.checked + ' invoice' + (xp.checked === 1 ? '' : 's') + ' changed' + (xp.voidedInXero ? ' · ' + xp.voidedInXero + ' voided in Xero only — check them' : ''));
+            var xpSub = xp.updated + ' of ' + xp.checked + ' invoice' + (xp.checked === 1 ? '' : 's') + ' changed'
+              + (xp.voidedInXero ? ' · ' + xp.voidedInXero + ' voided in Xero only — check them' : '')
+              + (xp.notFound ? ' · ' + xp.notFound + ' not found in the connected Xero organisation — their payments no longer follow Xero; check them' : '');
+            // Anything to check reads as a warning, not a plain success (audit D102).
+            if (xp.notFound || xp.voidedInXero) fail('Payments updated from Xero — some need checking', xpSub);
+            else toast('Payments updated from Xero', xpSub);
             loadOverview(); if (state.section === 'invoices' && !state.invoiceId) loadInvoiceList();
           } finally { btn.disabled = false; }
           break;

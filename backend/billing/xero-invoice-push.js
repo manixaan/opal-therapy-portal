@@ -289,6 +289,12 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
 
     // 2. Is this number already in Xero? Adopt an identical copy; refuse anything else.
     const existing = (await xc().findInvoiceByNumber(orgId, inv.invoice_number)).filter(x => !['VOIDED', 'DELETED'].includes(x.Status));
+    // The copy this link already made, still live with a different total (its
+    // void was refused): sending again cannot finish it — it must be voided first (audit D103).
+    const own = claim.knownXeroId ? existing.find(x => x.InvoiceID === claim.knownXeroId) : null;
+    if (own && M.toCents(own.Total) !== totalCents) {
+      throw err(409, `Xero holds this invoice's copy (${inv.invoice_number}) at ${own.Total}, but the invoice is ${inv.total}. Void it (Void here, or in Xero), then send again.`, 'XERO_TOTAL_MISMATCH');
+    }
     if (existing.length) {
       const same = existing.find(x => x.Contact && x.Contact.ContactID === contactId && M.toCents(x.Total) === totalCents);
       if (!same || existing.length > 1) {
@@ -355,11 +361,26 @@ async function beforeVoid({ pool, orgId, userId, invoiceId }) {
       [target] = await xc().getInvoices(orgId, [link.xero_invoice_id]);
       // Xero not returning a copy it has an id for is not "nothing to void": refuse, never mark it voided.
       if (!target) throw err(409, `Xero could not find this invoice's copy (${link.invoice_number}) in the connected organisation. Check Xero and void it there first.`, 'XERO_NOT_FOUND');
-    } else {
+    } else if (linkHeld(link)) {
+      // No Xero id, but the copy may have been made (a lost answer): only a Xero
+      // invoice with this number that IS this invoice — its contact and total —
+      // is voided. Splose shares the number sequence, so the same number in
+      // Xero can be someone else's invoice (audit D101): refuse, never guess.
+      const { rows: [inv] } = await pool.query(`SELECT total, payer_key FROM invoices WHERE id = $1`, [invoiceId]);
+      const { rows: [pc] } = await pool.query(
+        `SELECT xero_contact_id FROM xero_payer_contacts WHERE organisation_id = $1 AND xero_tenant_id = $2 AND payer_key = $3`,
+        [orgId, link.xero_tenant_id, inv.payer_key]);
+      const contactId = link.xero_contact_id || (pc && pc.xero_contact_id) || null;
       const found = (await xc().findInvoiceByNumber(orgId, link.invoice_number)).filter(x => !['VOIDED', 'DELETED'].includes(x.Status));
-      if (found.length > 1) throw err(409, `Xero has more than one invoice ${link.invoice_number}; void the right one in Xero first`, 'XERO_NUMBER_CLASH');
-      target = found[0] || null;
+      const mine = found.filter(x => M.toCents(x.Total) === M.toCents(inv.total)
+        && (!contactId || (x.Contact && x.Contact.ContactID === contactId)));
+      if (mine.length > 1) throw err(409, `Xero has more than one invoice ${link.invoice_number} that could be this one; void the right one in Xero first, then void it here.`, 'XERO_NUMBER_CLASH');
+      if (!mine.length && found.length) {
+        throw err(409, `Xero has invoice ${link.invoice_number} for a different contact or amount — it is not this invoice's copy, so nothing was voided. Check Xero and the invoice numbering.`, 'XERO_NUMBER_CLASH');
+      }
+      target = mine[0] || null;
     }
+    // Otherwise the copy never reached Xero (failed before anything was sent): Xero is not touched.
     if (target && (Number(target.AmountPaid) > 0 || Number(target.AmountCredited) > 0)) {
       throw err(409, 'Xero has payments or credits on this invoice. Remove them in Xero (or raise a credit note) before voiding.', 'XERO_HAS_PAYMENTS');
     }
