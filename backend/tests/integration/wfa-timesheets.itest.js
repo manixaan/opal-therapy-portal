@@ -602,3 +602,41 @@ describe.each(ROUNDS)('round %i — retest 1: week-date upper boundary', () => {
     }
   });
 });
+
+// ════════════════════════════════════════════════════════════════════════════
+// RETEST round 2 (TIMESHEETS-R1-1 fix ec0eee1): exact edges + a whole lifecycle
+// on the first and last openable weeks, with an event on each edge day.
+describe.each(ROUNDS)('round %i — retest 2: week-date edges exact', () => {
+  test('R2 exact edges: 0001-01-01..07 and 9999-12-20..26 open; 9999-12-27..31 and year 0 are 400; never 500', async () => {
+    const open = { '0001-01-01': '0001-01-01', '0001-01-07': '0001-01-01', '0001-01-08': '0001-01-08',
+      '9999-12-19': '9999-12-13', '9999-12-20': '9999-12-20', '9999-12-26': '9999-12-20' };
+    for (const [d, ws] of Object.entries(open)) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
+      expect([d, r.status]).toEqual([d, 200]);
+      expect(r.body.timesheet.weekStart).toBe(ws);
+    }
+    for (const d of ['9999-12-27', '9999-12-31', '0000-12-31']) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
+      expect([d, r.status, r.body.error]).toEqual([d, 400, 'date must be YYYY-MM-DD']);
+    }
+  });
+
+  test('R2 lifecycle on the edge weeks: add line, hours, submit, owner sees and approves', async () => {
+    await block(hui.user, { date: '0001-01-01', minutes: 60 });
+    await block(hui.user, { date: '9999-12-26', minutes: 60 });
+    for (const wk of ['0001-01-01', '9999-12-20']) {
+      const d = await submitted(wk, 2);
+      const rv = await owner.agent.get('/api/timesheets/review');
+      expect(rv.status).toBe(200);
+      const g = await owner.agent.get(`/api/timesheets/${d.id}`);
+      expect(g.status).toBe(200);
+      const a = await owner.agent.post(`/api/timesheets/${d.id}/approve`).send({});
+      expect(a.status).toBe(200);
+      expect((await statusOf(d.id)).status).toBe('approved');
+      const h = await owner.agent.get(`/api/timesheets/user/${hui.user.id}`);
+      expect(h.status).toBe(200);
+    }
+    const me = await hui.agent.get('/api/timesheets/me');
+    expect(me.status).toBe(200);
+  });
+});
