@@ -1310,8 +1310,15 @@ async function updateLine(tx, lineId, line, extra) {
 async function holdEditedLine(tx, book, claim, line, extra) {
   if (claim.invoice_status !== 'READY') book.touch(claim.invoice_id);
   if (!line || !line.serviceDate || claim.service_ymd === line.serviceDate) return false;
-  await tx.query(`UPDATE invoice_lines SET service_date = $2::date, sort_order = $3, updated_at = NOW() WHERE id = $1`,
-    [claim.id, line.serviceDate, extra.sortOrder || 0]);
+  // The client reads the date in the line's wording too: the old date there
+  // becomes the new one, and the rest of the (edited) wording stays (audit C202).
+  // (Whole dates only: "6 Nov 2026" inside "16 Nov 2026" is not it.)
+  const oldDate = claim.service_ymd ? S.displayDate(claim.service_ymd) : null;
+  const dateRe = oldDate ? new RegExp(`(^|[^0-9])${oldDate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g') : null;
+  const description = dateRe ? String(claim.description || '').replace(dateRe, (m, pre) => pre + S.displayDate(line.serviceDate)).slice(0, 500)
+    : claim.description;
+  await tx.query(`UPDATE invoice_lines SET service_date = $2::date, sort_order = $3, description = $4, updated_at = NOW() WHERE id = $1`,
+    [claim.id, line.serviceDate, extra.sortOrder || 0, description]);
   book.touch(claim.invoice_id);
   return true;
 }
@@ -1620,6 +1627,11 @@ async function saveRun(q, opts, plan) {
       const planned = sessionPlannedLines(s, settings);
       let allocationId = null;
       let sessionCounted = false;
+      // A session's travel goes on the invoice its session line is on while that
+      // invoice still follows the calendar — a finalised, unsent one included —
+      // never on a separate new draft beside it (audit C201).
+      const sessionClaim = claims.get(`${ev.id}|SESSION`);
+      let sessionInvoiceId = sessionClaim && sessionClaim.line_status === 'ACTIVE' && isUpdatable(sessionClaim) ? sessionClaim.invoice_id : null;
       const plannedComponents = new Set(planned.map(l => l.component));
       for (const line of planned) {
         const claim = claims.get(`${ev.id}|${line.component}`);
@@ -1641,7 +1653,10 @@ async function saveRun(q, opts, plan) {
           if (claim.is_overridden) { await holdEditedLine(tx, book, claim, line, extra); continue; }   // held as edited
           if (await writeClaimLine(tx, book, claim, line, extra)) summary.linesUpdated++;
         } else {
-          const invoiceId = await book.forClient(ev.client_id, s.profile, s.payer, { from, to, tripId: opts.trip ? opts.trip.id : null });
+          let invoiceId = line.component !== 'SESSION' ? sessionInvoiceId : null;
+          if (invoiceId) book.touch(invoiceId);
+          else invoiceId = await book.forClient(ev.client_id, s.profile, s.payer, { from, to, tripId: opts.trip ? opts.trip.id : null });
+          if (line.component === 'SESSION') sessionInvoiceId = invoiceId;
           await insertLine(tx, orgId, invoiceId, line, extra);
           summary.linesAdded++;
         }

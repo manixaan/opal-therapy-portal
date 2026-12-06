@@ -309,6 +309,9 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
     if (!line) throw err(404, 'Line not found');
     const before = { description: line.description, item_code: line.item_code, quantity: line.quantity, unit_price: line.unit_price, amount: line.amount };
     const next = { ...before };
+    // Kept on the audit row (not on the client-facing before/after diff) so
+    // Undo can put the line back to following the calendar (audit A201).
+    const wasOverridden = !!line.is_overridden;
     // A different support item changes what the NDIS is claimed for, so it is audited like a price change.
     const financial = patch.quantity != null || patch.unitPrice != null || patch.itemCode != null;
     if (patch.itemCode != null) {
@@ -351,7 +354,7 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
         JSON.stringify({ ...calc, overrides }), next.item_code]);
     const t = await refreshTotals(tx, invoiceId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: financial ? 'invoice.line_overridden' : 'invoice.line_edited',
-      entityType: 'invoice_line', entityId: lineId, invoiceId, before, after: next, reason });
+      entityType: 'invoice_line', entityId: lineId, invoiceId, before: { ...before, is_overridden: wasOverridden }, after: next, reason });
     return { total: M.fromCents(t.totalCents) };
   });
 }
@@ -444,6 +447,12 @@ async function undoInfo(q, orgId, invoiceId) {
   return ev ? { label: describeUndo(ev), at: ev.created_at } : null;
 }
 
+/** An override record that changed what is claimed (quantity, price or item) — for edits audited before A201. */
+function isFinancialOverride(o) {
+  if (!o || !o.from || !o.to) return false;
+  return ['quantity', 'unit_price', 'item_code'].some(k => String(o.from[k] ?? '') !== String(o.to[k] ?? ''));
+}
+
 async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
   return withTx(pool, async tx => {
     const inv = await lockInvoice(tx, orgId, invoiceId);
@@ -461,11 +470,18 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
         const unit = before.unit_price != null ? before.unit_price : line.unit_price;
         const amountCents = before.amount != null ? M.toCents(before.amount) : M.lineAmount(M.toQtyE4(qty), M.toCents(unit));
         const gst = S.gstFor(amountCents, inv.tax_treatment);
+        // The edit's own override record comes off, and the line is only
+        // still 'edited' if it was before this edit (audit A201) — otherwise
+        // it would be held as edited for good and stop following the calendar.
+        const calc = line.calculation || {};
+        const overrides = Array.isArray(calc.overrides) ? calc.overrides.slice(0, -1) : [];
+        const overridden = 'is_overridden' in before ? !!before.is_overridden : overrides.some(isFinancialOverride);
         await tx.query(
           `UPDATE invoice_lines SET description = $2, quantity = $3, unit_price = $4, amount = $5, gst_amount = $6,
-                  item_code = $7, updated_at = NOW() WHERE id = $1`,
+                  item_code = $7, is_overridden = $8, calculation = $9, updated_at = NOW() WHERE id = $1`,
           [line.id, before.description != null ? before.description : line.description, qty, unit, M.fromCents(amountCents),
-            M.fromCents(gst.cents), 'item_code' in before ? before.item_code : line.item_code]);
+            M.fromCents(gst.cents), 'item_code' in before ? before.item_code : line.item_code, overridden,
+            JSON.stringify({ ...calc, overrides })]);
       } else {
         // removed -> bring back; restored or added -> take out again.
         const takeOut = ev.action !== 'invoice.line_removed';

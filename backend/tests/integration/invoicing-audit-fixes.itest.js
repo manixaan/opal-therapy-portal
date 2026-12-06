@@ -23,6 +23,7 @@ const bcrypt = require('bcryptjs');
 const { db, truncateAll, seedUser, seedOrganisation, closePool } = require('./helpers');
 const { setMapsProvider } = require('../../billing/maps-adapter');
 const DR = require('../../billing/day-route');
+const { displayDate } = require('../../billing/session-billing');
 // Splose is not part of these scenarios (invoicing-splose.itest.js covers it): disconnected, so nothing leaves the process.
 require('../../billing/splose-billing-source').setSploseSource({ isConfigured: () => false });
 
@@ -939,8 +940,109 @@ describe('C101–C103 — a session moved across days or weeks keeps exactly one
       await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
       const s = (await lines(e1)).filter(l => l.component === 'SESSION');
       expect(s.map(l => [l.id, l.quantity, l.is_overridden, l.sd])).toEqual([[line.id, '0.6000', true, day(at)]]);
+      // C202 — the client-facing wording names the new date, never the old one.
+      const { rows: [w] } = await db.pool.query(`SELECT description FROM invoice_lines WHERE id = $1`, [line.id]);
+      expect(w.description.startsWith(`${displayDate(day(at))},`)).toBe(true);
       // Travel follows the same day (never billed for a day with no session).
       for (const tl of (await lines(e1)).filter(l => l.component.startsWith('TRAVEL'))) expect(tl.sd).toBe(day(at));
+    }
+  });
+});
+
+// ── Round 3 (6 Dec 2026) ──────────────────────────────────────────────────────
+
+describe('A201/C201 — undo and finalised-unsent invoices keep following the calendar', () => {
+  const RJ = require('../../billing/run-jobs');
+  const move = async (ev, days) => db.pool.query(
+    `UPDATE events SET start_time = start_time + ($2 || ' days')::interval, end_time = end_time + ($2 || ' days')::interval WHERE id = $1`, [ev, String(days)]);
+
+  test('A201 — an edit then Undo puts the line back to following the calendar (3 times)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const { e1 } = await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    let minutes = 60;
+    for (let t = 0; t < 3; t++) {
+      const line = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+      const ed = await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '1.75', reason: 'Long session' });
+      expect(ed.status).toBe(200);
+      const u = await agent.post(`/api/invoicing/invoices/${inv.id}/undo`);
+      expect(u.status).toBe(200);
+      const { rows: [back] } = await db.pool.query(`SELECT quantity, is_overridden, calculation FROM invoice_lines WHERE id = $1`, [line.id]);
+      expect(back.quantity).toBe(line.quantity);
+      expect(back.is_overridden).toBe(false);
+      expect(back.calculation.overrides || []).toEqual([]);
+      // A calendar change now re-prices it like any untouched line.
+      await db.pool.query(`UPDATE events SET end_time = end_time + interval '15 minutes' WHERE id = $1`, [e1]);
+      minutes += 15;
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      const after = byComp((await detail(agent, inv.id)).lines, 'SESSION').find(l => l.id === line.id);
+      expect(Number(after.quantity)).toBeCloseTo(minutes / 60, 3);
+    }
+  });
+
+  test('A201 — Undo of a second edit leaves the line edited (the first edit stands)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    const line = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '1.5', reason: 'One' })).status).toBe(200);
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '1.75', reason: 'Two' })).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/undo`)).status).toBe(200);
+    const { rows: [l] } = await db.pool.query(`SELECT quantity, is_overridden, calculation FROM invoice_lines WHERE id = $1`, [line.id]);
+    expect([l.quantity, l.is_overridden, l.calculation.overrides.length]).toEqual(['1.5000', true, 1]);
+  });
+
+  test('C201 — a finalised-unsent invoice keeps its travel when a same-day session with travel moves away and back (3 times)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const pr = await practitioner(org.id, 'Ann Twice', 'Base Rd, Canning Vale', [day(1), day(-6)]);
+    await profile(agent, 'c1', planManaged('Oscar One', 1));
+    route('Base Rd, Canning Vale', 'A home, Perth WA 6000', 30, 20);
+    route('A home, Perth WA 6000', 'Base Rd, Canning Vale', 30, 22);
+    route('A home, Perth WA 6000', 'A home, Perth WA 6000', 0, 0);
+    const e1 = await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: day(1), start: '09:00', location: 'A home, Perth WA 6000' });
+    await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: day(1), start: '13:00', location: 'A home, Perth WA 6000' });
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    const shape = async () => {
+      const { rows } = await db.pool.query(
+        `SELECT l.component, l.quantity, l.amount, to_char(l.service_date,'YYYY-MM-DD') AS sd FROM invoice_lines l
+          WHERE l.invoice_id = $1 AND l.line_status = 'ACTIVE' ORDER BY l.component, l.service_date, l.quantity`, [inv.id]);
+      return rows;
+    };
+    const original = await shape();
+    const { rows: [orig] } = await db.pool.query(`SELECT total FROM invoices WHERE id = $1`, [inv.id]);
+    expect(original.filter(l => l.component === 'TRAVEL_LABOUR').length).toBeGreaterThan(0);
+    const noStray = async () => {
+      const { rows } = await db.pool.query(
+        `SELECT i.invoice_number FROM invoices i WHERE i.organisation_id = $1 AND i.client_id = 'c1' AND i.id <> $2 AND i.status <> 'VOID'`, [org.id, inv.id]);
+      expect(rows).toEqual([]);
+      const { rows: off } = await db.pool.query(
+        `SELECT l.component FROM invoice_lines l WHERE l.organisation_id = $1 AND l.client_id = 'c1' AND l.line_status = 'ACTIVE' AND l.invoice_id <> $2`, [org.id, inv.id]);
+      expect(off).toEqual([]);
+    };
+    for (let t = 0; t < 3; t++) {
+      await move(e1, -7);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      await run(agent, day(-7), day(4), pr.id);
+      await noStray();
+      await move(e1, 7);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      await run(agent, day(-7), day(4), pr.id);
+      await noStray();
+      const { rows: [now] } = await db.pool.query(`SELECT status, total FROM invoices WHERE id = $1`, [inv.id]);
+      expect([now.status, now.total]).toEqual(['READY', orig.total]);
+      expect(await shape()).toEqual(original);
     }
   });
 });
