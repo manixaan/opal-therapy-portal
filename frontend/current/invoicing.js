@@ -271,7 +271,10 @@
   async function loadOverviewNow() {
     try {
       var o = await get('/overview');
+      var prevOpen = state.overview && state.overview.counts ? state.overview.counts.open_issues : null;
       state.overview = o;
+      // The open-item count moved while a card is open: it may be that card's item (audit B102).
+      if (prevOpen != null && o.counts && o.counts.open_issues !== prevOpen && state.section === 'attention' && attnBusy()) closeIfFixedElsewhere();
       state.practitioners = o.practitioners || [];
       var c = o.counts || {};
       var cards = [
@@ -312,15 +315,20 @@
     var bits = [];
     if (live.lastOk === false) bits.push('<span class="inv-save-bad">Automatic update failed ' + ago(live.lastAt) + '</span>');
     else if (c.stale) bits.push('Updating ' + c.stale + ' draft' + (c.stale === 1 ? '' : 's') + '…');
-    else bits.push('✓ Up to date' + (live.lastAt ? ' · checked ' + ago(live.lastAt) : ''));
+    else {
+      // Checked = the later of the background updater and a Sync now this page finished (audit E103).
+      var checked = live.lastAt || null;
+      if (state.syncDoneAt && (!checked || new Date(state.syncDoneAt) > new Date(checked))) checked = state.syncDoneAt;
+      bits.push('✓ Up to date' + (checked ? ' · checked ' + ago(checked) : ''));
+    }
     if (a.lastError) bits.push('<span class="inv-save-bad">' + esc(a.lastError) + '</span>');
     el.innerHTML = bits.join(' · ');
   }
   /* After a sync ends, however it ends: fresh numbers and the view on screen. */
   function syncCaughtUp() {
     for (var k in detailCache) delete detailCache[k];
-    loadOverview();
     renderSyncLine(state.overview || {});
+    loadOverview().then(function () { renderSyncLine(state.overview || {}); }).catch(function () {});
     if (state.section === 'attention') go('attention');
     else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
   }
@@ -338,6 +346,7 @@
           state.syncStage = j.stage || '';
           if (j.state === 'RUNNING') { renderSyncLine(state.overview || {}); setTimeout(poll, 1500); return; }
           state.syncJob = null; btn.disabled = false; btn.textContent = 'Sync now';
+          if (j.state !== 'FAILED') state.syncDoneAt = new Date().toISOString();
           if (j.state === 'FAILED') fail('Sync did not finish', j.error);
           else { var s = (j.result && j.result.summary) || {}; toast('In sync', (s.invoicesCreated || 0) + ' new, ' + (s.invoicesUpdated || 0) + ' updated' + (s.itemsNeedAttention ? ' · ' + s.itemsNeedAttention + ' need attention' : '')); }
           syncCaughtUp();
@@ -1299,6 +1308,8 @@
     var i = q.issue, t = i.fix_target || {}, ans = btn.dataset.answer;
     var msg = document.getElementById('inv-qf-msg');
     var f = document.getElementById('inv-qf-form');
+    // A message from an earlier try never describes this one (audit B103).
+    if (msg) msg.innerHTML = '';
     if (ans === 'save' && f && !f.reportValidity()) return;
     var v = function (n) { return f && f.elements[n] ? f.elements[n].value.trim() : ''; };
     // The browser's "required" accepts spaces: a field of spaces is refused here in red, nothing is sent (audit B1).
@@ -1375,9 +1386,29 @@
   }
   function refreshAttention() {
     if (state.section !== 'attention' || state.invoiceId) return;
-    if (attnBusy()) { state.attnStale = true; return; }
+    if (attnBusy()) { state.attnStale = true; closeIfFixedElsewhere(); return; }
     state.attnStale = false;
     var el = section(); if (el) renderAttention(el).catch(function () {});
+  }
+  /* The card being worked on was fixed somewhere else — the NF2F answer dialog,
+     the calendar beside the list, another person: it is no longer open on the
+     server, so it closes and the list catches up with the badge (audit B102).
+     A card whose item is still open is left alone (audit B2). */
+  var fixedCheck = null;
+  function closeIfFixedElsewhere() {
+    var card = document.querySelector('#view-invoicing .inv-attn-card.expanded');
+    var id = card ? card.getAttribute('data-id') : (state.qf && state.qf.issue ? String(state.qf.issue.id) : null);
+    if (!id || fixedCheck) return;
+    fixedCheck = get('/issues').then(function (r) {
+      if (state.section !== 'attention' || state.invoiceId) return;
+      if ((r.issues || []).some(function (x) { return String(x.id) === String(id); })) return;
+      if (state.qf && !state.qf.host && document.getElementById('inv-qf-form')) closeModal();
+      collapseAttn();
+      state.qf = null;
+      state.attnStale = false;
+      var el = section(); if (el) renderAttention(el).catch(function () {});
+      toast('Fixed', 'That item was resolved — the list is up to date');
+    }).catch(function () { /* the next update checks again */ }).finally(function () { fixedCheck = null; });
   }
   function flushAttention() { if (state.attnStale) refreshAttention(); }
   function collapseAttn() {
