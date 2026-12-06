@@ -692,3 +692,103 @@ describe('C3 — a session moved before its draft\'s period widens the period', 
     }
   });
 });
+
+// ── Round 2 (6 Dec 2026) ──────────────────────────────────────────────────────
+
+describe('C101–C103 — a session moved across days or weeks keeps exactly one line, on the right date', () => {
+  const RJ = require('../../billing/run-jobs');
+  const move = async (ev, days) => db.pool.query(
+    `UPDATE events SET start_time = start_time + ($2 || ' days')::interval, end_time = end_time + ($2 || ' days')::interval WHERE id = $1`, [ev, String(days)]);
+  async function lines(ev) {
+    const { rows } = await db.pool.query(
+      `SELECT l.id::text, l.component, l.line_status, l.quantity, l.is_overridden, to_char(l.service_date,'YYYY-MM-DD') AS sd,
+              i.id::text AS invoice_id, i.status
+         FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id WHERE l.calendar_event_id = $1 AND l.line_status = 'ACTIVE'`, [ev]);
+    return rows;
+  }
+  async function setup() {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    return { agent, org };
+  }
+
+  test('C101 — moved onto a day whose travel waits: its travel leaves the old day, which is re-split for who was seen (3 times)', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const { agent, org } = await setup();
+      const pr = await practitioner(org.id, 'Ann Moves', 'Base Rd, Canning Vale', [day(1), day(2)]);
+      await profile(agent, 'c1', planManaged('Oscar One', 1));
+      await profile(agent, 'c2', planManaged('Isla Two', 1));
+      await profile(agent, 'c3', planManaged('Jack Three', 1));
+      route('Base Rd, Canning Vale', 'A home, Perth WA 6000', 30, 20);
+      route('A home, Perth WA 6000', 'B home, Perth WA 6000', 20, 12);
+      route('B home, Perth WA 6000', 'Base Rd, Canning Vale', 30, 22);
+      route('A home, Perth WA 6000', 'Base Rd, Canning Vale', 30, 22);
+      await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: day(1), start: '09:00', location: 'A home, Perth WA 6000' });
+      const e2 = await event(pr, { clientId: 'c2', clientName: 'Isla Two', date: day(1), start: '11:00', location: 'B home, Perth WA 6000' });
+      await event(pr, { clientId: 'c3', clientName: 'Jack Three', date: day(2), start: '09:00', location: '' });
+      await run(agent, day(0), day(4));
+      expect((await lines(e2)).filter(l => l.component === 'TRAVEL_LABOUR').map(l => l.sd)).toEqual([day(1)]);
+      await move(e2, 1);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e2] });
+      const after = await lines(e2);
+      expect(after.filter(l => l.component === 'SESSION').map(l => l.sd)).toEqual([day(2)]);
+      expect(after.filter(l => l.component.startsWith('TRAVEL'))).toEqual([]);
+      // The old day bills its whole pool once: only Oscar was seen there.
+      const { rows: day1 } = await db.pool.query(
+        `SELECT client_id FROM invoice_lines WHERE organisation_id = $1 AND component = 'TRAVEL_LABOUR' AND line_status = 'ACTIVE' AND service_date = $2`, [org.id, day(1)]);
+      expect(day1.map(r => r.client_id)).toEqual(['c1']);
+      // A full run agrees.
+      await run(agent, day(0), day(4));
+      expect((await lines(e2)).filter(l => l.component.startsWith('TRAVEL'))).toEqual([]);
+    }
+  });
+
+  test('C102 — a finalised-unsent invoice follows its session to a later week and back, in place (3 times)', async () => {
+    const { agent, org } = await setup();
+    const { e1, pr } = await sharedDay(agent, org);
+    // Ann works from the same base on the day the session moves to, so its travel moves with it.
+    const sched = {};
+    for (const d of [day(1), day(-6)]) { const wk = DR.weekKeyForDate(d); sched[wk] = { ...(sched[wk] || {}), [DR.dayKeyForDate(d)]: 'home-1' }; }
+    await db.pool.query(`UPDATE users SET work_location_schedule = $2 WHERE id = $1`, [pr.id, JSON.stringify(sched)]);
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    for (let t = 0; t < 3; t++) {
+      await move(e1, -7);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      let s = (await lines(e1)).filter(l => l.component === 'SESSION');
+      expect(s.map(l => [l.invoice_id, l.status, l.sd])).toEqual([[inv.id, 'READY', day(-6)]]);
+      await move(e1, 7);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      s = (await lines(e1)).filter(l => l.component === 'SESSION');
+      expect(s.map(l => [l.invoice_id, l.status, l.sd])).toEqual([[inv.id, 'READY', day(1)]]);
+      // No stray draft for the client.
+      const { rows: extra } = await db.pool.query(
+        `SELECT 1 FROM invoices WHERE organisation_id = $1 AND client_id = 'c1' AND id <> $2 AND status <> 'VOID'`, [org.id, inv.id]);
+      expect(extra).toHaveLength(0);
+    }
+  });
+
+  test('C102/C103 — an edited draft line moved a week later or earlier stays billed, edited, on its new date (3 times each way)', async () => {
+    const { agent, org } = await setup();
+    const { e1 } = await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    const [line] = (await lines(e1)).filter(l => l.component === 'SESSION');
+    const ed = await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '0.6', reason: 'Short session' });
+    expect(ed.status).toBe(200);
+    let at = 1;
+    for (const step of [7, -7, -7, 7, 7, -7]) {
+      await move(e1, step); at += step;
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      const s = (await lines(e1)).filter(l => l.component === 'SESSION');
+      expect(s.map(l => [l.id, l.quantity, l.is_overridden, l.sd])).toEqual([[line.id, '0.6000', true, day(at)]]);
+      // Travel follows the same day (never billed for a day with no session).
+      for (const tl of (await lines(e1)).filter(l => l.component.startsWith('TRAVEL'))) expect(tl.sd).toBe(day(at));
+    }
+  });
+});

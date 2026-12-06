@@ -1103,7 +1103,8 @@ function claimKey(eventId, component, clientId) {
 async function loadClaims(tx, eventIds) {
   if (!eventIds.length) return new Map();
   const { rows } = await tx.query(
-    `SELECT l.*, i.status AS invoice_status, i.invoice_number, ${UPDATABLE_SQL('i')} AS invoice_updatable
+    `SELECT l.*, i.status AS invoice_status, i.invoice_number, ${UPDATABLE_SQL('i')} AS invoice_updatable,
+            to_char(l.service_date, 'YYYY-MM-DD') AS service_ymd
        FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
       WHERE l.calendar_event_id = ANY($1::uuid[]) AND l.line_status IN ('ACTIVE','REMOVED')`, [eventIds]);
   return new Map(rows.map(r => [claimKey(r.calendar_event_id, r.component, r.client_id), r]));
@@ -1248,6 +1249,22 @@ async function updateLine(tx, lineId, line, extra) {
  * changed — that invoice is then re-totalled and its final PDF made again.
  * Returns true when the line was written.
  */
+/**
+ * A hand-edited line is held as edited, but it stays on the day its work is
+ * on: when the session moved, only the date (and order) follow the calendar —
+ * the edited quantity, price and wording stay. Otherwise a run over the week
+ * the session left would see a line dated outside its session and take it
+ * off (audit C103).
+ */
+async function holdEditedLine(tx, book, claim, line, extra) {
+  if (claim.invoice_status !== 'READY') book.touch(claim.invoice_id);
+  if (!line || !line.serviceDate || claim.service_ymd === line.serviceDate) return false;
+  await tx.query(`UPDATE invoice_lines SET service_date = $2::date, sort_order = $3, updated_at = NOW() WHERE id = $1`,
+    [claim.id, line.serviceDate, extra.sortOrder || 0]);
+  book.touch(claim.invoice_id);
+  return true;
+}
+
 async function writeClaimLine(tx, book, claim, line, extra) {
   if (claim.invoice_status === 'READY') {
     if (!lineChanged(claim, line)) return false;
@@ -1570,7 +1587,7 @@ async function saveRun(q, opts, plan) {
             continue;
           }
           if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
-          if (claim.is_overridden) { if (claim.invoice_status !== 'READY') book.touch(claim.invoice_id); continue; }   // held as edited
+          if (claim.is_overridden) { await holdEditedLine(tx, book, claim, line, extra); continue; }   // held as edited
           if (await writeClaimLine(tx, book, claim, line, extra)) summary.linesUpdated++;
         } else {
           const invoiceId = await book.forClient(ev.client_id, s.profile, s.payer, { from, to, tripId: opts.trip ? opts.trip.id : null });
@@ -1598,7 +1615,24 @@ async function saveRun(q, opts, plan) {
         }
       }
       // The day's route could not be worked out this run: draft travel lines
-      // from an earlier run are kept as they are (no notice — owner, 3 Dec 2026).
+      // from an earlier run are kept as they are (no notice — owner, 3 Dec 2026)
+      // — but only travel for the day the session is still on. A session moved
+      // onto a day whose travel waits has no travel on its old day any more:
+      // that line leaves the invoice, and the new day's travel is billed once
+      // the day can be routed (audit C101).
+      if (!s.travel && !s.res.telehealth && !s.travelByTrip) {
+        for (const comp of ['TRAVEL_LABOUR', 'TRAVEL_KM']) {
+          const claim = claims.get(`${ev.id}|${comp}`);
+          if (!claim || claim.line_status !== 'ACTIVE' || claim.service_ymd === ev.local_date) continue;
+          if (!isUpdatable(claim)) { flagLockedLine(issues, claim, null, travelWho); continue; }
+          const reason = `Session moved to ${S.displayDate(ev.local_date)}; that day's travel is billed once the day can be routed`;
+          await tx.query(`UPDATE invoice_lines SET line_status = 'VOIDED', removed_reason = $2, removed_at = NOW(), updated_at = NOW() WHERE id = $1`,
+            [claim.id, reason]);
+          book.touch(claim.invoice_id);
+          await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: claim.id,
+            invoiceId: claim.invoice_id, before: { component: comp, amount: claim.amount, serviceDate: claim.service_ymd }, reason });
+        }
+      }
     }
 
     // Non-face-to-face: one line per client share, claimed per block per client.
@@ -1614,7 +1648,7 @@ async function saveRun(q, opts, plan) {
       if (claim) {
         if (!isUpdatable(claim)) { summary.alreadyInvoiced++; flagLockedLine(issues, claim, line, nfWho); continue; }
         if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
-        if (claim.is_overridden) { if (claim.invoice_status !== 'READY') book.touch(claim.invoice_id); continue; }   // held as edited
+        if (claim.is_overridden) { await holdEditedLine(tx, book, claim, line, extra); continue; }   // held as edited
         if (await writeClaimLine(tx, book, claim, line, extra)) summary.linesUpdated++;
       } else {
         const invoiceId = await book.forClient(clientId, n.profile, n.payer, { from, to, tripId: null });
@@ -1758,7 +1792,11 @@ async function saveRun(q, opts, plan) {
         fixTarget: { kind: 'invoice', invoiceId: d.invoice_id } });
     }
 
-    // Draft lines whose source event is no longer billable (cancelled, DNA, deleted, moved out) leave the draft.
+    // Draft lines whose source event is no longer billable (cancelled, DNA, deleted, not yet started) leave the draft.
+    // A line is judged by the date its event is on NOW: a session moved out of
+    // this range is the business of the run that covers its new date (which
+    // updates, holds or removes its line), and a line left on a date in another
+    // range is judged here when its event moved into this one (audit C102/C103).
     const billableIds = sessions.filter(s => !s.blocked).map(s => s.ev.id);
     const blockedIds = sessions.filter(s => s.blocked).map(s => s.ev.id);
     const dropParams = [orgId, from, to, billableIds.concat(blockedIds)];
@@ -1771,9 +1809,11 @@ async function saveRun(q, opts, plan) {
          FROM invoices i
         WHERE i.id = l.invoice_id AND i.organisation_id = $1 AND ${UPDATABLE_SQL('i')}
           AND l.line_status = 'ACTIVE' AND l.component IN ('SESSION','TRAVEL_LABOUR','TRAVEL_KM')
-          AND l.service_date BETWEEN $2::date AND $3::date
+          AND COALESCE((SELECT ((ev.start_time AT TIME ZONE 'UTC') AT TIME ZONE $${dropParams.length + 1})::date FROM events ev
+                         WHERE ev.id = l.calendar_event_id AND COALESCE(ev.is_deleted, FALSE) = FALSE),
+                       l.service_date) BETWEEN $2::date AND $3::date
           AND (l.calendar_event_id IS NULL OR NOT (l.calendar_event_id = ANY($4::uuid[])))${dropScope}
-      RETURNING l.invoice_id, l.id, l.component, l.amount`, dropParams);
+      RETURNING l.invoice_id, l.id, l.component, l.amount`, [...dropParams, plan.tz]);
     for (const d of dropped) {
       book.touch(d.invoice_id);
       await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: d.id,
