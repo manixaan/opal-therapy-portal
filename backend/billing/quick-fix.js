@@ -36,7 +36,7 @@ async function refreshTotals(tx, invoiceId) {
  * Copy the client's saved profile (payer, NDIS number) onto every open draft of
  * theirs, and close the recipient items it answers. Returns what changed.
  */
-async function applyProfileToDrafts(tx, { orgId, userId, clientId }) {
+async function applyProfileToDrafts(tx, { orgId, userId, clientId, exceptInvoiceId = null }) {
   const p = await BP.getProfile(tx, orgId, clientId);
   if (!p) throw err(404, 'Client billing profile not found');
   const payer = BP.resolvePayer(p);
@@ -47,6 +47,7 @@ async function applyProfileToDrafts(tx, { orgId, userId, clientId }) {
     `SELECT * FROM invoices WHERE organisation_id = $1 AND client_id = $2 AND status = ANY($3::text[]) FOR UPDATE`,
     [orgId, clientId, EDITABLE]);
   for (const inv of drafts) {
+    if (exceptInvoiceId && inv.id === exceptInvoiceId) continue;   // the caller sets that one itself
     // Another BLOCKING item on this draft keeps it in Needs attention.
     const { rows: [other] } = await tx.query(
       `SELECT 1 FROM billing_issues WHERE organisation_id = $1 AND status = 'OPEN' AND severity = 'BLOCKING'
@@ -60,7 +61,9 @@ async function applyProfileToDrafts(tx, { orgId, userId, clientId }) {
       [inv.id, p.ndis_number || null, p.management_type || null, payer ? payer.type : null, payer ? payer.name : null,
         payer ? payer.email : null, payer ? payer.reference : null, payer ? payer.address : null, BP.payerKey(payer),
         p.participant_name || null, status]);
-    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.recipient_corrected', entityType: 'invoice', entityId: inv.id,
+    // Not an undoable hand edit of this invoice (audit A3): it follows the client's profile,
+    // and undoing the edit that changed the profile puts it back.
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.recipient_from_profile', entityType: 'invoice', entityId: inv.id,
       invoiceId: inv.id, before: { payer_name: inv.payer_name, payer_email: inv.payer_email, ndis_number: inv.ndis_number, status: inv.status },
       after: { payer_name: payer ? payer.name : null, payer_email: payer ? payer.email : null, ndis_number: p.ndis_number || null, status },
       reason: 'Quick fix from the client billing profile' });

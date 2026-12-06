@@ -274,16 +274,26 @@ router.get('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res)
 router.patch('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res) => {
   const body = { ...(req.body || {}) };
   const remember = body.remember === true; delete body.remember;
-  const out = await Life.updateDraftHeader({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, patch: body });
-  // "remember": the page saved the same recipient on the client first; apply it to
-  // this client's open drafts so the invoice leaves Needs attention straight away.
-  if (remember && ['payerName', 'payerEmail', 'payerReference', 'payerType'].some(k => k in body)) {
-    const { rows: [inv] } = await pool.query(`SELECT client_id FROM invoices WHERE id = $1 AND organisation_id = $2`, [req.params.id, orgId(req)]);
-    if (inv && inv.client_id) {
-      const applied = await Life.withTx(pool, tx => QF.applyProfileToDrafts(tx, { orgId: orgId(req), userId: req.user.id, clientId: inv.client_id }));
-      return res.json({ ...out, applied });
-    }
+  const RECIPIENT = ['payerName', 'payerEmail', 'payerReference', 'payerType'];
+  if (!(remember && RECIPIENT.some(k => k in body))) {
+    return res.json(await Life.updateDraftHeader({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, patch: body }));
   }
+  // "remember" (audit A3): the recipient is saved on the client AND on this invoice in
+  // one transaction, recorded as ONE step — so one Undo puts both back, and the next
+  // run cannot bring an undone edit back from the profile. The client's other open
+  // drafts follow the profile.
+  const out = await Life.withTx(pool, async tx => {
+    const { rows: [inv] } = await tx.query(`SELECT client_id FROM invoices WHERE id = $1 AND organisation_id = $2`, [req.params.id, orgId(req)]);
+    if (!inv) throw Object.assign(new Error('Invoice not found'), { status: 404 });
+    if (!inv.client_id) return Life.updateDraftHeaderTx(tx, { orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, patch: body });
+    const profileBody = Object.fromEntries(RECIPIENT.filter(k => k in body).map(k => [k, body[k]]));
+    const before = await BP.getProfile(tx, orgId(req), inv.client_id);
+    await saveClientProfile(tx, req, inv.client_id, profileBody, null);
+    const r = await Life.updateDraftHeaderTx(tx, { orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, patch: body,
+      profileBefore: Life.profileSnapshot(before) });
+    const applied = await QF.applyProfileToDrafts(tx, { orgId: orgId(req), userId: req.user.id, clientId: inv.client_id });
+    return { ...r, applied };
+  });
   res.json(out);
 }));
 
@@ -762,9 +772,21 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
     Object.assign(body, { payerType: chosen.payer_type, payerName: chosen.name, payerEmail: chosen.email,
       payerAddress: chosen.address, payerReference: chosen.reference });
   }
+  const out = await Life.withTx(pool, tx => saveClientProfile(tx, req, clientId, body, chosen));
+  // Classify now (may geocode) so the owner sees the zone immediately.
+  const classified = await MMM.ensureClassified(pool, out);
+  res.json({ profile: classified, effectiveMmm: MMM.effectiveMmm(classified) });
+}));
+
+/**
+ * Save a client's billing profile (validated, the payer remembered in the
+ * directory, audited, the address given to sessions with none). Throws 400
+ * with a readable message on a bad value. Returns the saved profile.
+ */
+async function saveClientProfile(tx, req, clientId, body, chosen) {
   const { errors, values } = BP.validateProfilePatch(body);
-  if (errors.length) return res.status(400).json({ error: errors.join('; ') });
-  const out = await Life.withTx(pool, async tx => {
+  if (errors.length) throw Object.assign(new Error(errors.join('; ')), { status: 400, code: 'INVALID' });
+  {
     let r = await BP.upsertProfile(tx, orgId(req), clientId, req.user.id, values);
     // Remember the payer: link the profile to its directory entry, adding a new
     // payer to the directory the first time it is entered.
@@ -799,11 +821,8 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
       }
     }
     return r.after;
-  });
-  // Classify now (may geocode) so the owner sees the zone immediately.
-  const classified = await MMM.ensureClassified(pool, out);
-  res.json({ profile: classified, effectiveMmm: MMM.effectiveMmm(classified) });
-}));
+  }
+}
 
 router.post('/api/invoicing/clients/:clientId/mmm/refresh', safe(async (req, res) => {
   const p = await BP.getProfile(pool, orgId(req), String(req.params.clientId));

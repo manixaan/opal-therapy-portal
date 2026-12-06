@@ -34,8 +34,10 @@ const EDITABLE = {
 function validateProfilePatch(patch) {
   const errors = [];
   const values = {};
-  for (const [k, raw] of Object.entries(patch || {})) {
+  for (const [k, raw0] of Object.entries(patch || {})) {
     if (!(k in EDITABLE)) continue;
+    // Spaces alone are no answer (audit B1): '   ' is stored as nothing, never as a name or an address.
+    const raw = typeof raw0 === 'string' ? raw0.trim() : raw0;
     const v = raw === '' ? null : raw;
     switch (k) {
       case 'ndisNumber':
@@ -49,7 +51,7 @@ function validateProfilePatch(patch) {
         if (v != null && !PAYER_TYPES.includes(v)) errors.push('payerType is invalid'); else values[k] = v;
         break;
       case 'payerEmail':
-        if (v != null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v))) errors.push('payerEmail is invalid'); else values[k] = v;
+        if (v != null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v))) errors.push('Enter a valid email address'); else values[k] = v;
         break;
       case 'planStart': case 'planEnd':
         if (v != null && !/^\d{4}-\d{2}-\d{2}$/.test(String(v))) errors.push(`${k} must be YYYY-MM-DD`); else values[k] = v;
@@ -76,13 +78,14 @@ function resolvePayer(p) {
   if (!p) return null;
   const type = p.payer_type || (p.management_type === 'SELF_MANAGED' ? 'PARTICIPANT' : null);
   if (!type) return null;
+  const blank = v => !v || !String(v).trim();
   if (type === 'PARTICIPANT') {
-    const name = p.payer_name || p.participant_name;
+    const name = (!blank(p.payer_name) && p.payer_name) || (!blank(p.participant_name) && p.participant_name) || null;
     if (!name) return null;
     return { type, name, email: p.payer_email || null, reference: p.payer_reference || null,
       address: p.payer_address || p.participant_billing_address || null };
   }
-  if (!p.payer_name) return null;
+  if (blank(p.payer_name)) return null;
   return { type, name: p.payer_name, email: p.payer_email || null, reference: p.payer_reference || null,
     address: p.payer_address || null };
 }

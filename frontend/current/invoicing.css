@@ -203,6 +203,8 @@ html:where([data-theme="dark"]) .inv-paper .draft-mark { color: var(--danger-ink
 .inv-ce:empty::before { content: attr(data-ph); color: #9aa5a8; }
 .inv-ce-date { font: inherit; font-size: 12.5px; border: 1px dashed #b9c4c6; border-radius: 4px; padding: 1px 4px; background: #fff; color: #1d2b2f; }
 .inv-new-line td { background: #f7fbfb; }
+/* A typed line the server has not saved (audit A6). */
+.inv-new-line.inv-unsaved td { box-shadow: inset 0 0 0 1px var(--danger); }
 .inv-line-x { color: var(--danger); font-weight: 700; min-width: 28px; }
 .inv-edit-hint { border-left: 3px solid var(--accent); }
 .inv-save-bad { color: var(--danger-ink); font-size: 12px; }

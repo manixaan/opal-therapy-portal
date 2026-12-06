@@ -525,3 +525,73 @@ describe('A4/A9/E8 — impossible values are refused clearly, never a 500', () =
     expect(after.invoice.due_date).toBe(d.invoice.due_date);
   });
 });
+
+describe('A3/A8/B1 — a recipient edit remembered on the client is one step: one Undo puts both back', () => {
+  async function setup() {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const inv = Object.fromEntries((await invoices(agent)).map(i => [i.client_id, i]));
+    return { agent, inv };
+  }
+  const profileOf = async (cid) => (await db.pool.query(`SELECT payer_name, payer_reference, payer_email FROM billing_profiles WHERE client_id = $1`, [cid])).rows[0];
+
+  test('Ref edited and undone: one Undo restores the invoice and the profile; the next run keeps it undone (3 times)', async () => {
+    const { agent, inv } = await setup();
+    const id = inv.c1.id;
+    for (let t = 0; t < 3; t++) {
+      const p = await agent.patch(`/api/invoicing/invoices/${id}`).send({ payerReference: `AUDIT-REF-${t}`, reason: 'Edited on the invoice', remember: true });
+      expect(p.status).toBe(200);
+      expect((await detail(agent, id)).invoice.payer_reference).toBe(`AUDIT-REF-${t}`);
+      expect((await profileOf('c1')).payer_reference).toBe(`AUDIT-REF-${t}`);
+      const u = await agent.post(`/api/invoicing/invoices/${id}/undo`);
+      expect(u.status).toBe(200);
+      expect((await detail(agent, id)).invoice.payer_reference).toBeNull();
+      expect((await profileOf('c1')).payer_reference).toBeNull();
+      await run(agent, day(0), day(4));
+      expect((await detail(agent, id)).invoice.payer_reference).toBeNull();
+    }
+  });
+
+  test('a recipient added to a draft with none, then undone: Needs attention again, the item reopened, Finalise refused', async () => {
+    const { agent, inv } = await setup();
+    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL, payer_email = NULL WHERE client_id = 'c2'`);
+    await run(agent, day(0), day(4));
+    const id = (await invoices(agent)).find(i => i.client_id === 'c2').id;
+    expect((await detail(agent, id)).invoice.status).toBe('NEEDS_ATTENTION');
+    for (let t = 0; t < 3; t++) {
+      expect((await agent.patch(`/api/invoicing/invoices/${id}`).send({ payerName: 'Audit Plan Co', reason: 'Edited on the invoice', remember: true })).status).toBe(200);
+      expect((await detail(agent, id)).invoice).toMatchObject({ status: 'DRAFT', payer_name: 'Audit Plan Co' });
+      expect((await agent.post(`/api/invoicing/invoices/${id}/undo`)).status).toBe(200);
+      const d = await detail(agent, id);
+      expect(d.invoice).toMatchObject({ status: 'NEEDS_ATTENTION', payer_name: null });
+      expect(d.issues.map(i => i.issue_type)).toContain('CLIENT_MISSING_PAYER');
+      expect((await profileOf('c2')).payer_name).toBeNull();
+      expect((await agent.post(`/api/invoicing/invoices/${id}/finalise`)).status).toBe(409);
+    }
+  });
+
+  test('A8 — a bad payer email is refused in words and nothing is written; B1 — spaces are no name', async () => {
+    const { agent, inv } = await setup();
+    const before = await profileOf('c1');
+    for (let t = 0; t < 3; t++) {
+      const r = await agent.patch(`/api/invoicing/invoices/${inv.c1.id}`).send({ payerEmail: 'not-an-email', reason: 'Edited on the invoice', remember: true });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe('Enter a valid email address');
+      expect(await profileOf('c1')).toEqual(before);
+      expect((await detail(agent, inv.c1.id)).invoice.payer_email).toBe(before.payer_email);
+      expect((await agent.put('/api/invoicing/clients/c1').send({ payerEmail: 'not-an-email' })).body.error).toBe('Enter a valid email address');
+    }
+    const r = await agent.put('/api/invoicing/clients/c2').send({ payerName: '   ' });
+    expect(r.status).toBe(200);
+    expect((await profileOf('c2')).payer_name).toBeNull();
+    await run(agent, day(0), day(4));
+    const { rows } = await db.pool.query(`SELECT status FROM billing_issues WHERE issue_type = 'CLIENT_MISSING_PAYER' AND client_id = 'c2'`);
+    expect(rows.map(x => x.status)).toContain('OPEN');
+    const c2 = (await invoices(agent)).find(i => i.client_id === 'c2');
+    expect((await detail(agent, c2.id)).invoice).toMatchObject({ status: 'NEEDS_ATTENTION', payer_name: null });
+  });
+});

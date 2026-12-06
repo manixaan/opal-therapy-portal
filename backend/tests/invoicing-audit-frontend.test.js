@@ -33,3 +33,29 @@ test('E2: the list is paged, back to the first page on any filter change, and sa
   expect(fn('function listFooter(r)')).toContain("'Showing ' + from + '–' + to + ' of ' + r.total + ' invoices'");
   expect(caseBlock('list-page')).toContain('state.listPage = Math.max(0, state.listPage + Number(btn.dataset.dir || 0));');
 });
+
+test('A3: a recipient typed on the invoice is one request (remember) — no separate client save the Undo cannot reach', () => {
+  const f = fn('async function saveInline(el)');
+  expect(f).not.toContain("put('/clients/'");
+  expect(f).toContain('if (inv.client_id) b.remember = true;');
+});
+
+test('A4/A8/A9: a refused or cleared field says why in red and shows the saved value again', () => {
+  const f = fn('async function saveInline(el)');
+  expect(f).toMatch(/catch \(e\) \{[\s\S]*saveState\(e\.message, true\);\s*restoreField\(el\);/);
+  expect(f).toContain("if ((k === 'issueDate' || k === 'dueDate') && !text) { saveState('Enter ' + (k === 'dueDate' ? 'a due' : 'an issue') + ' date — an invoice always has one', true); restoreField(el); return; }");
+  expect(fn('function restoreField(el)')).toContain("if (el.tagName === 'INPUT') el.value = v; else el.textContent = v;");
+});
+
+test('A6: + Add line with a price that is not a number is marked unsaved and said', () => {
+  const f = fn('async function saveNewLine(row)');
+  expect(f).toContain("if (!Number.isFinite(price)) { row.classList.add('inv-unsaved');");
+  expect(f).toContain('Enter the price as a number — this line is not saved');
+});
+
+test('A7: a line x pressed twice removes once — the button is disabled while it saves', () => {
+  const b = caseBlock('restore-line');   // case 'remove-line': case 'restore-line': {
+  expect(b).toContain('if (btn.disabled) return;');
+  expect(b).toContain('btn.disabled = true;');
+  expect(JS).toMatch(/var CHANGES_INVOICE = \[[^\]]*'remove-line', 'restore-line'\]/);
+});

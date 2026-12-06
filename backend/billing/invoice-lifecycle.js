@@ -472,6 +472,7 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
         params.push(v); sets.push(`${col} = $${params.length}`);
       }
       if (sets.length) await tx.query(`UPDATE invoices SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $1`, params);
+      if (ev.action === 'invoice.recipient_corrected' && before._profile && inv.client_id) await undoRememberedRecipient(tx, { orgId, userId, inv, before });
     }
     const t = await refreshTotals(tx, invoiceId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.edit_undone', entityType: ev.entity_type, entityId: ev.entity_id,
@@ -483,7 +484,16 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
 
 /** Header fields of a draft: notes, due date, and (audited) recipient correction. */
 async function updateDraftHeader({ pool = defaultPool, orgId, userId, invoiceId, patch }) {
-  return withTx(pool, async tx => {
+  return withTx(pool, tx => updateDraftHeaderTx(tx, { orgId, userId, invoiceId, patch }));
+}
+
+/**
+ * The same, inside the caller's transaction. `profileBefore` (a recipient edit
+ * remembered on the client — audit A3): the client's billing profile as it was,
+ * kept on this edit's audit row so one Undo puts back the invoice AND the profile.
+ */
+async function updateDraftHeaderTx(tx, { orgId, userId, invoiceId, patch, profileBefore = null }) {
+  {
     const inv = await lockInvoice(tx, orgId, invoiceId);
     const notesOnly = Object.keys(patch).every(k => k === 'notes');
     if (!EDITABLE_STATUSES.includes(inv.status) && !notesOnly) throw err(409, 'Only a draft invoice can be edited', 'INVOICE_LOCKED');
@@ -515,18 +525,55 @@ async function updateDraftHeader({ pool = defaultPool, orgId, userId, invoiceId,
     if (recipientKeys.some(k => k in patch)) {
       reason = requireReason(patch.reason);
       if ('payerType' in patch && !BP.PAYER_TYPES.includes(patch.payerType)) throw err(400, 'payerType is invalid');
-      if ('payerName' in patch) set('payer_name', patch.payerName ? String(patch.payerName).slice(0, 255) : null);
-      if ('payerEmail' in patch) set('payer_email', patch.payerEmail ? String(patch.payerEmail).slice(0, 255) : null);
+      const clean = v => (v == null ? '' : String(v).trim());
+      if ('payerEmail' in patch && clean(patch.payerEmail) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean(patch.payerEmail))) throw err(400, 'Enter a valid email address', 'BAD_EMAIL');
+      if ('payerName' in patch) set('payer_name', clean(patch.payerName) ? clean(patch.payerName).slice(0, 255) : null);
+      if ('payerEmail' in patch) set('payer_email', clean(patch.payerEmail) ? clean(patch.payerEmail).slice(0, 255) : null);
       if ('payerReference' in patch) set('payer_reference', patch.payerReference ? String(patch.payerReference).slice(0, 255) : null);
       if ('payerAddress' in patch) set('payer_address', patch.payerAddress ? String(patch.payerAddress).slice(0, 2000) : null);
       if ('payerType' in patch) set('payer_type', patch.payerType);
     }
     if (!sets.length) return { ok: true };
     await tx.query(`UPDATE invoices SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $1`, params);
+    if (profileBefore) { before.status = inv.status; before._profile = profileBefore; }
     await recordAudit(tx, { orgId, actorUserId: userId, action: reason ? 'invoice.recipient_corrected' : 'invoice.header_edited',
       entityType: 'invoice', entityId: invoiceId, invoiceId, before, after, reason });
     return { ok: true };
-  });
+  }
+}
+
+// The client-profile columns a remembered recipient edit may change, put back by Undo (audit A3).
+const PROFILE_UNDO_COLS = ['payer_type', 'payer_name', 'payer_email', 'payer_reference', 'payer_address', 'payer_id', 'payer_source', 'payer_source_detail'];
+const profileSnapshot = p => Object.fromEntries(PROFILE_UNDO_COLS.map(c => [c, p ? (p[c] ?? null) : null]));
+
+/**
+ * Undo of a recipient edit that was remembered on the client: the profile goes
+ * back, the client's other drafts follow it, this invoice gets its own fields
+ * and status back, and a recipient the profile no longer has is asked for again.
+ */
+async function undoRememberedRecipient(tx, { orgId, userId, inv, before }) {
+  const sets = PROFILE_UNDO_COLS.map((c, i) => `${c} = $${i + 3}`);
+  const { rows: [p] } = await tx.query(
+    `UPDATE billing_profiles SET ${sets.join(', ')}, updated_by_user_id = $${PROFILE_UNDO_COLS.length + 3}, updated_at = NOW()
+      WHERE organisation_id = $1 AND client_id = $2 RETURNING *`,
+    [orgId, inv.client_id, ...PROFILE_UNDO_COLS.map(c => before._profile[c] ?? null), userId || null]);
+  await recordAudit(tx, { orgId, actorUserId: userId, action: 'billing_profile.updated', entityType: 'billing_profile', entityId: inv.client_id,
+    after: profileSnapshot(p), reason: 'Undo of a recipient edit on ' + inv.invoice_number });
+  await require('./quick-fix').applyProfileToDrafts(tx, { orgId, userId, clientId: inv.client_id, exceptInvoiceId: inv.id });
+  const missing = [];
+  if (!BP.resolvePayer(p)) missing.push('CLIENT_MISSING_PAYER');
+  if (BP.ndisNumberRequired(p) && !(p && p.ndis_number)) missing.push('NDIS_NUMBER_MISSING');
+  if (missing.length) {
+    const Issues = require('./billing-issues');
+    const { issueMessage } = require('./invoice-generation');
+    for (const type of missing) {
+      await Issues.upsertIssue(tx, orgId, null, { type, severity: Issues.ISSUE_TYPES[type].severity, clientId: inv.client_id, invoiceId: inv.id,
+        dedupeKey: [type, inv.client_id, '', '', '', ''].join('|'), message: issueMessage(type, { client_name: inv.client_name }, p),
+        fixTarget: { kind: 'client', clientId: inv.client_id } });
+    }
+  }
+  const status = missing.length ? 'NEEDS_ATTENTION' : (before.status === 'NEEDS_ATTENTION' ? 'NEEDS_ATTENTION' : 'DRAFT');
+  await tx.query(`UPDATE invoices SET status = $2, updated_at = NOW() WHERE id = $1 AND status IN ('DRAFT','NEEDS_ATTENTION')`, [inv.id, status]);
 }
 
 // ── PDFs ───────────────────────────────────────────────────────────────────
@@ -1039,6 +1086,6 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
 module.exports = {
   voidAndReissue, ensureFinalPdf, NUMBER_ORDER,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
-  addManualLine, updateDraftHeader, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
+  addManualLine, updateDraftHeader, updateDraftHeaderTx, profileSnapshot, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
   voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided,
 };

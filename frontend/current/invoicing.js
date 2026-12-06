@@ -681,23 +681,38 @@
         var k = el.dataset.hdr, col = { payerName: 'payer_name', payerEmail: 'payer_email', payerReference: 'payer_reference', notes: 'notes', issueDate: 'issue_date', dueDate: 'due_date' }[k];
         if ((text || '') === (inv[col] || '')) return;
         var b = {}; b[k] = text;
-        if ((k === 'issueDate' || k === 'dueDate') && !text) return;
+        // A cleared date is refused in words and the saved date comes back (audit A9).
+        if ((k === 'issueDate' || k === 'dueDate') && !text) { saveState('Enter ' + (k === 'dueDate' ? 'a due' : 'an issue') + ' date — an invoice always has one', true); restoreField(el); return; }
         saveState('Saving…');
         if (k.indexOf('payer') === 0) {
           b.reason = EDIT_REASON; if (!inv.payer_type) b.payerType = 'PLAN_MANAGER';
-          // Remember the recipient on the client first; the invoice then takes it
-          // and leaves Needs attention when nothing else is missing.
-          if (inv.client_id) {
-            var pb = {}; pb[k] = text || null; if (!inv.payer_type) pb.payerType = 'PLAN_MANAGER';
-            await put('/clients/' + encodeURIComponent(inv.client_id), pb);
-            b.remember = true;
-          }
+          // Remembered on the client in the same request (audit A3): the server saves the
+          // client and this invoice together as one step, so one Undo puts both back.
+          if (inv.client_id) b.remember = true;
         }
         await patch('/invoices/' + inv.id, b);
       } else return;
       saveState('Saved');
       softRefresh();
-    } catch (e) { saveState(e.message, true); }
+    } catch (e) {
+      // Refused: say why in red, and show what is saved — never the refused text (audit A4/A8).
+      saveState(e.message, true);
+      restoreField(el);
+    }
+  }
+  /* Put a field back to the value the server holds. */
+  function restoreField(el) {
+    var inv = state.detail && state.detail.invoice;
+    if (!inv || !el) return;
+    if (el.dataset.line) {
+      var l = lineById(el.dataset.line); if (!l) return;
+      var f = el.dataset.field;
+      el.textContent = f === 'description' ? (l.description || '') : f === 'quantity' ? qtyText(l.quantity) : Number(l.unit_price).toFixed(2);
+    } else if (el.dataset.hdr) {
+      var col = { payerName: 'payer_name', payerEmail: 'payer_email', payerReference: 'payer_reference', notes: 'notes', issueDate: 'issue_date', dueDate: 'due_date' }[el.dataset.hdr];
+      var v = inv[col] == null ? '' : String(inv[col]);
+      if (el.tagName === 'INPUT') el.value = v; else el.textContent = v;
+    }
   }
   // Re-draw the invoice (totals, amounts) only once the person has stopped
   // typing in it, so moving from one field to the next never loses the cursor.
@@ -713,15 +728,19 @@
   async function saveNewLine(row) {
     var inv = state.detail && state.detail.invoice;
     var val = function (n) { var c = row.querySelector('[data-new="' + n + '"]'); return !c ? '' : (c.tagName === 'SELECT' ? c.value : c.textContent.replace(/ /g, ' ').trim()); };
-    var desc = val('description'), price = parseNum(val('unitPrice')), qty = parseNum(val('quantity') || '1');
-    if (!desc || !Number.isFinite(price)) return; // not finished yet
+    var desc = val('description'), priceText = val('unitPrice'), price = parseNum(priceText), qty = parseNum(val('quantity') || '1');
+    if (!desc || !priceText) return; // not finished yet
+    // Typed but not a number: say so, and mark the row unsaved (audit A6) — never a row that only looks saved.
+    if (!Number.isFinite(price)) { row.classList.add('inv-unsaved'); row.title = 'Not saved'; saveState('Enter the price as a number — this line is not saved', true); return; }
+    if (!Number.isFinite(qty)) { row.classList.add('inv-unsaved'); row.title = 'Not saved'; saveState('Enter the quantity as a number — this line is not saved', true); return; }
     if (!(qty > 0) || price < 0) { saveState('Quantity must be above zero and price not negative', true); return; }
     row.dataset.saving = '1';
     try {
       saveState('Saving…');
       await post('/invoices/' + inv.id + '/lines', { description: desc, itemCode: val('itemCode') || null, unitPrice: String(price), quantity: String(qty), reason: EDIT_REASON });
+      row.classList.remove('inv-unsaved'); row.title = '';
       saveState('Saved'); softRefresh();
-    } catch (e) { row.dataset.saving = ''; saveState(e.message, true); }
+    } catch (e) { row.dataset.saving = ''; row.classList.add('inv-unsaved'); row.title = 'Not saved'; saveState(e.message + ' — this line is not saved', true); }
   }
   function addInlineRow() {
     var tb = document.getElementById('inv-line-body');
@@ -2367,7 +2386,7 @@
 
   // Actions that change the open invoice: live updates hold off until they finish.
   var CHANGES_INVOICE = ['finalise', 'revert', 'void', 'restore', 'reissue', 'email-go', 'email', 'sms-go', 'mark-paid', 'cancel-payment',
-    'mark-sent', 'undo', 'xero-push', 'save-payment', 'delete-draft', 'refresh-draft'];
+    'mark-sent', 'undo', 'xero-push', 'save-payment', 'delete-draft', 'refresh-draft', 'remove-line', 'restore-line'];
   async function act(btn) {
     var a = btn.dataset.inv, id = btn.dataset.id;
     var busy = CHANGES_INVOICE.indexOf(a) >= 0 && state.invoiceId ? state.invoiceId : null;
@@ -2622,8 +2641,12 @@
           break;
         }
         case 'remove-line': case 'restore-line': {
+          // Pressed once: a second click (a double-click) while it saves is ignored, never a "Line is not active" error (audit A7).
+          if (btn.disabled) return;
           if (state.editMode) {
-            await post('/invoices/' + state.invoiceId + '/lines/' + btn.dataset.line + '/' + (a === 'remove-line' ? 'remove' : 'restore'), { reason: a === 'remove-line' ? 'Removed on the invoice' : 'Restored on the invoice' });
+            btn.disabled = true;
+            try { await post('/invoices/' + state.invoiceId + '/lines/' + btn.dataset.line + '/' + (a === 'remove-line' ? 'remove' : 'restore'), { reason: a === 'remove-line' ? 'Removed on the invoice' : 'Restored on the invoice' }); }
+            catch (le) { btn.disabled = false; throw le; }
             refreshDetail(); break;
           }
           var reason = await ask(a === 'remove-line' ? 'Why remove this charge? (kept in the audit trail; re-running will not add it back)' : 'Why restore this charge?');
