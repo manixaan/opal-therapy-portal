@@ -454,6 +454,20 @@ async function deleteLine(q, sheet, lineId) {
   return { ok: true };
 }
 
+/**
+ * PURE — why this shaped sheet may not be submitted, or null when it may.
+ * Owner decisions 7 Dec 2026:
+ *   TIMESHEETS-3  a sheet with 0.00 hours in total cannot be submitted.
+ * Returns { status, code, error } in the routes' error shape.
+ */
+function submitProblem(shapedSheet) {
+  const t = shapedSheet && shapedSheet.totals;
+  if (!t || !(r2(t.week) > 0)) {
+    return { status: 400, code: 'empty_timesheet', error: 'This timesheet has 0.00 hours — enter your hours before submitting' };
+  }
+  return null;
+}
+
 /** The allowed transitions: action → { from, to, by }. */
 const TRANSITIONS = Object.freeze({
   submit:    { from: ['draft', 'rejected', 'revoked'], to: 'pending',  by: 'therapist' },
@@ -488,5 +502,5 @@ module.exports = {
   weekStartOf, perthDate, parseHours, minutesToHours, activityOf, clientsOf,
   buildAutoLines, shapeSheet, accessLevel,
   loadPerson, openWeek, refreshIfEditable, sheetById, shaped, listForUser, listForReview,
-  setCell, addLine, deleteLine, transition,
+  setCell, addLine, deleteLine, transition, submitProblem,
 };

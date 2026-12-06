@@ -549,6 +549,8 @@ describe.each(ROUNDS)('round %i — the Contractor / Full time switch', (round) 
     const mei = await login(app, { role: 'therapist', organisation_id: org.id, name: 'Mei Colleague' });
     await asContractor(mei.user.id);
     const other = await openWeek(mei.agent, WEEK);
+    const ol = (await mei.agent.post(`/api/timesheets/${other.id}/lines`).send({ activity: 'Admin' })).body.lineId;
+    await mei.agent.put(`/api/timesheets/${other.id}/lines/${ol}/days/0`).send({ hours: 1 }).expect(200); // TIMESHEETS-3: not empty
     await mei.agent.post(`/api/timesheets/${other.id}/submit`).expect(200);
     await owner.agent.post(`/api/timesheets/${other.id}/reject`).send({ comment: 'x' }).expect(200);
     await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
@@ -589,17 +591,51 @@ describe.each(ROUNDS)('round %i — edge input and open questions', (round) => {
     expect(r.body.error).toBe('date must be YYYY-MM-DD');
   });
 
-  test('DECISION TIMESHEETS-3 an empty (0.00 h) sheet can be submitted and approved', async () => {
+  test('DECISION TIMESHEETS-3 (owner decision 7 Dec) an empty (0.00 h) sheet cannot be submitted — 400 with a clear message', async () => {
     const s = await openWeek(hui.agent, WEEK);
     expect(s.totals.week).toBe(0);
+    const r = await hui.agent.post(`/api/timesheets/${s.id}/submit`);
+    expect(r.status).toBe(400);
+    expect(r.body).toEqual({ code: 'empty_timesheet', error: 'This timesheet has 0.00 hours — enter your hours before submitting' });
+    expect((await statusOf(s.id)).status).toBe('draft');
+    expect((await auditActions(s.id)).map(a => a.action)).not.toContain('timesheet.submitted');
+    // A line set to 0.00 still totals 0.00.
+    const a = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' })).body.lineId;
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/0`).send({ hours: 0 }).expect(200);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).status).toBe(400);
+    // Any hours at all → it submits.
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/0`).send({ hours: 0.25 }).expect(200);
     expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).status).toBe(200);
-    expect((await owner.agent.post(`/api/timesheets/${s.id}/approve`)).status).toBe(200);
+    expect((await statusOf(s.id)).status).toBe('pending');
+  });
+
+  test('DECISION TIMESHEETS-3 amend: a rejected sheet emptied to 0.00 h cannot be resubmitted until hours are back', async () => {
+    const { id, lineId } = await submitted(WEEK, 3);
+    await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'check Monday' }).expect(200);
+    await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 0 }).expect(200);
+    const r = await hui.agent.post(`/api/timesheets/${id}/submit`);
+    expect(r.status).toBe(400);
+    expect(r.body.code).toBe('empty_timesheet');
+    expect((await statusOf(id)).status).toBe('rejected');
+    await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/1`).send({ hours: 2 }).expect(200);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).body.timesheet.status).toBe('pending');
+  });
+
+  test('DECISION TIMESHEETS-3 a revoked sheet emptied to 0.00 h cannot be resubmitted either; a pending empty sheet stays a 409', async () => {
+    const { id, lineId } = await submitted(WEEK, 2);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(409);
+    await hui.agent.post(`/api/timesheets/${id}/revoke`).expect(200);
+    await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 0 }).expect(200);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(400);
+    expect((await statusOf(id)).status).toBe('revoked');
   });
 
   test('DECISION TIMESHEETS-4 a future week (and a far-future one) can be opened and submitted before it happens', async () => {
     const far = await openWeek(hui.agent, '2999-01-07');
     expect(far.status).toBe('draft');
     expect(new Date(far.weekStart + 'T00:00:00Z').getUTCDay()).toBe(1);
+    const fl = (await hui.agent.post(`/api/timesheets/${far.id}/lines`).send({ activity: 'Admin' })).body.lineId;
+    await hui.agent.put(`/api/timesheets/${far.id}/lines/${fl}/days/0`).send({ hours: 1 }).expect(200);
     expect((await hui.agent.post(`/api/timesheets/${far.id}/submit`)).status).toBe(200);
   });
 

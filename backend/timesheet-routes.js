@@ -83,7 +83,7 @@ async function gate(req, sheet) {
   return { ok: true, owner: false, me };
 }
 
-const fail = (res, r) => res.status(r.status).json({ error: r.error });
+const fail = (res, r) => res.status(r.status).json(r.code ? { error: r.error, code: r.code } : { error: r.error });
 
 // ── Therapist ────────────────────────────────────────────────────────────────
 
@@ -169,6 +169,14 @@ router.post('/api/timesheets/:id/lines', ownEdit((c, sheet, req) => TS.addLine(c
 router.delete('/api/timesheets/:id/lines/:lineId', ownEdit((c, sheet, req) => TS.deleteLine(c, sheet, req.params.lineId)));
 
 router.post('/api/timesheets/:id/submit', ownEdit(async (c, sheet, req) => {
+  // The owner's timesheet rules (7 Dec 2026) are checked on what is stored, under
+  // the sheet's row lock, and only once the status itself allows a submit (a
+  // pending sheet stays a 409). A rejected or revoked sheet that breaks a rule
+  // cannot be resubmitted until it is corrected.
+  if (TS.TRANSITIONS.submit.from.includes(sheet.status)) {
+    const problem = TS.submitProblem(await TS.shaped(c, sheet));
+    if (problem) return problem;
+  }
   const r = await TS.transition(c, sheet, 'submit', req.user.id);
   return r.ok ? { ...r, audit: 'submitted' } : r;
 }));

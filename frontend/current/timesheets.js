@@ -65,9 +65,21 @@
     return { days: days, week: r2(days.reduce(function (s, h) { return s + h; }, 0)) };
   }
 
+  /**
+   * Why this sheet cannot be submitted yet, or null. Mirrors the server's rules
+   * (owner decisions 7 Dec 2026) so the button can explain itself; the server
+   * enforces them regardless.
+   *   TIMESHEETS-3  0.00 hours in total.
+   */
+  function submitProblem(sheet) {
+    var t = totals(sheet);
+    if (!(t.week > 0)) return 'This timesheet has 0.00 hours — enter your hours before submitting';
+    return null;
+  }
+
   // Node (unit tests): the pure helpers only — no DOM here.
   if (typeof document === 'undefined') {
-    if (typeof module !== 'undefined' && module.exports) module.exports = { parseHours: parseHours, totals: totals, fmt: fmt, mondayOf: mondayOf };
+    if (typeof module !== 'undefined' && module.exports) module.exports = { parseHours: parseHours, totals: totals, fmt: fmt, mondayOf: mondayOf, submitProblem: submitProblem };
     return;
   }
 
@@ -133,7 +145,11 @@
     if (error) html += '<div class="ts-error">' + esc(error) + '</div>';
     if (s) {
       html += '<div class="ts-actions" style="margin-bottom:12px">Status: <span class="ts-status ' + esc(s.status) + '">' + esc(STATUS_LABEL[s.status] || s.status) + '</span>';
-      if (s.editable) html += '<button class="btn primary" type="button" data-ts="submit">' + (s.status === 'draft' ? 'Submit for approval' : 'Resubmit') + '</button>';
+      if (s.editable) {
+        var why = submitProblem(s);
+        html += '<button class="btn primary" type="button" data-ts="submit" aria-describedby="ts-submit-why"' + (why ? ' disabled' : '') + '>' + (s.status === 'draft' ? 'Submit for approval' : 'Resubmit') + '</button>' +
+          '<span class="ts-sub" id="ts-submit-why" data-ts-why' + (why ? '' : ' hidden') + '>' + esc(why || '') + '</span>';
+      }
       if (s.status === 'pending') html += '<button class="btn" type="button" data-ts="revoke">Revoke</button>';
       html += '</div>';
       if (s.status === 'pending') html += '<div class="ts-note">Waiting for approval. Revoke it if you need to change something.</div>';
@@ -201,6 +217,7 @@
       if (line) line.hours[Number(inp.getAttribute('data-day'))] = v;
     });
     var t = totals(s);
+    updateSubmitState();
     var row = document.querySelector('#ts-root tr.ts-total');
     if (row) {
       var cells = row.querySelectorAll('td');
@@ -211,6 +228,16 @@
       var line = findLine(s, tr.getAttribute('data-line'));
       if (line) tr.lastElementChild.textContent = fmt(line.hours.reduce(function (a, b) { return a + (Number(b) || 0); }, 0));
     });
+  }
+  /** Enable or disable Submit, with the reason beside it, from the grid as it stands. */
+  function updateSubmitState() {
+    var s = state.sheet; if (!s) return;
+    var btn = document.querySelector('#ts-root [data-ts="submit"]');
+    var why = document.querySelector('#ts-root [data-ts-why]');
+    if (!btn) return;
+    var problem = submitProblem(s);
+    btn.disabled = !!problem;
+    if (why) { why.textContent = problem || ''; why.hidden = !problem; }
   }
   function findLine(s, id) {
     var all = [];
@@ -359,6 +386,8 @@
     }
     if (a === 'submit') {
       if (state.saving) { toast('Still saving — try again in a moment', true); return; }
+      var problem = submitProblem(s);
+      if (problem) { toast(problem, true); return; }
       return confirmIt('Submit ' + fmt(totals(s).week) + ' hours for the week of ' + dmy(s.weekStart) + ' for approval?').then(function (yes) {
         if (!yes) return;
         return api('/api/timesheets/' + s.id + '/submit', { method: 'POST' }).then(function (r) { return afterChange(r, 'Timesheet submitted'); });

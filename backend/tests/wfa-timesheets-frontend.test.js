@@ -117,6 +117,36 @@ describe.each(ROUNDS)('round %i — contractor buttons', () => {
     expect(app.root().querySelector('button[data-ts="submit"]').textContent).toBe('Resubmit');
   });
 
+  test('DECISION TIMESHEETS-3 (7 Dec) a 0.00 h sheet: Submit is disabled and says why; entering hours enables it', async () => {
+    const empty = SHEET({ overheads: [{ ...SHEET().overheads[0], hours: [0, 0, 0, 0, 0, 0, 0], total: 0 }], totals: { days: [0, 0, 0, 0, 0, 0, 0], week: 0 } });
+    const app = boot({ role: 'therapist', routes: {
+      'GET /api/timesheets/me': [200, { access: 'full', activities: ['Admin'], overheadActivities: ['Admin'], timesheets: [] }],
+      'GET /api/timesheets/me/week': [200, { timesheet: empty }],
+      'PUT /api/timesheets/S1/lines/L1/days/1': [200, { timesheet: SHEET({ overheads: [{ ...SHEET().overheads[0], hours: [0, 2, 0, 0, 0, 0, 0] }] }) }],
+    } });
+    await flush();
+    await app.w.Timesheets.open(); await flush();
+    const btn = () => app.root().querySelector('button[data-ts="submit"]');
+    const why = () => app.root().querySelector('[data-ts-why]');
+    expect(btn().disabled).toBe(true);
+    expect(btn().getAttribute('aria-describedby')).toBe('ts-submit-why');
+    expect(why().hidden).toBe(false);
+    expect(why().textContent).toBe('This timesheet has 0.00 hours — enter your hours before submitting');
+    const inp = app.w.document.querySelector('input.ts-cell[data-line="L1"][data-day="1"]');
+    inp.value = '2'; inp.dispatchEvent(new app.w.Event('input', { bubbles: true })); await flush();
+    expect(btn().disabled).toBe(false);
+    expect(why().hidden).toBe(true);
+    inp.dispatchEvent(new app.w.Event('change', { bubbles: true })); await flush();
+    expect(btn().disabled).toBe(false);
+    expect(app.calls.some(c => c.url.endsWith('/submit'))).toBe(false);
+  });
+
+  test('DECISION TIMESHEETS-3 the pure rule matches the server message', () => {
+    const FRONT = require('../../frontend/current/timesheets.js');
+    expect(FRONT.submitProblem({ clients: [], overheads: [] })).toBe('This timesheet has 0.00 hours — enter your hours before submitting');
+    expect(FRONT.submitProblem(SHEET())).toBeNull();
+  });
+
   test('FIXED TIMESHEETS-1 full time (pending-only): the tab opens her rejected sheet, shows the reason and offers Resubmit', async () => {
     const app = boot({ role: 'therapist', routes: {
       'GET /api/timesheets/me': [200, { access: 'pending-only', activities: [], overheadActivities: [], timesheets: [
