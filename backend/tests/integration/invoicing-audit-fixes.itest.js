@@ -595,3 +595,74 @@ describe('A3/A8/B1 — a recipient edit remembered on the client is one step: on
     expect((await detail(agent, c2.id)).invoice).toMatchObject({ status: 'NEEDS_ATTENTION', payer_name: null });
   });
 });
+
+describe('B1/B6/A12 — Needs attention fixes only close on a real answer; wording names what the page offers', () => {
+  async function setup() {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const { e1 } = await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    return { agent, org, e1 };
+  }
+  const openItem = async (type) => (await db.pool.query(`SELECT id, status FROM billing_issues WHERE issue_type = $1 ORDER BY created_at DESC LIMIT 1`, [type])).rows[0];
+
+  test('B1 — a payer of spaces, or an address of spaces, is refused and the item stays open (3 times)', async () => {
+    const { agent } = await setup();
+    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL WHERE client_id = 'c1'`);
+    await db.pool.query(`UPDATE billing_profiles SET service_address = NULL WHERE client_id = 'c2'`);
+    await run(agent, day(0), day(4));
+    const payer = await openItem('CLIENT_MISSING_PAYER');
+    for (let t = 0; t < 3; t++) {
+      expect((await agent.put('/api/invoicing/clients/c1').send({ payerType: 'PLAN_MANAGER', payerName: '   ' })).status).toBe(200);
+      const r = await agent.post(`/api/invoicing/issues/${payer.id}/quick-fix`);
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe('Enter the payer’s name');
+      expect((await openItem('CLIENT_MISSING_PAYER')).status).toBe('OPEN');
+    }
+    // The item as a run raises it for a client with no address (seeded: these sessions carry their own address).
+    const { rows: [addr] } = await db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, issue_type, severity, client_id, message, fix_target, dedupe_key)
+       SELECT organisation_id, 'CLIENT_ADDRESS_MISSING', 'BLOCKING', 'c2', 'Isla Two has no service address', '{}', 'CLIENT_ADDRESS_MISSING|c2||||'
+         FROM billing_profiles WHERE client_id = 'c2' RETURNING id`);
+    {
+      for (let t = 0; t < 3; t++) {
+        expect((await agent.put('/api/invoicing/clients/c2').send({ serviceAddress: '   ' })).status).toBe(200);
+        const r = await agent.post(`/api/invoicing/issues/${addr.id}/quick-fix`);
+        expect(r.status).toBe(400);
+        expect(r.body.error).toBe('Enter the address');
+      }
+    }
+  });
+
+  test('B6 — a session address nobody can place is refused; a WA suburb or postcode is accepted', async () => {
+    const { agent, e1 } = await setup();
+    await db.pool.query(`UPDATE events SET location = '' WHERE id = $1`, [e1]);
+    await run(agent, day(0), day(4));
+    const it = await openItem('EVENT_NO_LOCATION');
+    for (let t = 0; t < 3; t++) {
+      const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: 'qwerty zxcvb nowhere' });
+      expect(r.status).toBe(400);
+      expect(r.body.code).toBe('ADDRESS_NOT_FOUND');
+      const { rows: [ev] } = await db.pool.query(`SELECT location FROM events WHERE id = $1`, [e1]);
+      expect(ev.location).toBe('');
+    }
+    const ok = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '12 Smith St, Canning Vale WA 6155' });
+    expect(ok.status).toBe(200);
+  });
+
+  test('A12 — the item a change to a sent invoice raises names Void, never "Void and reissue"; revert refusals too', async () => {
+    const { agent, e1 } = await setup();
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/mark-sent`).send({ sentTo: 'pm@test' })).status).toBe(200);
+    await db.pool.query(`UPDATE events SET end_time = end_time + interval '15 minutes' WHERE id = $1`, [e1]);
+    const { rows: [it] } = await db.pool.query(`SELECT message FROM billing_issues WHERE issue_type = 'SOURCE_CHANGED_AFTER_FINALISE' AND status = 'OPEN'`);
+    expect(it.message).toMatch(/Void it \(its work goes back on a draft/);
+    expect(it.message).not.toMatch(/reissue/i);
+    const rv = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({});
+    expect(rv.status).toBe(409);
+    expect(rv.body.error).not.toMatch(/reissue/i);
+  });
+});

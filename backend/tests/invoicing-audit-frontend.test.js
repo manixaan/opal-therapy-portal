@@ -59,3 +59,33 @@ test('A7: a line x pressed twice removes once — the button is disabled while i
   expect(b).toContain('btn.disabled = true;');
   expect(JS).toMatch(/var CHANGES_INVOICE = \[[^\]]*'remove-line', 'restore-line'\]/);
 });
+
+test('B1: a quick-fix field of spaces is refused in red; nothing is sent', () => {
+  const f = fn('async function saveQuickFix(btn)');
+  expect(f).toContain("var blank = Array.prototype.find.call(f.querySelectorAll('[required]'), function (x) { return !String(x.value || '').trim(); });");
+  expect(f.indexOf('if (blank)')).toBeLessThan(f.indexOf("await put('/clients/'"));
+});
+
+test('B2/B5: a live update or a finished fix job never folds a card being worked on; the list catches up when it closes', () => {
+  expect(fn('function attnBusy()')).toContain('.inv-attn-card.expanded');
+  const r = fn('function refreshAttention()');
+  expect(r).toContain('if (attnBusy()) { state.attnStale = true; return; }');
+  expect(fn('function onInvoicingUpdated(p)')).toContain("else if (el && state.section === 'attention') refreshAttention();");
+  expect(fn('function onInvoicingUpdated(p)')).not.toContain('renderAttention(el)');
+  expect(fn('function watchJob(jobId, ui)')).toContain('refreshAttention();');
+  expect(JS).toContain("case 'attn-collapse': collapseAttn(); flushAttention(); break;");
+});
+
+test('B7: items about an invoice that went out say so — on the card and in Dismiss', () => {
+  expect(fn('async function expandAttn(card, it)')).toContain('The invoice has gone out and was not changed.');
+  expect(caseBlock('dismiss')).toContain('The invoice has already gone out and stays exactly as it is.');
+});
+
+test('A12: no instruction names a "Void & reissue" button the page does not have', () => {
+  expect(JS).not.toMatch(/Void &amp; reissue|void & reissue/i);
+});
+
+test('A5: Mark as paid says Paid; a hand payment is not labelled as from Xero', () => {
+  expect(JS).toContain("'Recorded by hand — the invoice is Paid'");
+  expect(JS).toContain("(inv.xero_state === 'PUSHED' && !inv.payment_override ? 'Paid (from Xero)' : 'Paid')");
+});

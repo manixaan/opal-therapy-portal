@@ -620,6 +620,10 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   const o = orgId(req); const u = req.user.id;
   if (QF.RECIPIENT_ISSUES.includes(it.issue_type)) {
     if (!it.client_id) return res.status(409).json({ error: 'This item has no client' });
+    // Only a real answer fixes it (audit B1): the client must now have what this item asks for.
+    const p = await BP.getProfile(pool, o, it.client_id);
+    if (it.issue_type === 'CLIENT_MISSING_PAYER' && !BP.resolvePayer(p)) return res.status(400).json({ error: 'Enter the payer’s name', code: 'STILL_MISSING' });
+    if (it.issue_type === 'NDIS_NUMBER_MISSING' && BP.ndisNumberRequired(p) && !(p && p.ndis_number)) return res.status(400).json({ error: 'Enter the NDIS number', code: 'STILL_MISSING' });
     return res.json(await Life.withTx(pool, tx => QF.applyProfileToDrafts(tx, { orgId: o, userId: u, clientId: it.client_id })));
   }
   if (it.issue_type === 'CASE_NOTE_MISSING') {
@@ -661,6 +665,11 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   if (it.issue_type === 'EVENT_NO_LOCATION') {
     const address = String(body.address || '').trim().slice(0, 500);
     if (address.length < 5) return res.status(400).json({ error: 'Enter the session address' });
+    // An address nobody can place is refused, never billed as if it were somewhere (audit B6):
+    // it must name a WA suburb or postcode, or the maps lookup must find it.
+    if (!(await addressIsPlaceable(address))) {
+      return res.status(400).json({ error: 'That address could not be found. Enter the street, suburb and postcode (e.g. 12 Smith St, Perth WA 6000).', code: 'ADDRESS_NOT_FOUND' });
+    }
     const out = await Life.withTx(pool, async tx => {
       const { rows: [ev] } = await tx.query(
         `UPDATE events e SET location = $3 FROM users u
@@ -708,6 +717,10 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     return res.status(202).json({ job: RJ.startRun({ pool, orgId: o, userId: u, from: it.sd, to: it.sd,
       practitionerIds: it.practitioner_user_id ? [it.practitioner_user_id] : null }) });
   }
+  if (it.issue_type === 'CLIENT_ADDRESS_MISSING') {
+    const p = it.client_id ? await BP.getProfile(pool, o, it.client_id) : null;
+    if (!(p && p.service_address && String(p.service_address).trim())) return res.status(400).json({ error: 'Enter the address', code: 'STILL_MISSING' });
+  }
   if (['CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW'].includes(it.issue_type)) {
     // The period of the run that raised it (a client whose sessions were all held has no draft yet).
     const { rows: [p] } = await pool.query(
@@ -721,6 +734,14 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   }
   return res.status(400).json({ error: 'This item has no quick fix; use its own button.' });
 }));
+
+/** A WA suburb or postcode in it, or the maps provider can place it. */
+async function addressIsPlaceable(address) {
+  const loc = require('./billing/mmm-locality').lookupAddress(address);
+  if (loc && loc.matchedBy && loc.reason !== 'unknown_postcode') return true;
+  try { return !!(await require('./billing/maps-adapter').getMapsProvider().geocode(address)); }
+  catch (_) { return false; }
+}
 
 router.post('/api/invoicing/issues/:id/reprocess', uuidParam('id'), safe(async (req, res) => {
   const { rows: [it] } = await pool.query(

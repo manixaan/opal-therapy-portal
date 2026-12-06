@@ -1037,7 +1037,7 @@
     var banners = '';
     if (inv.is_stale) banners += '<div class="inv-warn">⚠ ' + esc(inv.stale_reason || 'A source calendar event changed.') + ' <button class="btn btn-xs" data-inv="refresh-draft" data-id="' + esc(inv.id) + '">Update from calendar</button> (runs in the background)</div>';
     if (editing) banners += '<div class="inv-note inv-edit-hint">Editing: click any text on the invoice and type. Changes save when you click away. <b>✕</b> removes a line; <b>+ Add line</b> adds one.</div>';
-    if (inv.source_changed_after_finalise) banners += '<div class="inv-error">Source event changed after invoice finalisation. This invoice has not been altered — use <strong>Void &amp; reissue</strong> to correct it, or dismiss the attention item if no correction is needed.</div>';
+    if (inv.source_changed_after_finalise) banners += '<div class="inv-error">A source calendar event changed after this invoice went out. It has not been altered. To correct it, <strong>Void</strong> it (its work goes back on a draft to correct and send); or dismiss the attention item if no correction is needed.</div>';
     if (inv.status === 'VOID') banners += '<div class="inv-note">Voided ' + dt(inv.voided_at) + (inv.voided_by_name ? ' by ' + esc(inv.voided_by_name) : '') + ': ' + esc(inv.void_reason || '') + (inv.reissued_as_id ? ' · Reissued as <button class="inv-link" data-inv="open" data-id="' + esc(inv.reissued_as_id) + '">' + esc(inv.reissued_as_number) + '</button>' : '') + '</div>';
     if (inv.reissue_of_number) banners += '<div class="inv-note">Reissue of ' + esc(inv.reissue_of_number) + '.</div>';
     (d.issues || []).forEach(function (i) { banners += '<div class="' + (i.severity === 'BLOCKING' ? 'inv-warn' : 'inv-note') + '">' + esc(i.message) + ' ' + fixButton(i) + issueSource(i) + '</div>'; });
@@ -1086,7 +1086,7 @@
       (editing ? '<div style="margin-top:8px"><button class="mini" type="button" data-inv="add-line-inline">+ Add line</button> <span id="inv-save-state" class="inv-dim" aria-live="polite"></span></div>' : '') +
       '<div class="totals"><div><span>Subtotal</span><span>' + money(inv.subtotal) + '</span></div><div><span>' + (inv.tax_treatment === 'GST_10_EXCLUSIVE' ? 'GST 10%' : 'GST (GST-free)') + '</span><span>' + money(inv.gst_total) + '</span></div>' +
       '<div class="strong"><span>Total AUD</span><span>' + money(inv.total) + '</span></div>' +
-      (Number(inv.amount_paid) > 0 ? '<div><span>Paid (from Xero)</span><span>' + money(inv.amount_paid) + '</span></div><div class="strong"><span>Balance due</span><span>' + money(inv.outstanding) + '</span></div>' : '') + '</div>' +
+      (Number(inv.amount_paid) > 0 ? '<div><span>' + (inv.xero_state === 'PUSHED' && !inv.payment_override ? 'Paid (from Xero)' : 'Paid') + '</span><span>' + money(inv.amount_paid) + '</span></div><div class="strong"><span>Balance due</span><span>' + money(inv.outstanding) + '</span></div>' : '') + '</div>' +
       (editing ? '<p style="font-size:12.5px;margin-top:14px"><b>Notes</b><br>' + hdrEd('notes', inv.notes, 'Notes printed on the invoice') + '</p>'
         : (inv.notes ? '<p style="font-size:12.5px;margin-top:14px"><b>Notes</b><br>' + esc(inv.notes) + '</p>' : '')) +
       (biz.paymentDetails ? '<div class="inv-paydetails">' + esc(biz.paymentDetails).replace(/\n/g, '<br>') + '</div>' : '') +
@@ -1279,6 +1279,15 @@
     var f = document.getElementById('inv-qf-form');
     if (ans === 'save' && f && !f.reportValidity()) return;
     var v = function (n) { return f && f.elements[n] ? f.elements[n].value.trim() : ''; };
+    // The browser's "required" accepts spaces: a field of spaces is refused here in red, nothing is sent (audit B1).
+    if (ans === 'save' && f) {
+      var blank = Array.prototype.find.call(f.querySelectorAll('[required]'), function (x) { return !String(x.value || '').trim(); });
+      if (blank) {
+        var lab = blank.closest('label');
+        if (msg) msg.innerHTML = '<div class="inv-error" role="alert">Enter ' + esc(((lab && lab.firstChild && lab.firstChild.textContent) || 'this').trim().toLowerCase()) + '</div>';
+        blank.focus(); return;
+      }
+    }
     btn.disabled = true;
     try {
       var out;
@@ -1330,13 +1339,25 @@
         var y = window.scrollY, del0 = section();
         invalidateDetail(state.invoiceId);
         if (del0) renderInvoiceDetail(del0, state.invoiceId, { quiet: true, fresh: true }).then(function () { window.scrollTo(0, y); }).catch(function () {});
-      } else if (state.section === 'attention') removeIssueRow(i.id);
-    } catch (e) { btn.disabled = false; if (msg) msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+      } else if (state.section === 'attention') { removeIssueRow(i.id); flushAttention(); }
+    } catch (e) { btn.disabled = false; if (msg) msg.innerHTML = '<div class="inv-error" role="alert">' + esc(e.message) + '</div>'; }
   }
 
   /* Needs attention cards expand in place (owner, 6 Dec 2026): a click opens the
      calendar beside the list AND unfolds the card with what is needed to fix it.
      One card open at a time. */
+  /* A card being worked on (open, or its quick fix showing) is never redrawn under the
+     person: the list is redrawn when they close or save it (audit B2). */
+  function attnBusy() {
+    return !!(document.querySelector('#view-invoicing .inv-attn-card.expanded') || (state.qf && document.getElementById('inv-qf-form')));
+  }
+  function refreshAttention() {
+    if (state.section !== 'attention' || state.invoiceId) return;
+    if (attnBusy()) { state.attnStale = true; return; }
+    state.attnStale = false;
+    var el = section(); if (el) renderAttention(el).catch(function () {});
+  }
+  function flushAttention() { if (state.attnStale) refreshAttention(); }
   function collapseAttn() {
     document.querySelectorAll('#view-invoicing .inv-attn-card.expanded').forEach(function (c) {
       c.classList.remove('expanded'); c.setAttribute('aria-expanded', 'false');
@@ -1358,7 +1379,10 @@
     }
     // No form for this one: say where it is fixed, with its button.
     var fix = fixButton(it) || '';
-    var how = it.event_id ? 'Fix it on the calendar beside this list: right-click the highlighted event → Open details.' : '';
+    // An item about an invoice that has gone out is fixed on the invoice, not the calendar (audit B7).
+    var aboutSent = ['INVOICED_LINE_DIFFERS', 'SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'SPLOSE_DOUBLE_BILLED'].indexOf(it.issue_type) >= 0;
+    var how = aboutSent ? 'The invoice has gone out and was not changed. Open it to check; to correct it, Void it (its work goes back on a draft to correct and send). If nothing needs correcting, Dismiss this.'
+      : it.event_id ? 'Fix it on the calendar beside this list: right-click the highlighted event → Open details.' : '';
     host.innerHTML = '<div class="inv-attn-fixfoot">' + (fix ? fix.replace('>Fix</button>', '>Open the fix</button>') : '') +
       '<button class="btn" data-inv="attn-collapse">Close</button></div>' + (how ? '<div class="inv-dim">' + esc(how) + '</div>' : '');
     growIn(host);
@@ -1502,6 +1526,8 @@
           else toast('Drafts not finished', j.error);
           return;
         }
+        // Items the job raised or closed (e.g. an address that now needs a zone) show at once (audit B5).
+        refreshAttention();
         var s = (j.result && j.result.summary) || {};
         if (ui && document.body.contains(ui.out)) renderRunSummary(s, ui.from, ui.to, ui.out);
         else toast('Drafts ready', (s.invoicesCreated || 0) + ' new, ' + (s.invoicesUpdated || 0) + ' updated' + (s.itemsNeedAttention ? ' · ' + s.itemsNeedAttention + ' need attention' : ''));
@@ -2393,7 +2419,7 @@
     if (busy) state.busyInvoice = busy;
     try {
       switch (a) {
-        case 'close-modal': closeModal(); break;
+        case 'close-modal': closeModal(); flushAttention(); break;
         case 'complete': openCompleteInvoicing(); break;
         case 'complete-last': openCompleteInvoicing({ autorun: true }); break;
         case 'run-go': await runInvoicing(btn); break;
@@ -2457,7 +2483,7 @@
         }
         case 'qf-answer': await saveQuickFix(btn); break;
         case 'finalise': {
-          if (!(await confirmIt('Finalise this invoice? Its amounts and PDF are locked afterwards; changes need void & reissue.'))) return;
+          if (!(await confirmIt('Finalise this invoice? Its amounts and PDF are locked once it is sent; until then Revert brings it back to a draft.'))) return;
           // Finalising checks the number against Splose (a fresh read of its whole
           // invoice list) and makes the final PDF, which can take a while: show it
           // working, and hold the button so it is pressed once (6 Dec 2026).
@@ -2561,7 +2587,7 @@
           var why = await ask(paidMode ? 'Mark as paid — reason (recorded in the audit trail):' : 'Cancel payment — reason (recorded in the audit trail):', { value: '' });
           if (!why) return;
           await post('/invoices/' + id + '/' + a, { reason: why });
-          toast(paidMode ? 'Marked as paid' : 'Payment cancelled', 'Awaiting payment'); refreshDetail(); break;
+          toast(paidMode ? 'Marked as paid' : 'Payment cancelled', paidMode ? 'Recorded by hand — the invoice is Paid' : 'No payment is recorded on it now'); refreshDetail(); break;
         }
         case 'bulk-send': await openBulkSend(); break;
         case 'bulk-go': {
@@ -2703,6 +2729,8 @@
           var di = state.issueCache[id] || {};
           if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING'].indexOf(di.issue_type) >= 0) {
             if (!(await confirmIt('This hides the item for now, but it comes back on the next update until the client’s details are filled in. Dismiss it?'))) break;
+          } else if (['INVOICED_LINE_DIFFERS', 'SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'SPLOSE_DOUBLE_BILLED'].indexOf(di.issue_type) >= 0) {
+            if (!(await confirmIt('The invoice has already gone out and stays exactly as it is. Dismiss this item (nothing is billed or changed)?'))) break;
           } else if (di.severity === 'BLOCKING') {
             if (!(await confirmIt('Dismissing this means what it holds back will NOT be billed, and you will not be asked again. To bill it, open the item and fix it instead. Dismiss anyway?'))) break;
           }
@@ -2771,7 +2799,7 @@
           await expandAttn(btn, it);
           break;
         }
-        case 'attn-collapse': collapseAttn(); break;
+        case 'attn-collapse': collapseAttn(); flushAttention(); break;
         case 'attn-panel': break;
         case 'attn-goto': {
           // The invoice an item is about, opened in place (owner, 4 Dec 2026): beside
@@ -2999,7 +3027,7 @@
       } else {
         // Quietly: the rows on screen stay until the new ones arrive (no loading rows per update).
         if (el && state.section === 'invoices') loadInvoiceList().catch(function () {});
-        else if (el && state.section === 'attention') renderAttention(el).catch(function () {});
+        else if (el && state.section === 'attention') refreshAttention();
         overviewSoon();
       }
     }

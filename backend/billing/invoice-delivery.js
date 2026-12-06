@@ -56,10 +56,10 @@ async function revertToDraft({ pool, orgId, userId, invoiceId, reason }) {
     const { rows: [inv] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
     if (!inv) throw err(404, 'Invoice not found');
     if (inv.status !== 'READY') throw err(409, 'Only a finalised invoice that has not been sent can be reverted', 'NOT_REVERTIBLE');
-    if (inv.sent_status !== 'NOT_SENT' && !(inv.sent_status === 'FAILED' && !inv.email_send_count)) throw err(409, 'This invoice has been sent — use Void & reissue', 'ALREADY_SENT');
-    if (inv.sms_status === 'SENT' || inv.sms_status === 'SENDING') throw err(409, 'This invoice has been sent by SMS — use Void & reissue', 'ALREADY_SENT');
+    if (inv.sent_status !== 'NOT_SENT' && !(inv.sent_status === 'FAILED' && !inv.email_send_count)) throw err(409, 'This invoice has been sent, so it cannot go back to a draft. To correct it, Void it — its work goes back on a draft.', 'ALREADY_SENT');
+    if (inv.sms_status === 'SENT' || inv.sms_status === 'SENDING') throw err(409, 'This invoice has been sent by SMS, so it cannot go back to a draft. To correct it, Void it — its work goes back on a draft.', 'ALREADY_SENT');
     if (M.toCents(inv.amount_paid) > 0) throw err(409, 'This invoice has payments against it', 'HAS_PAYMENTS');
-    if (await isInXero(tx, invoiceId)) throw err(409, 'This invoice is (or may already be) in Xero — void it, then restore it as a draft', 'IN_XERO');
+    if (await isInXero(tx, invoiceId)) throw err(409, 'This invoice is (or may already be) in Xero, so it cannot go back to a draft. To correct it, Void it — its work goes back on a draft.', 'IN_XERO');
     await tx.query(`UPDATE invoices SET status = 'DRAFT', finalised_at = NULL, finalised_by_user_id = NULL, sent_status = 'NOT_SENT',
                            email_last_error = NULL, sms_status = 'NOT_SENT', sms_last_error = NULL, updated_at = NOW() WHERE id = $1`, [invoiceId]);
     await tx.query(`UPDATE invoice_view_links SET revoked_at = NOW() WHERE invoice_id = $1 AND revoked_at IS NULL`, [invoiceId]);
