@@ -237,6 +237,8 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
          FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
     if (!inv) throw err(404, 'Invoice not found');
     if (!FINAL.includes(inv.status)) throw err(409, 'Only a finalised invoice is copied to Xero', 'NOT_FINAL');
+    // A held invoice (an open BLOCKING item about it) is not frozen into Xero (audit E102).
+    await require('./invoice-lifecycle').assertNotHeld(tx, inv);
     // Money recorded in Opal would be wiped by Xero's AmountPaid: Xero must hold the payments first.
     if (M.toCents(inv.amount_paid) > 0) {
       throw err(409, 'This invoice has payments recorded in Opal. Copy it to Xero by hand with those payments, or reverse them in Opal first.', 'XERO_HAS_OPAL_PAYMENTS');

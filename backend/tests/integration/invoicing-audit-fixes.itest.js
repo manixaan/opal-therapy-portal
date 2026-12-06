@@ -251,7 +251,9 @@ describe('A2/E1/B3/B4/B8/E4 — an open BLOCKING item holds its draft everywhere
     expect(sb.body.results[0]).toMatchObject({ outcome: 'skipped', code: 'NEEDS_ATTENTION' });
     expect(MAIL.sent).toHaveLength(0);
     const ov = (await agent.get('/api/invoicing/overview')).body.counts;
-    expect(ov).toMatchObject({ open_issues: 2, blocking_issues: 1, needs_attention: 2, open_drafts: 2, draft: 2 });
+    // The card counts what the pill shows: only the held draft (audit B104).
+    expect(ov).toMatchObject({ open_issues: 2, blocking_issues: 1, needs_attention: 1, open_drafts: 2, draft: 2 });
+    expect((await invoices(agent, '?status=NEEDS_ATTENTION')).map(i => i.display_status)).toEqual(['NEEDS_ATTENTION']);
     const draftList = await invoices(agent, '?status=DRAFT');
     const sum = draftList.reduce((a, i) => a + Math.round(Number(i.total) * 100), 0);
     expect(Math.round(Number(ov.draft_value) * 100)).toBe(sum);
@@ -282,6 +284,36 @@ describe('A2/E1/B3/B4/B8/E4 — an open BLOCKING item holds its draft everywhere
     await db.pool.query(`UPDATE billing_issues SET invoice_id = NULL WHERE issue_type = 'EVENT_NO_CLIENT'`);
     expect((await invoices(agent)).find(x => x.id === inv.c2.id)).toMatchObject({ display_status: 'NEEDS_ATTENTION', blocking_issues: 1 });
     expect((await agent.post(`/api/invoicing/invoices/${inv.c2.id}/finalise`)).status).toBe(409);
+  });
+
+  test('E102 — a finalised, unsent invoice whose session loses its location is held: not sendable, not in Bulk send, the item names it (3 times)', async () => {
+    const { agent, inv, e1 } = await oneDraft();
+    expect((await agent.post(`/api/invoicing/invoices/${inv.c1.id}/finalise`)).status).toBe(200);
+    for (let t = 0; t < 3; t++) {
+      await db.pool.query(`UPDATE events SET location = '' WHERE id = $1`, [e1]);
+      await run(agent, day(0), day(4));
+      const { rows: [it] } = await db.pool.query(`SELECT invoice_id FROM billing_issues WHERE issue_type = 'EVENT_NO_LOCATION' AND status = 'OPEN'`);
+      expect(it.invoice_id).toBe(inv.c1.id);
+      const row = (await invoices(agent)).find(x => x.id === inv.c1.id);
+      expect(row).toMatchObject({ status: 'READY', display_status: 'NEEDS_ATTENTION', blocking_issues: 1 });
+      expect((await invoices(agent, '?status=NEEDS_ATTENTION')).map(i => i.id)).toEqual([inv.c1.id]);
+      const cand = (await agent.get('/api/invoicing/bulk-send/candidates')).body.invoices.find(x => x.id === inv.c1.id);
+      expect(cand.blocking_issues).toBe(1);
+      MAIL.sent.length = 0;
+      const sb = await agent.post('/api/invoicing/invoices/send-batch').send({ ids: [inv.c1.id] });
+      expect(sb.body.results[0]).toMatchObject({ outcome: 'skipped', code: 'NEEDS_ATTENTION' });
+      const em = await agent.post(`/api/invoicing/invoices/${inv.c1.id}/email`).send({});
+      expect(em.status).toBe(409);
+      expect(em.body.code).toBe('NEEDS_ATTENTION');
+      expect(MAIL.sent).toHaveLength(0);
+      const issues = (await agent.get('/api/invoicing/issues')).body;
+      expect((issues.issues || issues).find(x => x.issue_type === 'EVENT_NO_LOCATION').invoice_number).toBe(inv.c1.invoice_number);
+      // Fixed: the item closes and the invoice is sendable again.
+      await db.pool.query(`UPDATE events SET location = 'A home, Perth WA 6000' WHERE id = $1`, [e1]);
+      await run(agent, day(0), day(4));
+      expect((await invoices(agent)).find(x => x.id === inv.c1.id)).toMatchObject({ status: 'READY', display_status: 'READY', blocking_issues: 0 });
+      expect((await agent.get('/api/invoicing/bulk-send/candidates')).body.invoices.find(x => x.id === inv.c1.id).blocking_issues).toBe(0);
+    }
   });
 
   test('B4 — a payer cleared while the client already has a draft: the item points at that draft', async () => {

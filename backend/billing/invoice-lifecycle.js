@@ -32,6 +32,7 @@ const { renderInvoicePdf } = require('./invoice-pdf');
 const storage = require('../storage');
 const { ISSUE_EVENT_JOIN, ISSUE_EVENT_COLUMNS } = require('./billing-issues');
 const { HELD_LINK } = require('./xero-invoice-push');
+const { UPDATABLE_SQL } = require('./invoice-generation');
 
 const EDITABLE_STATUSES = ['DRAFT', 'NEEDS_ATTENTION'];
 const FINAL_STATUSES = ['READY', 'SENT', 'PART_PAID', 'PAID'];
@@ -81,11 +82,11 @@ const EVENT_OPEN = `b.status = 'OPEN' AND b.invoice_id IS NULL AND b.organisatio
     AND (i.trip_id IS NOT NULL OR b.client_id IS NULL OR b.client_id <> i.client_id)
     AND b.calendar_event_id IN (SELECT l.calendar_event_id FROM invoice_lines l
                                  WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.calendar_event_id IS NOT NULL)`;
-const EVENT_OPEN_APPLIES = `i.status IN ('DRAFT','NEEDS_ATTENTION')`;
-const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status <> 'VOID' AND (
-    EXISTS (SELECT 1 FROM billing_issues b WHERE ${OWN_OPEN})
-    OR (${CLIENT_OPEN_APPLIES} AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${CLIENT_OPEN}))
-    OR (${EVENT_OPEN_APPLIES} AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${EVENT_OPEN})))))`;
+// Every invoice that still follows the calendar — an open draft, or a
+// finalised one not sent yet (migration 109) — is held by such an item: a
+// session it bills that lost its location is as unbillable on a finalised,
+// unsent invoice as on a draft (audit E102).
+const EVENT_OPEN_APPLIES = UPDATABLE_SQL('i');
 /** Open items on invoice i (own, its client's unattached ones, its lines' events'), optionally only BLOCKING. */
 const openItemsSql = (blockingOnly) => {
   const sev = blockingOnly ? ` AND b.severity = 'BLOCKING'` : '';
@@ -93,13 +94,23 @@ const openItemsSql = (blockingOnly) => {
     + CASE WHEN ${CLIENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${CLIENT_OPEN}${sev}) ELSE 0 END
     + CASE WHEN ${EVENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${EVENT_OPEN}${sev}) ELSE 0 END)`;
 };
+// Statuses an open BLOCKING item holds: not finalised, and not sent.
+const HOLDABLE_STATUSES = ['DRAFT', 'NEEDS_ATTENTION', 'READY'];
 /**
- * The display status: a draft held by an open BLOCKING item is shown — and
- * treated — as Needs attention everywhere (audit A2/E1/B3): the pill, the
- * greyed Finalise, the send list and the server's refusal all agree.
+ * "Needs attention" is exactly what the pill says (audit B104): an invoice
+ * marked so, or one not sent yet that an open BLOCKING item holds. A warning
+ * does not hold an invoice, and a sent invoice's items are in the Needs
+ * attention list, not in this count.
+ */
+const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status IN ('DRAFT','READY') AND ${openItemsSql(true)} > 0))`;
+/**
+ * The display status: a draft — or a finalised, unsent invoice — held by an
+ * open BLOCKING item is shown and treated as Needs attention everywhere
+ * (audit A2/E1/B3/E102): the pill, the greyed Finalise / send, the send list
+ * and the server's refusal all agree.
  */
 function displayStatusOf(inv, today) {
-  if (inv.status === 'DRAFT' && Number(inv.blocking_issues) > 0) return 'NEEDS_ATTENTION';
+  if ((inv.status === 'DRAFT' || inv.status === 'READY') && Number(inv.blocking_issues) > 0) return 'NEEDS_ATTENTION';
   return S.displayStatus(inv, today);
 }
 
@@ -252,12 +263,11 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
             AND (b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
                  -- on an open draft, every item for the client not yet tied to an invoice
                  OR ($4::boolean AND b.invoice_id IS NULL)))
-            -- on an open draft, every unattached item about an event one of its lines bills
-            OR ($5::boolean AND b.invoice_id IS NULL AND b.organisation_id = $2
+            -- on an invoice that follows the calendar, every unattached item about an event one of its lines bills
+            OR (EXISTS (SELECT 1 FROM invoices i WHERE i.id = $1 AND ${EVENT_OPEN_APPLIES}) AND b.invoice_id IS NULL AND b.organisation_id = $2
                 AND b.calendar_event_id IN (SELECT l.calendar_event_id FROM invoice_lines l
                                              WHERE l.invoice_id = $1 AND l.line_status = 'ACTIVE' AND l.calendar_event_id IS NOT NULL)))
-      ORDER BY b.created_at DESC`, [invoiceId, orgId, inv.client_id, ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status) && !inv.trip_id,
-        ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status)])]);
+      ORDER BY b.created_at DESC`, [invoiceId, orgId, inv.client_id, ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status) && !inv.trip_id])]);
   // Travel lines: the drive itself, timed — not the session that carries the claim.
   await attachTravelSources(q, lines);
   const today = S.todayInTz(tz);
@@ -733,15 +743,22 @@ async function ensureFinalPdf({ pool = defaultPool, orgId, userId, invoiceId }) 
   });
 }
 
-/** Labels of the open BLOCKING items that hold an open draft (the same three sets as NEEDS_ATTENTION_SQL). */
+/** Labels of the open BLOCKING items that hold an unsent invoice (the same three sets as NEEDS_ATTENTION_SQL). */
 async function blockingItems(q, inv) {
-  if (!EDITABLE_STATUSES.includes(inv.status)) return [];
+  if (!HOLDABLE_STATUSES.includes(inv.status)) return [];
   const { rows } = await q.query(
     `SELECT DISTINCT b.issue_type FROM invoices i JOIN billing_issues b
-         ON (${OWN_OPEN}) OR (${CLIENT_OPEN_APPLIES} AND ${CLIENT_OPEN}) OR (${EVENT_OPEN})
+         ON (${OWN_OPEN}) OR (${CLIENT_OPEN_APPLIES} AND ${CLIENT_OPEN}) OR (${EVENT_OPEN_APPLIES} AND ${EVENT_OPEN})
       WHERE i.id = $1 AND b.severity = 'BLOCKING' ORDER BY 1`, [inv.id]);
   const T = require('./billing-issues').ISSUE_TYPES;
   return rows.map(r => (T[r.issue_type] || {}).label || r.issue_type);
+}
+
+/** A finalised, unsent invoice an open BLOCKING item holds is never sent or copied to Xero (audit E102). */
+async function assertNotHeld(q, inv) {
+  if (inv.status !== 'READY') return;
+  const held = await blockingItems(q, inv);
+  if (held.length) throw err(409, `Fix what holds this invoice first (Needs attention): ${held.join('; ')}`, 'NEEDS_ATTENTION');
 }
 
 async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
@@ -846,6 +863,7 @@ async function claimSend({ pool, orgId, invoiceId, resend = false, batchId = nul
     }
     if (inv.sms_status === 'SENDING') throw err(409, 'This invoice is being sent by SMS right now', 'SEND_IN_PROGRESS');
     if ((inv.sent_status === 'SENT' || inv.sms_status === 'SENT') && !resend) throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
+    await assertNotHeld(tx, inv);
     await tx.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW(), email_last_error = NULL,
                            email_batch_id = COALESCE($2, email_batch_id), updated_at = NOW() WHERE id = $1`, [invoiceId, batchId]);
     return inv;
@@ -886,6 +904,7 @@ async function emailInvoice({ pool = defaultPool, orgId, userId, invoiceId, to, 
   if (inv_smsSent(pre) && !resend) throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
   if (!recipient || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipient)) throw err(400, 'No valid recipient email address', 'NO_EMAIL');
   if (typeof email.isEmailConfigured === 'function' && !email.isEmailConfigured()) return { sent: false, reason: 'EMAIL_NOT_CONFIGURED' };
+  await assertNotHeld(pool, pre);   // before Xero is given a copy
   if (hooks.beforeEmail) await hooks.beforeEmail({ pool, orgId, userId, invoiceId });
   const inv = await claimSend({ pool, orgId, invoiceId, resend, batchId });
   let result;
@@ -1084,7 +1103,7 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
 }
 
 module.exports = {
-  voidAndReissue, ensureFinalPdf, NUMBER_ORDER,
+  voidAndReissue, ensureFinalPdf, NUMBER_ORDER, openItemsSql, assertNotHeld, blockingItems,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, updateDraftHeaderTx, profileSnapshot, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
   voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided,

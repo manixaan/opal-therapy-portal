@@ -156,6 +156,7 @@ async function sendSms({ pool, orgId, userId, invoiceId, to, text, hooks = {} })
     if (!pre) throw err(404, 'Invoice not found');
     if (!Life().FINAL_STATUSES.includes(pre.status)) throw err(409, 'Finalise the invoice before sending it', 'NOT_FINAL');
     if (pre.sent_status === 'SENT' || pre.sms_status === 'SENT') throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
+    await Life().assertNotHeld(pool, { id: invoiceId, status: pre.status });
   }
   // Every sent invoice is copied to Xero once, whichever way it goes out (audit D8):
   // the same hook as email, before anything is sent; Xero refusing stops the SMS.
@@ -263,7 +264,7 @@ function statusWord(s) {
 async function unsentFinal(q, orgId) {
   const { rows } = await q.query(
     `SELECT id, invoice_number, client_name, payer_name, payer_email, total, sent_status, email_last_error,
-            to_char(due_date,'YYYY-MM-DD') AS due_date
+            to_char(due_date,'YYYY-MM-DD') AS due_date, ${Life().openItemsSql(true)} AS blocking_issues
        FROM invoices i WHERE organisation_id = $1 AND status = 'READY' AND sent_status IN ('NOT_SENT', 'FAILED') AND sms_status <> 'SENT'
       -- Number order, as the invoice list (INV-2 before INV-11 — audit E6).
       ORDER BY ${Life().NUMBER_ORDER} NULLS LAST, invoice_number`, [orgId]);

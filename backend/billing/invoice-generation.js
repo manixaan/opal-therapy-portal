@@ -1888,14 +1888,15 @@ async function saveRun(q, opts, plan) {
           ORDER BY created_at LIMIT 1`, [orgId, it.clientId]);
       if (d) invoiceByClient.set(it.clientId, d.id);
     }
-    // An item about a session already on an open draft (its location or client was
-    // removed after it was drafted, its zone is unknown…) holds that draft: the line
-    // stays as it was, and the item is tied to the invoice it sits on (audit B3).
+    // An item about a session already on an invoice that follows the calendar — an
+    // open draft, or a finalised one not sent yet (audit E102) — (its location or
+    // client was removed after it was drafted, its zone is unknown…) holds that
+    // invoice: the line stays as it was, and the item is tied to it (audit B3).
     const heldByEvent = new Map();
     for (const s of sessions) {
       if (!s.blocked) continue;
       const c = claims.get(`${s.ev.id}|SESSION`);
-      if (c && c.line_status === 'ACTIVE' && OPEN_STATUSES.includes(c.invoice_status)) heldByEvent.set(s.ev.id, c.invoice_id);
+      if (c && c.line_status === 'ACTIVE' && isUpdatable(c)) heldByEvent.set(s.ev.id, c.invoice_id);
     }
     for (const it of issues.list()) {
       if (RECIPIENT_ISSUES.has(it.type) && invoiceByClient.has(it.clientId)) it.invoiceId = invoiceByClient.get(it.clientId);
