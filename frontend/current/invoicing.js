@@ -457,11 +457,15 @@
     var bd = document.getElementById('inv-backdrop');
     var ids = (bd && bd.__ids) || [];
     var out = document.getElementById('inv-send-result');
+    var idleLabel = btn.textContent;
     btn.disabled = true; btn.textContent = 'Sending ' + ids.length + '…';
     var cancel = bd.querySelector('[data-inv="close-modal"]');
     if (cancel) cancel.disabled = true;
     try {
-      var r = await post('/invoices/send-batch', { ids: ids });
+      // Each invoice is finalised, copied to Xero and emailed, with a 2.2 s pause between
+      // sends (up to 100 a batch): wait up to 10 minutes for the per-invoice results
+      // instead of api()'s 25 s, which gave up while the server kept sending.
+      var r = await post('/invoices/send-batch', { ids: ids }, 600000);
       var label = { sent: 'Sent', skipped: 'Skipped', failed: 'Not sent' };
       out.innerHTML = '<div class="' + (r.failed ? 'inv-error' : 'inv-ok') + '">' + r.sent + ' sent' + (r.skipped ? ', ' + r.skipped + ' skipped' : '') + (r.failed ? ', ' + r.failed + ' not sent' : '') + '.</div>' +
         '<table class="inv-table"><tbody>' + r.results.map(function (x) {
@@ -473,9 +477,15 @@
       loadOverview();
       loadInvoiceList();
     } catch (e) {
-      out.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>';
-      btn.disabled = false; btn.textContent = 'Finalise & send';
+      // No answer (timeout / gateway): the server may still be sending. Say so plainly and show the
+      // list as it is now; a second press sends nothing twice (BATCH_RUNNING / already sent are refused).
+      var noAnswer = e.status === 0 || e.status === 502 || e.status === 503 || e.status === 504;
+      out.innerHTML = '<div class="inv-error">' + esc(noAnswer
+        ? 'The page stopped waiting for an answer, but the server may still be sending. Close this and check each invoice\'s Sent column in a minute before sending again — nothing is ever emailed twice.'
+        : e.message) + '</div>';
+      btn.disabled = false; btn.textContent = idleLabel;
       if (cancel) cancel.disabled = false;
+      if (noAnswer) { loadOverview(); loadInvoiceList(); }
     }
   }
 
