@@ -2408,8 +2408,11 @@
           setTimeout(function () { if (window.BlockReview && window.BlockReview.open) window.BlockReview.open(); }, 300);
           break;
         case 'refresh-draft': {
+          var refreshLabel = btn.textContent;
           btn.disabled = true; btn.textContent = 'Updating…';
-          var rj = await post('/invoices/' + id + '/regenerate', { background: true });
+          var rj;
+          try { rj = await post('/invoices/' + id + '/regenerate', { background: true }); }
+          catch (re1) { btn.textContent = refreshLabel || 'Update from calendar'; throw re1; }
           if (rj.job) watchJob(rj.job.jobId, null); else refreshDetail();
           break;
         }
