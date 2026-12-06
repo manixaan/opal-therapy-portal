@@ -243,6 +243,20 @@ async function loadNf2fBlocks(q, orgId, { from, to, practitionerIds, eventIds, t
   return rows;
 }
 
+/**
+ * For a run limited to some clients: the other sessions on each practitioner-day
+ * those clients were seen, so the day's route and travel split are the whole
+ * day's (see prepare). None for an unscoped or event-scoped run.
+ */
+async function loadDayContext(q, orgId, opts, events, tz) {
+  if (!(opts.clientIds && opts.clientIds.length) || (opts.eventIds && opts.eventIds.length) || !events.length) return [];
+  const dayKeys = new Set(events.map(e => `${e.user_id}|${e.local_date}`));
+  const own = new Set(events.map(e => e.id));
+  const all = await loadCandidateEvents(q, orgId, { from: opts.from, to: opts.to, tz,
+    practitionerIds: [...new Set(events.map(e => String(e.user_id)))] });
+  return all.filter(e => !own.has(e.id) && dayKeys.has(`${e.user_id}|${e.local_date}`));
+}
+
 const NF2F_ACTIVITY = { 'case-noting': 'Case noting and documentation', 'case-management': 'Case management', 'resource-prep': 'Resource Preparation',
   emails: 'Emails', 'phone-calls': 'Phone calls' };
 
@@ -292,6 +306,14 @@ async function prepare(q, orgId, opts) {
   const tz = settings.timezone || 'Australia/Perth';
   if (opts.progress) opts.progress('Reading the calendar');
   const events = await loadCandidateEvents(q, orgId, { ...opts, tz });
+  // A run limited to some clients (Update from calendar, void & reissue, the
+  // stale-draft pass) still prices each day's travel from the practitioner's
+  // WHOLE day — every client seen that day — exactly as a whole-practice run
+  // does. Before (6 Dec 2026 audit A1/C2) the day route saw only that client,
+  // so its travel was re-split as if it were the only client of the day and
+  // the next full run undid it. The other clients' sessions are context only:
+  // they shape the day's route and split, but raise nothing and write nothing.
+  const contextEvents = await loadDayContext(q, orgId, opts, events, tz);
   const issues = new Issues.IssueCollector();
   const summary = {
     eventsExamined: events.length, skipped: {}, sessionsIncluded: 0, nf2fIncluded: 0, travelAllocations: 0,
@@ -398,7 +420,9 @@ async function prepare(q, orgId, opts) {
   }
 
   // 1. Event-level eligibility
-  const evaluated = events.map(ev => ({ ev, res: S.evaluateEvent(ev, { now, completionRule: settings.completionRule, hasLocation: !!DR.eventAddress(ev) }) }));
+  const evalOne = ev => S.evaluateEvent(ev, { now, completionRule: settings.completionRule, hasLocation: !!DR.eventAddress(ev) });
+  const evaluated = events.map(ev => ({ ev, res: evalOne(ev) }))
+    .concat(contextEvents.map(ev => ({ ev, res: evalOne(ev), context: true })));
   // 1a. Interim (owner, 4 Dec 2026; Billing settings → "Skip work Splose has
   //     already invoiced"): a session Splose has issued an invoice for is
   //     Splose's; Opal skips it, and a draft line for it leaves the draft.
@@ -417,13 +441,16 @@ async function prepare(q, orgId, opts) {
     const number = ev.splose_id
       ? sploseWork.byAppointment.get(`${ev.splose_id}|${ev.client_id}`) || (pt && pt.invoiceId ? `Splose invoice ${pt.invoiceId}` : null)
       : sploseWork.byClientDay.get(`${ev.client_id}|${ev.local_date}|direct`);
+    // Another client's session (day context): left off the day as a full run would, nothing else.
+    if (item.context) { if (number || (pt && pt.doNotInvoice)) item.res = { state: 'SKIP', reason: number ? 'invoiced_in_splose' : 'splose_do_not_invoice' }; continue; }
     if (number) {
       item.res = { state: 'SKIP', reason: 'invoiced_in_splose' };
       sploseInvoicedEventIds.push(ev.id); summary.invoicedInSplose++;
       sploseMatches.push({ eventId: ev.id, clientId: null, number });
     } else if (pt && pt.doNotInvoice) item.res = { state: 'SKIP', reason: 'splose_do_not_invoice' };
   }
-  for (const { ev, res } of evaluated) {
+  for (const { ev, res, context } of evaluated) {
+    if (context) continue;
     if (res.state === 'SKIP') skip(res.reason);
     if (res.state === 'ISSUE') {
       for (const type of res.issues) {
@@ -521,11 +548,14 @@ async function prepare(q, orgId, opts) {
   // Zones the owner already gave for an address (migration 097) are never asked again.
   const addressZones = await loadAddressZones(q, orgId);
   const whereWorking = await workingZones(q, orgId, evaluated, addressZones, opts);
+  const allIssues = issues;
   const sessions = []; // billable or calc-blocked, not skipped
-  for (const { ev, res } of evaluated) {
+  for (const { ev, res, context } of evaluated) {
     if (res.state === 'SKIP') continue;
     const p = ev.client_id ? profiles.get(ev.client_id) : null;
-    const entry = { ev, res, profile: p, blocked: res.state === 'ISSUE', recipientIssues: [] };
+    const entry = { ev, res, profile: p, blocked: res.state === 'ISSUE', recipientIssues: [], context: !!context };
+    // Day context is priced to shape the day; what it would raise belongs to its own client's run.
+    const issues = context ? new Issues.IssueCollector() : allIssues;
     if (p) {
       // An event already blocked (no location, no client…) is not zoned — its own issue says why.
       const zone = res.state === 'ISSUE' ? { mmm: null } : pricedZone(ev, res, p, sessionZone(ev, res, p, addressZones), whereWorking);
@@ -821,6 +851,7 @@ async function prepare(q, orgId, opts) {
     if (rep.mixedZones) {
       // Rule 10 (owner decision): draft it, but leave it for review with a note.
       for (const s of d.list) {
+        if (s.context) continue;
         issues.raise('TRAVEL_MIXED_ZONE_DAY', { eventId: s.ev.id, clientId: s.ev.client_id, practitionerId: d.userId, serviceDate: d.date,
           message: `${S.displayDate(d.date)} (${d.list[0].ev.practitioner_name}) mixes MMM zones (${rep.zoneGroups.map(g => ({ A: 'MMM1–3', B: 'MMM4–5', R: 'MMM6–7' })[g]).join(', ')}). Travel was drafted with each metro client at the lesser of the drive in and their normal commute — see the reviewer notes on the travel line before sending.`,
           fixTarget: { kind: 'event', eventId: s.ev.id, date: d.date } });
@@ -905,10 +936,11 @@ async function prepare(q, orgId, opts) {
   //    client on the session's day or within the following week, or a case-noting
   //    line added on the invoice. Missing → a warning with a quick fix (never blocks).
   if (opts.progress) opts.progress('Checking case notes');
-  await checkCaseNotes(q, orgId, sessions, issues, { tz, practitionerIds: opts.practitionerIds });
+  const ownSessions = sessions.filter(s => !s.context);
+  await checkCaseNotes(q, orgId, ownSessions, issues, { tz, practitionerIds: opts.practitionerIds });
 
-  const skippedEvents = evaluated.filter(x => x.res.state === 'SKIP').map(x => ({ ev: x.ev, reason: x.res.reason }));
-  return { settings, tz, now, sessions, nf2f, activities, issues, summary, profiles, dayPlans, skippedEvents, notYet, skippedBlocks, deferredDays: [...days.keys()].filter(k => !dayPlans.some(d => `${d.userId}|${d.date}` === k)),
+  const skippedEvents = evaluated.filter(x => !x.context && x.res.state === 'SKIP').map(x => ({ ev: x.ev, reason: x.res.reason }));
+  return { settings, tz, now, sessions: ownSessions, nf2f, activities, issues, summary, profiles, dayPlans, skippedEvents, notYet, skippedBlocks, deferredDays: [...days.keys()].filter(k => !dayPlans.some(d => `${d.userId}|${d.date}` === k)),
     splose: { status: splose.status, invoicedEventIds: sploseInvoicedEventIds, invoicedActivityIds: sploseInvoicedActivityIds, matches: sploseMatches,
       activitiesJudged: SPLOSE_ACTIVITIES_BILLED ? splose.status === 'OK' && !eventScoped : !eventScoped } };
 }
