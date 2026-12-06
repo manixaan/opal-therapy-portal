@@ -606,19 +606,29 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   if (!it) return res.status(404).json({ error: 'Attention item not found' });
   const body = req.body || {};
   const o = orgId(req); const u = req.user.id;
+  // A fix that writes the answer onto the session, the address memory or the
+  // item itself is only taken while the item is still open: a list loaded before
+  // the calendar (or someone else) fixed it must not overwrite that fix [ATTENTION-1].
+  const ALREADY_FIXED = { error: 'This item is already fixed — reload Needs attention', code: 'ALREADY_FIXED' };
+  const writesFromForm = ['EVENT_NO_LOCATION', 'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW'].includes(it.issue_type)
+    || (it.issue_type === 'CASE_NOTE_MISSING' && body.leaveOff);
+  if (writesFromForm && it.status !== 'OPEN') return res.status(409).json(ALREADY_FIXED);
   if (QF.RECIPIENT_ISSUES.includes(it.issue_type)) {
     if (!it.client_id) return res.status(409).json({ error: 'This item has no client' });
     return res.json(await Life.withTx(pool, tx => QF.applyProfileToDrafts(tx, { orgId: o, userId: u, clientId: it.client_id })));
   }
   if (it.issue_type === 'CASE_NOTE_MISSING') {
     if (body.leaveOff) {
-      await Life.withTx(pool, async tx => {
-        await tx.query(
+      const done = await Life.withTx(pool, async tx => {
+        const { rowCount } = await tx.query(
           `UPDATE billing_issues SET status = 'DISMISSED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = 'No case noting for this session'
             WHERE id = $1 AND organisation_id = $2 AND status = 'OPEN'`, [it.id, o, u]);
+        if (!rowCount) return false;
         await recordAudit(tx, { orgId: o, actorUserId: u, action: 'billing_issue.dismissed', entityType: 'billing_issue', entityId: it.id,
           after: { issueType: it.issue_type }, reason: 'No case noting for this session' });
+        return true;
       });
+      if (!done) return res.status(409).json(ALREADY_FIXED);
       return res.json({ ok: true, dismissed: true });
     }
     // Case noting is billed only from a case-noting block on the calendar — never typed in here (owner, 1 Dec 2026).
@@ -650,6 +660,12 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     const address = String(body.address || '').trim().slice(0, 500);
     if (address.length < 5) return res.status(400).json({ error: 'Enter the session address' });
     const out = await Life.withTx(pool, async tx => {
+      const { rows: [cur] } = await tx.query(
+        `SELECT e.id, e.location, e.manual_location FROM events e JOIN users u ON u.id = e.user_id
+          WHERE e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE FOR UPDATE OF e`, [it.event_id, o]);
+      if (!cur) return null;
+      // The session got its address meanwhile (on the calendar, or a double-submit): keep it [ATTENTION-1].
+      if (DR.eventAddress(cur)) return { conflict: true };
       const { rows: [ev] } = await tx.query(
         `UPDATE events e SET location = $3 FROM users u
           WHERE u.id = e.user_id AND e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE
@@ -669,6 +685,7 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
       return { eventId: ev.id, otherSessions: clientSessions.length };
     });
     if (!out) return res.status(404).json({ error: 'Session not found' });
+    if (out.conflict) return res.status(409).json({ error: 'This session already has an address — reload Needs attention', code: 'ALREADY_FIXED' });
     return res.json({ ok: true, ...out });
   }
   // A session's zone: set it, and remember it for the address (migration 097).
