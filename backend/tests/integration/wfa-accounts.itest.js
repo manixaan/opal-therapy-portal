@@ -929,3 +929,177 @@ describe('R2 retest probes', () => {
     expect((await userRow(owner.id)).employment_type).not.toBe('contractor');
   });
 });
+
+// ═══ DECISION ACCOUNTS-10 — a leaver's unreviewed case-note drafts ═════════
+// Owner decision 7 Dec 2026: the owner can approve, reassign (to an active,
+// non-contractor therapist in the same practice) or archive the unreviewed
+// drafts of a suspended or deactivated author. Owner only, same practice
+// only, leavers only; every action audited with actor, original and new author.
+describe('DECISION ACCOUNTS-10 owner resolves a leaver\'s unreviewed drafts', () => {
+  async function interaction(userId) {
+    const { rows } = await db.pool.query(
+      `INSERT INTO ai_interactions (user_id, feature, classification, review_status)
+       VALUES ($1, 'case_note_generation', 'clinical', 'review_required') RETURNING id`, [userId]);
+    return rows[0].id;
+  }
+  async function leaverWorld(status = 'deactivated') {
+    const w = await world();
+    const leaver = await person('therapist', w.org.id, { name: 'Lea Leaver' });
+    const iid = await interaction(leaver.id);
+    const d = await seedDraft(leaver.id);
+    await db.pool.query(`UPDATE case_note_drafts SET ai_interaction_id = $2, organisation_id = $3, header = '{"clientName":"Cli Ent"}'::jsonb WHERE id = $1`, [d.id, iid, w.org.id]);
+    await db.pool.query(`UPDATE users SET account_status = $2, is_active = FALSE WHERE id = $1`, [leaver.id, status]);
+    return { ...w, leaver, draft: d, iid };
+  }
+  const draftRow = async (id) => (await db.pool.query('SELECT * FROM case_note_drafts WHERE id = $1', [id])).rows[0];
+  const interactionRow = async (id) => (await db.pool.query('SELECT * FROM ai_interactions WHERE id = $1', [id])).rows[0];
+
+  test.each(RUNS)('list: owner sees a deactivated author\'s unreviewed drafts + eligible assignees only; viewing audited (run %i)', async () => {
+    const { org, owner, ownerAgent, leaver, draft } = await leaverWorld();
+    const good = await person('therapist', org.id, { name: 'Gina Good' });
+    const contractor = await person('therapist', org.id, { name: 'Con Tractor' });
+    await db.pool.query(`UPDATE users SET employment_type = 'contractor' WHERE id = $1`, [contractor.id]);
+    await person('read_only', org.id, { name: 'Rhea Readonly' });
+    await person('admin', org.id, { name: 'Adam Admin' });
+    await person('therapist', org.id, { name: 'Gone Too', account_status: 'deactivated', is_active: false });
+    // Reviewed / archived drafts of the leaver are not listed.
+    const approved = await seedDraft(leaver.id);
+    await db.pool.query(`UPDATE case_note_drafts SET review_status = 'approved', reviewed_by = $2, reviewed_at = NOW() WHERE id = $1`, [approved.id, leaver.id]);
+    const archived = await seedDraft(leaver.id);
+    await db.pool.query(`UPDATE case_note_drafts SET status = 'archived' WHERE id = $1`, [archived.id]);
+
+    const r = await ownerAgent.get(`/api/admin/leaver-case-notes?userId=${leaver.id}`);
+    expect(r.status).toBe(200);
+    expect(r.body.drafts.map((d) => d.id)).toEqual([draft.id]);
+    expect(r.body.drafts[0]).toEqual(expect.objectContaining({ noteBody: 'Original wording.', author: expect.objectContaining({ id: leaver.id, accountStatus: 'deactivated' }) }));
+    expect(r.body.assignees.map((a) => a.id)).toEqual([good.id]);
+    const all = await ownerAgent.get('/api/admin/leaver-case-notes');
+    expect(all.status).toBe(200);
+    expect(all.body.drafts.map((d) => d.id)).toEqual([draft.id]);
+    const a = await audits('case_note.leaver_drafts_viewed');
+    expect(a).toHaveLength(2);
+    expect(a[0].actor_user_id).toBe(owner.id);
+    expect(a[0].metadata).toEqual(expect.objectContaining({ authorId: leaver.id, count: 1 }));
+  });
+
+  test.each(RUNS)('approve: owner becomes reviewer on draft and interaction; audited with original author; second approve 409 (run %i)', async () => {
+    const { owner, ownerAgent, leaver, draft, iid } = await leaverWorld('suspended');
+    const r = await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/approve`);
+    expect(r.status).toBe(200);
+    expect(r.body.caseNoteDraft.reviewStatus).toBe('approved');
+    expect(await draftRow(draft.id)).toEqual(expect.objectContaining({ review_status: 'approved', reviewed_by: owner.id, status: 'draft', user_id: leaver.id }));
+    expect(await interactionRow(iid)).toEqual(expect.objectContaining({ review_status: 'approved', reviewed_by: owner.id }));
+    const a = await audits('case_note.leaver_draft_approved', draft.id);
+    expect(a).toHaveLength(1);
+    expect(a[0].actor_user_id).toBe(owner.id);
+    expect(a[0].metadata).toEqual(expect.objectContaining({ originalAuthorId: leaver.id, newAuthorId: null, interactionSynced: true }));
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/approve`)).status).toBe(409);
+    expect(await audits('case_note.leaver_draft_approved', draft.id)).toHaveLength(1);
+  });
+
+  test.each(RUNS)('archive: archived and resolved as rejected by the owner; audited; then 409 (run %i)', async () => {
+    const { owner, ownerAgent, leaver, draft, iid } = await leaverWorld();
+    const r = await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/archive`);
+    expect(r.status).toBe(200);
+    expect(await draftRow(draft.id)).toEqual(expect.objectContaining({ status: 'archived', review_status: 'rejected', reviewed_by: owner.id }));
+    expect(await interactionRow(iid)).toEqual(expect.objectContaining({ review_status: 'rejected', reviewed_by: owner.id }));
+    const a = await audits('case_note.leaver_draft_archived', draft.id);
+    expect(a).toHaveLength(1);
+    expect(a[0].metadata).toEqual(expect.objectContaining({ originalAuthorId: leaver.id, newAuthorId: null }));
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/archive`)).status).toBe(409);
+  });
+
+  test.each(RUNS)('reassign: the draft becomes the new therapist\'s to edit and approve; interaction follows; audited with all three ids (run %i)', async () => {
+    const { org, owner, ownerAgent, leaver, draft, iid } = await leaverWorld();
+    const t = await person('therapist', org.id, { name: 'Nina New' });
+    const r = await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/reassign`).send({ toUserId: t.id });
+    expect(r.status).toBe(200);
+    expect(r.body.caseNoteDraft).toEqual(expect.objectContaining({ reassignedFromUserId: leaver.id, reviewStatus: 'review_required' }));
+    expect(await draftRow(draft.id)).toEqual(expect.objectContaining({ user_id: t.id, reassigned_from_user_id: leaver.id, reassigned_by: owner.id, status: 'draft' }));
+    const a = await audits('case_note.leaver_draft_reassigned', draft.id);
+    expect(a).toHaveLength(1);
+    expect(a[0].actor_user_id).toBe(owner.id);
+    expect(a[0].metadata).toEqual(expect.objectContaining({ originalAuthorId: leaver.id, newAuthorId: t.id }));
+    // Owner can no longer act: the draft now belongs to an active therapist.
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/approve`)).status).toBe(403);
+    // The new author sees, edits and approves it; the leaver's interaction syncs.
+    const tAgent = await login(t);
+    expect((await tAgent.get('/api/mobile/case-note-drafts')).body.caseNoteDrafts.map((d) => d.id)).toContain(draft.id);
+    expect((await tAgent.patch(`/api/mobile/case-note-drafts/${draft.id}`).send({ noteBody: 'Finished by Nina.' })).status).toBe(200);
+    const ap = await tAgent.post(`/api/mobile/case-note-drafts/${draft.id}/review`).send({ decision: 'approved' });
+    expect(ap.status).toBe(200);
+    expect(await draftRow(draft.id)).toEqual(expect.objectContaining({ review_status: 'approved', reviewed_by: t.id, note_body: 'Finished by Nina.' }));
+    expect(await interactionRow(iid)).toEqual(expect.objectContaining({ review_status: 'approved', reviewed_by: t.id }));
+    expect((await audits('mobile.case_note_reviewed', draft.id))[0].metadata).toEqual(expect.objectContaining({ interactionSynced: true }));
+    // An edit after approval voids it on the leaver's interaction too.
+    expect((await tAgent.patch(`/api/mobile/case-note-drafts/${draft.id}`).send({ noteBody: 'Changed again.' })).status).toBe(200);
+    expect((await interactionRow(iid)).review_status).toBe('review_required');
+  });
+
+  test.each(RUNS)('reassign refused: deactivated, suspended, contractor, read_only, admin, other practice, malformed, missing (run %i)', async () => {
+    const { org, ownerAgent, leaver, draft } = await leaverWorld();
+    const other = await seedOrganisation('Elsewhere');
+    const bad = {
+      deactivated: await person('therapist', org.id, { account_status: 'deactivated', is_active: false }),
+      suspended: await person('therapist', org.id, { account_status: 'suspended', is_active: false }),
+      contractor: await person('therapist', org.id),
+      read_only: await person('read_only', org.id),
+      admin: await person('admin', org.id),
+    };
+    await db.pool.query(`UPDATE users SET employment_type = 'contractor' WHERE id = $1`, [bad.contractor.id]);
+    for (const [label, u] of Object.entries(bad)) {
+      const r = await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/reassign`).send({ toUserId: u.id });
+      expect([label, r.status, r.body.code]).toEqual([label, 409, 'assignee_not_eligible']);
+    }
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/reassign`).send({ toUserId: leaver.id })).status).toBe(409);
+    const foreign = await person('therapist', other.id);
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/reassign`).send({ toUserId: foreign.id })).status).toBe(404);
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/reassign`).send({ toUserId: 'nope' })).status).toBe(400);
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/reassign`).send({})).status).toBe(400);
+    expect(await draftRow(draft.id)).toEqual(expect.objectContaining({ user_id: leaver.id, reassigned_from_user_id: null }));
+    expect(await audits('case_note.leaver_draft_reassigned')).toHaveLength(0);
+  });
+
+  test.each(RUNS)('403/404: non-owner roles 403, anonymous 401, active author 403, other practice 404, malformed id 404 (run %i)', async () => {
+    const { org, ownerAgent, draft } = await leaverWorld();
+    for (const role of ['admin', 'therapist', 'read_only']) {
+      const a = await login(await person(role, org.id));
+      expect((await a.get('/api/admin/leaver-case-notes')).status).toBe(403);
+      for (const act of ['approve', 'archive', 'reassign']) {
+        expect((await a.post(`/api/admin/leaver-case-notes/${draft.id}/${act}`).send({})).status).toBe(403);
+      }
+    }
+    expect((await request(srv).get('/api/admin/leaver-case-notes')).status).toBe(401);
+    // An active therapist's drafts stay author-only.
+    const active = await person('therapist', org.id);
+    const own = await seedDraft(active.id);
+    expect((await ownerAgent.get(`/api/admin/leaver-case-notes?userId=${active.id}`)).status).toBe(403);
+    for (const act of ['approve', 'archive']) {
+      const r = await ownerAgent.post(`/api/admin/leaver-case-notes/${own.id}/${act}`);
+      expect([act, r.status, r.body.code]).toEqual([act, 403, 'author_active']);
+    }
+    const t2 = await person('therapist', org.id);
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${own.id}/reassign`).send({ toUserId: t2.id })).status).toBe(403);
+    expect((await ownerAgent.get('/api/admin/leaver-case-notes')).body.drafts.map((d) => d.id)).not.toContain(own.id);
+    // Another practice's leaver: invisible and untouchable.
+    const other = await seedOrganisation('Elsewhere');
+    const foreignLeaver = await person('therapist', other.id, { account_status: 'deactivated', is_active: false });
+    const foreignDraft = await seedDraft(foreignLeaver.id);
+    expect((await ownerAgent.get(`/api/admin/leaver-case-notes?userId=${foreignLeaver.id}`)).status).toBe(404);
+    for (const act of ['approve', 'archive', 'reassign']) {
+      expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${foreignDraft.id}/${act}`).send({ toUserId: t2.id })).status).toBe(404);
+    }
+    expect((await ownerAgent.get('/api/admin/leaver-case-notes')).body.drafts.map((d) => d.id)).toEqual([draft.id]);
+    expect((await ownerAgent.post('/api/admin/leaver-case-notes/not-a-uuid/approve')).status).toBe(404);
+    expect((await ownerAgent.get('/api/admin/leaver-case-notes?userId=not-a-uuid')).status).toBe(404);
+    expect(await draftRow(own.id)).toEqual(expect.objectContaining({ review_status: 'review_required', status: 'draft' }));
+    expect(await draftRow(foreignDraft.id)).toEqual(expect.objectContaining({ review_status: 'review_required', status: 'draft' }));
+  });
+
+  test.each(RUNS)('a re-activated author takes their drafts back: owner actions then 403 (run %i)', async () => {
+    const { ownerAgent, leaver, draft } = await leaverWorld('suspended');
+    expect((await ownerAgent.patch(`/api/admin/users/${leaver.id}/activate`)).status).toBe(200);
+    expect((await ownerAgent.post(`/api/admin/leaver-case-notes/${draft.id}/approve`)).status).toBe(403);
+    expect((await draftRow(draft.id)).review_status).toBe('review_required');
+  });
+});

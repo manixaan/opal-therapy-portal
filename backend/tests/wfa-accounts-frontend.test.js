@@ -173,3 +173,84 @@ describe('DECISION ACCOUNTS-12 the Contractor switch shows only for therapists',
     expect(r.fullTimeBtn).not.toBeNull();
   });
 });
+
+// ACCOUNTS-10 (owner decision 7 Dec 2026): a leaver's side panel lists their
+// unreviewed case notes with Approve / Hand over / Archive; each button ends
+// in a toast and a reload of the list, success or refusal.
+describe('ACCOUNTS-10 leaver\'s unreviewed case notes in the people panel', () => {
+  const LEAVER = {
+    kind: 'user', id: '22222222-2222-4222-8222-222222222222', email: 'l@x.test', name: 'Lea',
+    role: 'therapist', accountStatus: 'deactivated', isActive: false, emailVerified: true,
+    therapistProfile: { exists: true }, splosePractitionerId: null, employmentType: 'full_time',
+    pendingTimesheets: 0, outlook: { connected: false }, invite: null, isMe: false,
+  };
+  const DRAFT = { id: '33333333-3333-4333-8333-333333333333', header: { clientName: 'Cli <b>Ent</b>' }, noteBody: 'Note <script>x</script>', reviewStatus: 'review_required', createdAt: '2026-12-01T00:00:00Z' };
+  const NINA = { id: '44444444-4444-4444-8444-444444444444', name: 'Nina', role: 'therapist' };
+  const json = (status, body) => Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) });
+
+  let window; let document; let actionReply;
+  async function openPanel() {
+    const dom = new JSDOM('<!doctype html><body><div id="people-root"></div></body>', { runScripts: 'outside-only', url: 'http://localhost/' });
+    window = dom.window; document = window.document;
+    window.APP_USER = { role: 'owner', id: 'owner-1' };
+    // The shell's escaper (mockup_v3.html) — people.js relies on it for every value.
+    window.escapeHtml = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    window.showToast = jest.fn();
+    window.portalConfirm = jest.fn(() => Promise.resolve(true));
+    window.fetch = jest.fn((url) => {
+      const u = String(url);
+      if (u.includes('/api/admin/people')) return json(200, { people: [LEAVER] });
+      if (u.includes('/api/splose/practitioners')) return json(200, { data: [] });
+      if (u.includes('/api/admin/leaver-case-notes?userId=')) return json(200, { drafts: [DRAFT], assignees: [NINA] });
+      if (u.includes('/api/admin/leaver-case-notes/')) return actionReply(u);
+      return json(200, {});
+    });
+    window.eval(PEOPLE_JS);
+    await window.People.load();
+    window.People.open(LEAVER.id);
+    for (let i = 0; i < 5; i++) await flush();
+  }
+
+  test('lists the draft escaped, with the eligible assignee', async () => {
+    actionReply = () => json(200, { ok: true });
+    await openPanel();
+    const box = document.getElementById('ppl-leaver-notes');
+    expect(box.textContent).toContain('Cli <b>Ent</b>');
+    expect(box.querySelector('script')).toBeNull();
+    expect([...box.querySelectorAll('[data-leaver-to] option')].map((o) => o.value)).toEqual(['', NINA.id]);
+    expect(box.querySelector('[data-leaver-act="reassign"]').disabled).toBe(true);
+  });
+
+  test('Hand over posts toUserId and toasts success', async () => {
+    actionReply = () => json(200, { caseNoteDraft: {} });
+    await openPanel();
+    const sel = document.querySelector('[data-leaver-to]');
+    sel.value = NINA.id; sel.dispatchEvent(new window.Event('change'));
+    document.querySelector('[data-leaver-act="reassign"]').click();
+    for (let i = 0; i < 5; i++) await flush();
+    const call = window.fetch.mock.calls.find((c) => String(c[0]).endsWith('/reassign'));
+    expect(JSON.parse(call[1].body)).toEqual({ toUserId: NINA.id });
+    expect(window.showToast).toHaveBeenCalledWith('Case note handed to Nina', false);
+  });
+
+  test('a refusal restores the button and shows the server message', async () => {
+    actionReply = () => json(403, { error: 'This therapist is still active', code: 'author_active' });
+    await openPanel();
+    const btn = document.querySelector('[data-leaver-act="approve"]');
+    btn.click();
+    for (let i = 0; i < 5; i++) await flush();
+    expect(window.showToast).toHaveBeenCalledWith('This therapist is still active', true);
+    expect(btn.disabled).toBe(false);
+    expect(btn.textContent).toBe('Approve');
+  });
+
+  test('a network failure restores the button with the unknown-outcome toast', async () => {
+    actionReply = () => Promise.reject(new Error('offline'));
+    await openPanel();
+    const btn = document.querySelector('[data-leaver-act="archive"]');
+    btn.click();
+    for (let i = 0; i < 5; i++) await flush();
+    expect(btn.disabled).toBe(false);
+    expect(window.showToast.mock.calls.pop()[1]).toBe(true);
+  });
+});

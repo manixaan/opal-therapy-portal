@@ -63,6 +63,10 @@
 .ppl-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 .ppl-actions .btn, .ppl-inline .btn { font-size: 12.5px; }
 .ppl-danger { color: var(--danger); border-color: var(--danger); }
+.ppl-leaver-note { padding: 10px 0; border-top: 1px dashed var(--border); }
+.ppl-leaver-note:first-of-type { border-top: 0; }
+.ppl-leaver-note details summary { cursor: pointer; font-size: 12.5px; color: var(--accent); }
+.ppl-leaver-body { white-space: pre-wrap; font-size: 12.5px; color: var(--ink); background: var(--panel-sunk); border-radius: 8px; padding: 8px 10px; margin-top: 6px; max-height: 260px; overflow-y: auto; }
 
 @media (max-width: 640px) {
   .ppl-panel { width: 100vw; }

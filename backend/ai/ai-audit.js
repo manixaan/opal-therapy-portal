@@ -316,8 +316,20 @@ async function record({ actorUserId, organisationId, event } = {}) {
  * AI-assisted document — the moment a draft stops being a draft.
  *
  * Scoped to the acting user so one therapist cannot approve another's work.
+ *
+ * authorUserIds (optional, ACCOUNTS-10): the users the interaction may belong
+ * to when the reviewer is not its generator — an owner resolving a leaver's
+ * draft, or a therapist reviewing a draft reassigned to them. The caller
+ * passes the draft's recorded authors; the match stays scoped to them, never
+ * to "any interaction with this id".
  */
-async function markReviewed({ interactionId, reviewedBy, decision } = {}) {
+function scopedAuthors(authorUserIds) {
+  if (!Array.isArray(authorUserIds)) return null;
+  const ids = [...new Set(authorUserIds.filter(Boolean).map(String))];
+  return ids.length ? ids : null;
+}
+
+async function markReviewed({ interactionId, reviewedBy, decision, authorUserIds } = {}) {
   if (!['approved', 'rejected'].includes(decision)) {
     throw new Error('invalid_review_decision');
   }
@@ -329,6 +341,16 @@ async function markReviewed({ interactionId, reviewedBy, decision } = {}) {
   }
   // eslint-disable-next-line global-require
   const db = require('../database');
+  const authors = scopedAuthors(authorUserIds);
+  if (authors) {
+    const { rowCount } = await db.pool.query(
+      `UPDATE ai_interactions
+          SET review_status = $1, reviewed_by = $2, reviewed_at = NOW()
+        WHERE id = $3 AND user_id = ANY($4::uuid[])`,
+      [decision, reviewedBy, interactionId, authors]
+    );
+    return rowCount > 0;
+  }
   const { rowCount } = await db.pool.query(
     `UPDATE ai_interactions
         SET review_status = $1, reviewed_by = $2, reviewed_at = NOW()
@@ -346,7 +368,7 @@ async function markReviewed({ interactionId, reviewedBy, decision } = {}) {
  *
  * Scoped to the acting user, like markReviewed.
  */
-async function reopenReview({ interactionId, userId } = {}) {
+async function reopenReview({ interactionId, userId, authorUserIds } = {}) {
   if (!interactionId || !userId) throw new Error('invalid_review_target');
   if (_sink) {
     await _sink({ actorUserId: userId, event: { eventId: interactionId, status: 'review_required' } });
@@ -354,11 +376,16 @@ async function reopenReview({ interactionId, userId } = {}) {
   }
   // eslint-disable-next-line global-require
   const db = require('../database');
+  const authors = scopedAuthors(authorUserIds);
   const { rowCount } = await db.pool.query(
-    `UPDATE ai_interactions
-        SET review_status = 'review_required', reviewed_by = NULL, reviewed_at = NULL
-      WHERE id = $1 AND user_id = $2`,
-    [interactionId, userId]
+    authors
+      ? `UPDATE ai_interactions
+            SET review_status = 'review_required', reviewed_by = NULL, reviewed_at = NULL
+          WHERE id = $1 AND user_id = ANY($2::uuid[])`
+      : `UPDATE ai_interactions
+            SET review_status = 'review_required', reviewed_by = NULL, reviewed_at = NULL
+          WHERE id = $1 AND user_id = $2`,
+    authors ? [interactionId, authors] : [interactionId, userId]
   );
   return rowCount > 0;
 }
