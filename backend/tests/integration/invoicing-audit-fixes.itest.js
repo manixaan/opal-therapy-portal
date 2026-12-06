@@ -566,6 +566,65 @@ describe('D1–D8 — Xero copies: frozen once Xero may hold one, honest voids, 
     }
   });
 
+  test('D201 — a held copy whose number Xero holds only for someone else: sending again renumbers it, then it sends or voids (3 times)', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const X = fakeXero();
+      const { agent, inv } = await finalised();
+      const realCreate = X.client.createInvoice;
+      X.client.createInvoice = async () => { const e = new Error('timeout'); e.isAxiosError = true; throw e; };   // lost before Xero made it
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).status).toBe(502);
+      X.client.createInvoice = realCreate;
+      foreign(X, inv.invoice_number, `XI-foreign3-${t}`);
+      // Void is refused (never guessed), and says what works.
+      const v0 = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong payer' });
+      expect(v0.status).toBe(409);
+      expect(v0.body.error).toMatch(/Send this invoice again/);
+      // Sending again: the number moves on, the hold is released, Xero is not written.
+      const p = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+      expect(p.status).toBe(409);
+      expect(p.body.code).toBe('XERO_NUMBER_RENUMBERED');
+      const d = (await detail(agent, inv.id)).invoice;
+      expect(d.invoice_number).not.toBe(inv.invoice_number);
+      expect(p.body.error).toContain(d.invoice_number);
+      expect([d.status, d.xero_held]).toEqual(['READY', false]);
+      expect(X.posts).toHaveLength(0);
+      const { rows: [l] } = await db.pool.query(`SELECT state, may_be_in_xero, invoice_number FROM xero_invoice_links WHERE invoice_id = $1`, [inv.id]);
+      expect(l).toEqual({ state: 'FAILED', may_be_in_xero: false, invoice_number: d.invoice_number });
+      const { rows: au } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'invoice.renumbered' AND invoice_id = $1`, [inv.id]);
+      expect(au).toHaveLength(1);
+      if (t % 2 === 0) {
+        // Then it copies to Xero under the new number…
+        const again = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+        expect(again.status).toBe(200);
+        expect(X.posts.map(x => x.InvoiceNumber)).toEqual([d.invoice_number]);
+      } else {
+        // …or voids without touching Xero.
+        const v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong payer' });
+        expect(v.status).toBe(200);
+        expect(X.voids).toEqual([]);
+      }
+      expect(X.invoices.find(i => i.InvoiceID === `XI-foreign3-${t}`).Status).toBe('AUTHORISED');
+    }
+  });
+
+  test('D202 — with copying to Xero off, a copy that never reached Xero voids without Xero (3 times)', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      fakeXero();
+      const { agent, inv } = await finalised('Beta PM');
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).body.code).toBe('XERO_CONTACT_MISSING');
+      process.env.ENABLE_XERO_INVOICE_PUSH = 'false';
+      const v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong payer' });
+      expect(v.status).toBe(200);
+      const { rows: [l] } = await db.pool.query(`SELECT state FROM xero_invoice_links WHERE invoice_id = $1`, [inv.id]);
+      expect(l.state).toBe('VOIDED');
+      const { rows: au } = await db.pool.query(`SELECT after_state FROM billing_audit_events WHERE action = 'invoice.xero_voided' AND invoice_id = $1`, [inv.id]);
+      expect(au.map(a => a.after_state.neverInXero)).toEqual([true]);
+      process.env.ENABLE_XERO_INVOICE_PUSH = 'true';
+    }
+  });
+
   test('D103 — a mismatched copy Xero still holds: sending again says to void it, and Void finishes it (3 times)', async () => {
     for (let t = 0; t < 3; t++) {
       await truncateAll(); require('../../auth')._resetLoginRateLimit();

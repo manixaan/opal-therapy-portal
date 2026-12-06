@@ -269,7 +269,7 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
     const { rows: lines } = await tx.query(
       `SELECT item_code, description, quantity, unit_price, amount, duration_minutes FROM invoice_lines
         WHERE invoice_id = $1 AND line_status = 'ACTIVE' ORDER BY sort_order, created_at`, [invoiceId]);
-    return { inv, lines, key: `${base}-a${attempt}`, knownXeroId: link ? link.xero_invoice_id : null };
+    return { inv, lines, key: `${base}-a${attempt}`, knownXeroId: link ? link.xero_invoice_id : null, wasHeld: linkHeld(link) };
   }).catch(e => {
     if (e && e.code === '23505') throw err(409, 'Another Opal invoice is already linked to this Xero invoice number. Nothing was copied; check the invoice numbering.', 'XERO_NUMBER_CLASH');
     throw e;
@@ -299,6 +299,19 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
     }
     if (existing.length) {
       const same = existing.find(x => x.Contact && x.Contact.ContactID === contactId && M.toCents(x.Total) === totalCents);
+      // A held copy (an earlier create may have reached Xero) whose number Xero
+      // has only for someone else's invoice, and no Xero id: this invoice's copy
+      // is not in Xero (Xero keeps sales invoice numbers unique, and the one with
+      // this number is not this one). If the number has not gone to anyone yet,
+      // the invoice takes the next free number and is no longer held, so it can
+      // be sent again or voided (audit D201). A copy never attempted keeps the
+      // plain refusal: Void and Revert already work for it.
+      if (!same && claim.wasHeld && !claim.knownXeroId) {
+        const moved = await renumberNotInXero(pool, { orgId, userId, invoiceId, number: inv.invoice_number, clash: existing });
+        if (moved) {
+          throw err(409, `Xero already uses invoice number ${moved.from} for another invoice, and this invoice was not in Xero. It is now ${moved.to} — send it again to copy it to Xero under that number, or void it.`, 'XERO_NUMBER_RENUMBERED');
+        }
+      }
       if (!same || existing.length > 1) {
         throw err(409, `Xero already has invoice ${inv.invoice_number} for a different contact or amount. Nothing was copied; check Xero and the invoice numbering.`, 'XERO_NUMBER_CLASH');
       }
@@ -333,6 +346,41 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
   }
 }
 
+/**
+ * A number Xero holds only for another invoice, on an invoice whose copy is not
+ * in Xero (audit D201): the invoice takes the next free number — only while
+ * that number has gone to no one (not emailed, not SMSed, nothing paid) — and
+ * the link is released (not in Xero, nothing to void there). Audited with the
+ * Xero invoice(s) that hold the old number. Returns { from, to } or null when
+ * the number has already gone out (then it stays refused). Its new final PDF
+ * is made when it is next viewed or sent (lifecycle.ensureFinalPdf).
+ */
+async function renumberNotInXero(pool, { orgId, userId, invoiceId, number, clash }) {
+  const out = await withTx(pool, async tx => {
+    const { rows: [inv] } = await tx.query(
+      `SELECT id, invoice_number, status, sent_status, email_send_count, sms_status, amount_paid FROM invoices
+        WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
+    const unsent = inv && inv.status === 'READY' && inv.invoice_number === number
+      && (inv.sent_status === 'NOT_SENT' || (inv.sent_status === 'FAILED' && !(Number(inv.email_send_count) > 0)))
+      && !['SENT', 'SENDING'].includes(inv.sms_status || 'NOT_SENT') && M.toCents(inv.amount_paid || 0) === 0;
+    if (!unsent) return null;
+    const next = await Settings.allocateInvoiceNumber(tx, orgId);
+    await tx.query(`UPDATE invoices SET invoice_number = $2, updated_at = NOW() WHERE id = $1`, [invoiceId, next]);
+    // Its final PDF carries the old number: kept as history, a new one is made below.
+    await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
+    await tx.query(
+      `UPDATE xero_invoice_links SET state = 'FAILED', may_be_in_xero = FALSE, invoice_number = $2,
+              last_error = $3, updated_at = NOW() WHERE invoice_id = $1 AND xero_invoice_id IS NULL`,
+      [invoiceId, next, `Number ${number} is used in Xero by another invoice; renumbered ${next}`]);
+    const held = clash.map(x => ({ xeroInvoiceId: x.InvoiceID, contactId: x.Contact ? x.Contact.ContactID : null, total: x.Total, status: x.Status }));
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.renumbered', entityType: 'invoice', entityId: invoiceId, invoiceId,
+      before: { invoiceNumber: number }, after: { invoiceNumber: next, xeroHoldsOldNumber: held },
+      reason: 'Number already used in Xero by another invoice; this invoice was not in Xero' });
+    return { from: number, to: next };
+  });
+  return out;
+}
+
 /** Before an Opal invoice is emailed: copy it to Xero when that is switched on. */
 async function beforeEmail({ pool, orgId, userId, invoiceId }) {
   if (!isEnabled()) return null;
@@ -349,6 +397,14 @@ async function beforeVoid({ pool, orgId, userId, invoiceId }) {
   const { rows: [link] } = await pool.query(`SELECT * FROM xero_invoice_links WHERE invoice_id = $1 AND organisation_id = $2`, [invoiceId, orgId]);
   if (!link || link.state === 'VOIDED') return null;
   if (isFreshPending(link)) throw err(409, 'This invoice is being copied to Xero; try again in a moment', 'XERO_PENDING');
+  // A copy that never reached Xero (failed before anything was sent, no Xero id)
+  // has nothing to void there, whether copying to Xero is on or off (audit D202).
+  if (!linkHeld(link) && !link.xero_invoice_id) {
+    await markLink(pool, invoiceId, { state: 'VOIDED' });
+    await recordAudit(pool, { orgId, actorUserId: userId, action: 'invoice.xero_voided', entityType: 'invoice', entityId: invoiceId, invoiceId,
+      after: { xeroInvoiceId: null, neverInXero: true } });
+    return { voided: true, xeroTouched: false };
+  }
   if (!isEnabled()) throw err(409, 'This invoice is linked to Xero, and copying to Xero is switched off — void it in Xero first, or switch it back on', 'XERO_PUSH_DISABLED');
   let target = null;
   try {
@@ -378,7 +434,7 @@ async function beforeVoid({ pool, orgId, userId, invoiceId }) {
         && (!contactId || (x.Contact && x.Contact.ContactID === contactId)));
       if (mine.length > 1) throw err(409, `Xero has more than one invoice ${link.invoice_number} that could be this one; void the right one in Xero first, then void it here.`, 'XERO_NUMBER_CLASH');
       if (!mine.length && found.length) {
-        throw err(409, `Xero has invoice ${link.invoice_number} for a different contact or amount — it is not this invoice's copy, so nothing was voided. Check Xero and the invoice numbering.`, 'XERO_NUMBER_CLASH');
+        throw err(409, `Xero has invoice ${link.invoice_number} for a different contact or amount — it is not this invoice's copy, so nothing was voided. Send this invoice again: as it has not gone to anyone, it takes the next free number and is then no longer held, so it can be voided here.`, 'XERO_NUMBER_CLASH');
       }
       target = mine[0] || null;
     }
