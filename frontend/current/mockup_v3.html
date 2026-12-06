@@ -13571,6 +13571,12 @@ async function confirmBooking() {
     // the day's base — and is saved with that address, so it shows on the
     // event and needs no travel. Own calendar only; typing one overrides it.
     const _ownCal = !_bspSelectedTherapist || !_bspSelectedTherapist.userId || String(_bspSelectedTherapist.userId) === String(window.APP_USER?.id);
+    // Booked onto another person's calendar (a Scheduling Assistant hand-off,
+    // "Booking for: <therapist>"): every non-client block goes there, not only
+    // a travel block (audit OWNERCAL-4), and — like the client path's
+    // _bookedFor — none of the viewer's own-row follow-ups run for it
+    // (OWNERCAL-5): no undo, no tile on the viewer's week, no swap.
+    const _handedTo = !_ownCal ? (_bspSelectedTherapist.displayName || 'the selected therapist') : null;
     if (!_travelRoute && !_location && !_unsureNc && _ownCal && typeof whereAtMin === 'function') {
       const _here = whereAtMin(t.day, t.startH * 60 + (t.startM || 0));
       if (_here && _here.address) _location = _here.address;
@@ -13610,9 +13616,9 @@ async function confirmBooking() {
           body: JSON.stringify({
             title: outlookTitle, startTime: t.startISO, endTime: t.endISO, categories: [outlookCategory],
             ...(_location ? { location: _location } : {}),
-            // A travel block goes on the calendar it is booked for (the
+            // Every block goes on the calendar it is booked for (the
             // Scheduling Assistant's handoff), like a client booking does.
-            ...(_travelRoute && _bspSelectedTherapist && _bspSelectedTherapist.userId ? { targetTherapistUserId: _bspSelectedTherapist.userId } : {}),
+            ...(!_ownCal && _bspSelectedTherapist && _bspSelectedTherapist.userId ? { targetTherapistUserId: _bspSelectedTherapist.userId } : {}),
             ...(_leaf ? { booking: _nfClients
               ? { kind: bookingKindForSave(), clients: _nfClients, ...bookingEiFields() }
               : { kind: bookingKindForSave(), clientId: _client ? String(_client.id) : null, clientName: _clientName || null,
@@ -13624,7 +13630,8 @@ async function confirmBooking() {
         if (oResp.ok) {
           outlookId = oResult.outlookId || null;
           newDbId   = oResult.dbId || null;
-          __registerBookingUndo(oResult.dbId, outlookTitle);
+          // Undo only for the viewer's own row (the client path's rule).
+          if (_ownCal) __registerBookingUndo(oResult.dbId, outlookTitle);
           if (window.SploseSync) window.SploseSync.refresh(); // the Sync Splose count follows at once
         } else if (bookingOutcomeUnknown(oResp.status)) {
           saveErr = BOOKING_UNKNOWN;
@@ -13647,7 +13654,8 @@ async function confirmBooking() {
 
       // Add to local calendar canvas — only on the week it belongs to (a user
       // who moved weeks mid-save must not see it drawn on theirs; U-14).
-      const col = (!t.dateStr || __isVisibleWeekDate(t.dateStr)) ? document.getElementById('day-' + t.day) : null;
+      // Another therapist's row is never drawn on the viewer's own grid.
+      const col = (_ownCal && (!t.dateStr || __isVisibleWeekDate(t.dateStr))) ? document.getElementById('day-' + t.day) : null;
       if (col) {
         // The optimistic tile is the saved row, stamped like a loaded Outlook
         // tile so the reload below replaces it — unstamped, it stayed beside
@@ -13681,7 +13689,8 @@ async function confirmBooking() {
       // No success modal — land the user straight on the calendar with the
       // new event in view; a quiet toast confirms the write.
       if (newDbId && _chainNc && typeof travelChainInherit === 'function') await travelChainInherit(newDbId, _chainNc);
-      if (window.__bspSwap) __bspFinishSwap(newDbId);
+      // Swap type: only a booking on the viewer's own calendar replaces theirs.
+      if (window.__bspSwap) { if (!_ownCal) window.__bspSwap = null; else __bspFinishSwap(newDbId); }
       WIZARD_BOOKED = true;
       resetBtn();
       if (typeof resetWizard === 'function') resetWizard();
@@ -13693,7 +13702,8 @@ async function confirmBooking() {
       // reload landed (C-13). The reload then redraws just the changed day.
       if (!_stay && t?.dateStr && typeof gotoWeekOf === 'function' && !__isVisibleWeekDate(t.dateStr)) gotoWeekOf(t.dateStr);
       if (typeof loadOutlookEventsToCalendar === 'function') loadOutlookEventsToCalendar();
-      showToast(`${outlookTitle} added`, outlookId ? 'Also added to Outlook' : 'Saved in the portal calendar');
+      if (_handedTo) showToast(`${outlookTitle} added to ${_handedTo}'s calendar`, 'Open All therapists (Master view) to see it');
+      else showToast(`${outlookTitle} added`, outlookId ? 'Also added to Outlook' : 'Saved in the portal calendar');
       if (newDbId && _repeatRuleNow && window.Recurrence) window.Recurrence.afterBooked(newDbId, _repeatRuleNow);
 
       // Note: no manual delta sync needed — the backend POST /api/outlook/events
