@@ -1452,14 +1452,17 @@ router.patch('/api/admin/users/:id/approve', requireAuth, requireRole('owner'), 
       `UPDATE users SET account_status = 'active', approved_by_user_id = $1, approved_at = NOW(),
                         is_active = TRUE, updated_at = NOW()
          WHERE id = $2 AND account_status = 'pending_approval'
+           AND organisation_id IS NOT DISTINCT FROM $3
          RETURNING id, email, name, display_name, role`,
-      [req.user.id, id]
+      [req.user.id, id, req.user.organisation_id || null]
     );
     if (!rows[0]) {
       // pending_verification is deliberately NOT approvable (audit H-1):
       // approving it skipped the only proof that the person who registered
       // holds the mailbox — someone else could have registered that address.
-      const cur = await pool.query('SELECT account_status FROM users WHERE id = $1', [id]).catch(() => ({ rows: [] }));
+      const cur = await pool.query(
+        'SELECT account_status FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2',
+        [id, req.user.organisation_id || null]).catch(() => ({ rows: [] }));
       if (cur.rows[0]?.account_status === 'pending_verification') {
         return res.status(409).json({
           error: 'This account is waiting for its owner to verify their email address. It can be approved once they have clicked the link in the verification email.',
@@ -1651,8 +1654,10 @@ router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), req
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot change your own role' });
   try {
     const { rows } = await pool.query(
-      `UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2 RETURNING id, email, role`,
-      [role, id]
+      `UPDATE users SET role = $1, updated_at = NOW()
+        WHERE id = $2 AND organisation_id IS NOT DISTINCT FROM $3
+        RETURNING id, email, role`,
+      [role, id, req.user.organisation_id || null]
     );
     if (!rows[0]) return res.status(404).json({ error: 'User not found' });
 
@@ -1705,9 +1710,22 @@ async function releaseOutlookConnection(userId) {
   return rows[0];
 }
 
+/**
+ * Owner account actions only ever touch people in the caller's own
+ * organisation — the same scope as GET /api/admin/people, employment-type and
+ * the owner Splose link (audit ACCOUNTS-2). Someone elsewhere is "not found".
+ */
+async function userInCallersOrg(req, userId) {
+  const { rows } = await pool.query(
+    'SELECT 1 FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2',
+    [userId, req.user.organisation_id || null]);
+  return rows.length > 0;
+}
+
 router.post('/api/admin/users/:id/release-outlook', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   try {
+    if (!(await userInCallersOrg(req, id))) return res.status(404).json({ error: 'User not found' });
     const released = await releaseOutlookConnection(id);
     if (!released) return res.status(404).json({ error: 'User not found' });
     await require('./database').logAuditEvent({
@@ -1740,8 +1758,9 @@ router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), 
                         suspended_by_user_id = $1, suspended_at = NOW(), suspended_reason = $2,
                         updated_at = NOW()
          WHERE id = $3 AND account_status = 'active'
+           AND organisation_id IS NOT DISTINCT FROM $4
          RETURNING id, email, name`,
-      [req.user.id, reason || null, id]
+      [req.user.id, reason || null, id, req.user.organisation_id || null]
     );
     if (!rows[0]) return res.status(404).json({ error: 'User not found or not active' });
 
@@ -1777,8 +1796,9 @@ router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'),
                         suspended_by_user_id = NULL, suspended_at = NULL, suspended_reason = NULL,
                         updated_at = NOW()
          WHERE id = $1 AND account_status IN ('suspended','deactivated')
+           AND organisation_id IS NOT DISTINCT FROM $2
          RETURNING id, email, name`,
-      [id]
+      [id, req.user.organisation_id || null]
     );
     if (!rows[0]) return res.status(404).json({ error: 'User not found or already active' });
 
@@ -1806,8 +1826,9 @@ router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'
   try {
     const { rows } = await pool.query(
       `UPDATE users SET account_status = 'deactivated', is_active = FALSE, updated_at = NOW()
-         WHERE id = $1 RETURNING id, email, name, m365_object_id, m365_disabled_at`,
-      [id]
+         WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2
+         RETURNING id, email, name, m365_object_id, m365_disabled_at`,
+      [id, req.user.organisation_id || null]
     );
     if (!rows[0]) return res.status(404).json({ error: 'User not found' });
 
