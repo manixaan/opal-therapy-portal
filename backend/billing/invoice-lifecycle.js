@@ -107,6 +107,9 @@ function displayStatusOf(inv, today) {
 const NUMBER_ORDER = "NULLIF(substring(i.invoice_number from '([0-9]+)$'), '')::numeric";
 const LIST_SORTS = { number: NUMBER_ORDER, issue: 'i.issue_date', due: 'i.due_date', total: 'i.total', client: 'LOWER(i.client_name)' };
 
+/** A typed search is matched literally: %, _ and backslash are not wildcards (audit E7). */
+const likeEscape = s => s.replace(/[\\%_]/g, c => '\\' + c);
+
 async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
   const params = [orgId];
   const where = ['i.organisation_id = $1'];
@@ -131,7 +134,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(f.eventId))) where.push('FALSE');
     else add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.calendar_event_id = ?::uuid AND l.line_status <> 'VOIDED')`, f.eventId);
   }
-  if (f.payer) add('LOWER(i.payer_name) LIKE ?', `%${String(f.payer).toLowerCase()}%`);
+  if (f.payer) add(`LOWER(i.payer_name) LIKE ? ESCAPE '\\'`, `%${likeEscape(String(f.payer).toLowerCase())}%`);
   if (f.from) add('i.issue_date >= ?::date', f.from);
   if (f.to) add('i.issue_date <= ?::date', f.to);
   if (f.trip === 'true' || f.trip === true) where.push('i.trip_id IS NOT NULL');
@@ -139,10 +142,10 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
   if (f.mmm) add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.mmm_zone = ?::smallint AND l.line_status = 'ACTIVE')`, Number(f.mmm));
   if (f.stale === 'true') where.push('(i.is_stale OR i.source_changed_after_finalise)');
   if (f.q) {
-    params.push(`%${String(f.q).toLowerCase().trim()}%`);
+    params.push(`%${likeEscape(String(f.q).toLowerCase().trim())}%`);
     const p = `$${params.length}`;
-    where.push(`(LOWER(i.invoice_number) LIKE ${p} OR LOWER(COALESCE(i.client_name,'')) LIKE ${p}
-                 OR COALESCE(i.ndis_number,'') LIKE ${p} OR LOWER(COALESCE(i.payer_name,'')) LIKE ${p})`);
+    where.push(`(LOWER(i.invoice_number) LIKE ${p} ESCAPE '\\' OR LOWER(COALESCE(i.client_name,'')) LIKE ${p} ESCAPE '\\'
+                 OR COALESCE(i.ndis_number,'') LIKE ${p} ESCAPE '\\' OR LOWER(COALESCE(i.payer_name,'')) LIKE ${p} ESCAPE '\\')`);
   }
   const sort = LIST_SORTS[f.sort] || 'i.issue_date';
   const dir = f.dir === 'asc' ? 'ASC' : 'DESC';
@@ -166,8 +169,15 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
       WHERE ${where.join(' AND ')}
       ORDER BY ${sort} ${dir} NULLS LAST, ${NUMBER_ORDER} DESC NULLS LAST, i.invoice_number DESC
       LIMIT ${limit} OFFSET ${offset}`, params);
+  // The total is every match, whatever page was asked for (audit E2: an offset past
+  // the end used to report 0, so the page could not tell what it was missing).
+  let total = rows.length ? Number(rows[0].total_count) : null;
+  if (total == null) {
+    const { rows: [c] } = await q.query(`SELECT COUNT(*)::int AS n FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id WHERE ${where.join(' AND ')}`, params);
+    total = c.n;
+  }
   return {
-    total: rows.length ? Number(rows[0].total_count) : 0,
+    total, limit, offset,
     invoices: rows.map(r => {
       const { total_count, ...rest } = r;
       return { ...rest, display_status: displayStatusOf(r, today) };
@@ -1027,7 +1037,7 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
 }
 
 module.exports = {
-  voidAndReissue, ensureFinalPdf,
+  voidAndReissue, ensureFinalPdf, NUMBER_ORDER,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
   voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided,

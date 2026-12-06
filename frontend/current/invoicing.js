@@ -14,7 +14,11 @@
     invoiceId: null, tripId: null, tripTab: 'overview', settings: null,
     // Send selected: every sendable row starts ticked; untick the ones to look into.
     unticked: {}, listRows: [],
+    // The list is paged (audit E2): page 0 again whenever a filter or the sort changes.
+    listPage: 0, listKey: '',
   };
+  var LIST_PAGE = 200;
+  var listSeq = 0;   // only the newest list request may draw (audit E3)
 
   // ── Helpers ──────────────────────────────────────────────────────────────
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -399,6 +403,7 @@
     if (f.mmm) q.push('mmm=' + f.mmm);
     if (f.trip) q.push('trip=true');
     q.push('sort=' + f.sort, 'dir=' + f.dir);
+    q.push('limit=' + LIST_PAGE, 'offset=' + (state.listPage * LIST_PAGE));
     return '?' + q.join('&');
   }
 
@@ -488,9 +493,19 @@
   async function loadInvoiceList() {
     var el = document.getElementById('inv-list');
     if (!el) return;
+    var key = JSON.stringify(state.filters);
+    if (key !== state.listKey) { state.listKey = key; state.listPage = 0; }
+    // A slower answer to an older filter must never replace a newer one: the rows,
+    // the send bar and "Finalise & send selected" always match the filter on screen.
+    var seq = ++listSeq;
     try {
       var r = await get('/invoices' + listQuery());
+      if (seq !== listSeq) return;
+      el = document.getElementById('inv-list');
+      if (!el) return;
+      if (!r.invoices.length && state.listPage > 0) { state.listPage = 0; return loadInvoiceList(); }   // the page emptied: back to the first
       if (!r.invoices.length) {
+        state.listRows = [];
         var items = (state.overview && state.overview.counts && state.overview.counts.open_issues) || 0;
         el.innerHTML = /NEEDS_ATTENTION/.test(state.filters.status || '') && items
           ? '<div class="inv-panel inv-empty">No invoice is held up right now. The ' + items + ' open item' + (items === 1 ? ' is' : 's are') + ' not on an invoice yet (a session or block that could not be billed). <button class="btn btn-xs primary" data-inv="goto" data-sec="attention">Open Needs attention</button></div>'
@@ -519,9 +534,20 @@
             (i.sent_status === 'SENT' ? '<span class="inv-pill SENT">Sent</span>'
             : i.sent_status === 'FAILED' ? '<span class="inv-pill NEEDS_ATTENTION" title="' + esc(i.email_last_error || '') + '">Send failed</span>'
             : '<span class="inv-dim">Not sent</span>') + '</td></tr>';
-      }).join('') + '</tbody></table></div><div class="inv-send-bar" id="inv-send-bar" hidden></div><div class="inv-dim" style="margin-top:6px">' + r.total + ' invoice' + (r.total === 1 ? '' : 's') + '</div>';
+      }).join('') + '</tbody></table></div><div class="inv-send-bar" id="inv-send-bar" hidden></div>' + listFooter(r);
       renderSendBar();
-    } catch (e) { denied(el, e); }
+    } catch (e) { if (seq === listSeq) denied(el, e); }
+  }
+
+  /* "Showing 201–262 of 262 invoices" with Previous / Next when there is more than one page (audit E2). */
+  function listFooter(r) {
+    var from = state.listPage * LIST_PAGE + 1, to = state.listPage * LIST_PAGE + r.invoices.length;
+    var more = r.total > LIST_PAGE;
+    return '<div class="inv-dim inv-list-foot" style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+      (more ? 'Showing ' + from + '–' + to + ' of ' + r.total + ' invoices' : r.total + ' invoice' + (r.total === 1 ? '' : 's')) +
+      (more ? ' <button type="button" class="btn btn-xs" data-inv="list-page" data-dir="-1"' + (state.listPage === 0 ? ' disabled' : '') + '>← Previous</button>' +
+        '<button type="button" class="btn btn-xs" data-inv="list-page" data-dir="1"' + (to >= r.total ? ' disabled' : '') + '>Next →</button>' +
+        (selectedRows().length ? '<span>Send selected acts on this page only.</span>' : '') : '') + '</div>';
   }
 
   document.addEventListener('change', function (e) {
@@ -2358,6 +2384,12 @@
         case 'sort': {
           var k = btn.dataset.sort; var f = state.filters;
           f.dir = f.sort === k && f.dir === 'desc' ? 'asc' : 'desc'; f.sort = k; loadInvoiceList(); break;
+        }
+        case 'list-page': {
+          state.listPage = Math.max(0, state.listPage + Number(btn.dataset.dir || 0));
+          await loadInvoiceList();
+          var top = document.getElementById('inv-list'); if (top && top.scrollIntoView) top.scrollIntoView({ block: 'start' });
+          break;
         }
         case 'goto':
           closeModal();
