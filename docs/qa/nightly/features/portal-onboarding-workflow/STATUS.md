@@ -1,30 +1,35 @@
 # Portal Onboarding Workflow
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **needs-refinement** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
-- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
+- Evidence label: **needs-refinement** (re-confirmed 2026-12-06 by re-reading the guards and re-running a representative slice of the tests fresh against commit `9e4a09b` — unchanged from the 2026-12-05 audit)
+- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no**
 - Created (any located code): **yes**
 
 ## Located
 
-- Stage 1 (Letter of Offer): backend/onboarding-offer-docx.js, onboarding-offer-pdf.js, onboarding-offer-template.js, onboarding-offer-email.js, backend/onboarding-pack-routes.js (requirePermission('onboarding.view'/'onboarding.assign'))
-- Stage 2 (contract, defaults, SharePoint): backend/onboarding-contract-docx.js (dynamic, reads the Letter of Offer data — confirmed working, not a stub), backend/onboarding-defaults-routes.js, onboarding-package-docs-routes.js. SharePoint: NOT FOUND for onboarding documents specifically (SharePoint integration does exist, but in backend/resource-library-routes.js for the Resource Hub — not yet wired to onboarding Stage 2).
-- Stage 3: no task description in the tracker. Candidate code: backend/onboarding-returns-routes.js / onboarding-lifecycle.js (post-signing returns/activation) looks like a distinct concept but is not confirmed as 'Stage 3' without a human decision.
-- Frontend: ONBOARDING TAB (mockup_v3.html:4677), frontend/current/onboarding.js
+- Stage 1 (Letter of Offer): `backend/onboarding-offer-letter.js`, `onboarding-offer-docx.js`, `onboarding-offer-pdf.js`, `onboarding-offer-email.js`, `onboarding-offer-template.js`; routes in `onboarding-journey-routes.js` (`requireAuth` + `requirePermission('onboarding.view'/'onboarding.assign')`). Frontend: `frontend/current/onboarding-journey.js`.
+- Stage 2 (documentation + SharePoint + dynamic contract): `onboarding-pack-routes.js`, `onboarding-package-docs-routes.js` (`requireAuth` + `requirePermission('onboarding.manage_packages')`), `onboarding-pack-db.js`, `onboarding-pack.js`. Dynamic contract: `onboarding-contract-docx.js` — confirmed it imports `onboarding-offer-docx` and calls `buildScalars({...})` to read the Stage-1 offer terms (remuneration etc.) automatically, exactly as asked. **SharePoint storage: still not found anywhere in the codebase** — the only "SharePoint" mention in the repo is a metaphorical comment in `resource-library.js` ("a SharePoint-style document library"); the portal built its own library rather than integrating real SharePoint. This matches the unchecked checklist item "Finalise the onboarding documents and store them in SharePoint."
+- Stage 3: no explanation/checklist recorded in the tracker, but `backend/onboarding-journey.js` already implements a third stage in code (`projectPortalInduction()`/`projectInduction()`, the induction stage of the same three-stage projection) — the same code underlying the Inductions feature. Built, but undocumented in the tracker.
+- `onboarding-employee-routes.js:292` → `requireAuth` only, but header comment documents it as strictly self-scoped to `req.user.id` — self-scoped by design, not a missing guard. All `onboarding.*` permission keys are legitimately defined as delegated, non-default permissions in `backend/permissions.js`.
 
 ## Tests
 
-- Unit: 27 onboarding-*.test.js files — 653/654 pass; 1 could not run (onboarding-document-reader.test.js needs @tesseract.js-data/eng, missing from node_modules in this sandbox — an environment gap, not a code defect; npm install is not permitted for this audit)
-- Integration: 10 integration files (onboarding-defaults/induction/journey/pack/payroll-xero/portal-route/returns/wizard-link/workflow + onboarding.itest.js) — 218/218 pass
+- Unit (8 files — onboarding-contract-docx, onboarding-journey-frontend-guards, onboarding-journey, onboarding-offer-docx, onboarding-offer-pdf, onboarding-offer-template, onboarding-pack, onboarding-workflow-guards): **199/199 pass**.
+- Integration (`DB_NAME=therapy_scheduler_audit_f3`, 3 files — onboarding-journey, onboarding-pack, onboarding-workflow): **116/116 pass** (two benign "Invalid PDF structure" WARN log lines are an expected test-fixture case, not failures).
+- This is a representative slice targeted at Stage 1/2/3 specifically (the 2026-12-05 audit ran the fuller onboarding-* set — 27 unit files/653-654 tests, 10 integration files/218 tests — also all passing, bar one unit file that can't run in this sandbox without `npm install`, an environment gap not a code defect). Tonight's narrower re-run is consistent with that broader result.
+- `node --check` on all onboarding-offer/contract/journey + route files: clean. No TODO/FIXME.
 
 ## Open tasks from the tracker
 
-(see the tracker card for this feature's task list — all recorded tasks are `todo`)
+All three tasks (Stage 1, Stage 2, stage 3) are `todo`. Per-task nuance:
+- **Stage 1**: built + tested, never browser-checked (tab-unproven in substance). `docs/qa/BROWSER_QA_RESULTS.md` row C covers general onboarding login flow but not the Letter of Offer editable-preview/send flow specifically.
+- **Stage 2**: document-pack/categories UI and the dynamic-contract piece are built + tested; SharePoint storage is a genuine, specific, still-open gap.
+- **Stage 3**: code exists (the induction stage of the journey projection) but the tracker card has no description at all — a real open question for a human, not a code defect.
 
 ## Commits in this window touching it
 
-None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
+None. The 17 commits since the 2026-12-05 audit are all invoicing/billing/calendar-UI work unrelated to this feature.
 
 ## Reason
 
-Stage 1's Letter of Offer is built and tested but has never been browser-checked (no E2E spec, no fresh browser QA entry). Stage 2's dynamic employee-contract piece genuinely works and reads the Letter of Offer data as asked, but SharePoint storage for the finalised documents is not built. Stage 3 has no written description in the tracker even though the code may already have a distinct concept for it.
+Stage 1's Letter of Offer is built and tested but has never been browser-checked. Stage 2's dynamic employee-contract piece genuinely works and reads the Letter of Offer data as asked, but SharePoint storage for the finalised documents is not built. Stage 3 has no written description in the tracker even though the code already has a distinct, working concept for it.

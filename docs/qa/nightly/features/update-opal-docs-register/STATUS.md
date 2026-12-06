@@ -1,8 +1,8 @@
 # Update Opal Docs Register
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **untouched** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
-- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
+- Evidence label: **untouched** (re-confirmed 2026-12-06 — unchanged from the 2026-12-05 audit)
+- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no**
 - Created (any located code): **no**
 
 ## Located
@@ -20,7 +20,7 @@
 
 ## Commits in this window touching it
 
-None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
+None. The 17 commits since the 2026-12-05 audit (`2d81cc7..9e4a09b`) are all invoicing/billing/calendar/nf2f/sync-settings work (an already-shipped subsystem, not one of the 13 tracker ideas) — none relate to this feature.
 
 ## Reason
 

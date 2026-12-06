@@ -1,29 +1,30 @@
 # Xero Integration Works
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **tab-unproven** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
-- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
+- Evidence label: **tab-unproven** (re-confirmed 2026-12-06 by re-reading the guards and re-running the tests fresh against commit `9e4a09b` — unchanged from the 2026-12-05 audit)
+- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no** — every commit in the window touches invoicing/billing/calendar/nf2f/sync-settings UI polish, not this feature's located files (see "Commits in this window" below)
 - Created (any located code): **yes**
 
 ## Located
 
-- Financial Dashboard: backend/finance-routes.js — every route is [requireAuth, requireRole('owner')] (file header states the frontend hide is cosmetic, the backend check is the real one). Frontend: FINANCE TAB, owner-only (mockup_v3.html:5921).
-- Payroll Automation: backend/onboarding-payroll-routes.js — requirePermission('onboarding.payroll') per route; backend/xero-payroll-api.js, xero-payroll-sync.js, xero-payroll-mapping.js, xero-payroll-connection.js
-- backend/accounting-routes.js — [requireAuth, requireRole('owner')]; older, separate Accounting tab
+- Financial Dashboard: `backend/finance-routes.js` — every route `[requireAuth, requireRole('owner')]` (file header states the frontend hide is cosmetic, the backend check is the real one). Frontend: FINANCE TAB, owner-only (`mockup_v3.html:4655`), `frontend/current/finance.js`.
+- Payroll Automation: `backend/onboarding-payroll-routes.js` — every `/api/onboarding/journey/records/:id/payroll-setup*` route `requirePermission('onboarding.payroll')`; backing logic in `backend/xero-payroll-api.js`, `xero-payroll-sync.js`, `xero-payroll-mapping.js`, `xero-payroll-connection.js`, `xero-payroll-db.js`.
+- `backend/accounting-routes.js` — `[requireAuth, requireRole('owner')]` throughout; the OAuth callback route uses `requireAuth` alone but does its own inline `req.user?.role !== 'owner'` check (self-scoped by design, not a missing guard). This is the older, separate Accounting tab (`mockup_v3.html:5833`).
 
 ## Tests
 
-- Unit: finance-flags, finance-routes, onboarding-payroll, xero-payroll-api, xero-payroll-mapping, xero-payroll-sync, xero-scopes — 79/79 pass
-- Integration: tests/integration/accounting-phase2.itest.js, accounting-routes.itest.js, finance-routes.itest.js — 31/31 pass; onboarding-payroll-xero.itest.js — 218 (shared run with Portal Onboarding Workflow, includes payroll sync verification) — all pass
+- Unit: `finance-flags.test.js`, `finance-routes.test.js`, `onboarding-payroll.test.js`, `xero-payroll-api.test.js`, `xero-payroll-mapping.test.js`, `xero-payroll-sync.test.js`, `xero-scopes.test.js` — 7 suites, **79/79 pass**.
+- Integration (`DB_NAME=therapy_scheduler_audit`): `accounting-phase2.itest.js`, `accounting-routes.itest.js`, `finance-routes.itest.js`, `onboarding-payroll-xero.itest.js` — 4 suites, **39/39 pass**.
+- `node --check` on all located files: clean.
 
 ## Open tasks from the tracker
 
-(see the tracker card for this feature's task list — all recorded tasks are `todo`)
+Both recorded tasks (Financial Dashboard, Payroll Automation) are `todo` — tracker bookkeeping only; the code behind both is built, guarded and tested (see Reason).
 
 ## Commits in this window touching it
 
-None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
+None. The 17 commits since the 2026-12-05 audit (`2d81cc7..9e4a09b`) are all invoicing/billing/calendar/nf2f/sync-settings work (an already-shipped subsystem, not one of the 13 tracker ideas) — none touch `finance-routes.js`, `accounting-routes.js`, `onboarding-payroll-routes.js` or the `xero-payroll-*` files.
 
 ## Reason
 
-Both the Financial Dashboard and Payroll Automation are built, access-controlled and fully tested, but neither has ever been checked in a real browser — only the older, separate Accounting tab was, and that was months ago (docs/qa/BROWSER_QA_RESULTS.md, 2026-08-01, flow H).
+Both the Financial Dashboard and Payroll Automation are built, access-controlled and fully tested, but neither has ever been checked in a real browser — only the older, separate Accounting tab was, and that was months ago (`docs/qa/BROWSER_QA_RESULTS.md`, flow H).

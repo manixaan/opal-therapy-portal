@@ -1,28 +1,29 @@
 # Automated Reminders
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **needs-refinement** (re-confirmed 2026-12-05 by re-reading the guards and re-running the tests fresh against commit `2d81cc7` — unchanged from the 2026-12-04 audit)
-- Addressed this window (real window: `172c30d..2d81cc7`, the one commit since the 2026-12-04 audit — see the 2026-12-05 brief's §1 for why this is not a 14-day lookback): **no**
-- Created (any located code): **yes**
+- Evidence label: **needs-refinement** (re-confirmed 2026-12-06 by re-reading the guard and re-running the tests fresh against commit `9e4a09b` — unchanged from the 2026-12-05 audit)
+- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no**
+- Created (any located code): **yes** (Therapist Snapshot only)
 
 ## Located
 
-- Therapist Snapshot: backend/snapshot-routes.js (requireAuth; billable-hours route additionally requireRole-gated) — UI: the header 'Today/Weekly snapshot' panel in mockup_v3.html (openReportPanel), not a dedicated tab
-- Automated Client Appt Reminders: NOT FOUND — no SMS/email-to-client reminder code anywhere in backend/ (searched for appt/appointment reminder, confirm-your-appointment, Twilio). The only 'reminders' in the codebase are internal therapist task reminders (/api/snapshot/reminders), a different thing.
+- Therapist Snapshot: `backend/snapshot-routes.js` — `router.use('/api/snapshot', requireAuth)` only, but the file header explicitly documents strict `user_id` scoping with "NO cross-user access for ANY role" — self-scoped by design, matches the CLAUDE.md exception. Frontend: a header-icon report panel (`openReportPanel('daily', …)`), not a dedicated tab — `mockup_v3.html` ~lines 4556, 6998-7285, 8720-8725.
+- Automated Client Appt Reminders: **nothing located**. Exhaustively searched (`reminder`, `appt.*reminder`, `24.?hr`) — the only hits are `credential-reminder.js` (unrelated: onboarding-credential nudges) and internal therapist task reminders (`/api/snapshot/reminders`, a different thing). No client-facing SMS/email appointment-confirmation system or scheduled job exists anywhere in `backend/`.
 
 ## Tests
 
-- Unit: tests/snapshot-hours.test.js — 5/5 pass (Therapist Snapshot only; no code exists for client reminders)
-- Integration: tests/integration/snapshot-billable-hours.itest.js, snapshot.itest.js — 9/9 pass
+- Unit: `tests/snapshot-hours.test.js` — **5/5 pass**. No tests exist for client reminders (no code to test).
+- Integration (`DB_NAME=therapy_scheduler_audit_f4`): `tests/integration/snapshot-billable-hours.itest.js`, `snapshot.itest.js` — **9/9 pass**.
+- `node --check snapshot-routes.js`: clean.
 
 ## Open tasks from the tracker
 
-(see the tracker card for this feature's task list — all recorded tasks are `todo`)
+Both tasks (Automated Client Appt Reminders, Therapist Snapshot) are `todo`. Snapshot's own checklist shows "Create minimise function" done but "Add animation minimising window" still open — a genuine, specific gap, not just stale tracker bookkeeping.
 
 ## Commits in this window touching it
 
-None. The only commit since the 2026-12-04 audit is `2d81cc7` (feat(invoicing): travel lines show the drive itself, timed), which touches backend/billing/invoice-lifecycle.js, backend/billing/travel-line-source.js, frontend/current/invoicing.js and a mockup_v3.html asset-pin bump — none of this feature's located files. (Invoicing/billing is an already-shipped subsystem, not one of the 13 tracker ideas.)
+None. The 17 commits since the 2026-12-05 audit (`2d81cc7..9e4a09b`) are all invoicing/billing/calendar/nf2f/sync-settings work — none touch `snapshot-routes.js` or appointment-reminder code (which doesn't exist).
 
 ## Reason
 
-Therapist Snapshot is built, guarded and fully tested, with billable hours now following the real invoicing plan. But the 'minimise to top-right' behaviour the task notes describe is not in the code (no match for minimis/minimiz anywhere in mockup_v3.html or snapshot-routes.js). Automated Client Appt Reminders — the feature's actual idea/title — has no code at all yet.
+Therapist Snapshot is built, guarded and fully tested, with billable hours sourced from the real invoicing plan — but the minimise-animation item from its own checklist is still open. Automated Client Appt Reminders, the feature's actual title, has no code at all yet; it needs a delivery-channel decision (SMS vs email, provider, cost) before any build work.
