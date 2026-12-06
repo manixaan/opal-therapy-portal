@@ -32,7 +32,10 @@
  *
  * Contractor / Full time switch (spec §6, owner decisions 3 Dec 2026):
  *   contractor                       full access
- *   full time with a pending sheet   only her pending sheets, until resolved
+ *   full time with an open sheet     only her open sheets (pending, rejected or
+ *                                    revoked), until approved — so she can read a
+ *                                    rejection reason, amend and resubmit
+ *                                    (owner decision TIMESHEETS-1, 6 Dec 2026)
  *   full time otherwise              no access at all, not even old sheets
  *   The owner always sees everyone's full history.
  */
@@ -75,6 +78,8 @@ const CLIENT_ONLY = new Set(['Direct session', 'Assessment', 'Report writing']);
 
 const STATUSES = ['draft', 'pending', 'approved', 'rejected', 'revoked'];
 const EDITABLE = new Set(['draft', 'rejected', 'revoked']);
+/** Sheets a Full time person keeps while any is left: still to be approved, or sent back to her. */
+const OPEN_STATUSES = ['pending', 'rejected', 'revoked'];
 
 // ─── Pure helpers ────────────────────────────────────────────────────────────
 
@@ -256,10 +261,11 @@ function shapeSheet(sheet, lines) {
 function isoLocal(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 
 /** PURE — the switch's effect: 'full' | 'pending-only' | 'none'. Owners have no timesheet. */
-function accessLevel(user, pendingCount) {
+function accessLevel(user, openCount) {
   if (!user || user.role === 'owner' || user.role === 'pre_employee') return 'none';
   if (user.employment_type === 'contractor') return 'full';
-  return pendingCount > 0 ? 'pending-only' : 'none';
+  // 'pending-only' keeps its name for the API; it covers every open sheet (OPEN_STATUSES).
+  return openCount > 0 ? 'pending-only' : 'none';
 }
 
 // ─── Database ────────────────────────────────────────────────────────────────
@@ -271,10 +277,10 @@ async function loadPerson(q, userId) {
   const { rows: [u] } = await q.query(
     `SELECT u.id, u.role, u.employment_type, u.organisation_id, u.is_active,
             COALESCE(u.display_name, u.name, u.email) AS name,
-            (SELECT COUNT(*)::int FROM timesheets t WHERE t.user_id = u.id AND t.status = 'pending') AS pending
-       FROM users u WHERE u.id = $1`, [userId]);
+            (SELECT COUNT(*)::int FROM timesheets t WHERE t.user_id = u.id AND t.status = ANY($2::text[])) AS open_sheets
+       FROM users u WHERE u.id = $1`, [userId, OPEN_STATUSES]);
   if (!u) return null;
-  return { ...u, access: accessLevel(u, u.pending) };
+  return { ...u, access: accessLevel(u, u.open_sheets) };
 }
 
 async function loadSources(q, userId, weekStart) {
@@ -478,7 +484,7 @@ async function transition(q, sheet, action, actorId, { comment } = {}) {
 }
 
 module.exports = {
-  ACTIVITIES, OVERHEAD_ACTIVITIES, STATUSES, EDITABLE, TRANSITIONS, DAYS,
+  ACTIVITIES, OVERHEAD_ACTIVITIES, STATUSES, EDITABLE, OPEN_STATUSES, TRANSITIONS, DAYS,
   weekStartOf, perthDate, parseHours, minutesToHours, activityOf, clientsOf,
   buildAutoLines, shapeSheet, accessLevel,
   loadPerson, openWeek, refreshIfEditable, sheetById, shaped, listForUser, listForReview,

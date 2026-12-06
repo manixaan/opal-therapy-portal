@@ -108,7 +108,8 @@
       }
       if (!window.TIMESHEET_ACCESS) { el.innerHTML = '<div class="ts-page"><p class="ts-sub">Timesheets are not available for your account.</p></div>'; return; }
       if (state.access === 'pending-only') {
-        var pend = state.list.filter(function (t) { return t.status === 'pending'; });
+        // Full time: only open sheets (pending, or rejected/revoked to amend and resubmit).
+        var pend = state.list.filter(function (t) { return t.status === 'pending' || t.status === 'rejected' || t.status === 'revoked'; });
         if (!pend.some(function (t) { return t.weekStart === state.weekStart; }) && pend.length) state.weekStart = pend[0].weekStart;
       }
       return api('/api/timesheets/me/week?date=' + encodeURIComponent(state.weekStart)).then(function (r) {

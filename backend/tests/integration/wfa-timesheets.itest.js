@@ -496,23 +496,80 @@ describe.each(ROUNDS)('round %i — the Contractor / Full time switch', (round) 
     expect((await owner.agent.patch(`/api/admin/users/${owner.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(404);
   });
 
-  test('DECISION TIMESHEETS-1 a full-time person who revokes her last pending sheet can never resubmit it (stranded as Revoked)', async () => {
-    const { id } = await submitted(WEEK);
+  // TIMESHEETS-1 — owner decision 6 Dec 2026: a Full time person keeps a rejected or
+  // revoked sheet (sees the reason, amends, resubmits); the owner then approves as normal.
+  test('FIXED TIMESHEETS-1 a full-time person who revokes her last pending sheet keeps it, amends, resubmits; owner approves; then access ends', async () => {
+    const { id, lineId } = await submitted(WEEK);
     await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
     expect((await hui.agent.post(`/api/timesheets/${id}/revoke`)).status).toBe(200);
-    // Today: she has lost access to it, the owner cannot act on a revoked sheet.
-    expect((await hui.agent.get('/api/timesheets/me')).body.access).toBe('none');
-    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(403);
-    for (const a of ['approve', 'reject']) expect((await owner.agent.post(`/api/timesheets/${id}/${a}`)).status).toBe(409);
-    expect((await statusOf(id)).status).toBe('revoked');
-  });
-
-  test('DECISION TIMESHEETS-1b a full-time person whose pending sheet is rejected never sees the reason and cannot amend', async () => {
-    const { id } = await submitted(WEEK);
-    await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
-    await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'Please fix Monday' }).expect(200);
+    const me = (await hui.agent.get('/api/timesheets/me')).body;
+    expect(me.access).toBe('pending-only');
+    expect(me.timesheets.map(t => [t.id, t.status])).toEqual([[id, 'revoked']]);
+    const wk = (await hui.agent.get(`/api/timesheets/me/week?date=${WEEK}`)).body.timesheet;
+    expect(wk).toMatchObject({ id, status: 'revoked', editable: true });
+    expect((await hui.agent.get(`/api/timesheets/${id}`)).status).toBe(200);
+    // Amend, then resubmit.
+    expect((await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 2 })).status).toBe(200);
+    const sub = await hui.agent.post(`/api/timesheets/${id}/submit`);
+    expect(sub.status).toBe(200);
+    expect(sub.body.timesheet.status).toBe('pending');
+    expect(sub.body.timesheet.totals.week).toBe(2);
+    // Still no new weeks while full time.
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, 7)}`)).status).toBe(403);
+    // Owner approves the resubmitted sheet as normal; nothing open is left, so access ends.
+    expect((await owner.agent.post(`/api/timesheets/${id}/approve`)).status).toBe(200);
+    expect((await statusOf(id)).status).toBe('approved');
     expect((await hui.agent.get('/api/timesheets/me')).body).toEqual({ access: 'none', timesheets: [] });
     expect((await hui.agent.get(`/api/timesheets/${id}`)).status).toBe(403);
+    expect((await auditActions(id)).map(a => a.action)).toEqual(
+      ['timesheet.submitted', 'timesheet.revoked', 'timesheet.submitted', 'timesheet.approved']);
+  });
+
+  test('FIXED TIMESHEETS-1b a full-time person whose pending sheet is rejected sees the reason, amends and resubmits; owner approves', async () => {
+    const { id, lineId } = await submitted(WEEK);
+    await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
+    await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'Please fix Monday' }).expect(200);
+    const me = (await hui.agent.get('/api/timesheets/me')).body;
+    expect(me.access).toBe('pending-only');
+    expect(me.timesheets).toEqual([expect.objectContaining({ id, status: 'rejected', ownerComment: 'Please fix Monday' })]);
+    const one = await hui.agent.get(`/api/timesheets/${id}`);
+    expect(one.status).toBe(200);
+    expect(one.body.timesheet).toMatchObject({ status: 'rejected', editable: true, ownerComment: 'Please fix Monday' });
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, 2)}`)).body.timesheet.id).toBe(id);
+    expect((await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 3 })).status).toBe(200);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(200);
+    expect((await owner.agent.get('/api/timesheets/review')).body.timesheets.find(t => t.id === id)).toMatchObject({ status: 'pending', weekTotal: 3 });
+    expect((await owner.agent.post(`/api/timesheets/${id}/approve`)).status).toBe(200);
+    expect((await hui.agent.get('/api/timesheets/me')).body.access).toBe('none');
+  });
+
+  test('FIXED TIMESHEETS-1c pending-only access never reaches other people\'s sheets, owner views, or approving her own', async () => {
+    const { id } = await submitted(WEEK);
+    // A colleague (contractor) with her own sheet.
+    const mei = await login(app, { role: 'therapist', organisation_id: org.id, name: 'Mei Colleague' });
+    await asContractor(mei.user.id);
+    const other = await openWeek(mei.agent, WEEK);
+    await mei.agent.post(`/api/timesheets/${other.id}/submit`).expect(200);
+    await owner.agent.post(`/api/timesheets/${other.id}/reject`).send({ comment: 'x' }).expect(200);
+    await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
+    await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'Please fix Monday' }).expect(200);
+    expect((await hui.agent.get('/api/timesheets/me')).body.access).toBe('pending-only');
+    // Someone else's sheet, even one that is rejected: not hers to see or change.
+    expect((await hui.agent.get(`/api/timesheets/${other.id}`)).status).toBe(404);
+    expect((await hui.agent.post(`/api/timesheets/${other.id}/submit`)).status).toBe(404);
+    // Owner-only views and decisions stay closed to her.
+    expect((await hui.agent.get('/api/timesheets/review')).status).toBe(403);
+    expect((await hui.agent.get(`/api/timesheets/user/${mei.user.id}`)).status).toBe(403);
+    expect((await hui.agent.get(`/api/timesheets/user/${hui.user.id}`)).status).toBe(403);
+    await hui.agent.post(`/api/timesheets/${id}/submit`).expect(200);
+    for (const a of ['approve', 'reject', 'unapprove']) {
+      expect((await hui.agent.post(`/api/timesheets/${id}/${a}`)).status).toBe(403);
+    }
+    expect((await statusOf(id)).status).toBe('pending');
+    // An approved sheet is not open: it never keeps her access.
+    await owner.agent.post(`/api/timesheets/${id}/approve`).expect(200);
+    expect((await hui.agent.get('/api/timesheets/me')).body.access).toBe('none');
+    expect((await hui.agent.get(`/api/timesheets/${other.id}`)).status).toBe(404);
   });
 });
 

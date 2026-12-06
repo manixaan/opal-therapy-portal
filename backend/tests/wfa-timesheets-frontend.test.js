@@ -117,6 +117,21 @@ describe.each(ROUNDS)('round %i — contractor buttons', () => {
     expect(app.root().querySelector('button[data-ts="submit"]').textContent).toBe('Resubmit');
   });
 
+  test('FIXED TIMESHEETS-1 full time (pending-only): the tab opens her rejected sheet, shows the reason and offers Resubmit', async () => {
+    const app = boot({ role: 'therapist', routes: {
+      'GET /api/timesheets/me': [200, { access: 'pending-only', activities: [], overheadActivities: [], timesheets: [
+        { id: 'S1', weekStart: '2026-11-02', status: 'rejected', ownerComment: 'Fix Monday', weekTotal: 1 }] }],
+      'GET /api/timesheets/me/week': [200, { timesheet: SHEET({ status: 'rejected', ownerComment: 'Fix Monday' }) }],
+    } });
+    await flush();
+    await app.w.Timesheets.open(); await flush();
+    expect(app.w.TIMESHEET_ACCESS).toBe(true);
+    expect(app.calls.find(c => c.url.startsWith('/api/timesheets/me/week')).url).toBe('/api/timesheets/me/week?date=2026-11-02');
+    expect(app.root().querySelector('.ts-comment').textContent).toContain('Fix Monday');
+    expect(app.root().querySelector('button[data-ts="submit"]').textContent).toBe('Resubmit');
+    expect(app.root().querySelector('button[data-ts="prev"]')).toBeNull(); // no other weeks while full time
+  });
+
   test('BUG TIMESHEETS-8 a failed GET /api/timesheets/me (server error / offline) is reported as an error, not as "not available for your account"', async () => {
     let me = [200, { access: 'full', activities: [], overheadActivities: [], timesheets: [] }];
     let navCalls = 0;

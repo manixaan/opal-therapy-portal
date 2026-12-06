@@ -170,7 +170,8 @@ describe('workflow table (§5)', () => {
 });
 
 describe('the Contractor / Full time switch (§6)', () => {
-  test('contractor → full; full time → only while something is pending; owner never', () => {
+  test('contractor → full; full time → only while a sheet is open (pending/rejected/revoked); owner never', () => {
+    expect(TS.OPEN_STATUSES).toEqual(['pending', 'rejected', 'revoked']);
     expect(TS.accessLevel({ role: 'therapist', employment_type: 'contractor' }, 0)).toBe('full');
     expect(TS.accessLevel({ role: 'therapist', employment_type: 'full_time' }, 1)).toBe('pending-only');
     expect(TS.accessLevel({ role: 'therapist', employment_type: 'full_time' }, 0)).toBe('none');

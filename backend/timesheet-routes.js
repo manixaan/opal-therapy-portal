@@ -5,7 +5,7 @@
  *
  * Therapist (her own sheets only; the Contractor / Full time switch decides access):
  *   GET    /api/timesheets/me                       { access, timesheets[] }
- *   GET    /api/timesheets/me/week?date=YYYY-MM-DD  open (create + refill) that week — Contractor only
+ *   GET    /api/timesheets/me/week?date=YYYY-MM-DD  open (create + refill) that week — Contractor; Full time only an open sheet
  *   GET    /api/timesheets/:id                      one sheet (hers; the owner may open any)
  *   PUT    /api/timesheets/:id/lines/:lineId/days/:day   { hours }
  *   POST   /api/timesheets/:id/lines                { clientId|null, activity }
@@ -64,8 +64,9 @@ function audit(req, action, sheet, extra = {}) {
 
 /**
  * May the caller see this sheet? The owner: always. The therapist: only her
- * own, and only while the switch allows it (Full time with nothing pending →
- * no access at all; Full time with something pending → only pending sheets).
+ * own, and only while the switch allows it (Full time with nothing open →
+ * no access at all; Full time with an open sheet → only her open sheets:
+ * pending, rejected or revoked, so she can amend and resubmit — TIMESHEETS-1).
  */
 async function gate(req, sheet) {
   if (!sheet) return { status: 404, error: 'Timesheet not found' };
@@ -78,7 +79,7 @@ async function gate(req, sheet) {
   if (String(sheet.user_id) !== String(req.user.id)) return { status: 404, error: 'Timesheet not found' };
   const me = await TS.loadPerson(db.pool, req.user.id);
   if (!me || me.access === 'none') return { status: 403, error: 'Timesheets are not available for your account' };
-  if (me.access === 'pending-only' && sheet.status !== 'pending') return { status: 403, error: 'Timesheets are not available for your account' };
+  if (me.access === 'pending-only' && !TS.OPEN_STATUSES.includes(sheet.status)) return { status: 403, error: 'Timesheets are not available for your account' };
   return { ok: true, owner: false, me };
 }
 
@@ -89,7 +90,7 @@ const fail = (res, r) => res.status(r.status).json({ error: r.error });
 router.get('/api/timesheets/me', safe(async (req, res) => {
   const me = await TS.loadPerson(db.pool, req.user.id);
   if (!me || me.access === 'none') return res.json({ access: 'none', timesheets: [] });
-  const timesheets = await TS.listForUser(db.pool, me.id, me.access === 'pending-only' ? { statuses: ['pending'] } : {});
+  const timesheets = await TS.listForUser(db.pool, me.id, me.access === 'pending-only' ? { statuses: TS.OPEN_STATUSES } : {});
   res.json({ access: me.access, activities: TS.ACTIVITIES, overheadActivities: TS.OVERHEAD_ACTIVITIES, timesheets });
 }));
 
@@ -99,10 +100,13 @@ router.get('/api/timesheets/me/week', safe(async (req, res) => {
   const weekStart = TS.weekStartOf(req.query.date);
   if (!weekStart) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
   if (me.access !== 'full') {
-    // Full time with something still pending: only an existing pending sheet opens.
-    const { rows: [s] } = await db.pool.query(`SELECT id FROM timesheets WHERE user_id = $1 AND week_start = $2 AND status = 'pending'`, [me.id, weekStart]);
+    // Full time with an open sheet: only an existing open sheet opens (never a new week).
+    // A rejected or revoked one is hers to amend, so it follows the calendar like any editable sheet.
+    const { rows: [s] } = await db.pool.query(
+      `SELECT id FROM timesheets WHERE user_id = $1 AND week_start = $2 AND status = ANY($3::text[])`, [me.id, weekStart, TS.OPEN_STATUSES]);
     if (!s) return res.status(403).json({ error: 'Timesheets are not available for your account' });
-    return res.json({ timesheet: await TS.shaped(db.pool, await TS.sheetById(db.pool, s.id)) });
+    const timesheet = await inTx(async c => TS.refreshIfEditable(c, await TS.sheetById(c, s.id, { forUpdate: true })));
+    return res.json({ timesheet });
   }
   const timesheet = await inTx(c => TS.openWeek(c, me, weekStart));
   res.json({ timesheet });
