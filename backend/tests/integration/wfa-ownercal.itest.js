@@ -820,3 +820,87 @@ describe('OWNERCAL-R1-1 malformed event ids on the edit routes', () => {
     }
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+describe('OWNERCAL-R2 retest edges (requireEventUuid, eca9b08)', () => {
+  const ZERO = '00000000-0000-4000-8000-000000000000';
+  const routesFor = (agent, id) => [
+    ['PATCH outlook', () => agent.patch(`/api/outlook/events/${id}`).send({ title: 'x' })],
+    ['PATCH travel', () => agent.patch(`/api/events/${id}/travel`).send({ next: 'home' })],
+    ['PATCH notes', () => agent.patch(`/api/events/${id}/notes`).send({ notes: 'hi' })],
+    ['PATCH location', () => agent.patch(`/api/outlook/events/${id}/location`).send({ location: '1 A St' })],
+    ['DELETE', () => agent.delete(`/api/outlook/events/${id}`)],
+    ['DELETE dryRun', () => agent.delete(`/api/outlook/events/${id}?dryRun=1`)],
+    ['POST restore', () => agent.post(`/api/outlook/events/${id}/restore`).send({})],
+    ['POST cancel', () => agent.post(`/api/events/${id}/cancel`).send({})],
+    ['POST reinstate', () => agent.post(`/api/events/${id}/reinstate`).send({})],
+    ['GET series', () => agent.get(`/api/events/${id}/series`)],
+    ['POST series', () => agent.post(`/api/events/${id}/series`).send({ rule: { freq: 'weekly', count: 2 } })],
+  ];
+
+  test('signed-out caller with a malformed id still gets 401 (guard order kept)', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const anon = request.agent(SERVER);
+      for (const [name, c] of routesFor(anon, 'not-a-uuid')) {
+        const r = await c();
+        expect({ name, status: r.status }).toEqual({ name, status: 401 });
+      }
+    }
+  });
+
+  test('malformed ids of several shapes are 404 with no Postgres text for owner, admin and therapist, on every event edit route', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const bad = ['not-a-uuid', `${w.evHui.id}x`, w.evHui.id.slice(0, 35), '1', `${w.evHui.id}%27`];
+      for (const who of ['owner', 'admin', 'hui']) {
+        for (const id of bad) {
+          for (const [name, c] of routesFor(w[who].agent, id)) {
+            const r = await c();
+            expect({ who, id, name, status: r.status }).toEqual({ who, id, name, status: 404 });
+            expect(JSON.stringify(r.body)).not.toMatch(/invalid input syntax|syntax for type|details/i);
+          }
+        }
+      }
+      // Nothing changed on the real event.
+      const { rows: [ev] } = await db.pool.query(`SELECT title, is_deleted FROM events WHERE id = $1`, [w.evHui.id]);
+      expect(ev.title).toBe('Client Appointment — Hers Only');
+      expect(!!ev.is_deleted).toBe(false);
+    }
+  });
+
+  test('a well-formed but unknown UUID is a 404 (not 500) on every edit route', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      for (const [name, c] of routesFor(w.owner.agent, ZERO)) {
+        const r = await c();
+        expect({ name, status: r.status }).toEqual({ name, status: 404 });
+      }
+    }
+  });
+
+  test('an UPPER-CASE copy of a real event id still passes the guard: owner can note and retitle her event; another practice still 404', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const UP = w.evHui.id.toUpperCase();
+      const n = await w.owner.agent.patch(`/api/events/${UP}/notes`).send({ notes: 'Owner note' });
+      expect(n.status).toBe(200);
+      const t = await w.owner.agent.patch(`/api/outlook/events/${UP}`).send({ title: 'Client Appointment — Renamed' });
+      expect(t.status).toBe(200);
+      const { rows: [ev] } = await db.pool.query(`SELECT title FROM events WHERE id = $1`, [w.evHui.id]);
+      expect(ev.title).toBe('Client Appointment — Renamed');
+      expect((await w.ownerB.agent.patch(`/api/outlook/events/${UP}`).send({ title: 'B' })).status).toBe(404);
+      expect((await w.ann.agent.delete(`/api/outlook/events/${UP}`)).status).toBe(404);
+    }
+  });
+
+  test('read_only with a malformed id is refused without a 500', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      for (const [name, c] of routesFor(w.ro.agent, 'not-a-uuid')) {
+        const r = await c();
+        expect({ name, ok: [403, 404].includes(r.status) }).toEqual({ name, ok: true });
+      }
+    }
+  });
+});
