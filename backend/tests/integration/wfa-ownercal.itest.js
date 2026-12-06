@@ -676,3 +676,147 @@ describe('OWNERCAL-W12 booking panel hand-off wiring (static)', () => {
     }
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// RETEST ROUND 1 (6 Dec 2026) — edge cases around the fixes for OWNERCAL-1..6.
+describe('OWNERCAL-R1 retest edges', () => {
+  async function withDraftSync(fn) {
+    const prev = process.env.ENABLE_SPLOSE_DRAFT_SYNC, prevAuto = process.env.ENABLE_SPLOSE_AUTO_SYNC;
+    process.env.ENABLE_SPLOSE_DRAFT_SYNC = 'true';
+    process.env.ENABLE_SPLOSE_AUTO_SYNC = 'false';
+    try { return await fn(); } finally {
+      if (prev === undefined) delete process.env.ENABLE_SPLOSE_DRAFT_SYNC; else process.env.ENABLE_SPLOSE_DRAFT_SYNC = prev;
+      if (prevAuto === undefined) delete process.env.ENABLE_SPLOSE_AUTO_SYNC; else process.env.ENABLE_SPLOSE_AUTO_SYNC = prevAuto;
+    }
+  }
+
+  test('OWNERCAL-1: a therapist cannot clear her link either; the owner cannot move her onto a practitioner Ann holds (409); a same-value PUT is fine', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      expect((await w.hui.agent.put(`/api/therapists/${w.hui.tp.id}`).send({ splosePractitionerId: null })).status).toBe(403);
+      expect((await w.hui.agent.put(`/api/therapists/${w.hui.tp.id}`).send({ splosePractitionerId: '' })).status).toBe(403);
+      const same = await w.hui.agent.put(`/api/therapists/${w.hui.tp.id}`).send({ splosePractitionerId: 'HUI', displayName: 'Hui H' });
+      expect(same.status).toBe(200);
+      const clash = await w.owner.agent.put(`/api/therapists/${w.hui.tp.id}`).send({ splosePractitionerId: 'ANN' });
+      expect(clash.status).toBe(409);
+      const { rows: [tp] } = await db.pool.query(`SELECT splose_practitioner_id FROM therapist_profiles WHERE id = $1`, [w.hui.tp.id]);
+      expect(tp.splose_practitioner_id).toBe('HUI');
+      const { rows: aud } = await db.pool.query(`SELECT 1 FROM audit_logs WHERE action = 'splose.practitioner_linked'`);
+      expect(aud.length).toBe(0);
+    }
+  });
+
+  test('OWNERCAL-2: same-practice admin/owner still read her profile; malformed id is 404 not 500; practice B owner cannot edit practice A', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      expect((await w.owner.agent.get(`/api/therapists/${w.hui.tp.id}`)).status).toBe(200);
+      expect((await w.admin.agent.get(`/api/therapists/${w.hui.tp.id}`)).status).toBe(200);
+      expect((await w.hui.agent.get(`/api/therapists/${w.hui.tp.id}`)).status).toBe(200);
+      expect((await w.owner.agent.get('/api/therapists/not-a-uuid')).status).toBe(404);
+      expect((await w.owner.agent.put('/api/therapists/not-a-uuid').send({ displayName: 'x' })).status).toBe(404);
+      const e = await w.ownerB.agent.put(`/api/therapists/${w.hui.tp.id}`).send({ displayName: 'Renamed by B' });
+      expect([403, 404]).toContain(e.status);
+      const { rows: [tp] } = await db.pool.query(`SELECT display_name FROM therapist_profiles WHERE id = $1`, [w.hui.tp.id]);
+      expect(tp.display_name).toBe('Hui Hui');
+    }
+  });
+
+  test('OWNERCAL-3: every Splose queue route refuses another practice (query and body userId) and a malformed userId, and changes nothing', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const q = await require('../../splose-draft-sync').enqueueChange(db, { userId: w.tb.user.id, createdBy: w.tb.user.id, eventId: w.evB.id, action: 'create',
+        payload: { start: w.evB.start_time, end: w.evB.end_time, patientId: 303, summary: w.evB.title } });
+      await db.pool.query(`UPDATE events SET splose_sync_ignored_at = NOW() WHERE id = $1`, [w.evB.id]);
+      await withDraftSync(async () => {
+        const B = w.tb.user.id;
+        const calls = [
+          () => w.owner.agent.get('/api/splose-sync/pending').query({ userId: B }),
+          () => w.owner.agent.get('/api/splose-sync/status').query({ userId: B }),
+          () => w.owner.agent.get('/api/splose-sync/alerts').query({ userId: B }),
+          () => w.owner.agent.get('/api/splose-sync/matches').query({ userId: B }),
+          () => w.owner.agent.get('/api/splose-sync/ignored').query({ userId: B }),
+          () => w.owner.agent.delete(`/api/splose-sync/pending/${q.id}`).query({ userId: B }),
+          () => w.owner.agent.post('/api/splose-sync/publish').query({ userId: B }).send({}),
+          () => w.owner.agent.post('/api/splose-sync/publish').send({ userId: B }),
+          () => w.owner.agent.post(`/api/splose-sync/pending/${q.id}/link`).send({ userId: B, sploseAppointmentId: 1 }),
+          () => w.owner.agent.post(`/api/splose-sync/pending/${q.id}/ignore`).send({ userId: B }),
+          () => w.owner.agent.post('/api/splose-sync/ignore').send({ userId: B, eventIds: [w.evB.id] }),
+          () => w.owner.agent.post('/api/splose-sync/link-matches').send({ userId: B }),
+          () => w.owner.agent.post(`/api/splose-sync/ignored/${w.evB.id}/undo`).send({ userId: B }),
+          () => w.admin.agent.get('/api/splose-sync/pending').query({ userId: B }),
+          () => w.owner.agent.get('/api/splose-sync/pending').query({ userId: 'not-a-uuid' }),
+        ];
+        for (const c of calls) {
+          const r = await c();
+          expect(r.status).toBe(404);
+          expect(JSON.stringify(r.body)).not.toContain('Other Practice');
+        }
+        // Own ?userId= and a same-practice member still work.
+        expect((await w.owner.agent.get('/api/splose-sync/pending').query({ userId: w.owner.user.id })).status).toBe(200);
+        expect((await w.admin.agent.get('/api/splose-sync/pending').query({ userId: w.hui.user.id })).status).toBe(200);
+      });
+      const { rows: [row] } = await db.pool.query(`SELECT status FROM splose_sync_queue WHERE id = $1`, [q.id]);
+      expect(row.status).toBe('pending');
+      const { rows: [ev] } = await db.pool.query(`SELECT splose_sync_ignored_at FROM events WHERE id = $1`, [w.evB.id]);
+      expect(ev.splose_sync_ignored_at).not.toBeNull();
+    }
+  });
+
+  test('OWNERCAL-6: another practice / another therapist cannot undo an employee\'s delete; a malformed id is a 404', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      expect((await w.hui.agent.delete(`/api/outlook/events/${id}`)).status).toBe(200);
+      for (const who of [w.ownerB, w.ann, w.tb]) {
+        expect((await who.agent.post(`/api/outlook/events/${id}/restore`).send({})).status).toBe(404);
+      }
+      const { rows: [row] } = await db.pool.query(`SELECT is_deleted FROM events WHERE id = $1`, [id]);
+      expect(row.is_deleted).toBe(true);
+      expect((await w.owner.agent.patch('/api/outlook/events/not-a-uuid').send({ title: 'x' })).status).not.toBe(200);
+      expect((await w.owner.agent.patch('/api/events/not-a-uuid/notes').send({ notes: 'x' })).status).not.toBe(200);
+      // The owner CAN undo it (same practice), audited for Hui.
+      expect((await w.owner.agent.post(`/api/outlook/events/${id}/restore`).send({})).status).toBe(200);
+      const { rows: aud } = await db.pool.query(`SELECT actor_user_id, metadata FROM audit_logs WHERE action = 'calendar.event_restored' AND target_id = $1`, [String(id)]);
+      expect(aud.length).toBe(1);
+      expect(aud[0].metadata.forUser).toBe(w.hui.user.id);
+      // A therapist's edit of practice B's event is still a 404.
+      expect((await w.hui.agent.patch(`/api/outlook/events/${w.evB.id}`).send({ title: 'x' })).status).toBe(404);
+    }
+  });
+
+  test('OWNERCAL-4/5 (static): hand-off non-client block skips the optimistic tile and swap, and the toast names the therapist', () => {
+    const shell = fs.readFileSync(path.join(__dirname, '../../../frontend/current/mockup_v3.html'), 'utf8');
+    const start = shell.indexOf('// ── Non-client fast path');
+    const end = shell.indexOf('if (window.__bspSwap) { if (!_ownCal)', start);
+    for (let i = 0; i < REPEAT; i++) {
+      expect(start).toBeGreaterThan(0);
+      expect(end).toBeGreaterThan(start);
+      const seg = shell.slice(start, end + 200);
+      expect(seg).toMatch(/const col = \(_ownCal && /);
+      expect(seg).toMatch(/if \(_ownCal\) __registerBookingUndo/);
+      expect(seg).toMatch(/!_ownCal && _bspSelectedTherapist && _bspSelectedTherapist\.userId \? \{ targetTherapistUserId/);
+      expect(seg).toMatch(/if \(!_ownCal\) window\.__bspSwap = null; else __bspFinishSwap/);
+      expect(shell.slice(end, end + 2000)).toMatch(/added to \$\{_handedTo\}'s calendar/);
+    }
+  });
+});
+
+describe('OWNERCAL-R1-1 malformed event ids on the edit routes', () => {
+  test('[BUG OWNERCAL-R1-1] a malformed event id is a 404 with no Postgres text, never a 500 carrying details', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const calls = [
+        () => w.owner.agent.patch('/api/outlook/events/not-a-uuid').send({ title: 'x' }),
+        () => w.owner.agent.patch('/api/events/not-a-uuid/travel').send({ next: 'home' }),
+        () => w.owner.agent.patch('/api/outlook/events/not-a-uuid/location').send({ location: '1 A St' }),
+        () => w.owner.agent.delete('/api/outlook/events/not-a-uuid'),
+        () => w.owner.agent.post('/api/outlook/events/not-a-uuid/restore').send({}),
+      ];
+      for (const c of calls) {
+        const r = await c();
+        expect(JSON.stringify(r.body)).not.toMatch(/invalid input syntax|uuid/i);
+        expect(r.status).toBe(404);
+      }
+    }
+  });
+});

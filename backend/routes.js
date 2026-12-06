@@ -2637,6 +2637,17 @@ async function eventCalendarScope(req, dbId) {
   return { userId: String(ev.user_id), forOther: true };
 }
 /**
+ * Every :dbId on the calendar edit routes is an events.id (UUID). Anything
+ * else cannot be an event, so it is a 404 "Event not found" before any query
+ * runs — never a 500 carrying Postgres's "invalid input syntax" text
+ * (OWNERCAL-R1-1). Runs after requireAuth, so a signed-out caller still gets
+ * the 401.
+ */
+function requireEventUuid(req, res, next) {
+  if (!EVENT_UUID_RE.test(String(req.params.dbId || ''))) return res.status(404).json({ error: 'Event not found' });
+  next();
+}
+/**
  * Audit a change made on another person's calendar (identifiers only). As
  * cancel does: the change is already saved, so a failed audit write is
  * logged loudly rather than turning a saved change into a 500.
@@ -2650,7 +2661,7 @@ async function auditForOther(req, scope, action, dbId, metadata = {}) {
   }).catch(err => console.error(`⚠️  Audit ${action} for ${dbId} failed:`, err.message));
 }
 
-router.patch('/api/events/:dbId/travel', requireAuth, async (req, res) => {
+router.patch('/api/events/:dbId/travel', requireAuth, requireEventUuid, async (req, res) => {
   try {
     if (req.user.role === 'read_only' || req.user.role === 'pre_employee') {
       return res.status(403).json({ error: 'Your account cannot change bookings' });
@@ -2723,12 +2734,11 @@ router.patch('/api/events/:dbId/travel', requireAuth, async (req, res) => {
  * (rich-notes.js) before storing. Own events, or an owner/admin of the same
  * practice (OWNERCAL-6, audited); read-only refused.
  */
-router.patch('/api/events/:dbId/notes', requireAuth, async (req, res) => {
+router.patch('/api/events/:dbId/notes', requireAuth, requireEventUuid, async (req, res) => {
   try {
     if (req.user.role === 'read_only' || req.user.role === 'pre_employee') {
       return res.status(403).json({ error: 'Your account cannot change bookings' });
     }
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(req.params.dbId))) return res.status(404).json({ error: 'Event not found' });
     const raw = req.body && req.body.notes;
     if (raw !== null && typeof raw !== 'string') return res.status(400).json({ error: 'notes must be text' });
     const { sanitizeNotesHtml, textLength, MAX_LEN } = require('./rich-notes');
@@ -2766,7 +2776,7 @@ router.patch('/api/events/:dbId/notes', requireAuth, async (req, res) => {
  *
  * Body: { location, lat?, lng? }
  */
-router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res) => {
+router.patch('/api/outlook/events/:dbId/location', requireAuth, requireEventUuid, async (req, res) => {
   try {
     const { dbId } = req.params;
     const { location, lat, lng } = req.body;
@@ -2851,7 +2861,7 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
         actionPayload: { action: 'reconnect_outlook' },
       }).catch(() => {});
     }
-    res.status(500).json({ error: 'Failed to update Outlook location', details: err.message });
+    res.status(500).json({ error: 'Failed to update Outlook location' });
   }
 });
 
@@ -2876,7 +2886,7 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
  *
  * Body: { title?, startTime?, endTime?, location? }
  */
-router.patch('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
+router.patch('/api/outlook/events/:dbId', requireAuth, requireEventUuid, async (req, res) => {
   try {
     const { dbId } = req.params;
     const { title, startTime, endTime, location } = req.body;
@@ -2904,7 +2914,7 @@ router.patch('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
   } catch (err) {
     if (handleFeatureDisabled(err, res)) return;
     console.error('Outlook update error:', err.response?.data || err.message);
-    res.status(500).json({ error: 'Failed to update Outlook event', details: err.message });
+    res.status(500).json({ error: 'Failed to update Outlook event' });
   }
 });
 
@@ -2922,7 +2932,7 @@ router.patch('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
  * travel-block cascade) without touching the DB or Graph. The frontend uses
  * this to render an accurate confirmation message before deleting.
  */
-router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
+router.delete('/api/outlook/events/:dbId', requireAuth, requireEventUuid, async (req, res) => {
   try {
     // Own calendar, or an owner/admin of the same practice (OWNERCAL-6).
     const scope = await eventCalendarScope(req, req.params.dbId);
@@ -2937,7 +2947,7 @@ router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
     res.status(r.status).json(r.body);
   } catch (err) {
     console.error('Outlook delete error:', err.response?.data || err.message);
-    res.status(500).json({ error: 'Failed to delete event', details: err.message });
+    res.status(500).json({ error: 'Failed to delete event' });
   }
 });
 
@@ -3122,7 +3132,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
  *
  * 404 — not the caller's event; 409 — the event is not deleted.
  */
-router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) => {
+router.post('/api/outlook/events/:dbId/restore', requireAuth, requireEventUuid, async (req, res) => {
   try {
     const { dbId } = req.params;
 
@@ -3263,7 +3273,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
     });
   } catch (err) {
     console.error('Outlook restore error:', err.response?.data || err.message);
-    res.status(500).json({ error: 'Failed to restore event', details: err.message });
+    res.status(500).json({ error: 'Failed to restore event' });
   }
 });
 
