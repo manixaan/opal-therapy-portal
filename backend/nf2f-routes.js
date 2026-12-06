@@ -66,10 +66,15 @@ function view(ev, row) {
   const now = new Date();
   const alloc = T.allocationFor(row, clients);
   const elapsed = T.elapsedSeconds(row, now);
+  const blockSecs = T.blockSeconds(ev);
+  // What invoicing bills (invoice-generation.js): the whole block when it was
+  // claimed, or allocated by hand without the timer; otherwise the timed time.
+  const wholeBlock = !!(row && (row.resolution === 'FULL_BLOCK' || T.allocatedUntimed(row)));
+  const billed = wholeBlock ? blockSecs : Math.min(elapsed, blockSecs);
   return {
     eventId: ev.id, title: ev.title, start: ev.start_time, end: ev.end_time,
     blockMinutes: Math.round(T.blockSeconds(ev) / 60),
-    needsAnswer: T.needsResolution(row, clients, ev.end_time, now, T.blockSeconds(ev)),
+    needsAnswer: T.needsResolution(row, clients, ev.end_time, now, blockSecs),
     billable: clients.length > 0, clients,
     timer: {
       status: row ? row.status : 'IDLE', elapsedSeconds: elapsed, limitSeconds: row ? Number(row.limit_seconds) : T.blockSeconds(ev),
@@ -78,7 +83,8 @@ function view(ev, row) {
     },
     resolution: row && row.resolution ? { mode: row.resolution, note: row.resolution_note || null, at: row.resolved_at || null } : null,
     allocation: alloc,
-    split: T.clientParts(row, clients, elapsed),
+    billing: { wholeBlock, billedSeconds: billed },
+    split: T.clientParts(row, clients, billed, blockSecs),
   };
 }
 

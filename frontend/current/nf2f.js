@@ -265,16 +265,20 @@
     var load = function () {
       api('/api/events/' + encodeURIComponent(s.dbId) + '/nf2f').then(function (v) {
         var st = v.timer.status, nb = v.allocation.nonBillablePercent;
+        // Allocated by hand (or claimed) without the timer: the whole block is
+        // billed, so show that rather than an unstarted 0:00 (6 Dec 2026).
+        var whole = !!(v.billing && v.billing.wholeBlock) && st !== 'RUNNING';
+        var billed = v.billing ? v.billing.billedSeconds : v.timer.elapsedSeconds;
         box.innerHTML = '<b>Billable time</b> ' +
-          '<div class="nf2f-detail-row"><span class="nf2f-big">' + clock(v.timer.elapsedSeconds) + '</span>' +
-            '<span class="nf2f-dim">of ' + mins(v.timer.limitSeconds) + (st === 'RUNNING' ? ' · running' : v.timer.autoStopped ? ' · stopped at the block\'s length' : st === 'STOPPED' ? ' · stopped' : ' · not started') + '</span>' +
+          '<div class="nf2f-detail-row"><span class="nf2f-big">' + clock(whole ? billed : v.timer.elapsedSeconds) + '</span>' +
+            '<span class="nf2f-dim">' + (whole ? 'whole block billed as allocated' : 'of ' + mins(v.timer.limitSeconds) + (st === 'RUNNING' ? ' · running' : v.timer.autoStopped ? ' · stopped at the block\'s length' : st === 'STOPPED' ? ' · stopped' : ' · not started')) + '</span>' +
             (st === 'RUNNING'
               ? '<button type="button" class="pd-btn pd-btn-danger nf2f-act" data-nf2f-stop="' + esc(s.dbId) + '">Stop</button>'
               : '<button type="button" class="pd-btn pd-btn-primary nf2f-act" data-nf2f-start="' + esc(s.dbId) + '">' + (v.timer.elapsedSeconds ? 'Resume' : 'Start billable time') + '</button>') +
           '</div>' +
           '<table class="nf2f-split"><tbody>' + v.split.map(function (p) {
             return '<tr><td>' + esc(p.clientName || ('Client ' + p.clientId)) + '</td><td>' + p.percent + '%</td><td>' + share(p.seconds) + '</td></tr>';
-          }).join('') + (nb ? '<tr class="nf2f-nb"><td>Non-billable</td><td>' + nb + '%</td><td>' + share(v.timer.elapsedSeconds * nb / 100) + '</td></tr>' : '') + '</tbody></table>' +
+          }).join('') + (nb ? '<tr class="nf2f-nb"><td>Non-billable</td><td>' + nb + '%</td><td>' + share(billed * nb / 100) + '</td></tr>' : '') + '</tbody></table>' +
           '<button type="button" class="pd-btn nf2f-act" data-nf2f-alloc="' + esc(s.dbId) + '">Allocate billing</button>';
       }).catch(function (e) { box.innerHTML = '<b>Billable time</b> <span class="nf2f-dim">' + esc(e.message) + '</span>'; });
     };
@@ -427,7 +431,7 @@
           await send('/api/events/' + encodeURIComponent(dbId) + '/nf2f/allocation', 'PUT', {
             allocation: rows.map(function (r) { return { clientId: r.clientId, percent: r.percent }; }), nonBillablePercent: nb });
           close();
-          toast('Billing allocation saved', 'Drafts holding this block are recalculated on the next invoicing run.');
+          toast('Billing allocation saved', timed > 0 ? 'Invoices update in a few seconds.' : 'The whole block is billed as allocated. Invoices update in a few seconds.');
           if (global.__nf2fDetailRefresh) global.__nf2fDetailRefresh();
         } catch (err) { b.disabled = false; toast('Could not save the allocation', err.message, 'warn'); }
       }

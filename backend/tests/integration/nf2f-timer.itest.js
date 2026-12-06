@@ -127,6 +127,26 @@ describe('non-face-to-face timer', () => {
     expect((await agent.get(`/api/events/${id}/nf2f`)).body.split.map((p) => p.seconds)).toEqual([900, 900]);
   });
 
+  test('allocating an untimed block shows the whole block as billed, as invoicing bills it (6 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await agentFor(app, 'therapist', org.id);
+    const end = new Date(Date.now() - 2 * 3600e3); end.setUTCSeconds(0, 0);
+    const start = new Date(end.getTime() - 30 * 60e3);
+    const id = (await agent.post('/api/outlook/events').send({ ...block(five.slice(0, 1)), startTime: start.toISOString(), endTime: end.toISOString() })).body.dbId;
+    let v = (await agent.get(`/api/events/${id}/nf2f`)).body;
+    expect(v.billing).toEqual({ wholeBlock: false, billedSeconds: 0 });
+    v = (await agent.put(`/api/events/${id}/nf2f/allocation`).send({ allocation: [{ clientId: five[0].clientId, percent: 100 }] })).body;
+    expect(v.billing).toEqual({ wholeBlock: true, billedSeconds: 1800 });
+    expect(v.split.map((p) => p.seconds)).toEqual([1800]);
+    expect(v.needsAnswer).toBe(false);
+    // Once the timer has really run, the timed time is billed instead.
+    await db.pool.query(`UPDATE event_billing_timers SET status = 'STOPPED', accumulated_seconds = 600 WHERE event_id = $1`, [id]);
+    v = (await agent.get(`/api/events/${id}/nf2f`)).body;
+    expect(v.billing).toEqual({ wholeBlock: false, billedSeconds: 600 });
+    expect(v.split.map((p) => p.seconds)).toEqual([600]);
+  });
+
   test('a block that ended with no time entered must be answered (migration 089)', async () => {
     const app = buildApp();
     const org = await seedOrganisation();

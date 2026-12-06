@@ -142,6 +142,23 @@ test('the panel shows each client\'s share to the second (1:51 over 4 clients is
   expect(cells).toEqual(['0:28', '0:28', '0:28', '0:27']);
 });
 
+test('an untimed block with a saved allocation shows the whole block as billed, not 0:00 not started', async () => {
+  const { w, $, flush } = env();
+  w.fetch = async () => ({ ok: true, status: 200, json: async () => ({
+    timer: { status: 'IDLE', elapsedSeconds: 0, limitSeconds: 1800 },
+    billing: { wholeBlock: true, billedSeconds: 1800 },
+    allocation: { nonBillablePercent: 0, clients: [] },
+    split: [{ clientId: '1', clientName: 'Client Ann', percent: 100, seconds: 1800 }],
+  }) });
+  w.nf2fDecorateDetail({ dbId: 'db-1', booking: { group: 'nf2f', clients: [{ clientId: '1' }] } });
+  await flush();
+  const box = $('nf2f-detail');
+  expect(box.querySelector('.nf2f-big').textContent).toBe('30:00');
+  expect(box.textContent).toMatch(/whole block billed as allocated/);
+  expect(box.textContent).not.toMatch(/not started/);
+  expect(box.querySelector('.nf2f-split td:last-child').textContent).toBe('30:00');
+});
+
 describe('Allocate billing — typing', () => {
   function dialogEnv() {
     const e = env();
