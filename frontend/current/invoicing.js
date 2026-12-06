@@ -2466,11 +2466,25 @@
           if (!it) break;
           document.querySelectorAll('.inv-attn-row.picked').forEach(function (x) { x.classList.remove('picked'); });
           btn.classList.add('picked');
-          // 1. The calendar slides in beside the list: on the item's event (highlighted), else its day.
+          // 1. The calendar always slides in beside the list: on the item's event
+          //    (highlighted), else its day, else — a client item with no date (payer,
+          //    NDIS number, MMM zone) — the client's session on the invoice it holds
+          //    up, else this week (6 Dec 2026).
           var itDay = String(it.service_date || '').slice(0, 10) || null;
           if (split.canOpen()) {
             if (it.event_id) { split.open(it.event_id, itDay); split.markAttention(); btn.classList.add('picked'); }
             else if (itDay) split.open(null, itDay);
+            else {
+              var nowD = new Date();
+              split.open(null, nowD.getFullYear() + '-' + String(nowD.getMonth() + 1).padStart(2, '0') + '-' + String(nowD.getDate()).padStart(2, '0'));
+              if (it.invoice_id) {
+                fetchDetail(it.invoice_id).then(function (d) {
+                  var ls = ((d && d.lines) || []).filter(function (l) { return l.line_status === 'ACTIVE' && l.calendar_event_id; });
+                  var l = ls.filter(function (x) { return x.component === 'SESSION'; })[0] || ls[0];
+                  if (l && split.active() && btn.classList.contains('picked')) split.open(l.calendar_event_id, String(l.service_date || '').slice(0, 10) || null);
+                }).catch(function () { /* stays on this week */ });
+              }
+            }
           }
           // 2. The card unfolds with what is needed to fix it.
           await expandAttn(btn, it);
