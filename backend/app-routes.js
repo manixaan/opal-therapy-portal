@@ -1378,6 +1378,18 @@ router.get('/api/app-info', requireAuth, (req, res) => {
 
 const emailSvcAdmin = require('./email');
 
+// Every owner account action takes a user UUID. A malformed id is the
+// caller's mistake, answered as a 404 here — not a 500 from Postgres's uuid
+// cast (audit ACCOUNTS-6). Runs after requireAuth/requireRole so an
+// anonymous or non-owner caller still gets 401/403 first.
+const ADMIN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function requireUserIdParam(req, res, next) {
+  if (!ADMIN_UUID_RE.test(String(req.params.id || ''))) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+  next();
+}
+
 /**
  * GET /api/admin/users
  * Returns all users with rich status info. Owner-only.
@@ -1433,7 +1445,7 @@ router.get('/api/admin/users', requireAuth, requireRole('owner'), async (req, re
  * PATCH /api/admin/users/:id/approve
  * Approve a pending_approval account and make it active. Owner-only.
  */
-router.patch('/api/admin/users/:id/approve', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/approve', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   try {
     const { rows } = await pool.query(
@@ -1630,7 +1642,7 @@ router.get('/api/admin/team-setup', requireAuth, requireRole('owner'), async (re
  * Change a user's role. Owner-only.
  * Body: { role: 'owner'|'admin'|'therapist' }
  */
-router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   const { role } = req.body || {};
   if (!['owner','admin','therapist','read_only'].includes(role)) {
@@ -1693,7 +1705,7 @@ async function releaseOutlookConnection(userId) {
   return rows[0];
 }
 
-router.post('/api/admin/users/:id/release-outlook', requireAuth, requireRole('owner'), async (req, res) => {
+router.post('/api/admin/users/:id/release-outlook', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   try {
     const released = await releaseOutlookConnection(id);
@@ -1718,7 +1730,7 @@ router.post('/api/admin/users/:id/release-outlook', requireAuth, requireRole('ow
  * Suspend an active account. Owner-only.
  * Body: { reason?: string }
  */
-router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot suspend your own account' });
   const { reason } = req.body || {};
@@ -1757,7 +1769,7 @@ router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), 
  * PATCH /api/admin/users/:id/activate
  * Re-activate a suspended or deactivated account. Owner-only.
  */
-router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   try {
     const { rows } = await pool.query(
@@ -1788,7 +1800,7 @@ router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'),
  * PATCH /api/admin/users/:id/deactivate
  * Permanently deactivate an account. Data is preserved. Owner-only.
  */
-router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot deactivate your own account' });
   try {
