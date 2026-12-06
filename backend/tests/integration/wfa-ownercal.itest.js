@@ -1,0 +1,678 @@
+'use strict';
+
+/**
+ * WORKFLOW AUDIT (6 Dec 2026) — Owner visibility of employee calendars.
+ *
+ * Drives, against a real *_test database, what an owner/admin can see and do
+ * on another employee's calendar, and what a therapist/contractor, read-only
+ * and pre-employee account must NOT be able to do. Every scenario runs 3x on
+ * fresh data (REPEAT) so a pass is reproducible.
+ *
+ * Splose and Outlook are mocked: nothing here reaches either service. No
+ * user has an Outlook token, no write flag is switched on, and the Splose
+ * draft-sync flag is switched on only around the local-queue reads in
+ * OWNERCAL-W10 (queue rows only — nothing is published).
+ *
+ * Tests named "[BUG OWNERCAL-n]" pin a reproduced defect and are EXPECTED TO
+ * FAIL until fixed (see the audit report). Everything else should be green.
+ */
+
+const CASES = [
+  { patientId: 101, practitionerId: 'HUI', isOpen: true },
+  { patientId: 303, practitionerId: 'ANN', isOpen: true },
+];
+const PATIENTS = [
+  { id: 101, fullName: 'Hers Only', firstname: 'Hers', lastname: 'Only' },
+  { id: 303, fullName: 'Not Hers', firstname: 'Not', lastname: 'Hers' },
+];
+jest.mock('../../splose-api', () => ({
+  getPatients: jest.fn(async () => PATIENTS),
+  fetchAllCases: jest.fn(async () => CASES),
+  peekPatient: jest.fn(() => null),
+  getPatient: jest.fn(async () => null),
+  getAppointments: jest.fn(async () => []),
+  createAppointment: jest.fn(async () => { throw new Error('Splose write attempted in audit test'); }),
+  updateAppointment: jest.fn(async () => { throw new Error('Splose write attempted in audit test'); }),
+  cancelAppointment: jest.fn(async () => { throw new Error('Splose write attempted in audit test'); }),
+}));
+jest.mock('../../outlook-oauth', () => ({
+  MICROSOFT_OAUTH_CONFIG: { scopes: [] },
+  getAuthorizationUrl: jest.fn(), getAccessToken: jest.fn(), getMicrosoftUser: jest.fn(), refreshAccessToken: jest.fn(),
+  getOutlookCalendarEvents: jest.fn(async () => []),
+  createOutlookEvent: jest.fn(async () => { throw new Error('Outlook write attempted in audit test'); }),
+  updateOutlookEvent: jest.fn(async () => { throw new Error('Outlook write attempted in audit test'); }),
+  deleteOutlookEvent: jest.fn(async () => { throw new Error('Outlook write attempted in audit test'); }),
+}));
+
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const session = require('express-session');
+const bodyParser = require('body-parser');
+const request = require('supertest');
+const bcrypt = require('bcryptjs');
+const { db, truncateAll, seedUser, seedOrganisation, closePool } = require('./helpers');
+
+const REPEAT = 3;
+const PASSWORD = 'WfaOwnerCalPass1';
+let HASH;
+let SERVER = null;
+
+beforeAll(async () => { HASH = await bcrypt.hash(PASSWORD, 4); });
+afterAll(async () => {
+  require('../../auth')._resetLoginRateLimit();
+  if (SERVER) { SERVER.closeAllConnections && SERVER.closeAllConnections(); await new Promise(r => SERVER.close(() => r())); }
+  await closePool();
+});
+
+function buildApp() {
+  const app = express();
+  app.use(bodyParser.json());
+  app.use(session({ secret: process.env.SESSION_SECRET, resave: false, saveUninitialized: false, cookie: { secure: false } }));
+  app.use('/', require('../../auth'));
+  app.use('/', require('../../event-cancel-routes'));
+  app.use('/', require('../../series-routes'));
+  app.use('/', require('../../calendar-routes'));
+  app.use('/', require('../../scheduler-routes'));
+  app.use('/', require('../../sync-settings-routes'));
+  app.use('/', require('../../splose-sync-routes'));
+  app.use('/', require('../../event-billing-status-routes'));
+  app.use('/', require('../../routes'));
+  return app;
+}
+
+async function login(app, user) {
+  const agent = request.agent(SERVER || app);
+  const res = await agent.post('/api/auth/login').send({ email: user.email, password: PASSWORD });
+  return { agent, user, loginStatus: res.status };
+}
+async function person(app, role, orgId, { practitionerId = null, profile = false, name = null } = {}) {
+  const u = await seedUser({ password_hash: HASH, role, organisation_id: orgId, name: name || `${role} person` });
+  let tp = null;
+  if (profile || practitionerId) {
+    const r = await db.pool.query(
+      `INSERT INTO therapist_profiles (organisation_id, user_id, display_name, splose_practitioner_id)
+       VALUES ($1,$2,$3,$4) RETURNING *`, [orgId, u.id, name || `${role} ${u.id.slice(0, 4)}`, practitionerId]);
+    tp = r.rows[0];
+    await db.pool.query(`UPDATE users SET therapist_profile_id = $1, is_treating_therapist = TRUE WHERE id = $2`, [tp.id, u.id]);
+  }
+  const l = await login(app, u);
+  return { ...l, tp };
+}
+
+// Next Wednesday 10:00 Perth, a week out (never short notice).
+function slot(offsetDays = 7, hourUtc = 2) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  d.setUTCHours(hourUtc, 0, 0, 0);
+  return { start: d.toISOString(), end: new Date(d.getTime() + 3600000).toISOString(), ymd: d.toISOString().slice(0, 10) };
+}
+async function diaryEvent(user, tp, orgId, title = 'Client Appointment — Jane', s = slot()) {
+  const ev = await db.createEvent(user.id, { title, startTime: s.start, endTime: s.end, eventType: 'therapy' });
+  await db.pool.query(`UPDATE events SET therapist_profile_id = $2, organisation_id = $3 WHERE id = $1`, [ev.id, tp ? tp.id : null, orgId]);
+  return ev;
+}
+
+/** A practice (org A) and an unrelated practice (org B), all signed in. */
+async function world() {
+  await truncateAll();
+  require('../../auth')._resetLoginRateLimit();
+  const app = buildApp();
+  // One listening server per world: supertest's per-request ephemeral servers
+  // occasionally answered a request with another server's 404 under load.
+  if (SERVER) { SERVER.closeAllConnections && SERVER.closeAllConnections(); await new Promise(r => SERVER.close(() => r())); }
+  SERVER = require('http').createServer(app);
+  await new Promise(r => SERVER.listen(0, '127.0.0.1', r));
+  const A = await seedOrganisation('Practice A');
+  const B = await seedOrganisation('Practice B');
+  const w = { app, A, B };
+  w.owner = await person(app, 'owner', A.id, { profile: true, practitionerId: 'OWN', name: 'Owner Ann' });
+  w.admin = await person(app, 'admin', A.id, { name: 'Admin Al' });
+  w.hui = await person(app, 'therapist', A.id, { practitionerId: 'HUI', name: 'Hui Hui' });
+  w.ann = await person(app, 'therapist', A.id, { practitionerId: 'ANN', name: 'Ann Therapist' });
+  w.ro = await person(app, 'read_only', A.id, { name: 'Read Only' });
+  w.ownerB = await person(app, 'owner', B.id, { profile: true, name: 'Owner B' });
+  w.tb = await person(app, 'therapist', B.id, { practitionerId: 'BBB', name: 'B Therapist' });
+  for (const k of ['owner', 'admin', 'hui', 'ann', 'ro', 'ownerB', 'tb']) expect(w[k].loginStatus).toBe(200);
+  const s = slot();
+  w.s = s;
+  w.evHui = await diaryEvent(w.hui.user, w.hui.tp, A.id, 'Client Appointment — Hers Only', s);
+  w.evAnn = await diaryEvent(w.ann.user, w.ann.tp, A.id, 'Client Appointment — Not Hers', s);
+  w.evB = await diaryEvent(w.tb.user, w.tb.tp, B.id, 'Client Appointment — Other Practice', s);
+  return w;
+}
+
+const titlesOf = (body) => (body.events || []).map(e => e.title).sort();
+const range = (s) => ({ startDate: new Date(new Date(s.start).getTime() - 86400000).toISOString(), endDate: new Date(new Date(s.end).getTime() + 86400000).toISOString() });
+
+// ─────────────────────────────────────────────────────────────────────────────
+describe('OWNERCAL-W1 master calendar visibility', () => {
+  test('owner and admin see every therapist in their practice only; therapist / read-only / unauthenticated are refused', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const q = range(w.s);
+      for (const who of [w.owner, w.admin]) {
+        const r = await who.agent.get('/api/calendar/master').query(q);
+        expect(r.status).toBe(200);
+        expect(titlesOf(r.body)).toEqual(['Client Appointment — Hers Only', 'Client Appointment — Not Hers']);
+        expect(JSON.stringify(r.body)).not.toContain('Other Practice');
+        expect(r.body.therapists.map(t => t.id)).not.toContain(w.tb.tp.id);
+        // A therapistIds filter naming another practice's profile is dropped, never served.
+        const cross = await who.agent.get('/api/calendar/master').query({ ...q, therapistIds: w.tb.tp.id });
+        expect(cross.status).toBe(200);
+        expect(cross.body.events).toEqual([]);
+        const one = await who.agent.get('/api/calendar/master').query({ ...q, therapistIds: w.hui.tp.id });
+        expect(titlesOf(one.body)).toEqual(['Client Appointment — Hers Only']);
+      }
+      for (const who of [w.hui, w.ro]) {
+        const r = await who.agent.get('/api/calendar/master').query(q);
+        expect(r.status).toBe(403);
+        expect(JSON.stringify(r.body)).not.toContain('Client Appointment');
+      }
+      expect((await request(SERVER).get('/api/calendar/master')).status).toBe(401);
+    }
+  });
+});
+
+describe('OWNERCAL-W2 per-therapist events API', () => {
+  test('a therapist always gets only her own events whatever ids she asks for; owner filter is practice-scoped', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const q = range(w.s);
+      const mine = await w.hui.agent.get('/api/calendar/events').query({ ...q, therapistIds: `${w.ann.tp.id},${w.tb.tp.id}` });
+      expect(mine.status).toBe(200);
+      expect(titlesOf(mine.body)).toEqual(['Client Appointment — Hers Only']);
+      const all = await w.owner.agent.get('/api/calendar/events').query(q);
+      expect(titlesOf(all.body)).toEqual(['Client Appointment — Hers Only', 'Client Appointment — Not Hers']);
+      const cross = await w.owner.agent.get('/api/calendar/events').query({ ...q, therapistIds: w.tb.tp.id });
+      expect(cross.body.events).toEqual([]);
+      // Own legacy diary endpoint: only the caller's rows.
+      const legacy = await w.hui.agent.get('/api/events');
+      expect(JSON.stringify(legacy.body)).not.toContain('Not Hers');
+      // The owner's own /api/events does not include employees' rows either.
+      const ownerLegacy = await w.owner.agent.get('/api/events');
+      expect(JSON.stringify(ownerLegacy.body)).not.toContain('Hers Only');
+    }
+  });
+});
+
+describe('OWNERCAL-W3 availability, therapist summary, scheduler', () => {
+  test('owner/admin only; dates required; counts per therapist', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const q = range(w.s);
+      const av = await w.owner.agent.get('/api/calendar/availability').query(q);
+      expect(av.status).toBe(200);
+      expect((await w.owner.agent.get('/api/calendar/availability')).status).toBe(400);
+      const sum = await w.admin.agent.get('/api/calendar/therapists-summary').query(q);
+      expect(sum.status).toBe(200);
+      const byId = Object.fromEntries(sum.body.therapists.map(t => [t.id, t.eventCount]));
+      expect(byId[w.hui.tp.id]).toBe(1);
+      expect(byId[w.ann.tp.id]).toBe(1);
+      expect(byId[w.tb.tp.id]).toBeUndefined();
+      for (const p of ['/api/calendar/availability', '/api/calendar/therapists-summary']) {
+        expect((await w.hui.agent.get(p).query(q)).status).toBe(403);
+        expect((await w.ro.agent.get(p).query(q)).status).toBe(403);
+      }
+      expect((await w.hui.agent.get('/api/scheduler/availability').query({ date: w.s.ymd })).status).toBe(403);
+      const sch = await w.owner.agent.get('/api/scheduler/availability').query({ date: w.s.ymd });
+      expect(sch.status).toBe(200);
+      // Scheduler privacy promise: segment times/types and ids only — never titles or client names.
+      expect(JSON.stringify(sch.body)).not.toContain('Hers Only');
+      expect(JSON.stringify(sch.body)).not.toContain('Other Practice');
+    }
+  });
+});
+
+describe('OWNERCAL-W4 therapist profiles', () => {
+  test('list is owner/admin; a therapist reads/edits only her own profile; admin cannot edit others', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      expect((await w.owner.agent.get('/api/therapists')).status).toBe(200);
+      expect((await w.admin.agent.get('/api/therapists')).status).toBe(200);
+      expect((await w.hui.agent.get('/api/therapists')).status).toBe(403);
+      expect((await w.hui.agent.get(`/api/therapists/${w.hui.tp.id}`)).status).toBe(200);
+      expect((await w.hui.agent.get(`/api/therapists/${w.ann.tp.id}`)).status).toBe(403);
+      expect((await w.hui.agent.put(`/api/therapists/${w.ann.tp.id}`).send({ displayName: 'Hijacked' })).status).toBe(403);
+      expect((await w.admin.agent.put(`/api/therapists/${w.ann.tp.id}`).send({ displayName: 'Hijacked' })).status).toBe(403);
+      expect((await w.ro.agent.put(`/api/therapists/${w.ann.tp.id}`).send({ displayName: 'Hijacked' })).status).toBe(403);
+      const own = await w.owner.agent.put(`/api/therapists/${w.ann.tp.id}`).send({ colour: '#112233' });
+      expect(own.status).toBe(200);
+      const { rows: [tp] } = await db.pool.query(`SELECT display_name, colour FROM therapist_profiles WHERE id = $1`, [w.ann.tp.id]);
+      expect(tp).toEqual({ display_name: 'Ann Therapist', colour: '#112233' });
+      expect((await w.owner.agent.get('/api/therapists/not-a-uuid')).status).toBeGreaterThanOrEqual(400);
+    }
+  });
+
+  test('owner creates a profile for a practice member (backfills events, audited); not across practices; not by a therapist', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const newbie = await seedUser({ role: 'therapist', organisation_id: w.A.id, name: 'New Clinician' });
+      const ev = await db.createEvent(newbie.id, { title: 'Pre-profile event', startTime: w.s.start, endTime: w.s.end, eventType: 'therapy' });
+      expect((await w.owner.agent.post('/api/therapists').send({ userId: newbie.id })).status).toBe(400);
+      expect((await w.hui.agent.post('/api/therapists').send({ userId: newbie.id, displayName: 'X' })).status).toBe(403);
+      expect((await w.admin.agent.post('/api/therapists').send({ userId: newbie.id, displayName: 'X' })).status).toBe(403);
+      expect((await w.owner.agent.post('/api/therapists').send({ userId: w.tb.user.id, displayName: 'X' })).status).toBe(403);
+      const r = await w.owner.agent.post('/api/therapists').send({ userId: newbie.id, displayName: 'New Clinician' });
+      expect(r.status).toBe(200);
+      const { rows: [u] } = await db.pool.query(`SELECT therapist_profile_id, is_treating_therapist FROM users WHERE id = $1`, [newbie.id]);
+      expect(String(u.therapist_profile_id)).toBe(String(r.body.profile.id));
+      expect(u.is_treating_therapist).toBe(true);
+      const { rows: [e] } = await db.pool.query(`SELECT therapist_profile_id FROM events WHERE id = $1`, [ev.id]);
+      expect(String(e.therapist_profile_id)).toBe(String(r.body.profile.id));
+      const { rows: a } = await db.pool.query(`SELECT 1 FROM audit_logs WHERE action = 'therapist_profile_created' AND target_id = $1`, [String(r.body.profile.id)]).catch(async () =>
+        db.pool.query(`SELECT 1 FROM audit_log WHERE action = 'therapist_profile_created'`));
+      expect(a.length).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  test('[BUG OWNERCAL-1] a therapist cannot re-point her own Splose practitioner link through PUT /api/therapists/:id (bypasses the link rules and widens her caseload)', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      // Before: Ann's client 303 is outside Hui's caseload.
+      const before = await w.hui.agent.post('/api/outlook/events').send({ title: 'Client Appointment — Not Hers', startTime: w.s.start, endTime: w.s.end,
+        booking: { kind: 'therapy', clientId: '303', clientName: 'Not Hers' } });
+      expect(before.status).toBe(403);
+      const r = await w.hui.agent.put(`/api/therapists/${w.hui.tp.id}`).send({ splosePractitionerId: 'ANN' });
+      // Expected: refused (the link is owner-managed via /api/admin/people/:id/splose-link,
+      // self-link only by e-mail match through splose-link-routes, never a practitioner
+      // already worn by another active account).
+      expect(r.status).toBe(403);
+      const { rows: [tp] } = await db.pool.query(`SELECT splose_practitioner_id FROM therapist_profiles WHERE id = $1`, [w.hui.tp.id]);
+      expect(tp.splose_practitioner_id).toBe('HUI');
+    }
+  });
+
+  test('[BUG OWNERCAL-2] an owner cannot read or edit another practice\'s therapist profile', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const read = await w.owner.agent.get(`/api/therapists/${w.tb.tp.id}`);
+      expect([403, 404]).toContain(read.status);
+      const edit = await w.owner.agent.put(`/api/therapists/${w.tb.tp.id}`).send({ displayName: 'Renamed by practice A', splosePractitionerId: 'OWN' });
+      expect([403, 404]).toContain(edit.status);
+      const { rows: [tp] } = await db.pool.query(`SELECT display_name, splose_practitioner_id FROM therapist_profiles WHERE id = $1`, [w.tb.tp.id]);
+      expect(tp).toEqual({ display_name: 'B Therapist', splose_practitioner_id: 'BBB' });
+    }
+  });
+});
+
+describe('OWNERCAL-W5 booking onto an employee\'s calendar', () => {
+  test('owner/admin book onto a practice member (row, profile, org stamps; visible to her and on master); not across practices; read-only refused', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const s2 = slot(10);
+      for (const who of [w.owner, w.admin]) {
+        const r = await who.agent.post('/api/outlook/events').send({ title: `Booked by ${who.user.role}`, startTime: s2.start, endTime: s2.end, targetTherapistUserId: w.hui.user.id });
+        expect(r.status).toBe(201);
+        expect(r.body.outlookStatus).toBe('not_connected');
+        const { rows: [row] } = await db.pool.query(`SELECT user_id, therapist_profile_id, organisation_id FROM events WHERE id = $1`, [r.body.dbId]);
+        expect(row.user_id).toBe(w.hui.user.id);
+        expect(String(row.therapist_profile_id)).toBe(String(w.hui.tp.id));
+        expect(row.organisation_id).toBe(w.A.id);
+      }
+      const hers = await w.hui.agent.get('/api/events');
+      expect(JSON.stringify(hers.body)).toContain('Booked by owner');
+      expect(JSON.stringify(hers.body)).toContain('Booked by admin');
+      const master = await w.owner.agent.get('/api/calendar/master').query(range(s2));
+      expect(titlesOf(master.body)).toEqual(['Booked by admin', 'Booked by owner']);
+      // Not onto another practice.
+      expect((await w.owner.agent.post('/api/outlook/events').send({ title: 'x', startTime: s2.start, endTime: s2.end, targetTherapistUserId: w.tb.user.id })).status).toBe(404);
+      // Unknown target user.
+      expect((await w.owner.agent.post('/api/outlook/events').send({ title: 'x', startTime: s2.start, endTime: s2.end, targetTherapistUserId: '00000000-0000-4000-8000-000000000000' })).status).toBe(404);
+      expect((await w.ro.agent.post('/api/outlook/events').send({ title: 'x', startTime: s2.start, endTime: s2.end, targetTherapistUserId: w.hui.user.id })).status).toBe(403);
+      const { rows: [{ n }] } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM events WHERE title = 'x'`);
+      expect(n).toBe(0);
+    }
+  });
+
+  test('a therapist naming another person lands on her OWN calendar (documented: silently falls back to caller)', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const r = await w.hui.agent.post('/api/outlook/events').send({ title: 'Try for Ann', startTime: w.s.start, endTime: w.s.end, targetTherapistUserId: w.ann.user.id });
+      expect(r.status).toBe(201);
+      const { rows: [row] } = await db.pool.query(`SELECT user_id FROM events WHERE id = $1`, [r.body.dbId]);
+      expect(row.user_id).toBe(w.hui.user.id);
+    }
+  });
+
+  test('caseload: a therapist cannot book a client outside her caseload; the owner may book any client onto her', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const body = { title: 'Client Appointment — Not Hers', startTime: w.s.start, endTime: w.s.end, booking: { kind: 'therapy', clientId: '303', clientName: 'Not Hers' } };
+      const refused = await w.hui.agent.post('/api/outlook/events').send(body);
+      expect(refused.status).toBe(403);
+      const ok = await w.hui.agent.post('/api/outlook/events').send({ ...body, title: 'Client Appointment — Hers Only', booking: { kind: 'therapy', clientId: '101', clientName: 'Hers Only' } });
+      expect(ok.status).toBe(201);
+      const owner = await w.owner.agent.post('/api/outlook/events').send({ ...body, targetTherapistUserId: w.hui.user.id });
+      expect(owner.status).toBe(201);
+    }
+  });
+
+  test('double submission with one requestId books once', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const body = { title: 'Once only', startTime: w.s.start, endTime: w.s.end, targetTherapistUserId: w.hui.user.id, requestId: `req-${i}-abcdef123456` };
+      const [a, b] = await Promise.all([w.owner.agent.post('/api/outlook/events').send(body), w.owner.agent.post('/api/outlook/events').send(body)]);
+      expect([a.status, b.status]).toEqual([201, 201]);
+      expect(a.body.dbId).toBe(b.body.dbId);
+      const { rows: [{ n }] } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM events WHERE title = 'Once only'`);
+      expect(n).toBe(1);
+    }
+  });
+
+  test('bad input: missing times / end before start are refused and write nothing', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      expect((await w.owner.agent.post('/api/outlook/events').send({ title: 'bad', targetTherapistUserId: w.hui.user.id })).status).toBe(400);
+      const { rows: [{ n }] } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM events WHERE title = 'bad'`);
+      expect(n).toBe(0);
+    }
+  });
+});
+
+describe('OWNERCAL-W6 edits on an employee\'s event (owner decision 6 Dec 2026: same-practice owner/admin may, audited)', () => {
+  const edits = (who, id) => [
+    () => who.agent.patch(`/api/outlook/events/${id}`).send({ startTime: slot(9).start, endTime: slot(9).end }),
+    () => who.agent.delete(`/api/outlook/events/${id}?dryRun=1`),
+    () => who.agent.delete(`/api/outlook/events/${id}`),
+    () => who.agent.patch(`/api/events/${id}/notes`).send({ notes: '<p>owner note</p>' }),
+    () => who.agent.patch(`/api/events/${id}/travel`).send({ next: 'home' }),
+    () => who.agent.patch(`/api/outlook/events/${id}/location`).send({ location: '1 Elsewhere St' }),
+    () => who.agent.post(`/api/outlook/events/${id}/restore`).send({}),
+  ];
+  async function rowOf(id) {
+    const { rows: [row] } = await db.pool.query(`SELECT start_time, is_deleted, custom_metadata, manual_location FROM events WHERE id = $1`, [id]);
+    return row;
+  }
+  async function auditFor(action, id) {
+    const { rows } = await db.pool.query(`SELECT actor_user_id, metadata FROM audit_logs WHERE action = $1 AND target_id = $2 ORDER BY created_at`, [action, String(id)]);
+    return rows;
+  }
+
+  test('another therapist and another practice\'s owner get 404 on every edit; read-only 403; nothing changes', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      for (const who of [w.ann, w.ownerB, w.tb]) {
+        for (const call of edits(who, id)) expect((await call()).status).toBe(404);
+      }
+      const row = await rowOf(id);
+      expect(new Date(row.start_time).toISOString()).toBe(w.s.start);
+      expect(row.is_deleted).toBe(false);
+      expect((row.custom_metadata || {}).notes).toBeUndefined();
+      expect((row.custom_metadata || {}).travel).toBeUndefined();
+      expect(row.manual_location).toBeNull();
+      // Read-only is refused before ownership is even looked at.
+      expect((await w.ro.agent.patch(`/api/events/${id}/notes`).send({ notes: 'x' })).status).toBe(403);
+      expect((await w.ro.agent.patch(`/api/outlook/events/${id}`).send({ title: 'x' })).status).toBe(403);
+      expect((await w.ro.agent.delete(`/api/outlook/events/${id}`)).status).toBe(403);
+      // Practice B's owner cannot reach practice A's audit trail either.
+      const { rows: [{ n }] } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM audit_logs WHERE target_id = $1 AND action LIKE 'calendar.%'`, [String(id)]);
+      expect(n).toBe(0);
+    }
+  });
+
+  test('the practice owner and admin can move, retitle, add notes, change travel and address, delete and undo — on her calendar, audited with actor and forUser', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      const to = slot(9);
+      const mv = await w.owner.agent.patch(`/api/outlook/events/${id}`).send({ title: 'Client Appointment — Moved by owner', startTime: to.start, endTime: to.end });
+      expect(mv.status).toBe(200);
+      const notes = await w.owner.agent.patch(`/api/events/${id}/notes`).send({ notes: '<p>owner note</p>' });
+      expect(notes.status).toBe(200);
+      expect((await w.admin.agent.patch(`/api/events/${id}/travel`).send({ next: 'home' })).status).toBe(200);
+      const loc = await w.owner.agent.patch(`/api/outlook/events/${id}/location`).send({ location: '1 Elsewhere St' });
+      expect(loc.status).toBe(200);
+      expect(loc.body.savedToOutlook).toBe(false);
+
+      const { rows: [row] } = await db.pool.query(`SELECT user_id, title, start_time, custom_metadata, manual_location FROM events WHERE id = $1`, [id]);
+      expect(row.user_id).toBe(w.hui.user.id);            // still on HER calendar
+      expect(row.title).toBe('Client Appointment — Moved by owner');
+      expect(new Date(row.start_time).toISOString()).toBe(to.start);
+      expect(row.custom_metadata.notes.html).toContain('owner note');
+      expect(row.custom_metadata.notes.updatedBy).toBe(w.owner.user.id);
+      expect(row.custom_metadata.travel).toEqual({ next: 'home' });
+      expect(row.manual_location.address).toBe('1 Elsewhere St');
+      // She sees the change in her own diary.
+      expect(JSON.stringify((await w.hui.agent.get('/api/events')).body)).toContain('Moved by owner');
+
+      for (const [action, actor] of [
+        ['calendar.event_updated', w.owner], ['calendar.event_notes_changed', w.owner],
+        ['calendar.event_travel_changed', w.admin], ['calendar.event_location_changed', w.owner],
+      ]) {
+        const aud = await auditFor(action, id);
+        expect(aud.length).toBe(1);
+        expect(aud[0].actor_user_id).toBe(actor.user.id);
+        expect(aud[0].metadata.forUser).toBe(w.hui.user.id);
+        expect(JSON.stringify(aud[0].metadata)).not.toContain('Elsewhere'); // identifiers only
+        expect(JSON.stringify(aud[0].metadata)).not.toContain('owner note');
+      }
+
+      // Delete (preview, then for real) and undo.
+      const dry = await w.owner.agent.delete(`/api/outlook/events/${id}?dryRun=1`);
+      expect(dry.status).toBe(200);
+      expect(dry.body.dryRun).toBe(true);
+      expect((await rowOf(id)).is_deleted).toBe(false);
+      expect((await w.owner.agent.delete(`/api/outlook/events/${id}`)).status).toBe(200);
+      expect((await rowOf(id)).is_deleted).toBe(true);
+      const del = await auditFor('calendar.event_deleted', id);
+      expect(del.length).toBe(1);
+      expect(del[0].actor_user_id).toBe(w.owner.user.id);
+      expect(del[0].metadata.forUser).toBe(w.hui.user.id);
+      expect((await w.owner.agent.post(`/api/outlook/events/${id}/restore`).send({})).status).toBe(200);
+      expect((await rowOf(id)).is_deleted).toBe(false);
+      const res = await auditFor('calendar.event_restored', id);
+      expect(res.length).toBe(1);
+      expect(res[0].actor_user_id).toBe(w.owner.user.id);
+      expect(res[0].metadata.forUser).toBe(w.hui.user.id);
+      // The admin may delete too.
+      expect((await w.admin.agent.delete(`/api/outlook/events/${id}`)).status).toBe(200);
+      expect((await rowOf(id)).is_deleted).toBe(true);
+    }
+  });
+
+  test('an owner-made repeat on her calendar can be moved and removed by the owner', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const rule = { freq: 'week', interval: 1, days: ['mon'], end: { type: 'count', count: 3 } };
+      const mon = new Date(w.s.start); while (mon.getUTCDay() !== 1) mon.setUTCDate(mon.getUTCDate() + 1);
+      const ev = await diaryEvent(w.hui.user, w.hui.tp, w.A.id, 'Weekly OT', { start: mon.toISOString(), end: new Date(mon.getTime() + 3600000).toISOString() });
+      const sr = await w.owner.agent.post(`/api/events/${ev.id}/series`).send({ rule });
+      expect(sr.status).toBe(201);
+      const { rows: reps } = await db.pool.query(
+        `SELECT id FROM events WHERE series_id = $1 AND id <> $2 AND COALESCE(is_deleted, FALSE) = FALSE ORDER BY start_time`,
+        [sr.body.seriesId, ev.id]);
+      expect(reps.length).toBeGreaterThan(0);
+      const rep = reps[0].id;
+      expect((await w.owner.agent.patch(`/api/outlook/events/${rep}`).send({ title: 'Weekly OT (moved by owner)' })).status).toBe(200);
+      expect((await w.owner.agent.delete(`/api/outlook/events/${rep}`)).status).toBe(200);
+      expect((await rowOf(rep)).is_deleted).toBe(true);
+      // Ann (a therapist) still cannot touch Hui's repeats.
+      expect((await w.ann.agent.delete(`/api/outlook/events/${reps[reps.length - 1].id}`)).status).toBe(404);
+    }
+  });
+
+  test('she can still do all of it on her own event; her own edits are not logged as done for someone else', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      expect((await w.hui.agent.patch(`/api/events/${id}/notes`).send({ notes: '<p>mine</p>' })).status).toBe(200);
+      expect((await w.hui.agent.patch(`/api/events/${id}/travel`).send({ next: 'home' })).status).toBe(200);
+      expect((await w.hui.agent.patch(`/api/outlook/events/${id}`).send({ startTime: slot(9).start, endTime: slot(9).end })).status).toBe(200);
+      expect((await w.hui.agent.patch(`/api/outlook/events/${id}/location`).send({ location: '2 Home Rd' })).status).toBe(200);
+      expect((await auditFor('calendar.event_updated', id)).length).toBe(0);
+      expect((await auditFor('calendar.event_notes_changed', id)).length).toBe(0);
+      expect((await w.hui.agent.delete(`/api/outlook/events/${id}`)).status).toBe(200);
+      const del = await auditFor('calendar.event_deleted', id);
+      expect(del[0].actor_user_id).toBe(w.hui.user.id);
+      expect(del[0].metadata.forUser).toBe(w.hui.user.id);
+      expect((await w.hui.agent.post(`/api/outlook/events/${id}/restore`).send({})).status).toBe(200);
+    }
+  });
+});
+
+describe('OWNERCAL-W7 cancel / reinstate on an employee\'s event', () => {
+  test('owner and admin may cancel and reinstate; audited with actor and forUser; double cancel 409; others refused', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      expect((await w.ann.agent.post(`/api/events/${id}/cancel`).send({})).status).toBe(404);
+      expect((await w.ownerB.agent.post(`/api/events/${id}/cancel`).send({})).status).toBe(404);
+      expect((await w.ro.agent.post(`/api/events/${id}/cancel`).send({})).status).toBe(403);
+      expect((await w.owner.agent.post(`/api/events/not-a-uuid/cancel`).send({})).status).toBe(404);
+      const c = await w.owner.agent.post(`/api/events/${id}/cancel`).send({ note: 'Client unwell' });
+      expect(c.status).toBe(200);
+      expect((await w.owner.agent.post(`/api/events/${id}/cancel`).send({})).status).toBe(409);
+      const { rows: [row] } = await db.pool.query(`SELECT status, is_deleted FROM events WHERE id = $1`, [id]);
+      expect(row).toEqual({ status: 'cancelled', is_deleted: false });
+      const { rows: aud } = await db.pool.query(`SELECT actor_user_id, metadata FROM audit_logs WHERE action = 'calendar.event_cancelled' AND target_id = $1`, [String(id)]);
+      expect(aud.length).toBe(1);
+      expect(aud[0].actor_user_id).toBe(w.owner.user.id);
+      expect(aud[0].metadata.forUser).toBe(w.hui.user.id);
+      // Still on her calendar as cancelled.
+      expect(JSON.stringify((await w.hui.agent.get('/api/events')).body)).toContain(String(id));
+      expect((await w.ann.agent.post(`/api/events/${id}/reinstate`).send({})).status).toBe(404);
+      expect((await w.admin.agent.post(`/api/events/${id}/reinstate`).send({})).status).toBe(200);
+      const { rows: [back] } = await db.pool.query(`SELECT status FROM events WHERE id = $1`, [id]);
+      expect(back.status).not.toBe('cancelled');
+    }
+  });
+});
+
+describe('OWNERCAL-W8 repeating an employee\'s appointment', () => {
+  test('owner turns her event into a series on HER calendar; another therapist 404; read-only 403; twice 409', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const rule = { freq: 'week', interval: 1, days: ['mon'], end: { type: 'count', count: 3 } };
+      const mon = new Date(w.s.start); while (mon.getUTCDay() !== 1) mon.setUTCDate(mon.getUTCDate() + 1);
+      const ev = await diaryEvent(w.hui.user, w.hui.tp, w.A.id, 'Weekly OT', { start: mon.toISOString(), end: new Date(mon.getTime() + 3600000).toISOString() });
+      expect((await w.ann.agent.post(`/api/events/${ev.id}/series`).send({ rule })).status).toBe(404);
+      expect((await w.ro.agent.post(`/api/events/${ev.id}/series`).send({ rule })).status).toBe(403);
+      expect((await w.ownerB.agent.post(`/api/events/${ev.id}/series`).send({ rule })).status).toBe(404);
+      const r = await w.owner.agent.post(`/api/events/${ev.id}/series`).send({ rule });
+      expect(r.status).toBe(201);
+      expect(r.body.failed).toEqual([]);
+      const { rows } = await db.pool.query(`SELECT user_id FROM events WHERE series_id = $1`, [r.body.seriesId]);
+      expect(rows.length).toBe(3);
+      for (const x of rows) expect(x.user_id).toBe(w.hui.user.id);
+      expect((await w.owner.agent.post(`/api/events/${ev.id}/series`).send({ rule })).status).toBe(409);
+      expect((await w.owner.agent.get(`/api/events/${ev.id}/series`)).status).toBe(200);
+      expect((await w.ann.agent.get(`/api/events/${ev.id}/series`)).status).toBe(404);
+    }
+  });
+});
+
+describe('OWNERCAL-W9 sync settings for an employee\'s calendar', () => {
+  test('owner/admin read and change hers; a therapist cannot touch another\'s; another practice is not found; read-only refused', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const g = await w.owner.agent.get('/api/sync-settings').query({ userId: w.hui.user.id });
+      expect(g.status).toBe(200);
+      expect(g.body.userId).toBe(w.hui.user.id);
+      expect((await w.admin.agent.get('/api/sync-settings').query({ userId: w.hui.user.id })).status).toBe(200);
+      const t = await w.hui.agent.get('/api/sync-settings').query({ userId: w.ann.user.id });
+      expect(t.status).toBe(403);
+      expect(t.body.code).toBe('not_your_calendar');
+      expect((await w.hui.agent.put('/api/sync-settings').send({ userId: w.ann.user.id, directions: {} })).status).toBe(403);
+      expect((await w.owner.agent.get('/api/sync-settings').query({ userId: w.tb.user.id })).status).toBe(404);
+      expect((await w.ro.agent.get('/api/sync-settings')).status).toBe(403);
+    }
+  });
+});
+
+describe('OWNERCAL-W10 Splose sync queue of an employee', () => {
+  async function withDraftSync(fn) {
+    const prev = process.env.ENABLE_SPLOSE_DRAFT_SYNC, prevAuto = process.env.ENABLE_SPLOSE_AUTO_SYNC;
+    process.env.ENABLE_SPLOSE_DRAFT_SYNC = 'true';
+    process.env.ENABLE_SPLOSE_AUTO_SYNC = 'false';
+    try { return await fn(); } finally {
+      if (prev === undefined) delete process.env.ENABLE_SPLOSE_DRAFT_SYNC; else process.env.ENABLE_SPLOSE_DRAFT_SYNC = prev;
+      if (prevAuto === undefined) delete process.env.ENABLE_SPLOSE_AUTO_SYNC; else process.env.ENABLE_SPLOSE_AUTO_SYNC = prevAuto;
+    }
+  }
+  async function queue(user, ev) {
+    return require('../../splose-draft-sync').enqueueChange(db, { userId: user.id, createdBy: user.id, eventId: ev.id, action: 'create',
+      payload: { start: ev.start_time, end: ev.end_time, patientId: 303, summary: ev.title } });
+  }
+
+  test('owner reads a practice member\'s queue; a therapist naming another user only ever gets her own', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      await queue(w.hui.user, w.evHui);
+      await withDraftSync(async () => {
+        const o = await w.owner.agent.get('/api/splose-sync/pending').query({ userId: w.hui.user.id });
+        expect(o.status).toBe(200);
+        expect(o.body.count).toBe(1);
+        const t = await w.ann.agent.get('/api/splose-sync/pending').query({ userId: w.hui.user.id });
+        expect(t.status).toBe(200);
+        expect(t.body.userId).toBe(w.ann.user.id);
+        expect(t.body.count).toBe(0);
+        expect((await w.ro.agent.get('/api/splose-sync/pending')).status).toBe(403);
+      });
+    }
+  });
+
+  test('[BUG OWNERCAL-3] an owner cannot read or discard another practice\'s Splose queue via ?userId=', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const q = await queue(w.tb.user, w.evB);
+      await withDraftSync(async () => {
+        const read = await w.owner.agent.get('/api/splose-sync/pending').query({ userId: w.tb.user.id });
+        expect(JSON.stringify(read.body)).not.toContain('Other Practice');
+        expect([403, 404]).toContain(read.status);
+        const del = await w.owner.agent.delete(`/api/splose-sync/pending/${q.id}`).query({ userId: w.tb.user.id });
+        expect([403, 404]).toContain(del.status);
+      });
+      const { rows: [row] } = await db.pool.query(`SELECT status FROM splose_sync_queue WHERE id = $1`, [q.id]);
+      expect(row.status).toBe('pending');
+    }
+  });
+});
+
+describe('OWNERCAL-W11 calendar billing icon data', () => {
+  test('owner only (manage_billing); admin/therapist refused; bad range 400', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const from = w.s.ymd, to = slot(14).ymd;
+      expect((await w.owner.agent.get('/api/invoicing/event-billing-status').query({ from, to })).status).toBe(200);
+      expect((await w.admin.agent.get('/api/invoicing/event-billing-status').query({ from, to })).status).toBe(403);
+      expect((await w.hui.agent.get('/api/invoicing/event-billing-status').query({ from, to })).status).toBe(403);
+      expect((await w.owner.agent.get('/api/invoicing/event-billing-status').query({ from: to, to: from })).status).toBe(400);
+      expect((await w.owner.agent.get('/api/invoicing/event-billing-status').query({ from, to: '2099-01-01' })).status).toBe(400);
+    }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Static wiring checks of the booking panel (frontend/current/mockup_v3.html).
+describe('OWNERCAL-W12 booking panel hand-off wiring (static)', () => {
+  const shell = fs.readFileSync(path.join(__dirname, '../../../frontend/current/mockup_v3.html'), 'utf8');
+  const start = shell.indexOf('// ── Non-client fast path');
+  const end = shell.indexOf("showToast(`${outlookTitle} added`", start);
+  const nonClient = shell.slice(start, end);
+
+  test('client-session path: booked-for-someone-else sends targetTherapistUserId and skips undo / own-day follow-ups', () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const clientPath = shell.slice(end);
+      expect(clientPath).toMatch(/_outlookTherapistUserId\s*\?\s*\{\s*targetTherapistUserId: _outlookTherapistUserId/);
+      expect(clientPath).toMatch(/if \(_bookedFor\) \{[\s\S]{0,400}\} else \{\s*__registerBookingUndo/);
+    }
+  });
+
+  test('[BUG OWNERCAL-4] non-client hand-off (Admin, Report writing, NF2F, PD, Lunch…) goes on the handed-over therapist\'s calendar, not the owner\'s', () => {
+    for (let i = 0; i < REPEAT; i++) {
+      expect(start).toBeGreaterThan(0);
+      // Today the target is sent ONLY for a travel block.
+      expect(nonClient).not.toMatch(/_travelRoute && _bspSelectedTherapist && _bspSelectedTherapist\.userId \? \{ targetTherapistUserId/);
+      expect(nonClient).toMatch(/_bspSelectedTherapist[^\n]*targetTherapistUserId/);
+    }
+  });
+
+  test('[BUG OWNERCAL-5] non-client booking for another therapist does not register an undo or draw a tile on the owner\'s grid', () => {
+    for (let i = 0; i < REPEAT; i++) {
+      // The undo DELETE and the optimistic tile must be skipped when the row is someone else's,
+      // as the client-session path does with _bookedFor.
+      expect(nonClient).toMatch(/if \([^)]*(_bookedFor|!_ownCal|_ownCal)[^)]*\)[^\n]*\n?[^\n]*__registerBookingUndo|_ownCal\)?\s*__registerBookingUndo|_ownCal && __registerBookingUndo/);
+    }
+  });
+});

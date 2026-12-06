@@ -48,6 +48,14 @@ function requireProfileIdParam(req, res, next) {
   next();
 }
 
+// A profile in another practice does not exist as far as this caller is
+// concerned (audit OWNERCAL-2) — the same 404 master/events/cancel/series/
+// sync-settings give. Your own profile is always yours.
+function profileOutsideCallerOrg(user, profile) {
+  if (String(user.therapist_profile_id) === String(profile.id)) return false;
+  return String(profile.organisation_id ?? '') !== String(user.organisation_id ?? '');
+}
+
 // ── Helper: resolve and validate therapistIds from query params ─────────────
 function parseTherapistIds(raw) {
   if (!raw) return [];
@@ -132,6 +140,9 @@ router.get('/api/therapists/:id', requireAuth, requireProfileIdParam, async (req
 
     if (!canViewTherapistCalendar(req.user, profile.id)) {
       return res.status(403).json({ error: 'Access denied' });
+    }
+    if (profileOutsideCallerOrg(req.user, profile)) {
+      return res.status(404).json({ error: 'Therapist profile not found' });
     }
     res.json({ profile });
   } catch (err) {
@@ -219,6 +230,9 @@ router.put('/api/therapists/:id', requireAuth, requireProfileIdParam, async (req
     const isSelf = String(req.user.therapist_profile_id) === String(profile.id);
     if (req.user.role !== 'owner' && !isSelf) {
       return res.status(403).json({ error: 'Access denied' });
+    }
+    if (profileOutsideCallerOrg(req.user, profile)) {
+      return res.status(404).json({ error: 'Therapist profile not found' });
     }
 
     const { displayName, roleTitle, colour, splosePractitionerId, outlookCalendarId, defaultWorkLocationId } = req.body;
