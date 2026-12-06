@@ -541,7 +541,7 @@ async function prepare(q, orgId, opts) {
             message: sessionZoneMessage(zone, ev, p),
             fixTarget: { kind: 'event', eventId: ev.id, date: ev.local_date, address: DR.eventAddress(ev) || null, zones: (zone.lookup && zone.lookup.zones) || [] } });
         } else {
-          const type = !p.service_address ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
+          const type = !BP.serviceAddressOf(p) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
           issues.raise(type, { clientId: ev.client_id, message: issueMessage(type, ev, p),
             fixTarget: { kind: 'client', clientId: ev.client_id, heldFrom: ev.local_date, heldTo: ev.local_date } });
         }
@@ -578,7 +578,7 @@ async function prepare(q, orgId, opts) {
       const cz = MMM.effectiveMmm(p);
       if (cz == null) {
         entry.blocked = true;
-        const type = !(p && p.service_address) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
+        const type = !BP.serviceAddressOf(p) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
         issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p),
           fixTarget: { kind: 'client', clientId: n.part.clientId, heldFrom: n.block.local_date, heldTo: n.block.local_date } });
       } else {
@@ -923,8 +923,9 @@ async function prepare(q, orgId, opts) {
 function clientZone(p) {
   const mmm = MMM.effectiveMmm(p);
   if (mmm != null) return { mmm, snapshot: { ...MMM.mmmSnapshot(p), source: 'client profile (support activity)' } };
-  if (p && p.service_address) {
-    const r = Loc.lookupAddress(p.service_address);
+  const address = BP.serviceAddressOf(p);
+  if (address) {
+    const r = Loc.lookupAddress(address);
     if (r.confident) {
       return { mmm: r.zone, snapshot: { zone: r.zone, source: 'client address (support activity)', locality: r.locality,
         postcode: r.postcode, matchedBy: r.matchedBy, datasetVersion: r.datasetVersion } };

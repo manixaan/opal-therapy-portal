@@ -93,6 +93,15 @@ function resolvePayer(p) {
     address: p.payer_address || null };
 }
 
+/**
+ * The client's service address as billing reads it: trimmed, and a blank
+ * (spaces-only) value stored before text was trimmed is no address
+ * [ATTENTION-R1-2]. Returns the trimmed text or null.
+ */
+function serviceAddressOf(p) {
+  return p ? text(p.service_address) : null;
+}
+
 /** Stable grouping key: invoices never mix payers. */
 function payerKey(payer) {
   if (!payer) return 'MISSING';
@@ -188,12 +197,12 @@ function fieldsFromSplosePatient(patient, existing) {
   if ((!existing || !existing.ndis_number) && patient.ndisNumber && /^\d{9}$/.test(String(patient.ndisNumber).replace(/\s+/g, ''))) {
     out.ndisNumber = String(patient.ndisNumber).replace(/\s+/g, '');
   }
-  if ((!existing || !existing.service_address) && patient.formattedAddress) out.serviceAddress = patient.formattedAddress;
+  if (!serviceAddressOf(existing) && patient.formattedAddress) out.serviceAddress = patient.formattedAddress;
   return out;
 }
 
 module.exports = {
-  MANAGEMENT_TYPES, PAYER_TYPES, EDITABLE, validateProfilePatch, resolvePayer, payerKey, ndisNumberRequired,
+  MANAGEMENT_TYPES, PAYER_TYPES, EDITABLE, validateProfilePatch, resolvePayer, serviceAddressOf, payerKey, ndisNumberRequired,
   getProfilesByClient, ensureStubProfiles, listProfiles, getProfile, upsertProfile, setMmmOverride,
   fieldsFromSplosePatient,
 };

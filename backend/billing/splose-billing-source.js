@@ -236,7 +236,7 @@ async function fillProfile(q, orgId, profile, data, userId) {
 
 /** Profiles that still lack a payer, an NDIS number or a management type. */
 function needsFill(p) {
-  return !!p && (!BP.resolvePayer(p) || !p.ndis_number || !p.management_type || !p.service_address);
+  return !!p && (!BP.resolvePayer(p) || !p.ndis_number || !p.management_type || !BP.serviceAddressOf(p));
 }
 
 // ── 2. Support activities ───────────────────────────────────────────────────
