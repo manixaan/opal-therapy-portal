@@ -1720,7 +1720,10 @@
     var msg = document.getElementById('inv-client-msg');
     try {
       var r = await put('/clients/' + encodeURIComponent(clientId), body);
-      msg.innerHTML = '<div class="inv-ok">Saved. Effective MMM: ' + (r.effectiveMmm ? 'MM' + r.effectiveMmm : 'unresolved') + '. Use Reprocess on the attention item (or run invoicing again) to apply it.</div>';
+      var dn = Number(r.draftsUpdated) || 0;
+      msg.innerHTML = '<div class="inv-ok">Saved. Effective MMM: ' + (r.effectiveMmm ? 'MM' + r.effectiveMmm : 'unresolved') + '.'
+        + (dn ? ' ' + dn + ' open draft' + (dn === 1 ? '' : 's') + ' now carr' + (dn === 1 ? 'ies' : 'y') + ' the new payer and NDIS details.' : '')
+        + ' A changed address or zone is priced on the next Sync now.</div>';
       loadOverview();
     } catch (e) { msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
   }

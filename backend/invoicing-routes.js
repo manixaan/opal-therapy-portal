@@ -793,11 +793,28 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
     Object.assign(body, { payerType: chosen.payer_type, payerName: chosen.name, payerEmail: chosen.email,
       payerAddress: chosen.address, payerReference: chosen.reference });
   }
-  const out = await Life.withTx(pool, tx => saveClientProfile(tx, req, clientId, body, chosen));
+  const { out, applied } = await Life.withTx(pool, async tx => {
+    const before = await BP.getProfile(tx, orgId(req), clientId);
+    const after = await saveClientProfile(tx, req, clientId, body, chosen);
+    // A changed recipient or NDIS number reaches the client's open drafts in the
+    // same step, as the quick fix and the invoice's own edit do: a draft
+    // finalised right after never carries what the profile no longer says (audit E101).
+    const applied = recipientChanged(before, after)
+      ? await QF.applyProfileToDrafts(tx, { orgId: orgId(req), userId: req.user.id, clientId }) : null;
+    return { out: after, applied };
+  });
   // Classify now (may geocode) so the owner sees the zone immediately.
   const classified = await MMM.ensureClassified(pool, out);
-  res.json({ profile: classified, effectiveMmm: MMM.effectiveMmm(classified) });
+  res.json({ profile: classified, effectiveMmm: MMM.effectiveMmm(classified), draftsUpdated: applied ? applied.draftsUpdated : 0 });
 }));
+
+/** Did a profile save change what an invoice carries for its recipient (payer, NDIS number, plan type, name)? */
+function recipientChanged(before, after) {
+  if (!before) return true;
+  const cols = ['ndis_number', 'management_type', 'participant_name'];
+  if (cols.some(c => String(before[c] ?? '') !== String(after[c] ?? ''))) return true;
+  return JSON.stringify(BP.resolvePayer(before) || null) !== JSON.stringify(BP.resolvePayer(after) || null);
+}
 
 /**
  * Save a client's billing profile (validated, the payer remembered in the

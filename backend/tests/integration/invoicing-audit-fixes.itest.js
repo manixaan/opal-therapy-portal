@@ -316,6 +316,28 @@ describe('A2/E1/B3/B4/B8/E4 — an open BLOCKING item holds its draft everywhere
     }
   });
 
+  test('E101 — a new NDIS number saved on the client profile is on the draft at once; finalised straight after, it carries it (3 times)', async () => {
+    const { agent, inv } = await oneDraft();
+    for (let t = 0; t < 3; t++) {
+      const num = `43077777${t}`;
+      const r = await agent.put('/api/invoicing/clients/c1').send({ ndisNumber: num });
+      expect(r.status).toBe(200);
+      expect(r.body.draftsUpdated).toBe(1);
+      expect((await agent.post(`/api/invoicing/invoices/${inv.c1.id}/finalise`)).status).toBe(200);
+      expect((await detail(agent, inv.c1.id)).invoice.ndis_number).toBe(num);
+      expect((await agent.post(`/api/invoicing/invoices/${inv.c1.id}/revert`).send({ reason: 'Next trial' })).status).toBe(200);
+    }
+    // Cleared: the draft is held at once and Finalise refuses — never finalised with the old number.
+    const c = await agent.put('/api/invoicing/clients/c2').send({ ndisNumber: '' });
+    expect(c.status).toBe(200);
+    const f = await agent.post(`/api/invoicing/invoices/${inv.c2.id}/finalise`);
+    expect(f.status).toBe(409);
+    expect(f.body.code).toBe('NEEDS_ATTENTION');
+    expect((await detail(agent, inv.c2.id)).invoice.ndis_number).toBeNull();
+    // A save that changes nothing a recipient carries leaves the drafts alone.
+    expect((await agent.put('/api/invoicing/clients/c1').send({ billingNotes: 'Prefers email' })).body.draftsUpdated).toBe(0);
+  });
+
   test('B4 — a payer cleared while the client already has a draft: the item points at that draft', async () => {
     const { agent, inv } = await oneDraft();
     await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL WHERE client_id = 'c1' AND organisation_id = $1`, [CUR_ORG]);
