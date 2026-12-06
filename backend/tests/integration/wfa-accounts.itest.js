@@ -630,7 +630,7 @@ async function seedDraft(userId, over = {}) {
 }
 
 describe('W12 case-note draft review lifecycle', () => {
-  test.each(RUNS)('approve → edit voids approval → re-approve → reject; audited each time (run %i)', async () => {
+  test.each(RUNS)('approve → edit voids approval → re-approve; a later reject is refused (DECISION ACCOUNTS-11); audited each time (run %i)', async () => {
     const org = await seedOrganisation('Opal');
     const t = await person('therapist', org.id);
     const tAgent = await login(t);
@@ -647,8 +647,8 @@ describe('W12 case-note draft review lifecycle', () => {
     row = (await db.pool.query('SELECT * FROM case_note_drafts WHERE id = $1', [d.id])).rows[0];
     expect(row).toEqual(expect.objectContaining({ review_status: 'review_required', reviewed_by: null, note_body: 'Corrected.' }));
     expect((await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'approved' })).status).toBe(200);
-    expect((await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'rejected' })).status).toBe(200);
-    expect(await audits('mobile.case_note_reviewed', d.id)).toHaveLength(3);
+    expect((await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'rejected' })).status).toBe(409);
+    expect(await audits('mobile.case_note_reviewed', d.id)).toHaveLength(2);
     const upd = await audits('mobile.case_note_updated', d.id);
     expect(upd).toHaveLength(2);
     expect(upd[1].metadata.approvalVoided).toBe(true);
@@ -706,6 +706,72 @@ describe('W12 case-note draft review lifecycle', () => {
     expect((await ownerAgent.patch(`/api/admin/users/${t.id}/activate`)).status).toBe(200);
     const tAgent = await login(t);
     expect((await tAgent.get('/api/mobile/case-note-drafts')).body.caseNoteDrafts.map((x) => x.id)).toEqual([d.id]);
+  });
+});
+
+// ═══ DECISION ACCOUNTS-11 — an approval is final unless the note is edited (owner, 7 Dec 2026) ═══
+describe('DECISION ACCOUNTS-11 an approved case note is final unless edited', () => {
+  async function approvedDraft() {
+    const org = await seedOrganisation('Opal');
+    const t = await person('therapist', org.id);
+    const tAgent = await login(t);
+    const d = await seedDraft(t.id);
+    expect((await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'approved' })).status).toBe(200);
+    const row = (await db.pool.query('SELECT * FROM case_note_drafts WHERE id = $1', [d.id])).rows[0];
+    return { t, tAgent, d, row };
+  }
+
+  test.each(RUNS)('DECISION ACCOUNTS-11 approved → rejected is refused 409; decision, reviewer and reviewed_at kept; no review audit (run %i)', async () => {
+    const { t, tAgent, d, row } = await approvedDraft();
+    const r = await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'rejected' });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(/already approved/i);
+    const after = (await db.pool.query('SELECT * FROM case_note_drafts WHERE id = $1', [d.id])).rows[0];
+    expect(after).toEqual(expect.objectContaining({ review_status: 'approved', reviewed_by: t.id, status: 'draft' }));
+    expect(after.reviewed_at.toISOString()).toBe(row.reviewed_at.toISOString());
+    expect(await audits('mobile.case_note_reviewed', d.id)).toHaveLength(1);
+  });
+
+  test.each(RUNS)('DECISION ACCOUNTS-11 approved → approved is refused 409; reviewed_at not overwritten, also when two land together (run %i)', async () => {
+    const { tAgent, d, row } = await approvedDraft();
+    const [a, b] = await Promise.all([
+      tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'approved' }),
+      tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'rejected' }),
+    ]);
+    expect([a.status, b.status]).toEqual([409, 409]);
+    const after = (await db.pool.query('SELECT * FROM case_note_drafts WHERE id = $1', [d.id])).rows[0];
+    expect(after.review_status).toBe('approved');
+    expect(after.reviewed_at.toISOString()).toBe(row.reviewed_at.toISOString());
+    expect(await audits('mobile.case_note_reviewed', d.id)).toHaveLength(1);
+  });
+
+  test.each(RUNS)('DECISION ACCOUNTS-11 edit → back to review (audited, approval voided) → re-approve allowed → final again (run %i)', async () => {
+    const { t, tAgent, d, row } = await approvedDraft();
+    expect((await tAgent.patch(`/api/mobile/case-note-drafts/${d.id}`).send({ noteBody: 'Amended wording.' })).status).toBe(200);
+    let cur = (await db.pool.query('SELECT * FROM case_note_drafts WHERE id = $1', [d.id])).rows[0];
+    expect(cur).toEqual(expect.objectContaining({ review_status: 'review_required', reviewed_by: null, reviewed_at: null }));
+    const upd = await audits('mobile.case_note_updated', d.id);
+    expect(upd).toHaveLength(1);
+    expect(upd[0].metadata.approvalVoided).toBe(true);
+    const re = await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'approved' });
+    expect(re.status).toBe(200);
+    cur = (await db.pool.query('SELECT * FROM case_note_drafts WHERE id = $1', [d.id])).rows[0];
+    expect(cur).toEqual(expect.objectContaining({ review_status: 'approved', reviewed_by: t.id }));
+    expect(cur.reviewed_at.getTime()).toBeGreaterThanOrEqual(row.reviewed_at.getTime());
+    expect(await audits('mobile.case_note_reviewed', d.id)).toHaveLength(2);
+    // and the new approval is final again
+    expect((await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'rejected' })).status).toBe(409);
+    expect(await audits('mobile.case_note_reviewed', d.id)).toHaveLength(2);
+  });
+
+  test.each(RUNS)('DECISION ACCOUNTS-11 a rejected (unapproved) note can still be reconsidered and approved (run %i)', async () => {
+    const org = await seedOrganisation('Opal');
+    const t = await person('therapist', org.id);
+    const tAgent = await login(t);
+    const d = await seedDraft(t.id);
+    expect((await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'rejected' })).status).toBe(200);
+    expect((await tAgent.post(`/api/mobile/case-note-drafts/${d.id}/review`).send({ decision: 'approved' })).status).toBe(200);
+    expect((await db.pool.query('SELECT review_status FROM case_note_drafts WHERE id = $1', [d.id])).rows[0].review_status).toBe('approved');
   });
 });
 

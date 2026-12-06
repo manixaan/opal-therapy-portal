@@ -1169,13 +1169,28 @@ router.post('/api/mobile/case-note-drafts/:id/review', safe(async (req, res) => 
   if (row.status !== 'draft') {
     return res.status(409).json({ error: 'Archived drafts cannot be reviewed' });
   }
+  // Owner decision ACCOUNTS-11 (7 Dec 2026): an approval is final unless the
+  // note is edited. Editing (PATCH above) voids the approval and puts the note
+  // back to review_required; a second review call must not overwrite who
+  // approved it or when, nor turn an approval into a rejection.
+  if (row.review_status === 'approved') {
+    return res.status(409).json({ error: 'This note is already approved. Edit the note to review it again.' });
+  }
 
+  // The status guard sits in the UPDATE too, so two reviews racing past the
+  // check above cannot both land: the second matches no row.
   const { rows } = await pool.query(
-    `UPDATE case_note_drafts
-        SET review_status = $1, reviewed_by = $2, reviewed_at = NOW(), updated_at = NOW()
-      WHERE id = $3 AND user_id = $2 RETURNING *`,
+    `UPDATE case_note_drafts SET review_status = $1, reviewed_by = $2, reviewed_at = NOW(), updated_at = NOW()
+      WHERE id = $3 AND user_id = $2 AND status = 'draft' AND review_status IS DISTINCT FROM 'approved'
+      RETURNING *`,
     [decision, req.user.id, row.id]);
-  if (!rows.length) return res.status(404).json({ error: 'Not found' });
+  if (!rows.length) {
+    const again = await loadOwnDraft(req, req.params.id);
+    if (!again) return res.status(404).json({ error: 'Not found' });
+    return res.status(409).json({ error: again.status !== 'draft'
+      ? 'Archived drafts cannot be reviewed'
+      : 'This note is already approved. Edit the note to review it again.' });
+  }
 
   // Mirror the decision onto the AI interaction so the governance record and
   // the clinical record cannot drift apart. Non-fatal: a failure here must not

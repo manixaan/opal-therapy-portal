@@ -199,6 +199,7 @@ function installPoolMock() {
     if (q.includes('UPDATE case_note_drafts SET review_status = $1')) { // human review
       const row = draftStore.get(params[2]);
       if (!row || row.user_id !== params[1]) return { rows: [] };
+      if (row.status !== 'draft' || row.review_status === 'approved') return { rows: [] }; // ACCOUNTS-11 guard
       Object.assign(row, {
         review_status: params[0], reviewed_by: params[1],
         reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
@@ -921,6 +922,21 @@ describe('human review resolves the draft AND its interaction together', () => {
     expect(res.status).toBe(200);
     expect(res.body.caseNoteDraft.reviewStatus).toBe('rejected');
     expect(interactionStore.get(INTERACTION_1).review_status).toBe('rejected');
+  });
+
+  test('ACCOUNTS-11 an approved draft cannot be reviewed again: 409, approval and interaction untouched', async () => {
+    const agent = await loginAs(USER_A);
+    const draft = await generateLinked(agent);
+    expect((await agent.post(`/api/mobile/case-note-drafts/${draft.id}/review`).send({ decision: 'approved' })).status).toBe(200);
+    const before = { ...draftStore.get(draft.id) };
+    for (const decision of ['rejected', 'approved']) {
+      const res = await agent.post(`/api/mobile/case-note-drafts/${draft.id}/review`).send({ decision });
+      expect(res.status).toBe(409);
+    }
+    const after = draftStore.get(draft.id);
+    expect(after.review_status).toBe('approved');
+    expect(after.reviewed_at).toBe(before.reviewed_at);
+    expect(interactionStore.get(INTERACTION_1).review_status).toBe('approved');
   });
 
   test('an invalid decision is 400 and changes nothing', async () => {
