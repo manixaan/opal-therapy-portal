@@ -37,6 +37,17 @@ const {
 // included). This file used to define its own copy WITHOUT that block.
 const { requireAuth, requireRole } = require('./permissions');
 
+// Therapist profile ids are UUIDs. A malformed one is "not found" — never a
+// 500 carrying Postgres's uuid-cast message (audit ACCOUNTS-5). 500s in this
+// file return a fixed message; the detail stays in the server log.
+const PROFILE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function requireProfileIdParam(req, res, next) {
+  if (!PROFILE_UUID_RE.test(String(req.params.id || ''))) {
+    return res.status(404).json({ error: 'Therapist profile not found' });
+  }
+  next();
+}
+
 // ── Helper: resolve and validate therapistIds from query params ─────────────
 function parseTherapistIds(raw) {
   if (!raw) return [];
@@ -90,7 +101,7 @@ router.get('/api/therapists', requireAuth, requireRole('owner', 'admin'), async 
     res.json({ profiles });
   } catch (err) {
     console.error('GET /api/therapists error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load therapist profiles' });
   }
 });
 
@@ -105,7 +116,7 @@ router.get('/api/therapists/me', requireAuth, async (req, res) => {
     res.json({ profile });
   } catch (err) {
     console.error('GET /api/therapists/me error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load your therapist profile' });
   }
 });
 
@@ -114,7 +125,7 @@ router.get('/api/therapists/me', requireAuth, async (req, res) => {
  * Get a specific therapist profile by its UUID.
  * Owner/Admin can view any. Therapist can only view their own.
  */
-router.get('/api/therapists/:id', requireAuth, async (req, res) => {
+router.get('/api/therapists/:id', requireAuth, requireProfileIdParam, async (req, res) => {
   try {
     const profile = await db.getTherapistProfileById(req.params.id);
     if (!profile) return res.status(404).json({ error: 'Therapist profile not found' });
@@ -125,7 +136,7 @@ router.get('/api/therapists/:id', requireAuth, async (req, res) => {
     res.json({ profile });
   } catch (err) {
     console.error('GET /api/therapists/:id error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load that therapist profile' });
   }
 });
 
@@ -186,7 +197,7 @@ router.post('/api/therapists', requireAuth, requireRole('owner'), async (req, re
     res.json({ profile, backfilledEvents: backfilled });
   } catch (err) {
     console.error('POST /api/therapists error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not create the therapist profile' });
   }
 });
 
@@ -197,7 +208,7 @@ router.post('/api/therapists', requireAuth, requireRole('owner'), async (req, re
  *
  * Body: { displayName?, roleTitle?, colour?, splosePractitionerId?, outlookCalendarId?, defaultWorkLocationId? }
  */
-router.put('/api/therapists/:id', requireAuth, async (req, res) => {
+router.put('/api/therapists/:id', requireAuth, requireProfileIdParam, async (req, res) => {
   try {
     const profile = await db.getTherapistProfileById(req.params.id);
     if (!profile) return res.status(404).json({ error: 'Therapist profile not found' });
@@ -226,7 +237,7 @@ router.put('/api/therapists/:id', requireAuth, async (req, res) => {
     res.json({ profile: updated });
   } catch (err) {
     console.error('PUT /api/therapists/:id error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not update the therapist profile' });
   }
 });
 
@@ -284,7 +295,7 @@ router.get('/api/calendar/events', requireAuth, async (req, res) => {
     });
   } catch (err) {
     console.error('GET /api/calendar/events error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load calendar events' });
   }
 });
 
@@ -333,7 +344,7 @@ router.get('/api/calendar/master', requireAuth, requireMasterCalendarAccess, asy
     });
   } catch (err) {
     console.error('GET /api/calendar/master error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load the master calendar' });
   }
 });
 
@@ -373,7 +384,7 @@ router.get('/api/calendar/availability', requireAuth, requireMasterCalendarAcces
     res.json({ availability, startDate, endDate });
   } catch (err) {
     console.error('GET /api/calendar/availability error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load availability' });
   }
 });
 
@@ -419,7 +430,7 @@ router.get('/api/calendar/therapists-summary', requireAuth, requireMasterCalenda
     res.json({ therapists: summaries });
   } catch (err) {
     console.error('GET /api/calendar/therapists-summary error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load the therapist summary' });
   }
 });
 
