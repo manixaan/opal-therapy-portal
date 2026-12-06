@@ -89,3 +89,16 @@ test('A5: Mark as paid says Paid; a hand payment is not labelled as from Xero', 
   expect(JS).toContain("'Recorded by hand — the invoice is Paid'");
   expect(JS).toContain("(inv.xero_state === 'PUSHED' && !inv.payment_override ? 'Paid (from Xero)' : 'Paid')");
 });
+
+test('E5: Sync now stops at once when the job is no longer tracked (404) or the sign-in ended', () => {
+  const f = JS.slice(JS.indexOf('async function syncNow(btn)'), JS.indexOf('function go(sec, opts)'));
+  expect(f).toContain('if (e && (e.status === 404 || e.status === 401 || e.status === 403)) {');
+  expect(f).toMatch(/state\.syncJob = null; btn\.disabled = false; btn\.textContent = 'Sync now';\s*fail\('Sync stopped being tracked'/);
+});
+
+test('E9: Bulk send keeps its own label after a refusal; nothing ticked is said', () => {
+  const f = fn('async function sendSelected(btn)');
+  expect(f).toContain("if (!btn.dataset.label) btn.dataset.label = btn.textContent;");
+  expect(f).toContain("btn.textContent = btn.dataset.label || 'Finalise & send';");
+  expect(caseBlock('bulk-go')).toContain('Tick at least one invoice to send.');
+});

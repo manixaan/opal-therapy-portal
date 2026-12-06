@@ -316,6 +316,14 @@
     if (a.lastError) bits.push('<span class="inv-save-bad">' + esc(a.lastError) + '</span>');
     el.innerHTML = bits.join(' · ');
   }
+  /* After a sync ends, however it ends: fresh numbers and the view on screen. */
+  function syncCaughtUp() {
+    for (var k in detailCache) delete detailCache[k];
+    loadOverview();
+    renderSyncLine(state.overview || {});
+    if (state.section === 'attention') go('attention');
+    else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
+  }
   async function syncNow(btn) {
     if (state.syncJob) return;
     btn.disabled = true; btn.textContent = 'Syncing…';
@@ -330,13 +338,20 @@
           state.syncStage = j.stage || '';
           if (j.state === 'RUNNING') { renderSyncLine(state.overview || {}); setTimeout(poll, 1500); return; }
           state.syncJob = null; btn.disabled = false; btn.textContent = 'Sync now';
-          if (j.state === 'FAILED') toast('Sync did not finish', j.error);
+          if (j.state === 'FAILED') fail('Sync did not finish', j.error);
           else { var s = (j.result && j.result.summary) || {}; toast('In sync', (s.invoicesCreated || 0) + ' new, ' + (s.invoicesUpdated || 0) + ' updated' + (s.itemsNeedAttention ? ' · ' + s.itemsNeedAttention + ' need attention' : '')); }
-          for (var k in detailCache) delete detailCache[k];
-          loadOverview();
-          if (state.section === 'attention') go('attention');
-          else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
-        }).catch(function () { setTimeout(poll, Math.min(15000, 3000 * tries)); });
+          syncCaughtUp();
+        }).catch(function (e) {
+          // The server no longer tracks the job (it restarted: jobs live in memory) or the
+          // sign-in ended: stop at once and say so — never a "Syncing…" that cannot end (audit E5).
+          if (e && (e.status === 404 || e.status === 401 || e.status === 403)) {
+            state.syncJob = null; btn.disabled = false; btn.textContent = 'Sync now';
+            fail('Sync stopped being tracked', e.status === 404 ? (e.message || 'That run is no longer tracked.') + ' Press Sync now again if the drafts look out of date.' : e.message);
+            syncCaughtUp();
+            return;
+          }
+          setTimeout(poll, Math.min(15000, 3000 * tries));
+        });
       })();
     } catch (e) { btn.disabled = false; btn.textContent = 'Sync now'; fail('Could not sync', e.message); }
   }
@@ -464,6 +479,7 @@
     var bd = document.getElementById('inv-backdrop');
     var ids = (bd && bd.__ids) || [];
     var out = document.getElementById('inv-send-result');
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
     btn.disabled = true; btn.textContent = 'Sending ' + ids.length + '…';
     var cancel = bd.querySelector('[data-inv="close-modal"]');
     if (cancel) cancel.disabled = true;
@@ -480,8 +496,8 @@
       loadOverview();
       loadInvoiceList();
     } catch (e) {
-      out.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>';
-      btn.disabled = false; btn.textContent = 'Finalise & send';
+      out.innerHTML = '<div class="inv-error" role="alert">' + esc(e.message) + '</div>';
+      btn.disabled = false; btn.textContent = btn.dataset.label || 'Finalise & send';   // Bulk send keeps "Send ticked" (audit E9)
       if (cancel) cancel.disabled = false;
     }
   }
@@ -2593,7 +2609,11 @@
         case 'bulk-go': {
           var bdx = document.getElementById('inv-backdrop');
           bdx.__ids = Array.prototype.slice.call(bdx.querySelectorAll('input[data-bulk]:checked')).map(function (c) { return c.dataset.bulk; });
-          if (!bdx.__ids.length) return;
+          if (!bdx.__ids.length) {
+            var sr = document.getElementById('inv-send-result');
+            if (sr) sr.innerHTML = '<div class="inv-error" role="alert">Tick at least one invoice to send.</div>';
+            return;
+          }
           await sendSelected(btn); break;
         }
         case 'email': {
