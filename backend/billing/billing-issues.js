@@ -17,6 +17,7 @@ const ISSUE_TYPES = Object.freeze({
   MMM_REVIEW:                { severity: 'BLOCKING', label: 'MMM needs confirmation' },
   SESSION_MMM_UNRESOLVED:    { severity: 'BLOCKING', label: 'Session MMM zone unknown' },
   SESSION_MMM_REVIEW:        { severity: 'BLOCKING', label: 'Session MMM zone needs confirmation' },
+  SESSION_MMM_ASSUMED:       { severity: 'WARNING',  label: "Session billed at the client's own zone — address not in the MMM data" },
   NF2F_TIMER_RUNNING:        { severity: 'WARNING',  label: 'Non-face-to-face timer still running' },
   NF2F_UNTIMED:              { severity: 'BLOCKING', label: 'Non-face-to-face block has no time entered' },
   BLOCK_AWAITING_REVIEW:     { severity: 'WARNING',  label: 'Calendar block not checked yet' },

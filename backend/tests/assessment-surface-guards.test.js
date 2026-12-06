@@ -791,7 +791,7 @@ describe('changed assets are cache-busted', () => {
       ['splose-sync.js', 18], ['splose-sync.css', 8],
       // 1: session-cancel.js is new — Cancel (greyed, kept, charged by choice) vs
       // Delete (booked by mistake), Reinstate on the two-finger menu (29 Nov 2026).
-      ['session-cancel.js', 1],
+      ['session-cancel.js', 2],
       // 1: Settings → Calendar sync — per-direction Outlook/Splose choices, the
       // Owner's practice limits and the Sync now preview (migration 081).
       ['sync-settings.js', 6], ['sync-settings.css', 3],
@@ -810,7 +810,7 @@ describe('changed assets are cache-busted', () => {
       // 1: Invoicing — calendar-driven NDIS invoices, travel and rural trip billing.
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
-      ['invoicing.js', 73], ['invoicing.css', 29], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      ['invoicing.js', 74], ['invoicing.css', 29], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 1], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

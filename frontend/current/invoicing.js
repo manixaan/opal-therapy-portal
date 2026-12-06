@@ -1178,7 +1178,7 @@
   // payer directory), so later invoices — and other clients with the same payer —
   // already have them; block answers are remembered per calendar block.
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
-    'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
+    'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'SESSION_MMM_ASSUMED', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
     'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION'];
   state.issueCache = state.issueCache || {};
   function zoneSelect(only) {
@@ -1244,7 +1244,7 @@
         title = 'Which MMM zone' + (who ? ' is ' + who + ' in' : '') + '?';
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Zone' + zoneSelect() + '</label></form>';
         foot = qfButtons([['save', 'Save']]); break;
-      case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW':
+      case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW': case 'SESSION_MMM_ASSUMED':
         title = 'MMM zone for ' + (t.address || 'this session');
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Zone' + zoneSelect(t.zones) + '</label></form><div class="inv-dim">Remembered for this address.</div>';
         foot = qfButtons([['save', 'Save']]); break;
@@ -1340,7 +1340,7 @@
         case 'MMM_UNRESOLVED': case 'MMM_REVIEW':
           await put('/clients/' + encodeURIComponent(i.client_id) + '/mmm-override', { zone: v('zone'), reason: 'Quick fix' });
           out = await post('/issues/' + i.id + '/quick-fix'); break;
-        case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW':
+        case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW': case 'SESSION_MMM_ASSUMED':
           out = await post('/issues/' + i.id + '/quick-fix', { zone: v('zone') }); break;
         case 'EVENT_NO_LOCATION':
           out = await post('/issues/' + i.id + '/quick-fix', { address: v('address'),

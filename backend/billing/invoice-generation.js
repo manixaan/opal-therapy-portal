@@ -618,6 +618,14 @@ async function prepare(q, orgId, opts) {
           issues.raise(type, { clientId: ev.client_id, message: issueMessage(type, ev, p), fixTarget: { kind: 'client', clientId: ev.client_id } });
         }
       } else {
+        if (zone.assumed) {
+          // Billed at the client's own zone, but the session's address was not in the MMM data:
+          // a warning (never holds the invoice) so the owner can confirm or Dismiss (owner, 6 Dec 2026).
+          const addr = DR.eventAddress(ev) || null;
+          issues.raise('SESSION_MMM_ASSUMED', { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id, serviceDate: ev.local_date,
+            message: `${(p && p.participant_name) || ev.client_name || 'Client'}'s session on ${S.displayDate(ev.local_date)}${addr ? ' at ' + addr : ''} is not in the MMM data, so it is billed at their own zone (MM${mmm}). Confirm the zone, or Dismiss to keep MM${mmm}.`,
+            fixTarget: { kind: 'event', eventId: ev.id, date: ev.local_date, address: addr, zones: (zone.lookup && zone.lookup.zones) || [] } });
+        }
         entry.rate = RC.resolveRule(cards, { serviceDate: ev.local_date, mmm, discipline: 'OT' });
         if (!entry.rate) {
           entry.blocked = true;
@@ -1087,11 +1095,12 @@ function pricedZone(ev, res, p, raw, whereWorking) {
   const cz = MMM.effectiveMmm(p);
   if (!res.telehealth) {
     if (raw.mmm == null) {
-      if (cz === 1) return { mmm: 1, snapshot: { zone: 1, source: 'client based in MM1 — always the MM1 rate' } };
+      // Not in the MMM data: priced at the client's own zone, and the owner is told so (6 Dec 2026).
+      if (cz === 1) return { mmm: 1, assumed: true, lookup: raw.lookup, snapshot: { zone: 1, source: 'client based in MM1 — always the MM1 rate' } };
       // Every zone the address could be is at or above the client's: the cap decides, nothing to ask.
       const cands = (raw.lookup && raw.lookup.zones) || [];
       if (cz != null && cands.length && Math.min(...cands) >= cz) {
-        return { mmm: cz, snapshot: { zone: cz, candidateZones: cands, source: `capped at the client's own zone (MM${cz})` } };
+        return { mmm: cz, assumed: true, lookup: raw.lookup, snapshot: { zone: cz, candidateZones: cands, source: `capped at the client's own zone (MM${cz})` } };
       }
       return raw;
     }
@@ -1991,4 +2000,4 @@ async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
 module.exports = {
   addressIsPlaceable,
   UPDATABLE_SQL, isUpdatable, lineChanged,
-  isEarlyIntervention, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+  pricedZone, isEarlyIntervention, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

@@ -693,7 +693,7 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     return res.json({ ok: true, ...out });
   }
   // A session's zone: set it, and remember it for the address (migration 097).
-  if (it.issue_type === 'SESSION_MMM_UNRESOLVED' || it.issue_type === 'SESSION_MMM_REVIEW') {
+  if (it.issue_type === 'SESSION_MMM_UNRESOLVED' || it.issue_type === 'SESSION_MMM_REVIEW' || it.issue_type === 'SESSION_MMM_ASSUMED') {
     const zone = SessionMmm.validZone(body.zone);
     if (zone == null) return res.status(400).json({ error: 'Choose the zone (MM1–MM7)' });
     const { rows: [ev] } = await pool.query(
