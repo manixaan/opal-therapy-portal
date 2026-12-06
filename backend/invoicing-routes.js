@@ -612,7 +612,7 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   // item itself is only taken while the item is still open: a list loaded before
   // the calendar (or someone else) fixed it must not overwrite that fix [ATTENTION-1].
   const ALREADY_FIXED = { error: 'This item is already fixed — reload Needs attention', code: 'ALREADY_FIXED' };
-  const writesFromForm = ['EVENT_NO_LOCATION', 'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW'].includes(it.issue_type)
+  const writesFromForm = ['EVENT_NO_LOCATION', 'TRAVEL_ROUTE_FAILED', 'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW'].includes(it.issue_type)
     || (it.issue_type === 'CASE_NOTE_MISSING' && body.leaveOff);
   if (writesFromForm && it.status !== 'OPEN') return res.status(409).json(ALREADY_FIXED);
   if (QF.RECIPIENT_ISSUES.includes(it.issue_type)) {
@@ -688,6 +688,42 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     });
     if (!out) return res.status(404).json({ error: 'Session not found' });
     if (out.conflict) return res.status(409).json({ error: 'This session already has an address — reload Needs attention', code: 'ALREADY_FIXED' });
+    return res.json({ ok: true, ...out });
+  }
+  // A session address the map cannot route (owner, 6 Dec 2026) [ATTENTION-5]:
+  // the corrected address replaces it on the session (pinned, so an Outlook
+  // re-sync does not bring the old text back) and, when the client's own address
+  // was the same unroutable one, on the client too. The calendar → invoicing
+  // trigger re-prices the day; the item clears once the route is found.
+  if (it.issue_type === 'TRAVEL_ROUTE_FAILED') {
+    const address = String(body.address || '').trim().slice(0, 500);
+    if (address.length < 5) return res.status(400).json({ error: 'Enter the session address' });
+    const bad = String((it.fix_target || {}).address || '');
+    if (RF.canonAddr(address) === RF.canonAddr(bad)) return res.status(400).json({ error: 'That is the address the map could not find — enter the corrected one', code: 'SAME_ADDRESS' });
+    const out = await Life.withTx(pool, async tx => {
+      const { rows: [cur] } = await tx.query(
+        `SELECT e.id, e.location, e.manual_location, e.client_id FROM events e JOIN users u ON u.id = e.user_id
+          WHERE e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE FOR UPDATE OF e`, [it.event_id, o]);
+      if (!cur) return null;
+      // The address was already changed (on the calendar, or a double-submit): keep that change [ATTENTION-1].
+      if (RF.canonAddr(DR.eventAddress(cur)) !== RF.canonAddr(bad)) return { conflict: true };
+      await tx.query(
+        `UPDATE events SET location = $2::text, manual_location = jsonb_build_object('address', $2::text, 'source', 'needs_attention'),
+                is_manual_location_override = TRUE, updated_at = NOW() WHERE id = $1`, [cur.id, address]);
+      let clientUpdated = false;
+      if (body.saveForClient !== false && cur.client_id) {
+        const p = await BP.getProfile(tx, o, String(cur.client_id));
+        if (p && p.service_address && RF.canonAddr(p.service_address) === RF.canonAddr(bad)) {
+          await BP.upsertProfile(tx, o, String(cur.client_id), u, { serviceAddress: address });
+          clientUpdated = true;
+        }
+      }
+      await recordAudit(tx, { orgId: o, actorUserId: u, action: 'event.location_set', entityType: 'event', entityId: String(cur.id),
+        before: { address: bad }, after: { address, clientAddressUpdated: clientUpdated }, reason: 'Needs attention fix: address not found on the map' });
+      return { eventId: String(cur.id), clientAddressUpdated: clientUpdated };
+    });
+    if (!out) return res.status(404).json({ error: 'Session not found' });
+    if (out.conflict) return res.status(409).json(ALREADY_FIXED);
     return res.json({ ok: true, ...out });
   }
   // A session's zone: set it, and remember it for the address (migration 097).

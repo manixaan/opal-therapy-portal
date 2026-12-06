@@ -677,6 +677,18 @@ async function prepare(q, orgId, opts) {
   }
   const dayPlans = [];
   const pairs = [];
+  // Which addresses the maps provider could route at all this run [ATTENTION-5]:
+  // canon address → { ok, failed } over every lookup that touched it.
+  const routeEvidence = new Map();
+  const routeSeen = (o, d2, f) => {
+    if (!f || (f.status !== 'ok' && f.status !== 'failed')) return;
+    for (const a of [o, d2]) {
+      const k = RF.canonAddr(a); if (!k) continue;
+      const e = routeEvidence.get(k) || { ok: 0, failed: 0 };
+      e[f.status === 'ok' ? 'ok' : 'failed']++;
+      routeEvidence.set(k, e);
+    }
+  };
   // Adjust travel (migration 106): the owner's own split for a practitioner-day.
   const manualSplits = new Map();   // `${userId}|${date}` → { clientMinutes, poolMinutes }
   if (days.size) {
@@ -713,6 +725,7 @@ async function prepare(q, orgId, opts) {
     // Facts for a possible trip home decide between chaining and going back to base.
     const cand = DR.candidatePairs({ user: list[0].ev, date, sessions: ordered });
     const candFacts = await RF.resolveRouteFacts(q, orgId, cand, { cacheOnly: dry });
+    cand.forEach(c => routeSeen(c.origin, c.destination, candFacts.get(RF.routeKey(c.origin, c.destination))));
     const minutesFor = (o, d2) => { const f = candFacts.get(RF.routeKey(o, d2)); return f && f.status === 'ok' ? f.minutes : null; };
     // Rule book: travel time is client-to-client driving only (mid-day detours billed as the direct drive).
     const route = DR.buildDayLegs({ user: list[0].ev, date, sessions: ordered, minutesFor, clientToClient: true,
@@ -732,6 +745,7 @@ async function prepare(q, orgId, opts) {
   }
   if (opts.progress) opts.progress('Working out travel');
   const facts = await RF.resolveRouteFacts(q, orgId, pairs, { cacheOnly: dry });
+  pairs.forEach(pr => routeSeen(pr.origin, pr.destination, facts.get(RF.routeKey(pr.origin, pr.destination))));
   // The calendar's own (traffic-aware) minutes win over the cached lookup, so
   // the invoice bills what the calendar showed (migration 090). Kilometres
   // still come from the route facts — distance does not depend on traffic.
@@ -770,6 +784,23 @@ async function prepare(q, orgId, opts) {
       }
       else if (needed) {
         failed = true; d.failedLegs++;
+      }
+    }
+    if (failed && d.failedLegs) {
+      // A session address the map cannot find or route holds the whole day's
+      // travel back: ask for the address to be corrected, never drop it quietly
+      // (owner, 6 Dec 2026 — partly reverses the 3 Dec retirement) [ATTENTION-5].
+      // The address to blame is one no lookup could route at all this run.
+      const flagged = new Set();
+      for (const s of d.list) {
+        const addr = DR.eventAddress(s.ev); const k = RF.canonAddr(addr);
+        const e = k && routeEvidence.get(k);
+        if (!e || e.ok || !e.failed || flagged.has(s.ev.id)) continue;
+        flagged.add(s.ev.id);
+        const who = s.profile && s.profile.participant_name || s.ev.client_name || 'Client';
+        issues.raise('TRAVEL_ROUTE_FAILED', { eventId: s.ev.id, clientId: s.ev.client_id, practitionerId: d.userId, serviceDate: d.date, extraKey: k,
+          message: `${who}'s session on ${S.displayDate(d.date)} is at "${addr}", which the map cannot find or route, so ${s.ev.practitioner_name || 'the therapist'}'s travel that day is not billed. Correct the session address — the travel bills once it is found.`,
+          fixTarget: { kind: 'event_address', eventId: s.ev.id, date: d.date, address: addr, clientName: who } });
       }
     }
     if (failed) { d.failed = true; continue; }

@@ -30,6 +30,8 @@ const ISSUE_TYPES = Object.freeze({
   TRAVEL_MIXED_ZONE_DAY:     { severity: 'WARNING',  label: 'Travel day mixes MMM zones — review' },
   TRAVEL_SPLIT_OUTDATED:     { severity: 'BLOCKING', label: 'Adjusted travel no longer fits the day' },
   TRAVEL_MINUTES_IMPLAUSIBLE: { severity: 'BLOCKING', label: 'Calendar travel minutes far from the route' },
+  // Back for one case only (owner, 6 Dec 2026): a session address the map cannot route [ATTENTION-5].
+  TRAVEL_ROUTE_FAILED:       { severity: 'BLOCKING', label: 'Session address not found on the map — travel not billed' },
   TRAVEL_BLOCK_NOT_INVOICED: { severity: 'WARNING',  label: 'Travel block not billed' },
   WORK_LOCATION_NOT_SET:     { severity: 'WARNING',  label: 'Day work location not set (no start/end travel leg)' },
   TRIP_COST_INCOMPLETE:      { severity: 'BLOCKING', label: 'Trip cost incomplete' },
@@ -47,7 +49,7 @@ const ISSUE_TYPES = Object.freeze({
  * Checks the owner retired from Needs attention (3 Dec 2026). They are no
  * longer raised; any still open from before are closed at the next run.
  */
-const RETIRED_ISSUE_TYPES = Object.freeze(['CLIENT_PROFILE_MISSING', 'EARLY_INTERVENTION_CODE_PENDING', 'INVALID_DURATION', 'RATE_UNAVAILABLE', 'TRAVEL_ROUTE_FAILED', 'TRAVEL_DAY_DEFERRED', 'TRAVEL_MINUTES_NOT_FROM_CALENDAR', 'ALREADY_BILLED_CONFLICT', 'TRAVEL_NOT_RECOMPUTED', 'SPLOSE_ACTIVITY_PRACTITIONER_UNMAPPED', 'SPLOSE_ACTIVITY_ITEM_UNSUPPORTED', 'SPLOSE_ACTIVITY_DUPLICATES_NF2F',
+const RETIRED_ISSUE_TYPES = Object.freeze(['CLIENT_PROFILE_MISSING', 'EARLY_INTERVENTION_CODE_PENDING', 'INVALID_DURATION', 'RATE_UNAVAILABLE', 'TRAVEL_DAY_DEFERRED', 'TRAVEL_MINUTES_NOT_FROM_CALENDAR', 'ALREADY_BILLED_CONFLICT', 'TRAVEL_NOT_RECOMPUTED', 'SPLOSE_ACTIVITY_PRACTITIONER_UNMAPPED', 'SPLOSE_ACTIVITY_ITEM_UNSUPPORTED', 'SPLOSE_ACTIVITY_DUPLICATES_NF2F',
   // Report blocks bill automatically (owner, 4 Dec 2026) — nothing left to ask.
   'REPORT_NOT_BILLED',
   // Splose unreadable is logged, not shown (owner, 4 Dec 2026) — nothing to act on.
@@ -55,6 +57,8 @@ const RETIRED_ISSUE_TYPES = Object.freeze(['CLIENT_PROFILE_MISSING', 'EARLY_INTE
   // A hand-edited line is held as edited (owner, 5 Dec 2026): a calendar change no longer asks about it.
   'CALENDAR_CHANGED_SINCE_EDIT']);
 
+// TRAVEL_ROUTE_FAILED is no longer retired: it is raised again for a session
+// address the map cannot route (owner, 6 Dec 2026) [ATTENTION-5].
 async function closeRetired(q, orgId) {
   await q.query(
     `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(), resolution_note = 'Check retired'

@@ -751,22 +751,84 @@ describe('wrong times on the calendar (owner rule 3 Dec 2026: no length = not bi
 
 // ───────────────────────────────────────────────────────────────────────────
 describe('[DECISION ATTENTION-5] a session address no map can route', () => {
-  test.each(ROUNDS)('metro client, session at an unroutable address: session billed, the day\'s travel dropped with no item (round %i)', async () => {
-    const app = buildApp(); const org = await seedOrganisation();
-    const { agent } = await login(app, 'owner', org.id);
+  // Owner, 6 Dec 2026: an unroutable session address raises TRAVEL_ROUTE_FAILED —
+  // the day's travel is never dropped silently; correcting the address (from the
+  // list or on the calendar) clears the item and the travel bills.
+  async function unroutableDay(agent, org) {
     const pr = await practitioner(org.id, [day(0)]);
     await profile(agent, 'm1', planManaged('Mo Metro', 1));
     await profile(agent, 'm2', planManaged('Mia Metro', 1));
     const good = await session_(pr, { clientId: 'm2', clientName: 'Mia Metro', date: day(0), start: '09:00', location: '3 Good St, Perth WA 6000' });
     const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx qqqq' });
     await run(agent, day(0), day(4));
+    return { pr, good, bad };
+  }
+  const travelOf = async ids => (await db.pool.query(
+    `SELECT calendar_event_id::text AS ev FROM invoice_lines WHERE line_status = 'ACTIVE' AND component LIKE 'TRAVEL%' AND calendar_event_id = ANY($1::uuid[])`, [ids])).rows;
+
+  test.each(ROUNDS)('metro client, session at an unroutable address: session billed, travel held, and an item asks for the address (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const { good, bad } = await unroutableDay(agent, org);
     expect(await activeLines(bad)).toHaveLength(1);            // MM1 client: priced at MM1 regardless of address
-    const { rows: travel } = await db.pool.query(
-      `SELECT 1 FROM invoice_lines WHERE line_status = 'ACTIVE' AND component LIKE 'TRAVEL%' AND calendar_event_id = ANY($1::uuid[])`, [[good, bad]]);
-    const all = (await openIssues(agent)).map(i => i.issue_type);
-    // Pin today's behaviour: no travel billed for the whole day and nothing asks about it.
-    expect(travel).toHaveLength(0);
-    expect(all.filter(t => /TRAVEL|LOCATION|MMM/.test(t))).toEqual([]);
+    expect(await activeLines(good)).toHaveLength(1);
+    expect(await travelOf([good, bad])).toHaveLength(0);
+    const items = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
+    expect(items).toHaveLength(1);                             // only the unroutable session, not the good one
+    expect(items[0]).toMatchObject({ event_id: bad, client_id: 'm1', severity: 'BLOCKING' });
+    expect(items[0].label).toMatch(/not found on the map/);
+    expect(items[0].fix_target).toMatchObject({ kind: 'event_address', eventId: bad, address: 'zzqx qqqq' });
+    // A later run raises the same item again, not a second one, and it is not closed as "retired".
+    await run(agent, day(0), day(4));
+    const again = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
+    expect(again.map(i => i.id)).toEqual([items[0].id]);
+    // Guard: a therapist cannot use the fix.
+    const ther = await login(app, 'therapist', org.id);
+    expect((await ther.agent.post(`/api/invoicing/issues/${items[0].id}/quick-fix`).send({ address: '5 Fixed St, Perth WA 6000' })).status).toBe(403);
+    expect(await locOf(bad)).toBe('zzqx qqqq');
+  });
+
+  test.each(ROUNDS)('fixed from the list: the corrected address goes on the session, the item clears and the day\'s travel bills (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const { good, bad } = await unroutableDay(agent, org);
+    const [it] = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
+    // The same unroutable address again is no fix.
+    const same = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '  ZZQX qqqq ' });
+    expect(same.status).toBe(400);
+    expect(same.body.code).toBe('SAME_ADDRESS');
+    const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '5 Fixed St, Perth WA 6000' });
+    expect(r.status).toBe(200);
+    expect(await locOf(bad)).toBe('5 Fixed St, Perth WA 6000');
+    const { rows: [ev] } = await db.pool.query(`SELECT manual_location FROM events WHERE id = $1`, [bad]);
+    expect(ev.manual_location).toMatchObject({ address: '5 Fixed St, Perth WA 6000' });
+    // The calendar → invoicing trigger re-prices the day.
+    await tick();
+    expect((await issueRow(it.id)).status).toBe('RESOLVED');
+    expect(await openIssues(agent, 'TRAVEL_ROUTE_FAILED')).toHaveLength(0);
+    expect((await travelOf([good, bad])).length).toBeGreaterThan(0);
+    expect(await activeLines(bad)).toHaveLength(1);
+    // A second submit (a list loaded before the fix) is refused, and the fix stays.
+    const twice = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '9 Other St, Perth WA 6000' });
+    expect(twice.status).toBe(409);
+    expect(twice.body.code).toBe('ALREADY_FIXED');
+    expect(await locOf(bad)).toBe('5 Fixed St, Perth WA 6000');
+  });
+
+  test.each(ROUNDS)('fixed on the calendar: correcting the session address clears the item and the day\'s travel bills (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const { good, bad } = await unroutableDay(agent, org);
+    const [it] = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
+    await calendarEdit(bad, `location = $2`, ['5 Fixed St, Perth WA 6000']);
+    await tick();
+    expect((await issueRow(it.id)).status).toBe('RESOLVED');
+    expect(await openIssues(agent, 'TRAVEL_ROUTE_FAILED')).toHaveLength(0);
+    expect((await travelOf([good, bad])).length).toBeGreaterThan(0);
+    // The list's Fix, loaded before the calendar change, must not overwrite it.
+    const late = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '9 Other St, Perth WA 6000' });
+    expect(late.status).toBe(409);
+    expect(await locOf(bad)).toBe('5 Fixed St, Perth WA 6000');
   });
 });
 

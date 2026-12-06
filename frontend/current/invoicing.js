@@ -1107,7 +1107,7 @@
   // already have them; block answers are remembered per calendar block.
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
     'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
-    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION'];
+    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'TRAVEL_ROUTE_FAILED'];
   state.issueCache = state.issueCache || {};
   function zoneSelect(only) {
     var o = '<option value="">Choose…</option>';
@@ -1166,6 +1166,16 @@
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label class="wide">Session address<input name="address" autocomplete="off" placeholder="Start typing…" required></label>' +
           (cname ? '<label class="inv-qf-check"><input type="checkbox" name="saveForClient" checked> Also ' + esc(cname) + '’s address, if they have none yet (their other sessions with no location take it too)</label>' : '') +
           '</form><div class="inv-dim">Saved on the session itself, so the calendar, its travel and its invoice all use it.</div>';
+        foot = qfButtons([['save', 'Save']]); break;
+      }
+      case 'TRAVEL_ROUTE_FAILED': {
+        // The map cannot find the session's address, so the day's travel waits [ATTENTION-5].
+        var rname = i.client_name || t.clientName || '';
+        title = 'The map cannot find this session’s address' + (i.event_start ? ' — ' + dt(i.event_start) : '');
+        html = '<div class="inv-dim">Recorded as “' + esc(t.address || '') + '”. Travel for that day is billed once the address is found.</div>' +
+          '<form class="inv-form inv-qf" id="inv-qf-form"><label class="wide">Corrected address<input name="address" autocomplete="off" value="' + esc(t.address || '') + '" placeholder="Start typing…" required></label>' +
+          (rname ? '<label class="inv-qf-check"><input type="checkbox" name="saveForClient" checked> Also ' + esc(rname) + '’s address, if theirs is the same one</label>' : '') +
+          '</form><div class="inv-dim">Saved on the session itself, so the calendar, its travel and its invoice all use it. You can also correct it on the calendar.</div>';
         foot = qfButtons([['save', 'Save']]); break;
       }
       case 'MMM_UNRESOLVED': case 'MMM_REVIEW':
@@ -1264,7 +1274,7 @@
           out = await post('/issues/' + i.id + '/quick-fix'); break;
         case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW':
           out = await post('/issues/' + i.id + '/quick-fix', { zone: v('zone') }); break;
-        case 'EVENT_NO_LOCATION':
+        case 'EVENT_NO_LOCATION': case 'TRAVEL_ROUTE_FAILED':
           out = await post('/issues/' + i.id + '/quick-fix', { address: v('address'),
             saveForClient: !!(f && f.elements.saveForClient && f.elements.saveForClient.checked) });
           break;
