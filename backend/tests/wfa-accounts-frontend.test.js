@@ -6,6 +6,8 @@
  * ACCOUNTS-8: a panel action whose request never gets an answer (offline,
  *   proxy reset) must restore the button and show an error toast — it used
  *   to stay disabled on "Saving…" with an unhandled rejection.
+ * ACCOUNTS-9: the invite modal must never show the previous invite's
+ *   register link when it is reopened, edited or re-submitted.
  */
 
 const fs = require('fs');
@@ -14,8 +16,20 @@ const { JSDOM } = require('jsdom');
 
 const FRONT = path.join(__dirname, '..', '..', 'frontend', 'current');
 const PEOPLE_JS = fs.readFileSync(path.join(FRONT, 'people.js'), 'utf8');
+const HTML = fs.readFileSync(path.join(FRONT, 'mockup_v3.html'), 'utf8');
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+function sliceFunction(src, name) {
+  const start = src.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('missing ' + name);
+  let depth = 0;
+  for (let i = src.indexOf('{', start); i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) return src.slice(start, i + 1);
+  }
+  throw new Error('unbalanced ' + name);
+}
 
 describe('ACCOUNTS-8 people panel action on a network failure', () => {
   const PERSON = {
@@ -72,5 +86,40 @@ describe('ACCOUNTS-8 people panel action on a network failure', () => {
     expect(btn.disabled).toBe(false);
     expect(btn.textContent).toBe(label);
     expect(window.showToast).toHaveBeenCalledWith(expect.stringMatching(/could not reach/i), true);
+  });
+});
+
+describe('ACCOUNTS-9 invite modal never shows the previous invite link', () => {
+  let document;
+  function setup() {
+    const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url: 'http://localhost/' });
+    const window = dom.window; document = window.document;
+    document.body.innerHTML = `
+      <div id="invite-modal-overlay" style="display:none">
+        <input id="invite-email"><input id="invite-name"><select id="invite-role"><option value="therapist">t</option></select>
+        <select id="invite-expires"><option value="7">7</option></select>
+        <div id="invite-modal-msg"></div><button id="invite-submit-btn"></button>
+        <div id="invite-link-box" style="display:none"><span id="invite-link-why"></span><input id="invite-link-url"></div>
+      </div>`;
+    const src = [sliceFunction(HTML, 'clearInviteLinkBox'), sliceFunction(HTML, 'showInviteModal'), sliceFunction(HTML, 'closeInviteModal')].join('\n');
+    window.eval(src + '\nwindow.__invite = { showInviteModal, closeInviteModal, clearInviteLinkBox };');
+    return window.__invite;
+  }
+
+  test.each([1, 2, 3])('reopening hides and clears the link box (run %i)', () => {
+    const fns = setup();
+    document.getElementById('invite-link-box').style.display = '';
+    document.getElementById('invite-link-url').value = 'https://portal.test/register?invite=AAA';
+    fns.closeInviteModal();
+    fns.showInviteModal();
+    expect(document.getElementById('invite-link-box').style.display).toBe('none');
+    expect(document.getElementById('invite-link-url').value).toBe('');
+  });
+
+  test('editing the email and submitting both clear the link box', () => {
+    expect(HTML).toMatch(/id="invite-email"[^>]*oninput="clearInviteLinkBox\(\)"/);
+    const submit = sliceFunction(HTML, 'submitInvite');
+    expect(submit.indexOf('clearInviteLinkBox()')).toBeGreaterThan(-1);
+    expect(submit.indexOf('clearInviteLinkBox()')).toBeLessThan(submit.indexOf("fetch('/api/invites'"));
   });
 });

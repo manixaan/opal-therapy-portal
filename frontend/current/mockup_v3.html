@@ -7356,7 +7356,7 @@ window.opIcon = function (name, size) {
           <div style="display:grid;gap:14px;">
             <div>
               <label style="font-size:12px;font-weight:600;color:var(--ink-soft);display:block;margin-bottom:4px;">Email address <span style="color:var(--danger);">*</span></label>
-              <input class="settings-input" type="email" id="invite-email" placeholder="colleague@email.com" style="width:100%;box-sizing:border-box;">
+              <input class="settings-input" type="email" id="invite-email" placeholder="colleague@email.com" oninput="clearInviteLinkBox()" style="width:100%;box-sizing:border-box;">
             </div>
             <div>
               <label style="font-size:12px;font-weight:600;color:var(--ink-soft);display:block;margin-bottom:4px;">Name (optional)</label>
@@ -26588,10 +26588,20 @@ function showInviteModal() {
   var role = document.getElementById('invite-role'); if(role) role.value='therapist';
   var exp = document.getElementById('invite-expires'); if(exp) exp.value='7';
   var msg = document.getElementById('invite-modal-msg'); if(msg) msg.style.display='none';
+  // The previous invite's register link must never be shown while inviting
+  // someone else — copying it to the wrong person hands them that account
+  // (audit ACCOUNTS-9). Hide and clear it on every open.
+  clearInviteLinkBox();
   var btn = document.getElementById('invite-submit-btn'); if(btn) { btn.disabled=false; btn.textContent='Send invite'; }
   overlay.style.display = 'flex';
   // focus email field
   setTimeout(function() { var el=document.getElementById('invite-email'); if(el) el.focus(); }, 50);
+}
+
+/** Hide and empty the "share this link yourself" box in the invite modal. */
+function clearInviteLinkBox() {
+  var linkBox = document.getElementById('invite-link-box'); if (linkBox) linkBox.style.display = 'none';
+  var linkUrl = document.getElementById('invite-link-url'); if (linkUrl) linkUrl.value = '';
 }
 
 function closeInviteModal() {
@@ -26632,6 +26642,7 @@ async function submitInvite() {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(inviteEmail)) { showMsg('Enter a valid email address.', false); return; }
 
   btn.disabled = true; btn.textContent = 'Sending…';
+  clearInviteLinkBox(); // never leave the last invite's link beside a new one
   try {
     var res = await fetch('/api/invites', {
       method: 'POST', credentials: 'include',
