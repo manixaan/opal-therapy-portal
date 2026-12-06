@@ -45,7 +45,7 @@ const session = require('express-session');
 const bodyParser = require('body-parser');
 const request = require('supertest');
 const bcrypt = require('bcryptjs');
-const { db, truncateAll, seedUser, seedOrganisation, closePool } = require('./helpers');
+const { db, truncateAll, seedUser, seedOrganisation, closePool, listen, closeServers } = require('./helpers');
 const emailMock = require('../../email');
 const graphMock = require('../../graph-identity');
 
@@ -68,20 +68,21 @@ function buildApp() {
 }
 
 let app;
-beforeAll(async () => { HASH = await bcrypt.hash(PASSWORD, 4); app = buildApp(); });
+let srv; // ONE long-lived 127.0.0.1 listener (helpers.listen, TIMESHEETS-9 pattern) — no per-request ephemeral servers
+beforeAll(async () => { HASH = await bcrypt.hash(PASSWORD, 4); app = buildApp(); srv = await listen(app); });
 beforeEach(async () => {
   await truncateAll();
   require('../../auth')._resetLoginRateLimit();
   jest.clearAllMocks();
 });
-afterAll(async () => { require('../../auth')._resetLoginRateLimit(); await closePool(); });
+afterAll(async () => { require('../../auth')._resetLoginRateLimit(); await closeServers(); await closePool(); });
 
 async function person(role, orgId, over = {}) {
   return seedUser({ password_hash: HASH, role, organisation_id: orgId, ...over });
 }
 async function login(u) {
   require('../../auth')._resetLoginRateLimit();
-  const agent = request.agent(app);
+  const agent = request.agent(srv);
   const r = await agent.post('/api/auth/login').send({ email: u.email, password: PASSWORD });
   expect(r.status).toBe(200);
   return agent;
@@ -114,7 +115,7 @@ describe('W1 people list (GET /api/admin/people)', () => {
       const a = await login(await person(role, org.id));
       expect((await a.get('/api/admin/people')).status).toBe(403);
     }
-    expect((await request(app).get('/api/admin/people')).status).toBe(401);
+    expect((await request(srv).get('/api/admin/people')).status).toBe(401);
   });
 
   test.each(RUNS)('employmentType and pendingTimesheets are reported per person (run %i)', async () => {
@@ -155,7 +156,7 @@ describe('W2 role change (PATCH /api/admin/users/:id/role)', () => {
     const adminAgent = await login(await person('admin', org.id));
     expect((await adminAgent.patch(`/api/admin/users/${t.id}/role`).send({ role: 'owner' })).status).toBe(403);
     expect((await userRow(t.id)).role).toBe('therapist');
-    expect((await request(app).patch(`/api/admin/users/${t.id}/role`).send({ role: 'owner' })).status).toBe(401);
+    expect((await request(srv).patch(`/api/admin/users/${t.id}/role`).send({ role: 'owner' })).status).toBe(401);
   });
 
   test.each(RUNS)('a demoted owner loses owner routes on the very next request (run %i)', async () => {
@@ -232,7 +233,7 @@ describe('W4-6 suspend, re-activate, deactivate, restore', () => {
     const row = await userRow(t.id);
     expect(row).toEqual(expect.objectContaining({ account_status: 'suspended', is_active: false, suspended_reason: 'audit run', suspended_by_user_id: owner.id, access_token: null, microsoft_id: null }));
     expect([401, 403]).toContain((await tAgent.get('/api/timesheets/me')).status);
-    expect((await request(app).post('/api/auth/login').send({ email: t.email, password: PASSWORD })).status).toBe(403);
+    expect((await request(srv).post('/api/auth/login').send({ email: t.email, password: PASSWORD })).status).toBe(403);
     expect(await audits('account.suspended', t.id)).toHaveLength(1);
     // suspend again → refused, no second audit
     expect((await ownerAgent.patch(`/api/admin/users/${t.id}/suspend`).send({})).status).toBe(404);
@@ -256,7 +257,7 @@ describe('W4-6 suspend, re-activate, deactivate, restore', () => {
     expect(graphMock.decommission).not.toHaveBeenCalled();
     expect((await userRow(t.id))).toEqual(expect.objectContaining({ account_status: 'deactivated', is_active: false }));
     expect([401, 403]).toContain((await tAgent.get('/api/timesheets/me')).status);
-    const lr = await request(app).post('/api/auth/login').send({ email: t.email, password: PASSWORD });
+    const lr = await request(srv).post('/api/auth/login').send({ email: t.email, password: PASSWORD });
     expect(lr.status).toBe(403);
     expect(await audits('account.deactivated', t.id)).toHaveLength(1);
     expect((await ownerAgent.patch(`/api/admin/users/${t.id}/activate`)).status).toBe(200);
@@ -287,7 +288,7 @@ describe('W4-6 suspend, re-activate, deactivate, restore', () => {
     // … but deactivate + restore turns the unverified mailbox into a live account
     await ownerAgent.patch(`/api/admin/users/${p.id}/deactivate`);
     await ownerAgent.patch(`/api/admin/users/${p.id}/activate`);
-    const lr = await request(app).post('/api/auth/login').send({ email: p.email, password: PASSWORD });
+    const lr = await request(srv).post('/api/auth/login').send({ email: p.email, password: PASSWORD });
     expect(lr.status).not.toBe(200);
     expect((await userRow(p.id)).account_status).not.toBe('active');
   });
@@ -607,7 +608,7 @@ describe('W12 case-note draft review lifecycle', () => {
     expect((await oAgent.delete(`/api/mobile/case-note-drafts/${d.id}`)).status).toBe(404);
     expect((await oAgent.get('/api/mobile/case-note-drafts')).body.caseNoteDrafts).toHaveLength(0);
     expect((await tAgent.get('/api/mobile/case-note-drafts/not-a-uuid')).status).toBe(404);
-    expect((await request(app).get('/api/mobile/case-note-drafts')).status).toBe(401);
+    expect((await request(srv).get('/api/mobile/case-note-drafts')).status).toBe(401);
     const row = (await db.pool.query('SELECT * FROM case_note_drafts WHERE id = $1', [d.id])).rows[0];
     expect(row).toEqual(expect.objectContaining({ review_status: 'review_required', note_body: 'Original wording.' }));
   });
@@ -731,5 +732,70 @@ describe('R1 retest probes', () => {
       expect(r.status).toBe(404);
       expect(JSON.stringify(r.body)).not.toMatch(/uuid|syntax/i);
     }
+  });
+});
+
+// ═══ R2 — Retest round 2 probes (added by the auditor after fix 2c749ad) ════
+describe('R2 retest probes', () => {
+  async function activeOwners(orgId) {
+    const { rows } = await db.pool.query(
+      `SELECT COUNT(*)::int AS n FROM users WHERE organisation_id = $1 AND role = 'owner' AND is_active = TRUE AND account_status = 'active'`, [orgId]);
+    return rows[0].n;
+  }
+  function mixedCase(id) {
+    return id.split('').map((ch, i) => (i % 2 ? ch.toUpperCase() : ch)).join('');
+  }
+
+  test.each(RUNS)('R2 a mixed-case copy of the caller own id is refused with 400 for role / suspend / deactivate (run %i)', async () => {
+    const seen = [];
+    for (const [path, body] of [['role', { role: 'therapist' }], ['suspend', { reason: 'x' }], ['deactivate', {}]]) {
+      await truncateAll();
+      const { org, owner, ownerAgent } = await world();
+      const r = await ownerAgent.patch(`/api/admin/users/${mixedCase(owner.id)}/${path}`).send(body);
+      seen.push({ path, status: r.status, owners: await activeOwners(org.id) });
+    }
+    expect(seen).toEqual([
+      { path: 'role', status: 400, owners: 1 },
+      { path: 'suspend', status: 400, owners: 1 },
+      { path: 'deactivate', status: 400, owners: 1 },
+    ]);
+  });
+
+  test.each(RUNS)('R2 with two owners, an UPPER-CASE id of the OTHER owner still works and the survivor cannot then remove herself (run %i)', async () => {
+    const { org, owner, ownerAgent } = await world();
+    const o2 = await person('owner', org.id);
+    const r = await ownerAgent.patch(`/api/admin/users/${o2.id.toUpperCase()}/role`).send({ role: 'therapist' });
+    expect(r.status).toBe(200);
+    expect((await userRow(o2.id)).role).toBe('therapist');
+    expect(await activeOwners(org.id)).toBe(1);
+    // audit row carries the canonical lower-case id
+    expect((await audits('user.role_changed', o2.id)).length + (await audits('role.changed', o2.id)).length + (await db.pool.query(
+      `SELECT 1 FROM audit_logs WHERE target_id = $1`, [o2.id])).rows.length).toBeGreaterThan(0);
+    expect((await db.pool.query(`SELECT 1 FROM audit_logs WHERE target_id = $1`, [o2.id.toUpperCase()])).rows.length).toBe(0);
+    for (const p of ['role', 'suspend', 'deactivate']) {
+      const s = await ownerAgent.patch(`/api/admin/users/${owner.id.toUpperCase()}/${p}`).send(p === 'role' ? { role: 'admin' } : {});
+      expect([p, s.status]).toEqual([p, 400]);
+    }
+    expect(await activeOwners(org.id)).toBe(1);
+  });
+
+  test.each(RUNS)('R2 UPPER-CASE ids for suspend -> activate -> deactivate of a therapist behave as lower-case (run %i)', async () => {
+    const { org, ownerAgent } = await world();
+    const t = await person('therapist', org.id);
+    const U = t.id.toUpperCase();
+    expect((await ownerAgent.patch(`/api/admin/users/${U}/suspend`).send({ reason: 'r' })).status).toBe(200);
+    expect((await userRow(t.id)).account_status).toBe('suspended');
+    expect((await ownerAgent.patch(`/api/admin/users/${U}/activate`)).status).toBe(200);
+    expect((await userRow(t.id)).account_status).toBe('active');
+    expect((await ownerAgent.patch(`/api/admin/users/${U}/deactivate`).send({})).status).toBe(200);
+    expect((await userRow(t.id)).is_active).toBe(false);
+    expect((await ownerAgent.patch(`/api/admin/users/${U}/deactivate`).send({})).status).toBe(409);
+  });
+
+  test.each(RUNS)('R2 the Contractor switch refuses an owner target even with an UPPER-CASE id (run %i)', async () => {
+    const { owner, ownerAgent } = await world();
+    const r = await ownerAgent.patch(`/api/admin/users/${owner.id.toUpperCase()}/employment-type`).send({ employmentType: 'contractor' });
+    expect(r.status).toBe(404);
+    expect((await userRow(owner.id)).employment_type).not.toBe('contractor');
   });
 });
