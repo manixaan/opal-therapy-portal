@@ -249,13 +249,13 @@ function statusWord(s) {
   return 'none';
 }
 
-/** Bulk send: every finalised invoice not yet sent. */
+/** Bulk send: every finalised invoice not yet sent, in number order (INV-9 before INV-10), as the invoice list sorts. */
 async function unsentFinal(q, orgId) {
   const { rows } = await q.query(
     `SELECT id, invoice_number, client_name, payer_name, payer_email, total, sent_status, email_last_error,
             to_char(due_date,'YYYY-MM-DD') AS due_date
        FROM invoices WHERE organisation_id = $1 AND status = 'READY' AND sent_status IN ('NOT_SENT', 'FAILED') AND sms_status <> 'SENT'
-      ORDER BY invoice_number`, [orgId]);
+      ORDER BY NULLIF(substring(invoice_number from '([0-9]+)$'), '')::numeric NULLS LAST, invoice_number`, [orgId]);
   return rows;
 }
 
