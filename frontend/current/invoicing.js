@@ -987,6 +987,9 @@
     }
     if (inv.status !== 'VOID') {
       actions.push('<button class="btn" data-inv="void" data-id="' + esc(inv.id) + '">Void</button>');
+      // The "changed after finalisation" banner below names Void & reissue: show it there (only there —
+      // otherwise the simple button set stands).
+      if (finalised && inv.source_changed_after_finalise) actions.push('<button class="btn primary" data-inv="reissue" data-id="' + esc(inv.id) + '" title="Void this invoice and draft a new one from the calendar as it is now">Void &amp; reissue</button>');
     }
     if (editable && !inv.finalised_at) actions.push('<button class="btn danger" data-inv="delete-draft" data-id="' + esc(inv.id) + '">Delete</button>');
     if (inv.status === 'VOID') actions.push('<button class="btn primary" data-inv="restore" data-id="' + esc(inv.id) + '">Restore</button>');
