@@ -146,7 +146,7 @@ const range = (s) => ({ startDate: new Date(new Date(s.start).getTime() - 864000
 
 // ─────────────────────────────────────────────────────────────────────────────
 describe('OWNERCAL-W1 master calendar visibility', () => {
-  test('owner and admin see every therapist in their practice only; therapist / read-only / unauthenticated are refused', async () => {
+  test('owner and admin see every therapist in their practice only; therapist / unauthenticated are refused (read_only: DECISION OWNERCAL-8)', async () => {
     for (let i = 0; i < REPEAT; i++) {
       const w = await world();
       const q = range(w.s);
@@ -163,7 +163,7 @@ describe('OWNERCAL-W1 master calendar visibility', () => {
         const one = await who.agent.get('/api/calendar/master').query({ ...q, therapistIds: w.hui.tp.id });
         expect(titlesOf(one.body)).toEqual(['Client Appointment — Hers Only']);
       }
-      for (const who of [w.hui, w.ro]) {
+      for (const who of [w.hui]) {
         const r = await who.agent.get('/api/calendar/master').query(q);
         expect(r.status).toBe(403);
         expect(JSON.stringify(r.body)).not.toContain('Client Appointment');
@@ -196,7 +196,7 @@ describe('OWNERCAL-W2 per-therapist events API', () => {
 });
 
 describe('OWNERCAL-W3 availability, therapist summary, scheduler', () => {
-  test('owner/admin only; dates required; counts per therapist', async () => {
+  test('owner/admin (and read_only view-only, DECISION OWNERCAL-8); dates required; counts per therapist', async () => {
     for (let i = 0; i < REPEAT; i++) {
       const w = await world();
       const q = range(w.s);
@@ -211,7 +211,6 @@ describe('OWNERCAL-W3 availability, therapist summary, scheduler', () => {
       expect(byId[w.tb.tp.id]).toBeUndefined();
       for (const p of ['/api/calendar/availability', '/api/calendar/therapists-summary']) {
         expect((await w.hui.agent.get(p).query(q)).status).toBe(403);
-        expect((await w.ro.agent.get(p).query(q)).status).toBe(403);
       }
       expect((await w.hui.agent.get('/api/scheduler/availability').query({ date: w.s.ymd })).status).toBe(403);
       const sch = await w.owner.agent.get('/api/scheduler/availability').query({ date: w.s.ymd });
@@ -291,6 +290,113 @@ describe('OWNERCAL-W4 therapist profiles', () => {
       expect([403, 404]).toContain(edit.status);
       const { rows: [tp] } = await db.pool.query(`SELECT display_name, splose_practitioner_id FROM therapist_profiles WHERE id = $1`, [w.tb.tp.id]);
       expect(tp).toEqual({ display_name: 'B Therapist', splose_practitioner_id: 'BBB' });
+    }
+  });
+});
+
+// ═══ DECISION OWNERCAL-8 — read_only views the master calendar (owner, 7 Dec 2026) ═══
+describe('DECISION OWNERCAL-8 read_only gets view-only master calendar, availability and therapist list', () => {
+  const OWNER_ONLY_PROFILE_FIELDS = ['splose_practitioner_id', 'outlook_calendar_id', 'microsoft_id', 'default_work_location_id', 'user_role'];
+
+  test('read_only GETs master / events / availability / therapists-summary / scheduler availability: 200, own practice only, no financials', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const q = range(w.s);
+      const m = await w.ro.agent.get('/api/calendar/master').query(q);
+      expect(m.status).toBe(200);
+      expect(titlesOf(m.body)).toEqual(['Client Appointment — Hers Only', 'Client Appointment — Not Hers']);
+      expect(JSON.stringify(m.body)).not.toContain('Other Practice');
+      expect(m.body.therapists.map(t => t.id)).not.toContain(w.tb.tp.id);
+      const cross = await w.ro.agent.get('/api/calendar/master').query({ ...q, therapistIds: w.tb.tp.id });
+      expect(cross.status).toBe(200);
+      expect(cross.body.events).toEqual([]);
+      const ev = await w.ro.agent.get('/api/calendar/events').query(q);
+      expect(ev.status).toBe(200);
+      expect(titlesOf(ev.body)).toEqual(['Client Appointment — Hers Only', 'Client Appointment — Not Hers']);
+      const av = await w.ro.agent.get('/api/calendar/availability').query(q);
+      expect(av.status).toBe(200);
+      expect(JSON.stringify(av.body)).not.toContain('Other Practice');
+      expect((await w.ro.agent.get('/api/calendar/availability')).status).toBe(400);
+      const sum = await w.ro.agent.get('/api/calendar/therapists-summary').query(q);
+      expect(sum.status).toBe(200);
+      const byId = Object.fromEntries(sum.body.therapists.map(t => [t.id, t.eventCount]));
+      expect(byId[w.hui.tp.id]).toBe(1);
+      expect(byId[w.ann.tp.id]).toBe(1);
+      expect(byId[w.tb.tp.id]).toBeUndefined();
+      const sch = await w.ro.agent.get('/api/scheduler/availability').query({ date: w.s.ymd });
+      expect(sch.status).toBe(200);
+      expect(JSON.stringify(sch.body)).not.toContain('Hers Only');
+      // A pre-employee and a therapist are still refused the practice view.
+      expect((await w.hui.agent.get('/api/calendar/master').query(q)).status).toBe(403);
+      expect((await w.hui.agent.get('/api/therapists')).status).toBe(403);
+    }
+  });
+
+  test('read_only GETs the therapist list and a profile (200) without owner-only fields; another practice\'s profile 404; admin/owner unchanged', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      await db.pool.query(`UPDATE therapist_profiles SET outlook_calendar_id = 'cal-secret', default_work_location_id = 'loc-home' WHERE id = $1`, [w.hui.tp.id]);
+      const list = await w.ro.agent.get('/api/therapists');
+      expect(list.status).toBe(200);
+      const ids = list.body.profiles.map(p => p.id);
+      expect(ids).toEqual(expect.arrayContaining([w.hui.tp.id, w.ann.tp.id]));
+      expect(ids).not.toContain(w.tb.tp.id);
+      for (const p of list.body.profiles) {
+        for (const f of OWNER_ONLY_PROFILE_FIELDS) expect({ f, has: f in p }).toEqual({ f, has: false });
+        expect(p.display_name).toBeTruthy();
+        expect(p.colour).toBeTruthy();
+      }
+      expect(JSON.stringify(list.body)).not.toMatch(/HUI|ANN|cal-secret|loc-home/);
+      const one = await w.ro.agent.get(`/api/therapists/${w.hui.tp.id}`);
+      expect(one.status).toBe(200);
+      expect(one.body.profile.id).toBe(w.hui.tp.id);
+      expect(one.body.profile.display_name).toBe('Hui Hui');
+      for (const f of OWNER_ONLY_PROFILE_FIELDS) expect({ f, has: f in one.body.profile }).toEqual({ f, has: false });
+      expect(JSON.stringify(one.body)).not.toMatch(/HUI|cal-secret|loc-home/);
+      expect((await w.ro.agent.get(`/api/therapists/${w.tb.tp.id}`)).status).toBe(404);
+      expect((await w.ro.agent.get('/api/therapists/not-a-uuid')).status).toBe(404);
+      // Owner still sees the full profile (the link it manages).
+      const own = await w.owner.agent.get(`/api/therapists/${w.hui.tp.id}`);
+      expect(own.status).toBe(200);
+      expect(own.body.profile.splose_practitioner_id).toBe('HUI');
+      expect(own.body.profile.outlook_calendar_id).toBe('cal-secret');
+      const adm = await w.admin.agent.get('/api/therapists');
+      expect(adm.status).toBe(200);
+      expect(adm.body.profiles.find(p => p.id === w.hui.tp.id).splose_practitioner_id).toBe('HUI');
+    }
+  });
+
+  test('every write stays 403 for read_only and changes nothing (profiles, bookings, edits, scheduler queries)', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const s2 = slot(8);
+      const newbie = await seedUser({ role: 'therapist', organisation_id: w.A.id, name: 'Ro Newbie' });
+      const writes = [
+        ['POST /api/therapists', () => w.ro.agent.post('/api/therapists').send({ userId: newbie.id, displayName: 'X' })],
+        ['PUT /api/therapists/:id other', () => w.ro.agent.put(`/api/therapists/${w.hui.tp.id}`).send({ displayName: 'Hijacked', colour: '#000000' })],
+        ['POST /api/outlook/events', () => w.ro.agent.post('/api/outlook/events').send({ title: 'x', startTime: s2.start, endTime: s2.end, targetTherapistUserId: w.hui.user.id })],
+        ['PATCH /api/outlook/events/:id', () => w.ro.agent.patch(`/api/outlook/events/${w.evHui.id}`).send({ title: 'x' })],
+        ['DELETE /api/outlook/events/:id', () => w.ro.agent.delete(`/api/outlook/events/${w.evHui.id}`)],
+        ['PATCH /api/events/:id/notes', () => w.ro.agent.patch(`/api/events/${w.evHui.id}/notes`).send({ notes: 'x' })],
+        ['POST /api/events/:id/cancel', () => w.ro.agent.post(`/api/events/${w.evHui.id}/cancel`).send({})],
+        ['POST /api/scheduler/common-availability', () => w.ro.agent.post('/api/scheduler/common-availability').send({ date: w.s.ymd, therapistIds: [w.hui.tp.id, w.ann.tp.id] })],
+        ['POST /api/scheduler/find-availability', () => w.ro.agent.post('/api/scheduler/find-availability').send({ date: w.s.ymd })],
+        ['POST /api/scheduler/candidates', () => w.ro.agent.post('/api/scheduler/candidates').send({ date: w.s.ymd })],
+      ];
+      const { rows: [evBefore] } = await db.pool.query(`SELECT * FROM events WHERE id = $1`, [w.evHui.id]);
+      for (const [name, c] of writes) {
+        const r = await c();
+        expect({ name, status: r.status }).toEqual({ name, status: 403 });
+      }
+      const { rows: [evAfter] } = await db.pool.query(`SELECT * FROM events WHERE id = $1`, [w.evHui.id]);
+      expect(evAfter).toEqual(evBefore);
+      const { rows: [tp] } = await db.pool.query(`SELECT display_name, colour FROM therapist_profiles WHERE id = $1`, [w.hui.tp.id]);
+      expect(tp.display_name).toBe('Hui Hui');
+      expect(tp.colour).not.toBe('#000000');
+      const { rows: np } = await db.pool.query(`SELECT 1 FROM therapist_profiles WHERE user_id = $1`, [newbie.id]);
+      expect(np).toHaveLength(0);
+      const { rows: [{ n }] } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM events WHERE start_time = $1`, [s2.start]);
+      expect(n).toBe(0);
     }
   });
 });

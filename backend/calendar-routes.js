@@ -5,14 +5,14 @@
  * All routes enforce permission rules server-side via calendar-permissions.js.
  *
  * Endpoints:
- *   GET  /api/therapists                 — list all therapist profiles (owner/admin)
+ *   GET  /api/therapists                 — list all therapist profiles (owner/admin; read_only view-only)
  *   GET  /api/therapists/me              — get own therapist profile
- *   GET  /api/therapists/:id             — get a specific profile (owner/admin or self)
+ *   GET  /api/therapists/:id             — get a specific profile (owner/admin/read_only or self)
  *   POST /api/therapists                 — create a therapist profile (owner only)
  *   PUT  /api/therapists/:id             — update a profile (owner or self)
  *
  *   GET  /api/calendar/events            — events for one or more therapists
- *   GET  /api/calendar/master            — merged master calendar (owner/admin only)
+ *   GET  /api/calendar/master            — merged master calendar (owner/admin; read_only view-only)
  *   GET  /api/calendar/availability      — free/busy grid for selected therapists
  */
 
@@ -54,6 +54,22 @@ function requireProfileIdParam(req, res, next) {
 function profileOutsideCallerOrg(user, profile) {
   if (String(user.therapist_profile_id) === String(profile.id)) return false;
   return String(profile.organisation_id ?? '') !== String(user.organisation_id ?? '');
+}
+
+// A read_only account sees a therapist profile view-only (OWNERCAL-8): who
+// the therapist is and how she is drawn, never the integration identifiers
+// the owner manages (Splose practitioner link, Outlook calendar / Microsoft
+// ids) or her default work location. Allowlist, so a new column stays hidden.
+const READ_ONLY_PROFILE_FIELDS = [
+  'id', 'user_id', 'organisation_id', 'display_name', 'role_title', 'colour',
+  'is_active', 'created_at', 'updated_at',
+  'user_name', 'user_email', 'user_is_active', 'has_outlook_connected',
+];
+function profileForViewer(profile, user) {
+  if (!profile || user.role !== 'read_only') return profile;
+  const out = {};
+  for (const k of READ_ONLY_PROFILE_FIELDS) if (k in profile) out[k] = profile[k];
+  return out;
 }
 
 // ── Helper: resolve and validate therapistIds from query params ─────────────
@@ -98,15 +114,15 @@ function formatEvent(ev, user) {
 /**
  * GET /api/therapists
  * List all active therapist profiles for the organisation.
- * Owner and Admin only.
+ * Owner and Admin; read_only gets the view-only projection (OWNERCAL-8).
  */
-router.get('/api/therapists', requireAuth, requireRole('owner', 'admin'), async (req, res) => {
+router.get('/api/therapists', requireAuth, requireRole('owner', 'admin', 'read_only'), async (req, res) => {
   try {
     const orgId = req.user.organisation_id;
     if (!orgId) return res.status(400).json({ error: 'User has no organisation assigned' });
 
     const profiles = await db.getAllTherapistProfiles(orgId);
-    res.json({ profiles });
+    res.json({ profiles: profiles.map(p => profileForViewer(p, req.user)) });
   } catch (err) {
     console.error('GET /api/therapists error:', err.message);
     res.status(500).json({ error: 'Could not load therapist profiles' });
@@ -144,7 +160,7 @@ router.get('/api/therapists/:id', requireAuth, requireProfileIdParam, async (req
     if (profileOutsideCallerOrg(req.user, profile)) {
       return res.status(404).json({ error: 'Therapist profile not found' });
     }
-    res.json({ profile });
+    res.json({ profile: profileForViewer(profile, req.user) });
   } catch (err) {
     console.error('GET /api/therapists/:id error:', err.message);
     res.status(500).json({ error: 'Could not load that therapist profile' });

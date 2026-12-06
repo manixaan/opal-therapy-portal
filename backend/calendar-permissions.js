@@ -8,7 +8,15 @@
  *   owner     — full access: all calendars, all data, financial info
  *   admin     — full operational access: all calendars, no financial data
  *   therapist — own calendar only, own appointments only
+ *   read_only — VIEW the master calendar, availability and every therapist's
+ *               calendar (its view_all_calendars / view_all_therapists
+ *               permissions, owner decision OWNERCAL-8, 7 Dec 2026). Never a
+ *               write: requireAuth refuses every POST/PUT/PATCH/DELETE from
+ *               read_only, and canManageTherapistSchedule stays false.
  */
+
+// Roles that may VIEW every therapist's calendar in their practice.
+const VIEW_ALL_CALENDAR_ROLES = ['owner', 'admin', 'read_only'];
 
 'use strict';
 
@@ -16,20 +24,20 @@
 
 /**
  * Can this user see the Master Calendar (all therapists combined)?
- * Owner and Admin only.
+ * Owner, Admin and (view-only) read_only.
  */
 function canViewMasterCalendar(user) {
-  return user && ['owner', 'admin'].includes(user.role);
+  return !!user && VIEW_ALL_CALENDAR_ROLES.includes(user.role);
 }
 
 /**
  * Can this user view events belonging to a specific therapist profile?
- * - Owner/Admin: yes, always.
+ * - Owner/Admin/read_only: yes (callers still scope to the caller's practice).
  * - Therapist: only if the profile ID matches their own.
  */
 function canViewTherapistCalendar(user, therapistProfileId) {
   if (!user || !therapistProfileId) return false;
-  if (['owner', 'admin'].includes(user.role)) return true;
+  if (VIEW_ALL_CALENDAR_ROLES.includes(user.role)) return true;
   if (user.role === 'therapist') {
     return String(user.therapist_profile_id) === String(therapistProfileId);
   }
@@ -125,14 +133,15 @@ function filterEventsForUser(events, user) {
 
 /**
  * Middleware: require the user to be able to view the Master Calendar.
- * Returns 403 if the logged-in user is a therapist.
+ * Returns 403 for a therapist / pre-employee. read_only passes, but only for
+ * reads — requireAuth has already refused any write method from read_only.
  */
 function requireMasterCalendarAccess(req, res, next) {
   if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
   if (!canViewMasterCalendar(req.user)) {
     return res.status(403).json({
       error: 'Access denied',
-      reason: 'Master Calendar is only available to Owner and Admin roles.',
+      reason: 'Master Calendar is only available to Owner, Admin and Read-only roles.',
     });
   }
   next();
