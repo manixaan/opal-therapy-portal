@@ -34,7 +34,9 @@ test('Finalise shows it is working and is pressed once; a refusal puts the butto
   const block = JS.slice(i, JS.indexOf("case 'void': {", i));
   expect(block).toContain("btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Finalising…';");
   expect(block).toContain('Checking the number against Splose and making the final PDF');
-  expect(block).toMatch(/catch \(fe\) \{ btn\.disabled = false; btn\.removeAttribute\('aria-busy'\); btn\.textContent = finLabel; throw fe; \}/);
+  expect(block).toMatch(/catch \(fe\) \{\s*btn\.disabled = false; btn\.removeAttribute\('aria-busy'\); btn\.textContent = finLabel;/);
+  expect(block).toContain("post('/invoices/' + id + '/finalise', {}, 120000)");   // the server's Splose read + PDF get 2 minutes
+  expect(block).toContain('if (fe.status === 0) { state.busyInvoice = null; refreshDetail(); }');   // no answer in time: show its real status
   expect(block.indexOf('refreshDetail()')).toBeGreaterThan(block.indexOf("post('/invoices/' + id + '/finalise')"));
 });
 

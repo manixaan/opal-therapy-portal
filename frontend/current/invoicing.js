@@ -152,12 +152,12 @@
     skelWatch.observe(rootEl, { childList: true, subtree: true });
   }
 
-  async function api(method, path, body) {
+  async function api(method, path, body, timeoutMs) {
     var opt = { method: method, credentials: 'include', headers: {} };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     // A request the server has not answered in 25 s is given up, so the page
     // says so instead of showing loading rows until the gateway's 502.
-    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opt.signal = AbortSignal.timeout(25000);
+    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opt.signal = AbortSignal.timeout(timeoutMs || 25000);
     var r;
     try { r = await fetch(API + path, opt); }
     catch (fe) {
@@ -171,7 +171,7 @@
     return j;
   }
   var get = function (p) { return api('GET', p); };
-  var post = function (p, b) { return api('POST', p, b || {}); };
+  var post = function (p, b, timeoutMs) { return api('POST', p, b || {}, timeoutMs); };
   var put = function (p, b) { return api('PUT', p, b || {}); };
   var patch = function (p, b) { return api('PATCH', p, b || {}); };
   var del = function (p) { return api('DELETE', p); };
@@ -924,7 +924,9 @@
     return '<div class="inv-tb"><ol>' + steps.join('') + '</ol>' + extra + '</div>';
   }
 
+  var renderSeq = 0;
   async function renderInvoiceDetail(el, id, opts) {
+    var tok = ++renderSeq;   // a newer render (or an action's refresh) supersedes this one
     // A draft seen before (or prefetched on hover) draws at once from memory;
     // the fresh copy then replaces it without blanking the page.
     var cached = !(opts && (opts.fresh || opts.data)) && detailCache[id];
@@ -933,7 +935,8 @@
     else if (cached) d = cached;
     else {
       if (!(opts && opts.quiet)) el.innerHTML = skel(10);
-      d = await fetchDetail(id);
+      d = await fetchDetail(id, { fresh: !!(opts && opts.fresh) });
+      if (tok !== renderSeq) return;
     }
     var inv = d.invoice, biz = d.business || {};
     var editable = inv.status === 'DRAFT' || inv.status === 'NEEDS_ATTENTION';
@@ -942,7 +945,7 @@
     // No "regenerate": drafts are refreshed by the background runs.
     if (state.editId !== inv.id) state.editMode = false;
     var editing = editable && state.editMode;
-    if (editing && !itemCodeGroups) await loadItemCodes();
+    if (editing && !itemCodeGroups) { await loadItemCodes(); if (tok !== renderSeq) return; }
     var actions = [];
     actions.push('<button class="btn" data-inv="back">← All invoices</button>');
     if (editable) {
@@ -1039,18 +1042,35 @@
     if (split && split.active()) split.afterInvoice(id, split.picked(), { quiet: true });   // the highlight survives a redraw
     if (cached) {
       // Revalidate quietly; redraw only if this invoice is still the one on screen.
+      var gen0 = detailGen[id] || 0;
       fetchDetail(id).then(function (fresh) {
+        if (tok !== renderSeq || (detailGen[id] || 0) !== gen0) return;   // something newer is on its way
         if (state.invoiceId === id && document.body.contains(el) && JSON.stringify(fresh) !== JSON.stringify(cached)) renderInvoiceDetail(el, id, { quiet: true, data: fresh });
       }).catch(function () {});
     }
   }
 
-  var detailCache = {}, detailInflight = {};
-  function fetchDetail(id) {
-    if (detailInflight[id]) return detailInflight[id];
-    var p = get('/invoices/' + encodeURIComponent(id)).then(function (d) { detailCache[id] = d; return d; });
+  /* An invoice read that started before an action must never be shown after
+     it (6 Dec 2026: Finalise succeeded but the page drew the pre-finalise
+     draft, from a read the live updates had started during the POST). Every
+     invalidation bumps the invoice's generation; a fresh read never joins one
+     already in flight; a read from an older generation never fills the cache. */
+  var detailCache = {}, detailInflight = {}, detailGen = {};
+  function invalidateDetail(id) {
+    if (!id) return;
+    detailGen[id] = (detailGen[id] || 0) + 1;
+    delete detailCache[id]; delete detailInflight[id];
+  }
+  function fetchDetail(id, opts) {
+    if (!(opts && opts.fresh) && detailInflight[id]) return detailInflight[id];
+    var gen = detailGen[id] || 0;
+    var p = get('/invoices/' + encodeURIComponent(id)).then(function (d) {
+      if ((detailGen[id] || 0) === gen) detailCache[id] = d;
+      return d;
+    });
     detailInflight[id] = p;
-    p.then(function () { delete detailInflight[id]; }, function () { delete detailInflight[id]; });
+    var done = function () { if (detailInflight[id] === p) delete detailInflight[id]; };
+    p.then(done, done);
     return p;
   }
   /** Warm the cache when the pointer rests on an invoice link, before the click lands. */
@@ -1254,7 +1274,8 @@
       // Stay where the click was: no skeleton, no jump to the top.
       if (state.invoiceId) {
         var y = window.scrollY, del0 = section();
-        if (del0) renderInvoiceDetail(del0, state.invoiceId, { quiet: true }).then(function () { window.scrollTo(0, y); }).catch(function () {});
+        invalidateDetail(state.invoiceId);
+        if (del0) renderInvoiceDetail(del0, state.invoiceId, { quiet: true, fresh: true }).then(function () { window.scrollTo(0, y); }).catch(function () {});
       } else if (state.section === 'attention') removeIssueRow(i.id);
     } catch (e) { btn.disabled = false; if (msg) msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
   }
@@ -2265,7 +2286,7 @@
   // (no skeleton flash), and update the summary cards after the invoice.
   function refreshDetail() {
     if (state.invoiceId) {
-      delete detailCache[state.invoiceId];
+      invalidateDetail(state.invoiceId);
       var el = section();
       if (el && state.section === 'invoices') renderInvoiceDetail(el, state.invoiceId, { quiet: true, fresh: true }).catch(function (e) { denied(el, e); }).then(function () { loadOverview(); });
       else { openInvoice(state.invoiceId, { fresh: true }); loadOverview(); }
@@ -2304,8 +2325,13 @@
     setTimeout(function () { boot(); if (then) then(); }, 80);
   }
 
+  // Actions that change the open invoice: live updates hold off until they finish.
+  var CHANGES_INVOICE = ['finalise', 'revert', 'void', 'restore', 'reissue', 'email-go', 'email', 'sms-go', 'mark-paid', 'cancel-payment',
+    'mark-sent', 'undo', 'xero-push', 'save-payment', 'delete-draft', 'refresh-draft'];
   async function act(btn) {
     var a = btn.dataset.inv, id = btn.dataset.id;
+    var busy = CHANGES_INVOICE.indexOf(a) >= 0 && state.invoiceId ? state.invoiceId : null;
+    if (busy) state.busyInvoice = busy;
     try {
       switch (a) {
         case 'close-modal': closeModal(); break;
@@ -2373,20 +2399,25 @@
           var finLabel = btn.textContent;
           btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Finalising…';
           toast('Finalising ' + (state.detail && state.detail.invoice ? state.detail.invoice.invoice_number : 'the invoice') + '…', 'Checking the number against Splose and making the final PDF');
-          try { await post('/invoices/' + id + '/finalise'); }
-          catch (fe) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = finLabel; throw fe; }
+          try { await post('/invoices/' + id + '/finalise', {}, 120000); }
+          catch (fe) {
+            btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = finLabel;
+            // No answer in time: the server may still have finalised it — show what it really is now.
+            if (fe.status === 0) { state.busyInvoice = null; refreshDetail(); }
+            throw fe;
+          }
           toast('Invoice finalised', 'The final PDF is stored and locked. Email or SMS it from the invoice.'); refreshDetail(); break;
         }
         case 'void': {
           var why = await ask('Reason for voiding this invoice (recorded in the audit trail):');
           if (!why) return;
-          await post('/invoices/' + id + '/void', { reason: why }); toast('Invoice voided', 'Moved to Voided — restore it from there if needed'); state.invoiceId = null; loadOverview(); go('invoices'); break;
+          await post('/invoices/' + id + '/void', { reason: why }); invalidateDetail(id); toast('Invoice voided', 'Moved to Voided — restore it from there if needed'); state.invoiceId = null; loadOverview(); go('invoices'); break;
         }
         case 'restore': {
           if (!(await confirmIt('Restore this invoice? It comes back as a draft to check and finalise again.'))) return;
           var rs = await post('/invoices/' + id + '/restore', {});
           toast('Invoice restored', rs.invoiceNumber + ' is a draft again');
-          loadOverview(); go('invoices'); openInvoice(id); break;
+          invalidateDetail(id); loadOverview(); go('invoices'); openInvoice(id, { fresh: true }); break;
         }
         case 'reissue': {
           var why2 = await ask('Reason for voiding and reissuing (recorded in the audit trail):');
@@ -2791,6 +2822,12 @@
     } catch (e) {
       fail(e.message || 'Something went wrong');
       if (btn.disabled) { btn.disabled = false; }
+    } finally {
+      if (busy && state.busyInvoice === busy) {
+        state.busyInvoice = null;
+        // A live update that arrived meanwhile is caught up now (a cancelled action draws nothing else).
+        if (state.missedRefresh) { state.missedRefresh = false; if (state.invoiceId === busy) refreshDetail(); }
+      }
     }
   }
 
@@ -2878,13 +2915,16 @@
   function onInvoicingUpdated(p) {
     p = p || {};
     var invs = Array.isArray(p.invoices) ? p.invoices : [], flagged = Array.isArray(p.flagged) ? p.flagged : [];
-    invs.forEach(function (i) { delete detailCache[i.id]; });
+    invs.forEach(function (i) { invalidateDetail(i.id); });
     if (invs.length) state.lastPush = { at: p.at || new Date().toISOString(), text: 'Updated from the calendar: ' + invs.map(function (i) { return i.invoice_number; }).join(', ') };
     var view = document.getElementById('view-invoicing');
     if (view && view.classList.contains('active')) {
       var el = section();
       if (state.invoiceId && state.section === 'invoices') {
-        if (invs.some(function (i) { return i.id === state.invoiceId; }) || flagged.some(function (f) { return f.invoice_id === state.invoiceId; })) refreshDetail();
+        if (invs.some(function (i) { return i.id === state.invoiceId; }) || flagged.some(function (f) { return f.invoice_id === state.invoiceId; })) {
+          // An action on this invoice is still running (e.g. Finalise): its own refresh follows; a redraw now would undo "Finalising…".
+          if (state.busyInvoice !== state.invoiceId) refreshDetail(); else state.missedRefresh = true;
+        }
         else overviewSoon();
       } else {
         // Quietly: the rows on screen stay until the new ones arrive (no loading rows per update).
