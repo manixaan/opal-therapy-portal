@@ -1496,6 +1496,8 @@
     if (t.kind === 'block_review') return b('data-inv="block-review"');
     if (t.kind === 'travel_day') return b('data-inv="adjust-travel" data-date="' + esc(t.date || '') + '" data-prac="' + esc(t.practitionerId || '') + '"');
     if (t.kind === 'event' || t.kind === 'work_location') return b('data-inv="to-calendar" data-date="' + esc(t.date || '') + '"');
+    // A voided invoice's work not on a draft yet (audit A101): Complete invoicing over the voided period.
+    if (t.kind === 'complete_run') return b('data-inv="complete" data-from="' + esc(t.from || '') + '" data-to="' + esc(t.to || '') + '"');
     return '';
   }
 
@@ -1537,6 +1539,12 @@
       }
     }).catch(function () {});
     bd.__ranges = ranges;
+    // Opened for a given period (a voided invoice's, audit A101): Custom, with those dates.
+    if (opts && opts.from && opts.to) {
+      document.getElementById('inv-run-from').value = opts.from;
+      document.getElementById('inv-run-to').value = opts.to;
+      bd.querySelectorAll('[data-range]').forEach(function (b) { b.classList.toggle('on', b.dataset.range === 'custom'); });
+    }
     // One press on Monday: "Invoice last week" opens this and starts the run
     // for the previous Mon–Fri across all practitioners straight away.
     if (opts && opts.autorun) {
@@ -2478,7 +2486,7 @@
     try {
       switch (a) {
         case 'close-modal': closeModal(); flushAttention(); break;
-        case 'complete': openCompleteInvoicing(); break;
+        case 'complete': openCompleteInvoicing(btn.dataset.from && btn.dataset.to ? { from: btn.dataset.from, to: btn.dataset.to } : null); break;
         case 'complete-last': openCompleteInvoicing({ autorun: true }); break;
         case 'run-go': await runInvoicing(btn); break;
         case 'sync-now': await syncNow(btn); break;
@@ -2560,7 +2568,10 @@
         case 'void': {
           var why = await ask('Reason for voiding this invoice (recorded in the audit trail):');
           if (!why) return;
-          await post('/invoices/' + id + '/void', { reason: why }); invalidateDetail(id); toast('Invoice voided', 'Moved to Voided — restore it from there if needed'); state.invoiceId = null; loadOverview(); go('invoices'); break;
+          var vr = await post('/invoices/' + id + '/void', { reason: why }); invalidateDetail(id);
+          // Its work is not re-drafted on Void (owner, audit A101): say which weeks wait, and where to draft them.
+          toast('Invoice voided', vr && vr.notOnDraft ? vr.notOnDraft.message : 'Moved to Voided — restore it from there if needed', vr && vr.notOnDraft ? 'warn' : undefined);
+          state.invoiceId = null; loadOverview(); go('invoices'); break;
         }
         case 'restore': {
           if (!(await confirmIt('Restore this invoice? It comes back as a draft to check and finalise again.'))) return;

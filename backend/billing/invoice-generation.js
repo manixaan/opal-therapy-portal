@@ -1990,6 +1990,8 @@ async function saveRun(q, opts, plan) {
       onlyClientIds: opts.clientIds && opts.clientIds.length ? opts.clientIds : null,
       raisedKeys: issues.list().map(i => i.dedupeKey), clientIds: [...new Set(sessions.map(s => s.ev.client_id).concat(nf2f.map(n => n.part.clientId), activities.map(a => a.clientId)).filter(Boolean))],
     });
+    // Voided invoices whose work this run put back on a draft: their item updates or closes (audit A101).
+    await require('./voided-redraft').sync(tx, orgId, { userId });
     summary.itemsNeedAttention = issues.list().filter(i => i.severity === 'BLOCKING').length;
     summary.warnings = issues.list().filter(i => i.severity === 'WARNING').length;
     summary.total = M.fromCents(summary.totalCents);

@@ -1051,7 +1051,10 @@ async function voidInvoice({ pool = defaultPool, orgId, userId, invoiceId, reaso
                      WHERE invoice_id = $1 AND status = 'OPEN'`, [invoiceId, userId]);
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.voided', entityType: 'invoice', entityId: invoiceId, invoiceId,
       before: { status: inv.status, total: inv.total }, after: { status: 'VOID' }, reason: why });
-    return { status: 'VOID', invoice: inv };
+    // Its work is not re-drafted here (one-click Restore stays possible): say which
+    // weeks are not on a draft yet, here and in Needs attention (owner, audit A101).
+    const left = (await require('./voided-redraft').sync(tx, orgId, { invoiceIds: [invoiceId], userId })).get(invoiceId) || null;
+    return { status: 'VOID', invoice: inv, notOnDraft: left };
   });
 }
 
@@ -1099,6 +1102,7 @@ async function restoreVoided({ pool = defaultPool, orgId, userId, invoiceId, rea
     // An old final PDF stays as history; finalising again stores a new one.
     await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
     const t = await refreshTotals(tx, invoiceId);
+    await require('./voided-redraft').sync(tx, orgId, { invoiceIds: [invoiceId], userId });   // its "not on a draft yet" item closes
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.restored', entityType: 'invoice', entityId: invoiceId, invoiceId,
       before: { status: 'VOID', invoiceNumber: inv.invoice_number, voidReason: inv.void_reason, xeroLink: xl ? { state: xl.state, xeroInvoiceId: xl.xero_invoice_id || null } : null },
       after: { status: 'DRAFT', invoiceNumber: number }, reason: reason ? String(reason).slice(0, 500) : 'Restored from Voided' });

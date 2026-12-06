@@ -112,3 +112,11 @@ test('B203: Dismiss is one request per press — the button is disabled while it
 test('B202: a line held by an open item about its session says Held, with the item\'s words', () => {
   expect(JS).toContain("(!removed && l.held_by_issue ? '<div class=\"inv-held\" role=\"note\"><b>Held</b> — not billable until fixed: ' + esc(l.held_by_issue.message || '') + '</div>' : '')");
 });
+
+test('A101: the void toast names the weeks not on a draft; the item\'s Fix opens Complete invoicing over the voided period', () => {
+  expect(caseBlock('void')).toContain("toast('Invoice voided', vr && vr.notOnDraft ? vr.notOnDraft.message :");
+  expect(fn('function fixButton(i)')).toContain("if (t.kind === 'complete_run') return b('data-inv=\"complete\" data-from=\"' + esc(t.from || '') + '\" data-to=\"' + esc(t.to || '') + '\"');");
+  expect(JS).toContain("case 'complete': openCompleteInvoicing(btn.dataset.from && btn.dataset.to ? { from: btn.dataset.from, to: btn.dataset.to } : null); break;");
+  const o = fn('function openCompleteInvoicing(opts)');
+  expect(o).toContain("document.getElementById('inv-run-from').value = opts.from;");
+});

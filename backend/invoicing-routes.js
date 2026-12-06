@@ -332,7 +332,7 @@ async function voidInXeroFirst(req) {
 router.post('/api/invoicing/invoices/:id/void', uuidParam('id'), safe(async (req, res) => {
   await voidInXeroFirst(req);
   const r = await Life.voidInvoice({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason });
-  res.json({ status: r.status });
+  res.json({ status: r.status, notOnDraft: r.notOnDraft });
 }));
 
 // Restore a voided invoice as a draft (owner, 3 Dec 2026). Audited.

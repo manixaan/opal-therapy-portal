@@ -1205,3 +1205,57 @@ describe('E201 — a profile save that clears the NDIS number or payer says why 
     }
   });
 });
+
+describe('A101 — Void of a multi-week invoice keeps Restore and says which weeks are not on a draft yet', () => {
+  async function threeWeeks() {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const dates = [day(-13), day(-6), day(1)];
+    const pr = await practitioner(org.id, 'Ann Weeks', 'Base Rd, Canning Vale', dates);
+    await profile(agent, 'c1', planManaged('Oscar One', 1));
+    for (const d of dates) await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: d, start: '09:00', location: 'A home, Perth WA 6000' });
+    await run(agent, day(-14), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    return { agent, org, pr, inv, mondays: [day(-14), day(-7), day(0)] };
+  }
+  const item = async (orgId) => (await db.pool.query(
+    `SELECT id, status, severity, client_id, invoice_id, message, fix_target FROM billing_issues
+      WHERE organisation_id = $1 AND issue_type = 'VOIDED_WORK_NOT_REDRAFTED' ORDER BY created_at DESC LIMIT 1`, [orgId])).rows[0];
+
+  test('the void says so, the item follows each week re-drafted and closes when all are (3 times)', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const { agent, org, pr, inv, mondays } = await threeWeeks();
+      const v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong plan manager' });
+      expect(v.status).toBe(200);
+      expect(v.body.notOnDraft.weeks).toEqual(mondays);
+      expect(v.body.notOnDraft.message).toMatch(/run Complete invoicing for/);
+      let it = await item(org.id);
+      expect(it).toMatchObject({ status: 'OPEN', severity: 'WARNING', client_id: 'c1', invoice_id: inv.id });
+      expect(it.fix_target).toMatchObject({ kind: 'complete_run', from: day(-14), to: day(4) });
+      // The live re-price drafts one practitioner-week: that week leaves the item, the others stay.
+      await run(agent, day(0), day(6), pr.id);
+      it = await item(org.id);
+      expect(it.status).toBe('OPEN');
+      expect(it.message).not.toContain(`week of ${displayDate(mondays[2]).replace(/ \d{4}$/, '')}`);
+      expect(it.message).toContain(`week of ${displayDate(mondays[0]).replace(/ \d{4}$/, '')}`);
+      // Complete invoicing over the voided period: every session is on a draft again, the item closes.
+      await run(agent, day(-14), day(4));
+      expect((await item(org.id)).status).toBe('RESOLVED');
+    }
+  });
+
+  test('Restore still works in one click and closes the item', async () => {
+    const { agent, org, inv } = await threeWeeks();
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Oops' })).status).toBe(200);
+    expect((await item(org.id)).status).toBe('OPEN');
+    const r = await agent.post(`/api/invoicing/invoices/${inv.id}/restore`).send({});
+    expect(r.status).toBe(200);
+    expect((await item(org.id)).status).toBe('RESOLVED');
+    expect((await detail(agent, inv.id)).invoice.status).toBe('DRAFT');
+  });
+});
