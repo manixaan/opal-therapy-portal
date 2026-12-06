@@ -29,6 +29,15 @@ test('failures on the Invoicing tab go out as warnings, never as a plain status 
   expect(JS).toContain("fail('Could not sync', e.message)");
 });
 
+test('Finalise shows it is working and is pressed once; a refusal puts the button back', () => {
+  const i = JS.indexOf("case 'finalise': {");
+  const block = JS.slice(i, JS.indexOf("case 'void': {", i));
+  expect(block).toContain("btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Finalising…';");
+  expect(block).toContain('Checking the number against Splose and making the final PDF');
+  expect(block).toMatch(/catch \(fe\) \{ btn\.disabled = false; btn\.removeAttribute\('aria-busy'\); btn\.textContent = finLabel; throw fe; \}/);
+  expect(block.indexOf('refreshDetail()')).toBeGreaterThan(block.indexOf("post('/invoices/' + id + '/finalise')"));
+});
+
 describe('showToast', () => {
   const { JSDOM } = require('jsdom');
   const start = SHELL.indexOf('function showToast(msg, isErrorOrSub, kind) {');

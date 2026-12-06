@@ -2367,7 +2367,15 @@
         case 'qf-answer': await saveQuickFix(btn); break;
         case 'finalise': {
           if (!(await confirmIt('Finalise this invoice? Its amounts and PDF are locked afterwards; changes need void & reissue.'))) return;
-          await post('/invoices/' + id + '/finalise'); toast('Invoice finalised', 'The final PDF is stored and locked'); refreshDetail(); break;
+          // Finalising checks the number against Splose (a fresh read of its whole
+          // invoice list) and makes the final PDF, which can take a while: show it
+          // working, and hold the button so it is pressed once (6 Dec 2026).
+          var finLabel = btn.textContent;
+          btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Finalising…';
+          toast('Finalising ' + (state.detail && state.detail.invoice ? state.detail.invoice.invoice_number : 'the invoice') + '…', 'Checking the number against Splose and making the final PDF');
+          try { await post('/invoices/' + id + '/finalise'); }
+          catch (fe) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = finLabel; throw fe; }
+          toast('Invoice finalised', 'The final PDF is stored and locked. Email or SMS it from the invoice.'); refreshDetail(); break;
         }
         case 'void': {
           var why = await ask('Reason for voiding this invoice (recorded in the audit trail):');
