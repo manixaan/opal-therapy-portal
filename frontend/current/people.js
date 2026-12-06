@@ -363,7 +363,22 @@
   // ── Actions ────────────────────────────────────────────────────────────────
   function busy(btn, on, label) { if (!btn) return; btn.disabled = !!on; if (label) btn.textContent = label; }
 
+  // Every panel action ends in a visible outcome. A request that never gets
+  // an answer (offline, proxy reset) used to leave the button disabled on
+  // "Saving…" with no message (audit ACCOUNTS-8): now the button comes back
+  // and the owner is told the result is unknown, so they reload and check.
   function act(kind, p, btn) {
+    var original = btn ? btn.textContent : '';
+    var result;
+    try { result = actInner(kind, p, btn); } catch (e) { result = Promise.reject(e); }
+    if (!result || typeof result.then !== 'function') return result;
+    return result.catch(function () {
+      if (btn) busy(btn, false, original);
+      toast('Could not reach the portal — the change may not have been saved. Reload to check, then try again.', true);
+    });
+  }
+
+  function actInner(kind, p, btn) {
     var name = p.name || p.email;
     var done = function (msg) { if (msg) toast(msg); return load(); };
     var fail = function (r, fallback) { toast((r && r.data && r.data.error) || fallback, true); };
