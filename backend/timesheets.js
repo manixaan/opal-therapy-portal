@@ -86,9 +86,12 @@ const minutesToHours = m => r2((Number(m) || 0) / 60);
 /**
  * The Monday of the Perth week holding `date` (YYYY-MM-DD, default today). null if invalid.
  * Also null when that Monday falls before 0001-01-01: JavaScript accepts year 0
- * but Postgres DATE does not, so such a week could never be stored.
+ * but Postgres DATE does not, so such a week could never be stored. And null when
+ * it falls after 9999-12-20: loadSources reads up to Monday + 8 days, and a date
+ * past 9999-12-31 is written by toISOString as "+010000-…", which Postgres rejects.
  */
 const MIN_WEEK_START = '0001-01-01';
+const MAX_WEEK_START = '9999-12-20';
 function weekStartOf(date, now = new Date()) {
   let d = date;
   if (d == null || d === '') d = iso(now.getTime() + PERTH_OFFSET_MS);
@@ -97,7 +100,7 @@ function weekStartOf(date, now = new Date()) {
   if (!Number.isFinite(t) || iso(t) !== d) return null;
   const dow = new Date(t).getUTCDay();
   const monday = iso(t - ((dow + 6) % 7) * DAY_MS);
-  return monday < MIN_WEEK_START ? null : monday;
+  return monday < MIN_WEEK_START || monday > MAX_WEEK_START ? null : monday;
 }
 
 /** Perth local date (YYYY-MM-DD) of a UTC timestamp. */
@@ -276,7 +279,10 @@ async function loadPerson(q, userId) {
 
 async function loadSources(q, userId, weekStart) {
   // A day either side, so a Perth-local week is fully covered in UTC terms.
-  const from = iso(Date.parse(weekStart + 'T00:00:00Z') - DAY_MS);
+  // The day before the first week of year 1 is year 0, which Postgres DATE cannot
+  // hold; nothing can be stored before 0001-01-01, so the window starts there.
+  const before = iso(Date.parse(weekStart + 'T00:00:00Z') - DAY_MS);
+  const from = before < MIN_WEEK_START ? MIN_WEEK_START : before;
   const to = iso(Date.parse(weekStart + 'T00:00:00Z') + 8 * DAY_MS);
   const { rows: events } = await q.query(
     `SELECT id, start_time, end_time, event_type, status, client_id, client_name, custom_metadata,

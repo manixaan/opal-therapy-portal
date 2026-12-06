@@ -576,3 +576,29 @@ describe.each(ROUNDS)('round %i — edge input and open questions', (round) => {
     }
   });
 });
+
+// ════════════════════════════════════════════════════════════════════════════
+// RETEST round 1 (TIMESHEETS-2 fix 4350630): the year-1 boundary either side.
+describe.each(ROUNDS)('round %i — retest 1: week-date lower boundary', () => {
+  test('BUG TIMESHEETS-R1-1 a date in the first week of year 1 opens (Monday 0001-01-01); year-0 dates are 400', async () => {
+    for (const d of ['0001-01-01', '0001-01-07']) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
+      expect(r.status).toBe(200);
+      expect(r.body.timesheet ? r.body.timesheet.weekStart : r.body.weekStart).toBe('0001-01-01');
+    }
+    for (const d of ['0000-12-31', '0000-01-01', '0000-02-29']) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe('date must be YYYY-MM-DD');
+    }
+  });
+});
+
+describe.each(ROUNDS)('round %i — retest 1: week-date upper boundary', () => {
+  test('BUG TIMESHEETS-R1-1b the last valid dates (year 9999) answer 200 or 400, never 500', async () => {
+    for (const d of ['9999-12-20', '9999-12-31']) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
+      expect([200, 400]).toContain(r.status);
+    }
+  });
+});
