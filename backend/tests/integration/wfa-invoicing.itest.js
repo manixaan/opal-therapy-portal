@@ -847,3 +847,145 @@ describe.each(ROUNDS)('INVOICING bugs — round %i', () => {
     expect(/textContent = 'Reprocess'|catch/.test(reprocess)).toBe(true);
   });
 });
+
+// ═════════════════════════════════════════════════════════════════════════
+// RETEST ROUND 1 — deeper checks of the fixer's commits (each × 3 rounds)
+// ═════════════════════════════════════════════════════════════════════════
+const RENDER = (() => {
+  const s = FRONTEND.indexOf("var finalised = ['READY'");
+  return s < 0 ? '' : FRONTEND.slice(s, FRONTEND.indexOf('var banners', s));
+})();
+
+describe.each(ROUNDS)('INVOICING retest round 1 — round %i', () => {
+  test('R1-1 server: stale SENDING → plain send refused (nothing mailed), deliberate resend mails exactly once; in-flight resend refused', async () => {
+    const { agent, invs } = await setup({ n: 2 });
+    const [a, b] = invs;
+    for (const i of invs) expect((await agent.post(`/api/invoicing/invoices/${i.id}/finalise`)).status).toBe(200);
+    await db.pool.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW() - INTERVAL '11 minutes' WHERE id = $1`, [a.id]);
+    await db.pool.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW() - INTERVAL '2 minutes' WHERE id = $1`, [b.id]);
+    const ed = (await agent.get(`/api/invoicing/invoices/${a.id}/email-draft`)).body;
+    const plain = await agent.post(`/api/invoicing/invoices/${a.id}/email`).send({ to: ed.to, subject: ed.subject, body: ed.body });
+    expect([plain.status, plain.body.code]).toEqual([409, 'SEND_OUTCOME_UNKNOWN']);
+    expect(mockMail.sent).toHaveLength(0);
+    // "Send it again" posts the same fields plus resend: true.
+    const again = await agent.post(`/api/invoicing/invoices/${a.id}/email`).send({ to: ed.to, subject: ed.subject, body: ed.body, resend: true });
+    expect(again.status).toBe(200);
+    expect(again.body.sent).toBe(true);
+    expect(mockMail.sent).toHaveLength(1);
+    expect(await row(a.id)).toMatchObject({ sent_status: 'SENT', status: 'SENT' });
+    // A send still in flight is refused even with resend.
+    const inflight = await agent.post(`/api/invoicing/invoices/${b.id}/email`).send({ resend: true });
+    expect([inflight.status, inflight.body.code]).toEqual([409, 'SEND_IN_PROGRESS']);
+    expect(mockMail.sent).toHaveLength(1);
+  });
+
+  test('R1-1 page: resend is only ever sent from the "Send it again" button shown on SEND_OUTCOME_UNKNOWN', () => {
+    const go = caseBlock('email-go');
+    expect(go).toMatch(/var resend = btn\.getAttribute\('data-resend'\) === '1'/);
+    expect(go).toMatch(/if \(resend\) mail\.resend = true/);
+    expect(go).toMatch(/if \(e\.code === 'SEND_OUTCOME_UNKNOWN'\)[\s\S]*data-inv="email-go" data-resend="1"/);
+    // No other place in the page asks for resend: true on the email-go path.
+    expect((FRONTEND.match(/data-resend="1"/g) || []).length).toBe(1);
+    // api() carries the server code through to the caller.
+    expect(FRONTEND).toMatch(/e\.code = j\.code/);
+  });
+
+  test('R1-2: void refused only while a send is in flight; stale or no-timestamp SENDING voids; restore clears SENDING; reissue works', async () => {
+    const { agent, invs } = await setup({ n: 3 });
+    for (const i of invs) expect((await agent.post(`/api/invoicing/invoices/${i.id}/finalise`)).status).toBe(200);
+    const [a, b, c] = invs;
+    await db.pool.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW() - INTERVAL '2 minutes' WHERE id = $1`, [a.id]);
+    const v0 = await agent.post(`/api/invoicing/invoices/${a.id}/void`).send({ reason: 'send in flight check' });
+    expect([v0.status, v0.body.code]).toEqual([409, 'SEND_IN_PROGRESS']);
+    expect((await row(a.id)).status).toBe('READY');
+    await db.pool.query(`UPDATE invoices SET email_attempted_at = NOW() - INTERVAL '11 minutes' WHERE id = $1`, [a.id]);
+    expect((await agent.post(`/api/invoicing/invoices/${a.id}/void`).send({ reason: 'send never finished' })).status).toBe(200);
+    expect((await row(a.id)).status).toBe('VOID');
+    expect((await audits(a.id))).toContain('invoice.voided');
+    // Restore: a clean draft, not a SENDING one.
+    expect((await agent.post(`/api/invoicing/invoices/${a.id}/restore`).send({})).status).toBe(200);
+    expect(await row(a.id)).toMatchObject({ status: 'DRAFT', sent_status: 'NOT_SENT' });
+    // SENDING with no attempt time (as claimSend: not in flight) voids too.
+    await db.pool.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NULL WHERE id = $1`, [b.id]);
+    expect((await agent.post(`/api/invoicing/invoices/${b.id}/void`).send({ reason: 'no attempt time recorded' })).status).toBe(200);
+    // Void & reissue on a stale SENDING invoice.
+    await db.pool.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW() - INTERVAL '30 minutes' WHERE id = $1`, [c.id]);
+    const re = await agent.post(`/api/invoicing/invoices/${c.id}/reissue`).send({ reason: 'resend uncertain' });
+    expect(re.status).toBe(200);
+    expect(re.body.reissued).toBeTruthy();
+    expect(await row(re.body.reissued.id)).toMatchObject({ status: 'DRAFT', sent_status: 'NOT_SENT' });
+  });
+
+  test('R1-3 page: send-batch waits ≥ 240 s, and on no answer says the server may still be sending and restores the button label', () => {
+    const body = fnBlock('sendSelected');
+    const m = /post\('\/invoices\/send-batch',\s*\{[^}]*\}\s*,\s*(\d+)\s*\)/.exec(body);
+    expect(m && Number(m[1]) >= 240000).toBe(true);
+    expect(body).toMatch(/var idleLabel = btn\.textContent/);
+    expect(body).toMatch(/btn\.textContent = idleLabel/);
+    expect(body).not.toMatch(/'Finalise & send'/);
+    expect(body).toMatch(/e\.status === 0 \|\| e\.status === 502 \|\| e\.status === 503 \|\| e\.status === 504/);
+    expect(body).toMatch(/server may still be sending/);
+  });
+
+  test('R1-3 server: a second batch press while the first is running is refused, and nothing is emailed twice', async () => {
+    const { agent, invs } = await setup({ n: 2 });
+    const ids = invs.map(i => i.id);
+    mockMail.delayMs = 300;
+    const [x, y] = await Promise.all([
+      agent.post('/api/invoicing/invoices/send-batch').send({ ids }),
+      new Promise(r => setTimeout(r, 100)).then(() => agent.post('/api/invoicing/invoices/send-batch').send({ ids })),
+    ]);
+    const statuses = [x.status, y.status];
+    expect(statuses).toContain(200);
+    const other = x.status === 200 ? y : x;
+    // Refused as a running batch, or (if it started after) every invoice skipped as already sent.
+    if (other.status !== 200) expect(other.body.code).toBe('BATCH_RUNNING');
+    else expect(other.body.sent).toBe(0);
+    mockMail.delayMs = 0;
+    const third = await agent.post('/api/invoicing/invoices/send-batch').send({ ids });
+    expect(third.status).toBe(200);
+    expect(third.body.sent).toBe(0);
+    expect(mockMail.sent).toHaveLength(2);
+  });
+
+  test('R1-4: bulk-send candidates in number order with 1, 2 and 3 digit numbers', async () => {
+    const { agent, invs } = await setup({ n: 3 });
+    const settings = (await agent.get('/api/invoicing/settings')).body;
+    const prefix = (settings.invoicePrefix || settings.invoice_prefix || 'INV-');
+    const nums = ['100', '9', '10'];
+    for (let k = 0; k < 3; k++) await db.pool.query(`UPDATE invoices SET invoice_number = $2 WHERE id = $1`, [invs[k].id, prefix + nums[k]]);
+    for (const i of invs) expect((await agent.post(`/api/invoicing/invoices/${i.id}/finalise`)).status).toBe(200);
+    const got = (await agent.get('/api/invoicing/bulk-send/candidates')).body.invoices.map(i => i.invoice_number);
+    expect(got).toEqual([`${prefix}9`, `${prefix}10`, `${prefix}100`]);
+  });
+
+  test('R1-5: Void & reissue shows only on a finalised invoice changed after finalisation, and reissue redrafts from the calendar', async () => {
+    // Page: the button is rendered only under `finalised && inv.source_changed_after_finalise`.
+    expect(RENDER).toMatch(/if \(finalised && inv\.source_changed_after_finalise\) actions\.push\('<button class="btn primary" data-inv="reissue"/);
+    expect((FRONTEND.match(/data-inv="reissue"/g) || []).length).toBe(1);
+    // Server: a SENT invoice whose session grows is flagged; reissue voids it and drafts the new length.
+    const { agent, inv, events } = await setup();
+    await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).status).toBe(200);
+    await db.pool.query(`UPDATE events SET end_time = start_time + INTERVAL '30 minutes' WHERE id = $1`, [events[0]]);
+    await run(agent, day(0), day(0));
+    const d = await detail(agent, inv.id);
+    expect(d.invoice).toMatchObject({ status: 'SENT', source_changed_after_finalise: true, total: '161.66' });
+    const re = await agent.post(`/api/invoicing/invoices/${inv.id}/reissue`).send({ reason: 'session was 30 min' });
+    expect(re.status).toBe(200);
+    expect((await row(inv.id)).status).toBe('VOID');
+    const nd = await detail(agent, re.body.reissued.id);
+    expect(nd.invoice).toMatchObject({ status: 'DRAFT', reissue_of_invoice_id: inv.id, total: '97.00' });
+    // Pressing it twice (stale page) is refused, not a second reissue.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/reissue`).send({ reason: 'pressed again from a stale page' })).status).toBe(409);
+  });
+
+  test('R1-6 page: failed Update from calendar and Reprocess put their own label back; act() re-enables', () => {
+    const refresh = caseBlock('refresh-draft');
+    expect(refresh).toMatch(/var refreshLabel = btn\.textContent/);
+    expect(refresh).toMatch(/catch \(re1\) \{ btn\.textContent = refreshLabel \|\| 'Update from calendar'; throw re1; \}/);
+    const reprocess = caseBlock('reprocess');
+    expect(reprocess).toMatch(/catch \(e\) \{ btn\.textContent = label0; throw e; \}/);
+    expect(FRONTEND).toMatch(/fail\(e\.message \|\| 'Something went wrong'\);\s*if \(btn\.disabled\) \{ btn\.disabled = false; \}/);
+  });
+});
