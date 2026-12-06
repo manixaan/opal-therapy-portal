@@ -807,7 +807,7 @@ describe('changed assets are cache-busted', () => {
       // 1: Invoicing — calendar-driven NDIS invoices, travel and rural trip billing.
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
-      ['invoicing.js', 51], ['invoicing.css', 26], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      ['invoicing.js', 52], ['invoicing.css', 26], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 1], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

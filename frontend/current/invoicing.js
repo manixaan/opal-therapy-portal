@@ -1328,7 +1328,7 @@
     return i.client_id ? 'Client ' + i.client_id : (i.practitioner_name || '');
   }
   function attnDay(ymd) {
-    if (!ymd) return 'No date';
+    if (!ymd) return 'About the client — affects all their invoices';   // client items: payer, NDIS number, zone (6 Dec 2026)
     var p = String(ymd).slice(0, 10).split('-').map(Number);
     return new Date(Date.UTC(p[0], p[1] - 1, p[2])).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   }
