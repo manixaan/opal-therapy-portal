@@ -2026,7 +2026,7 @@
         // An item about a day, not one event (a travel day, a practitioner's week): that week, nothing picked.
         pickedEvent = null;
         document.querySelectorAll('.inv-split-pick').forEach(function (x) { x.classList.remove('inv-split-pick'); });
-        if (typeof window.gotoWeekOf === 'function') { try { window.gotoWeekOf(String(date).slice(0, 10)); } catch (_) { /* stays */ } }
+        showWeekOf(date);
       }
     }
     function close() {
@@ -2116,11 +2116,27 @@
       var rid = typeof window.resolveSessionId === 'function' ? window.resolveSessionId(key) : (typeof resolveSessionId === 'function' ? resolveSessionId(key) : null);
       return rid && window.SESSIONS ? { id: rid, s: window.SESSIONS[rid] } : null;
     }
+    /* The calendar on the week of `date` — redrawn only when that is another
+       week (owner, 6 Dec 2026: a click beside the list moves the selection,
+       it never makes the calendar blank and rebuild). True when it moved. */
+    function showWeekOf(date) {
+      var ymd = String(date || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || typeof window.gotoWeekOf !== 'function') return false;
+      try {
+        var cur = window.__currentWeekMonday;
+        if (cur && typeof window.__thisMondayPerth === 'function') {
+          var want = window.__thisMondayPerth(new Date(ymd));
+          if (want && new Date(cur).toISOString().slice(0, 10) === new Date(want).toISOString().slice(0, 10)) return false;
+        }
+        window.gotoWeekOf(ymd);
+        return true;
+      } catch (_) { return false; }
+    }
     /* Select an event on the calendar: its week first if it is in another one. */
     function selectEvent(eventId, date) {
       pickedEvent = String(eventId);
       var hit = sessionFor(eventId);
-      if (!hit && date && typeof window.gotoWeekOf === 'function') { try { window.gotoWeekOf(String(date).slice(0, 10)); } catch (_) { /* stays */ } hit = sessionFor(eventId); }
+      if (!hit && date && showWeekOf(date)) hit = sessionFor(eventId);
       if (!hit) {
         // Events still loading: try again shortly, once.
         setTimeout(function () { if (on && pickedEvent === String(eventId) && sessionFor(eventId)) mark(sessionFor(eventId)); }, 700);
