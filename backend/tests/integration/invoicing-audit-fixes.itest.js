@@ -812,6 +812,15 @@ describe('B1/B6/A12 — Needs attention fixes only close on a real answer; wordi
   });
 });
 
+describe('A102 — the trip allocation item names what the page offers', () => {
+  test('its text says Void (and Generate Trip Invoices), never "Void and reissue"', () => {
+    const src = require('fs').readFileSync(require.resolve('../../billing/trips'), 'utf8');
+    const msg = src.slice(src.indexOf("issues.raise('TRIP_ALLOCATION_CHANGED'"), src.indexOf('fixTarget', src.indexOf("issues.raise('TRIP_ALLOCATION_CHANGED'")));
+    expect(msg).toMatch(/Void it \(its work goes back on a draft when you press Generate Trip Invoices/);
+    expect(msg).not.toMatch(/reissue/i);
+  });
+});
+
 describe('C3 — a session moved before its draft\'s period widens the period', () => {
   test('moved back two weeks: the line follows it and the stated period covers it (3 sessions)', async () => {
     const app = buildApp();

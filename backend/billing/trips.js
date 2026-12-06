@@ -262,7 +262,7 @@ async function generateTripInvoices({ pool = defaultPool, orgId, userId, tripId,
           const now = allocation.allocations.find(a => a.clientId === l.client_id);
           if (!now || now.amountCents !== M.toCents(l.amount)) {
             issues.raise('TRIP_ALLOCATION_CHANGED', { tripId, clientId: l.client_id, invoiceId: l.invoice_id,
-              message: `The trip-cost allocation for this client changed after their invoice was finalised (billed ${M.formatAud(M.toCents(l.amount))}, now ${now ? M.formatAud(now.amountCents) : 'not allocated'}). Void and reissue, or revert the cost change.`,
+              message: `The trip-cost allocation for this client changed after their invoice was finalised (billed ${M.formatAud(M.toCents(l.amount))}, now ${now ? M.formatAud(now.amountCents) : 'not allocated'}). It was not changed. To correct it, Void it (its work goes back on a draft when you press Generate Trip Invoices on the trip); or revert the cost change.`,
               fixTarget: { kind: 'invoice', invoiceId: l.invoice_id } });
           }
         }
