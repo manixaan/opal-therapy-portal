@@ -209,3 +209,88 @@ describe('A1/C2 — a client-scoped run prices travel from the whole practitione
     expect(await travelOf(agent, byClient.c2.id)).toEqual(before.c2);
   });
 });
+
+describe('A2/E1/B3/B4/B8/E4 — an open BLOCKING item holds its draft everywhere', () => {
+  async function oneDraft() {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const { e1, e2 } = await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const list = await invoices(agent);
+    const inv = Object.fromEntries(list.map(i => [i.client_id, i]));
+    return { app, org, agent, inv, e1, e2 };
+  }
+
+  test('a client item not tied to an invoice: Needs attention pill, list count, Finalise refused, send skipped, counts agree', async () => {
+    const { org, agent, inv } = await oneDraft();
+    await db.pool.query(`DELETE FROM billing_issues`);   // only the two items below
+    await db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, issue_type, severity, client_id, message, fix_target, dedupe_key)
+       VALUES ($1, 'NF2F_UNTIMED', 'BLOCKING', 'c1', 'Case noting ended with no time entered', '{}', 'NF2F_UNTIMED|c1|x')`, [org.id]);
+    await db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, issue_type, severity, client_id, message, fix_target, dedupe_key)
+       VALUES ($1, 'CASE_NOTE_MISSING', 'WARNING', 'c2', 'No case noting', '{}', 'CASE_NOTE_MISSING|c2|x')`, [org.id]);
+    for (let i = 0; i < 3; i++) {
+      const row = (await invoices(agent)).find(x => x.id === inv.c1.id);
+      expect(row).toMatchObject({ status: 'DRAFT', display_status: 'NEEDS_ATTENTION', open_issues: 1, blocking_issues: 1 });
+      expect((await detail(agent, inv.c1.id)).invoice).toMatchObject({ display_status: 'NEEDS_ATTENTION', blocking_issues: 1 });
+      const f = await agent.post(`/api/invoicing/invoices/${inv.c1.id}/finalise`);
+      expect(f.status).toBe(409);
+      expect(f.body.code).toBe('NEEDS_ATTENTION');
+      expect(f.body.error).toMatch(/Non-face-to-face block has no time entered/);
+    }
+    // A warning alone does not hold the draft.
+    const c2 = (await invoices(agent)).find(x => x.id === inv.c2.id);
+    expect(c2).toMatchObject({ display_status: 'DRAFT', open_issues: 1, blocking_issues: 0 });
+    MAIL.sent.length = 0;
+    const sb = await agent.post('/api/invoicing/invoices/send-batch').send({ ids: [inv.c1.id] });
+    expect(sb.status).toBe(200);
+    expect(sb.body.results[0]).toMatchObject({ outcome: 'skipped', code: 'NEEDS_ATTENTION' });
+    expect(MAIL.sent).toHaveLength(0);
+    const ov = (await agent.get('/api/invoicing/overview')).body.counts;
+    expect(ov).toMatchObject({ open_issues: 2, blocking_issues: 1, needs_attention: 2, open_drafts: 2, draft: 2 });
+    const draftList = await invoices(agent, '?status=DRAFT');
+    const sum = draftList.reduce((a, i) => a + Math.round(Number(i.total) * 100), 0);
+    expect(Math.round(Number(ov.draft_value) * 100)).toBe(sum);
+    expect((await invoices(agent, '?status=DRAFT,NEEDS_ATTENTION')).length).toBe(ov.open_drafts);
+  });
+
+  test('B3 — a drafted session loses its location or its client: the item is tied to that draft and Finalise is refused', async () => {
+    const { agent, inv, e1, e2 } = await oneDraft();
+    await db.pool.query(`UPDATE events SET location = '' WHERE id = $1`, [e1]);
+    await run(agent, day(0), day(4));
+    const { rows: [it] } = await db.pool.query(`SELECT invoice_id FROM billing_issues WHERE issue_type = 'EVENT_NO_LOCATION' AND status = 'OPEN'`);
+    expect(it.invoice_id).toBe(inv.c1.id);
+    for (let i = 0; i < 3; i++) {
+      const f = await agent.post(`/api/invoicing/invoices/${inv.c1.id}/finalise`);
+      expect(f.status).toBe(409);
+      expect(f.body.code).toBe('NEEDS_ATTENTION');
+    }
+    expect((await invoices(agent, '?status=NEEDS_ATTENTION')).map(i => i.id)).toContain(inv.c1.id);
+    // The client removed from a drafted session: the old client's draft is held too.
+    await db.pool.query(`UPDATE events SET client_id = NULL, client_name = NULL WHERE id = $1`, [e2]);
+    await run(agent, day(0), day(4));
+    const { rows: [nc] } = await db.pool.query(`SELECT invoice_id FROM billing_issues WHERE issue_type = 'EVENT_NO_CLIENT' AND status = 'OPEN'`);
+    expect(nc.invoice_id).toBe(inv.c2.id);
+    const d2 = await detail(agent, inv.c2.id);
+    expect(d2.issues.map(x => x.issue_type)).toContain('EVENT_NO_CLIENT');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.c2.id}/finalise`)).status).toBe(409);
+    // Even before a run links it, an unattached item about a line's event holds the draft.
+    await db.pool.query(`UPDATE billing_issues SET invoice_id = NULL WHERE issue_type = 'EVENT_NO_CLIENT'`);
+    expect((await invoices(agent)).find(x => x.id === inv.c2.id)).toMatchObject({ display_status: 'NEEDS_ATTENTION', blocking_issues: 1 });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.c2.id}/finalise`)).status).toBe(409);
+  });
+
+  test('B4 — a payer cleared while the client already has a draft: the item points at that draft', async () => {
+    const { agent, inv } = await oneDraft();
+    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL WHERE client_id = 'c1'`);
+    await run(agent, day(0), day(4));
+    const { rows: [it] } = await db.pool.query(`SELECT invoice_id FROM billing_issues WHERE issue_type = 'CLIENT_MISSING_PAYER' AND status = 'OPEN'`);
+    expect(it.invoice_id).toBe(inv.c1.id);
+    const issues = (await agent.get('/api/invoicing/issues')).body;
+    const row = (issues.issues || issues).find(x => x.issue_type === 'CLIENT_MISSING_PAYER');
+    expect(row.invoice_number).toBe(inv.c1.invoice_number);
+  });
+});

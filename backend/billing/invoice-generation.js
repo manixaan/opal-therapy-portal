@@ -1831,8 +1831,27 @@ async function saveRun(q, opts, plan) {
     // Link recipient issues to the invoices they hold up.
     const invoiceByClient = new Map();
     for (const [key, invoiceId] of book.byKey) invoiceByClient.set(key.split('|')[0], invoiceId);
+    // A recipient item for a client whose open draft this run did not touch still
+    // points at that draft, so its card offers "Go to invoice" (audit B4, 6 Dec 2026).
+    for (const it of issues.list()) {
+      if (!RECIPIENT_ISSUES.has(it.type) || !it.clientId || invoiceByClient.has(it.clientId)) continue;
+      const { rows: [d] } = await tx.query(
+        `SELECT id FROM invoices WHERE organisation_id = $1 AND client_id = $2 AND status IN ('DRAFT','NEEDS_ATTENTION') AND trip_id IS NULL
+          ORDER BY created_at LIMIT 1`, [orgId, it.clientId]);
+      if (d) invoiceByClient.set(it.clientId, d.id);
+    }
+    // An item about a session already on an open draft (its location or client was
+    // removed after it was drafted, its zone is unknown…) holds that draft: the line
+    // stays as it was, and the item is tied to the invoice it sits on (audit B3).
+    const heldByEvent = new Map();
+    for (const s of sessions) {
+      if (!s.blocked) continue;
+      const c = claims.get(`${s.ev.id}|SESSION`);
+      if (c && c.line_status === 'ACTIVE' && OPEN_STATUSES.includes(c.invoice_status)) heldByEvent.set(s.ev.id, c.invoice_id);
+    }
     for (const it of issues.list()) {
       if (RECIPIENT_ISSUES.has(it.type) && invoiceByClient.has(it.clientId)) it.invoiceId = invoiceByClient.get(it.clientId);
+      if (!it.invoiceId && it.eventId && heldByEvent.has(it.eventId)) it.invoiceId = heldByEvent.get(it.eventId);
       await Issues.upsertIssue(tx, orgId, runId, it);
     }
     await Issues.resolveStale(tx, orgId, {

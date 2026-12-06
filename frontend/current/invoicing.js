@@ -272,7 +272,8 @@
       var c = o.counts || {};
       var cards = [
         ['Drafts', c.draft, 'DRAFT', aud(c.draft_value) + ' in drafts'],
-        ['Needs attention', (c.needs_attention || 0), 'NEEDS_ATTENTION', (c.open_issues || 0) + ' open items', (c.needs_attention || c.open_issues) ? 'warn' : ''],
+        // open_issues is every item the Needs attention list shows; blocking_issues those that hold an invoice (audit B8).
+        ['Needs attention', (c.needs_attention || 0), 'NEEDS_ATTENTION', (c.open_issues || 0) + ' open item' + (c.open_issues === 1 ? '' : 's') + (c.blocking_issues ? ' · ' + c.blocking_issues + ' blocking' : ''), (c.needs_attention || c.open_issues) ? 'warn' : ''],
         ['Ready / sent', (c.ready || 0) + (c.sent || 0), 'READY,SENT', ''],
         ['Outstanding', aud(c.outstanding), 'READY,SENT,PART_PAID,OVERDUE', ''],
         ['Overdue', c.overdue || 0, 'OVERDUE', '', c.overdue ? 'warn' : ''],
@@ -404,13 +405,14 @@
   /* Can this row go out with "Send selected"? A draft or final invoice that
      is not sent yet, has a payer email and needs no attention. */
   function sendable(i) {
-    return (i.status === 'DRAFT' || i.status === 'READY') && i.sent_status !== 'SENT' && i.sent_status !== 'SENDING' && !!i.payer_email && !i.is_stale;
+    return (i.status === 'DRAFT' || i.status === 'READY') && i.sent_status !== 'SENT' && i.sent_status !== 'SENDING' && !!i.payer_email && !i.is_stale
+      && !(Number(i.blocking_issues) > 0);   // held by a blocking item: the server refuses it too (audit E1)
   }
   function whyNotSendable(i) {
     if (i.sent_status === 'SENT') return 'Already sent';
     if (i.sent_status === 'SENDING') return 'Being sent';
-    if (i.status === 'NEEDS_ATTENTION') return 'Needs attention first';
-    if (i.is_stale) return 'Source changed — regenerate first';
+    if (i.status === 'NEEDS_ATTENTION' || Number(i.blocking_issues) > 0) return 'Needs attention first';
+    if (i.is_stale) return 'Source changed — Update from calendar first';
     if (!i.payer_email) return 'No payer email';
     return 'Not sendable (' + String(i.status || '').toLowerCase().replace('_', ' ') + ')';
   }
@@ -954,7 +956,10 @@
       if (d.undo) actions.push('<button class="btn inv-undo" data-inv="undo" data-id="' + esc(inv.id) + '" title="' + esc(d.undo.label) + '" aria-label="' + esc(d.undo.label) + '">' + UNDO_ICON + 'Undo</button>');
       // The server never finalises a Needs attention invoice: say so on the button
       // instead of offering a click that is always refused (6 Dec 2026).
-      if (!editing && inv.status === 'NEEDS_ATTENTION') actions.push('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Fix the items below first, then finalise">Finalise</button><span class="inv-sent-note">Fix the items below first</span>');
+      // A draft held by a blocking item (its own, its client's or its sessions') and a
+      // stale draft are refused by the server too: never offer a click that always fails (audit A2/A10/B3).
+      if (!editing && (inv.status === 'NEEDS_ATTENTION' || Number(inv.blocking_issues) > 0)) actions.push('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Fix the items below first, then finalise">Finalise</button><span class="inv-sent-note">Fix the items below first</span>');
+      else if (!editing && inv.is_stale) actions.push('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Press Update from calendar first, then finalise">Finalise</button><span class="inv-sent-note">Update from calendar first</span>');
       else if (!editing) actions.push('<button class="btn primary" data-inv="finalise" data-id="' + esc(inv.id) + '">Finalise</button>');
     }
     actions.push('<a class="btn" href="' + API + '/invoices/' + encodeURIComponent(inv.id) + '/pdf?disposition=inline" target="_blank" rel="noopener">Preview PDF</a>');
@@ -1388,7 +1393,8 @@
     var bd = modal('Complete invoicing', body, '<button class="btn" data-inv="close-modal">Close</button><button class="btn" data-inv="goto" data-sec="invoices" data-status="DRAFT,NEEDS_ATTENTION" id="inv-run-open">Open invoices</button><button class="btn primary" id="inv-run-go" data-inv="run-go">Create drafts</button>');
     // What the background already did, how many drafts wait, and a run still going.
     get('/overview').then(function (ov) {
-      var c = ov.counts || {}, pend = (Number(c.draft) || 0) + (Number(c.needs_attention || c.needsAttention) || 0);
+      // The Draft + Needs-attention list this button opens (audit E4: the two counts overlap, never add them).
+      var c = ov.counts || {}, pend = Number(c.open_drafts) || 0;
       var ob = document.getElementById('inv-run-open'); if (ob && pend) ob.textContent = 'Open invoices (' + pend + ' pending)';
       var a = ov.autoDrafts || {}, box = document.getElementById('inv-run-auto');
       if (box && a.enabled && a.lastAt && a.lastPeriod) {

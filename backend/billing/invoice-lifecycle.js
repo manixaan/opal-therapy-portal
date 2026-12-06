@@ -72,9 +72,35 @@ async function lockInvoice(tx, orgId, invoiceId) {
 const OWN_OPEN = `b.status = 'OPEN' AND b.invoice_id = i.id`;
 const CLIENT_OPEN = `b.status = 'OPEN' AND b.invoice_id IS NULL AND b.organisation_id = i.organisation_id AND b.client_id = i.client_id`;
 const CLIENT_OPEN_APPLIES = `i.status IN ('DRAFT','NEEDS_ATTENTION') AND i.trip_id IS NULL`;
+// An open item about a calendar event whose line sits on an open draft (a
+// session whose location or client was removed after it was drafted — audit
+// B3, 6 Dec 2026) holds that draft too, even before a run links it. Items the
+// client rule above already counts are left out, so the three sets never overlap.
+const EVENT_OPEN = `b.status = 'OPEN' AND b.invoice_id IS NULL AND b.organisation_id = i.organisation_id
+    AND (i.trip_id IS NOT NULL OR b.client_id IS NULL OR b.client_id <> i.client_id)
+    AND b.calendar_event_id IN (SELECT l.calendar_event_id FROM invoice_lines l
+                                 WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.calendar_event_id IS NOT NULL)`;
+const EVENT_OPEN_APPLIES = `i.status IN ('DRAFT','NEEDS_ATTENTION')`;
 const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status <> 'VOID' AND (
     EXISTS (SELECT 1 FROM billing_issues b WHERE ${OWN_OPEN})
-    OR (${CLIENT_OPEN_APPLIES} AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${CLIENT_OPEN})))))`;
+    OR (${CLIENT_OPEN_APPLIES} AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${CLIENT_OPEN}))
+    OR (${EVENT_OPEN_APPLIES} AND EXISTS (SELECT 1 FROM billing_issues b WHERE ${EVENT_OPEN})))))`;
+/** Open items on invoice i (own, its client's unattached ones, its lines' events'), optionally only BLOCKING. */
+const openItemsSql = (blockingOnly) => {
+  const sev = blockingOnly ? ` AND b.severity = 'BLOCKING'` : '';
+  return `((SELECT COUNT(*)::int FROM billing_issues b WHERE ${OWN_OPEN}${sev})
+    + CASE WHEN ${CLIENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${CLIENT_OPEN}${sev}) ELSE 0 END
+    + CASE WHEN ${EVENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${EVENT_OPEN}${sev}) ELSE 0 END)`;
+};
+/**
+ * The display status: a draft held by an open BLOCKING item is shown — and
+ * treated — as Needs attention everywhere (audit A2/E1/B3): the pill, the
+ * greyed Finalise, the send list and the server's refusal all agree.
+ */
+function displayStatusOf(inv, today) {
+  if (inv.status === 'DRAFT' && Number(inv.blocking_issues) > 0) return 'NEEDS_ATTENTION';
+  return S.displayStatus(inv, today);
+}
 
 // Invoice numbers in number order, not text order: INV-10 after INV-9, not beside INV-1 (6 Dec 2026).
 const NUMBER_ORDER = "NULLIF(substring(i.invoice_number from '([0-9]+)$'), '')::numeric";
@@ -132,8 +158,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
-            ((SELECT COUNT(*)::int FROM billing_issues b WHERE ${OWN_OPEN})
-             + CASE WHEN ${CLIENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${CLIENT_OPEN}) ELSE 0 END) AS open_issues,
+            ${openItemsSql(false)} AS open_issues, ${openItemsSql(true)} AS blocking_issues,
             COUNT(*) OVER() AS total_count
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
       WHERE ${where.join(' AND ')}
@@ -143,7 +168,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
     total: rows.length ? Number(rows[0].total_count) : 0,
     invoices: rows.map(r => {
       const { total_count, ...rest } = r;
-      return { ...rest, display_status: S.displayStatus(r, today) };
+      return { ...rest, display_status: displayStatusOf(r, today) };
     }),
   };
 }
@@ -161,8 +186,13 @@ async function invoiceCounts(q, orgId, { tz = 'Australia/Perth' } = {}) {
             COUNT(*) FILTER (WHERE is_stale AND status IN ('DRAFT','NEEDS_ATTENTION'))::int AS stale,
             COUNT(*) FILTER (WHERE status IN ('SENT','PART_PAID') AND due_date < $2 AND total > amount_paid)::int AS overdue,
             COALESCE(SUM(total - amount_paid) FILTER (WHERE status IN ('READY','SENT','PART_PAID')), 0) AS outstanding,
-            COALESCE(SUM(total) FILTER (WHERE status IN ('DRAFT','NEEDS_ATTENTION')), 0) AS draft_value,
-            (SELECT COUNT(*)::int FROM billing_issues b WHERE b.organisation_id = $1 AND b.status = 'OPEN' AND b.severity = 'BLOCKING') AS open_issues
+            -- Each figure matches the list its card opens (audit E4, 6 Dec 2026): the Drafts
+            -- value is the Draft list's; open_drafts is the Draft + Needs-attention list.
+            COALESCE(SUM(total) FILTER (WHERE status = 'DRAFT'), 0) AS draft_value,
+            COUNT(*) FILTER (WHERE status IN ('DRAFT','NEEDS_ATTENTION'))::int AS open_drafts,
+            -- Every open item the Needs attention list shows, and how many of them block (audit B8).
+            (SELECT COUNT(*)::int FROM billing_issues b WHERE b.organisation_id = $1 AND b.status = 'OPEN') AS open_issues,
+            (SELECT COUNT(*)::int FROM billing_issues b WHERE b.organisation_id = $1 AND b.status = 'OPEN' AND b.severity = 'BLOCKING') AS blocking_issues
        FROM invoices i WHERE organisation_id = $1`, [orgId, today]);
   return r;
 }
@@ -209,12 +239,19 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
       WHERE b.status = 'OPEN' AND (b.invoice_id = $1 OR (b.organisation_id = $2 AND b.client_id = $3
             AND (b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
                  -- on an open draft, every item for the client not yet tied to an invoice
-                 OR ($4::boolean AND b.invoice_id IS NULL))))
-      ORDER BY b.created_at DESC`, [invoiceId, orgId, inv.client_id, ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status) && !inv.trip_id])]);
+                 OR ($4::boolean AND b.invoice_id IS NULL)))
+            -- on an open draft, every unattached item about an event one of its lines bills
+            OR ($5::boolean AND b.invoice_id IS NULL AND b.organisation_id = $2
+                AND b.calendar_event_id IN (SELECT l.calendar_event_id FROM invoice_lines l
+                                             WHERE l.invoice_id = $1 AND l.line_status = 'ACTIVE' AND l.calendar_event_id IS NOT NULL)))
+      ORDER BY b.created_at DESC`, [invoiceId, orgId, inv.client_id, ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status) && !inv.trip_id,
+        ['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status)])]);
   // Travel lines: the drive itself, timed — not the session that carries the claim.
   await attachTravelSources(q, lines);
   const today = S.todayInTz(tz);
-  return { invoice: { ...inv, display_status: S.displayStatus(inv, today) }, lines, payments, documents, issues };
+  const blocking = issues.filter(b => b.severity === 'BLOCKING').length;
+  const withCount = { ...inv, open_issues: issues.length, blocking_issues: blocking };
+  return { invoice: { ...withCount, display_status: displayStatusOf(withCount, today) }, lines, payments, documents, issues };
 }
 
 // ── Draft editing ──────────────────────────────────────────────────────────
@@ -616,6 +653,17 @@ async function ensureFinalPdf({ pool = defaultPool, orgId, userId, invoiceId }) 
   });
 }
 
+/** Labels of the open BLOCKING items that hold an open draft (the same three sets as NEEDS_ATTENTION_SQL). */
+async function blockingItems(q, inv) {
+  if (!EDITABLE_STATUSES.includes(inv.status)) return [];
+  const { rows } = await q.query(
+    `SELECT DISTINCT b.issue_type FROM invoices i JOIN billing_issues b
+         ON (${OWN_OPEN}) OR (${CLIENT_OPEN_APPLIES} AND ${CLIENT_OPEN}) OR (${EVENT_OPEN})
+      WHERE i.id = $1 AND b.severity = 'BLOCKING' ORDER BY 1`, [inv.id]);
+  const T = require('./billing-issues').ISSUE_TYPES;
+  return rows.map(r => (T[r.issue_type] || {}).label || r.issue_type);
+}
+
 async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
   await finaliseStep('splose', () => clearNumberOfSplose(pool, orgId, userId, invoiceId));
   // Render outside the lock from current data, then re-check under the lock that nothing moved.
@@ -626,6 +674,8 @@ async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
     const inv = await lockInvoice(tx, orgId, invoiceId);
     if (!EDITABLE_STATUSES.includes(inv.status)) throw err(409, 'Invoice is not a draft', 'INVOICE_LOCKED');
     if (inv.status === 'NEEDS_ATTENTION') throw err(409, 'Resolve the attention items (recipient / NDIS number) first', 'NEEDS_ATTENTION');
+    const held = await blockingItems(tx, inv);
+    if (held.length) throw err(409, `Fix what holds this invoice first (Needs attention): ${held.join('; ')}`, 'NEEDS_ATTENTION');
     if (inv.is_stale) throw err(409, 'A source calendar event changed — press Update from calendar on the invoice, then finalise', 'STALE');
     if (!inv.payer_name) throw err(409, 'The invoice has no recipient', 'NO_RECIPIENT');
     const business = await Settings.businessProfile(tx, orgId);
@@ -818,7 +868,7 @@ async function sendBatch({ pool = defaultPool, orgId, userId, ids, mailer, pause
       if (inv.status === 'VOID') { results.push({ ...base, outcome: 'skipped', code: 'VOID', message: 'Voided' }); continue; }
       if (inv.sent_status === 'SENT' || inv.sms_status === 'SENT') { results.push({ ...base, outcome: 'skipped', code: 'ALREADY_SENT', message: 'Already sent' }); continue; }
       if (inv.sent_status === 'SENDING') { results.push({ ...base, outcome: 'skipped', code: 'SEND_OUTCOME_UNKNOWN', message: 'An earlier send did not finish — check, then resend it from the invoice' }); continue; }
-      if (inv.status === 'NEEDS_ATTENTION') { results.push({ ...base, outcome: 'skipped', code: 'NEEDS_ATTENTION', message: 'Needs attention first' }); continue; }
+      if (inv.status === 'NEEDS_ATTENTION' || (await blockingItems(pool, inv)).length) { results.push({ ...base, outcome: 'skipped', code: 'NEEDS_ATTENTION', message: 'Needs attention first' }); continue; }
       if (!inv.payer_email) { results.push({ ...base, outcome: 'skipped', code: 'NO_EMAIL', message: 'No email address for the payer' }); continue; }
       try {
         if (EDITABLE_STATUSES.includes(inv.status)) await finalise({ pool, orgId, userId, invoiceId: id });
