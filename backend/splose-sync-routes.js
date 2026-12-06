@@ -54,11 +54,38 @@ function requireDraftSync(req, res, next) {
   next();
 }
 
-/** Whose queue: own, or (owner/admin only) a named user. */
+/**
+ * Whose queue: own, or (owner/admin only) a named user of the SAME practice.
+ * Resolved once per request by resolveSyncTarget (below); a therapist naming
+ * someone else still gets her own queue, as documented above.
+ */
 function targetUserId(req) {
-  const asked = (req.query && req.query.userId) || (req.body && req.body.userId);
-  if (asked && ['owner', 'admin'].includes(req.user.role)) return String(asked);
-  return req.session.userId;
+  return req.sploseSyncTargetUserId || req.session.userId;
+}
+
+/**
+ * An owner/admin ?userId= must be a real person in the caller's practice
+ * (audit OWNERCAL-3) — the same rule and 404 as sync-settings-routes. Without
+ * this, an owner of one practice could read (titles carry client names),
+ * discard, publish, link or ignore another practice's queued changes.
+ */
+async function resolveSyncTarget(req, res, next) {
+  try {
+    const asked = (req.query && req.query.userId) || (req.body && req.body.userId);
+    if (!asked || String(asked) === String(req.session.userId) || !['owner', 'admin'].includes(req.user.role)) {
+      req.sploseSyncTargetUserId = String(req.session.userId);
+      return next();
+    }
+    const u = await db.getUser(String(asked)).catch(() => null);
+    if (!u || String(u.organisation_id ?? '') !== String(req.user.organisation_id ?? '')) {
+      return res.status(404).json({ error: 'No such person', code: 'not_found' });
+    }
+    req.sploseSyncTargetUserId = String(u.id);
+    next();
+  } catch (err) {
+    console.error('splose-sync target error:', err.message);
+    res.status(500).json({ error: 'Something went wrong with Splose sync' });
+  }
 }
 
 const safe = (fn) => (req, res) => fn(req, res).catch((err) => {
@@ -125,7 +152,7 @@ function notifyQueued(userId) {
   return true;
 }
 
-router.use('/api/splose-sync', requireAuth, denyReadOnly, requireDraftSync);
+router.use('/api/splose-sync', requireAuth, denyReadOnly, requireDraftSync, resolveSyncTarget);
 
 function rowView(r) {
   const p = r.payload || {};
