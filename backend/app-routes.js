@@ -1641,6 +1641,51 @@ router.get('/api/admin/team-setup', requireAuth, requireRole('owner'), async (re
 });
 
 /**
+ * Run one owner account change (role / suspend / deactivate) inside a
+ * transaction that first locks every active owner row in the caller's
+ * organisation (audit ACCOUNTS-7). Two owners demoting, suspending or
+ * deactivating each other at the same moment used to both succeed and leave
+ * the practice with no owner at all. Under the lock the second request sees
+ * the first one's result: if the caller is no longer an active owner, or the
+ * change would leave no active owner, nothing is written and the caller gets
+ * a clear 409. Returns { rows } on success or { refused: {status, body} }.
+ */
+async function ownerGuardedUpdate(req, targetId, sql, params) {
+  const orgId = req.user.organisation_id || null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const owners = await client.query(
+      `SELECT id FROM users
+        WHERE organisation_id IS NOT DISTINCT FROM $1
+          AND role = 'owner' AND is_active = TRUE AND account_status = 'active'
+        ORDER BY id
+        FOR UPDATE`, [orgId]);
+    const ownerIds = owners.rows.map((r) => String(r.id));
+    if (!ownerIds.includes(String(req.user.id))) {
+      await client.query('ROLLBACK');
+      return { refused: { status: 409, body: {
+        error: 'Your owner access changed while this was being saved. Nothing was changed — reload the page.',
+        code: 'caller_not_owner' } } };
+    }
+    if (!ownerIds.some((oid) => oid !== String(targetId)) ) {
+      await client.query('ROLLBACK');
+      return { refused: { status: 409, body: {
+        error: 'The practice must always keep at least one active owner. Nothing was changed.',
+        code: 'last_owner' } } };
+    }
+    const { rows } = await client.query(sql, params);
+    await client.query('COMMIT');
+    return { rows };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * PATCH /api/admin/users/:id/role
  * Change a user's role. Owner-only.
  * Body: { role: 'owner'|'admin'|'therapist' }
@@ -1653,12 +1698,14 @@ router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), req
   }
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot change your own role' });
   try {
-    const { rows } = await pool.query(
+    const result = await ownerGuardedUpdate(req, id,
       `UPDATE users SET role = $1, updated_at = NOW()
         WHERE id = $2 AND organisation_id IS NOT DISTINCT FROM $3
         RETURNING id, email, role`,
       [role, id, req.user.organisation_id || null]
     );
+    if (result.refused) return res.status(result.refused.status).json(result.refused.body);
+    const { rows } = result;
     if (!rows[0]) return res.status(404).json({ error: 'User not found' });
 
     // A therapist must never silently lack a therapist_profile (Stage 2):
@@ -1753,7 +1800,7 @@ router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), 
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot suspend your own account' });
   const { reason } = req.body || {};
   try {
-    const { rows } = await pool.query(
+    const result = await ownerGuardedUpdate(req, id,
       `UPDATE users SET account_status = 'suspended', is_active = FALSE,
                         suspended_by_user_id = $1, suspended_at = NOW(), suspended_reason = $2,
                         updated_at = NOW()
@@ -1762,6 +1809,8 @@ router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), 
          RETURNING id, email, name`,
       [req.user.id, reason || null, id, req.user.organisation_id || null]
     );
+    if (result.refused) return res.status(result.refused.status).json(result.refused.body);
+    const { rows } = result;
     if (!rows[0]) return res.status(404).json({ error: 'User not found or not active' });
 
     // Invalidate all sessions for suspended user
@@ -1824,13 +1873,15 @@ router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'
   const { id } = req.params;
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot deactivate your own account' });
   try {
-    const { rows } = await pool.query(
+    const result = await ownerGuardedUpdate(req, id,
       `UPDATE users SET account_status = 'deactivated', is_active = FALSE, updated_at = NOW()
          WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2
            AND account_status IN ('active','suspended')
          RETURNING id, email, name, m365_object_id, m365_disabled_at`,
       [id, req.user.organisation_id || null]
     );
+    if (result.refused) return res.status(result.refused.status).json(result.refused.body);
+    const { rows } = result;
     if (!rows[0]) {
       // Only a live (active or suspended) account can be deactivated — the
       // only states the panel offers it in (audit ACCOUNTS-3). Deactivating
