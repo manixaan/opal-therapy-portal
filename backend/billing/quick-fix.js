@@ -68,12 +68,26 @@ async function applyProfileToDrafts(tx, { orgId, userId, clientId, exceptInvoice
       after: { payer_name: payer ? payer.name : null, payer_email: payer ? payer.email : null, ndis_number: p.ndis_number || null, status },
       reason: 'Quick fix from the client billing profile' });
   }
+  // What is still missing holds the drafts, so it is said too: the item is raised
+  // (or kept) and tied to the client's draft — the same item a run raises — never
+  // a held draft with nothing to explain it (audit E201: a profile save that
+  // clears the NDIS number or payer).
+  const open = drafts.filter(d => !d.trip_id).sort((a, b) => new Date(a.created_at) - new Date(b.created_at))[0] || drafts[0];
+  if (missing.length && open) {
+    const Issues = require('./billing-issues');
+    const { issueMessage } = require('./invoice-generation');
+    const c = new Issues.IssueCollector();
+    for (const type of missing) {
+      c.raise(type, { clientId, invoiceId: open.id, message: issueMessage(type, null, p), fixTarget: { kind: 'client', clientId } });
+    }
+    for (const it of c.list()) await Issues.upsertIssue(tx, orgId, null, it);
+  }
   const fixed = RECIPIENT_ISSUES.filter(t => !missing.includes(t));
   const { rowCount: resolved } = await tx.query(
     `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = 'Quick fix'
       WHERE organisation_id = $1 AND client_id = $2 AND status = 'OPEN' AND issue_type = ANY($4::text[])`,
     [orgId, clientId, userId || null, fixed]);
-  return { draftsUpdated: drafts.length, issuesResolved: resolved, stillMissing: missing };
+  return { draftsUpdated: drafts.length, issuesResolved: resolved, stillMissing: missing, heldBy: open && missing.length ? open.id : null };
 }
 
 /** Case-noting minutes for a session that has none: a line after the session, priced like it. */

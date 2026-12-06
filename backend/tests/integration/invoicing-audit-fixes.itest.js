@@ -1173,3 +1173,35 @@ describe('B201/B202/B203 — a junk calendar location can be fixed from Needs at
     expect((await agent.post(`/api/invoicing/issues/00000000-0000-4000-8000-000000000000/dismiss`).send({})).status).toBe(404);
   });
 });
+
+describe('E201 — a profile save that clears the NDIS number or payer says why the draft is held', () => {
+  test('the held draft has the item tied to it, Finalise names it; filling it back in closes it (3 times each)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    const full = planManaged('Oscar One', 1);
+    for (const [type, cleared] of [['NDIS_NUMBER_MISSING', { ...full, ndisNumber: null }],
+      ['CLIENT_MISSING_PAYER', { ...full, payerType: null, payerName: null, payerEmail: null }]]) {
+      for (let t = 0; t < 3; t++) {
+        await profile(agent, 'c1', cleared);
+        const d = await detail(agent, inv.id);
+        expect(d.invoice.status).toBe('NEEDS_ATTENTION');
+        expect(d.issues.map(i => i.issue_type)).toContain(type);
+        expect(d.invoice.blocking_issues).toBeGreaterThan(0);
+        const { rows: [it] } = await db.pool.query(
+          `SELECT invoice_id, severity FROM billing_issues WHERE organisation_id = $1 AND client_id = 'c1' AND issue_type = $2 AND status = 'OPEN'`, [org.id, type]);
+        expect(it).toEqual({ invoice_id: inv.id, severity: 'BLOCKING' });
+        const listed = (await agent.get('/api/invoicing/issues')).body.issues.filter(i => i.issue_type === type);
+        expect(listed).toHaveLength(1);
+        expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
+        await profile(agent, 'c1', full);
+        const back = await detail(agent, inv.id);
+        expect(back.invoice.status).toBe('DRAFT');
+        expect(back.issues.map(i => i.issue_type)).not.toContain(type);
+      }
+    }
+  });
+});
