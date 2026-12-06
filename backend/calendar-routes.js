@@ -223,16 +223,65 @@ router.put('/api/therapists/:id', requireAuth, requireProfileIdParam, async (req
 
     const { displayName, roleTitle, colour, splosePractitionerId, outlookCalendarId, defaultWorkLocationId } = req.body;
 
+    // The Splose practitioner link decides whose caseload this account sees,
+    // so it follows the same rules as splose-link-routes (audit ACCOUNTS-1):
+    //   • a therapist never re-points her own link here — self-linking is
+    //     Settings → Integrations, which requires the Splose email to match;
+    //   • the owner may move it, but never onto a practitioner another active
+    //     account in the practice already holds, and the change is audited;
+    //   • clearing it is the explicit Disconnect, not a null in this body.
+    const currentPrac = profile.splose_practitioner_id != null ? String(profile.splose_practitioner_id) : null;
+    const wantPrac = splosePractitionerId === undefined ? undefined
+      : (splosePractitionerId === null || String(splosePractitionerId).trim() === '' ? null : String(splosePractitionerId).trim());
+    const pracChanging = wantPrac !== undefined && wantPrac !== currentPrac;
+    if (pracChanging) {
+      if (req.user.role !== 'owner') {
+        return res.status(403).json({
+          error: 'Link your Splose practitioner from Settings → Integrations (your Splose email must match your sign-in), or ask the practice owner.',
+          code: 'practitioner_link_not_allowed',
+        });
+      }
+      if (wantPrac === null) {
+        return res.status(400).json({
+          error: 'Use Disconnect in Users & Roles to remove a Splose practitioner link.',
+          code: 'use_disconnect',
+        });
+      }
+      if (wantPrac.length > 64) return res.status(400).json({ error: 'Invalid practitioner id', code: 'invalid_practitioner' });
+      const claimed = await db.pool.query(
+        `SELECT u.name, u.display_name
+           FROM therapist_profiles tp JOIN users u ON u.id = tp.user_id
+          WHERE tp.splose_practitioner_id = $1 AND tp.user_id <> $2 AND u.is_active = TRUE
+            AND u.organisation_id IS NOT DISTINCT FROM $3
+          LIMIT 1`, [wantPrac, profile.user_id, profile.organisation_id || null]);
+      if (claimed.rows[0]) {
+        const who = claimed.rows[0].display_name || claimed.rows[0].name || 'another account';
+        return res.status(409).json({
+          error: `That practitioner is already linked to ${who}. Disconnect it there first.`,
+          code: 'practitioner_already_linked',
+        });
+      }
+    }
+
     const updated = await db.upsertTherapistProfile({
       userId:               profile.user_id,
       organisationId:       profile.organisation_id,
       displayName:          displayName            || profile.display_name,
       roleTitle:            roleTitle              !== undefined ? roleTitle            : profile.role_title,
       colour:               colour                 !== undefined ? colour               : profile.colour,
-      splosePractitionerId: splosePractitionerId   !== undefined ? splosePractitionerId : profile.splose_practitioner_id,
+      splosePractitionerId: pracChanging ? wantPrac : profile.splose_practitioner_id,
       outlookCalendarId:    outlookCalendarId      !== undefined ? outlookCalendarId    : profile.outlook_calendar_id,
       defaultWorkLocationId: defaultWorkLocationId !== undefined ? defaultWorkLocationId : profile.default_work_location_id,
     });
+
+    if (pracChanging) {
+      await db.logAuditEvent({
+        actorUserId: req.user.id, organisationId: req.user.organisation_id || null,
+        action: 'splose.practitioner_linked', targetType: 'splose_practitioner', targetId: wantPrac,
+        metadata: { self: false, userId: profile.user_id, previous: currentPrac, via: 'therapist_profile' },
+        ipAddress: req.ip,
+      });
+    }
 
     res.json({ profile: updated });
   } catch (err) {

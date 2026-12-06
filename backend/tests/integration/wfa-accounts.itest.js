@@ -467,6 +467,22 @@ describe('W10 self-service Splose link (/api/splose/my-practitioner)', () => {
     const r = await mAgent.put(`/api/therapists/${malProfile.id}`).send({ splosePractitionerId: '501' });
     expect(r.status).toBe(403);
     expect((await profileOf(mallory.id)).splose_practitioner_id).toBeNull();
+    // Her other profile fields still save, and re-sending her current (empty) link is not a change.
+    expect((await mAgent.put(`/api/therapists/${malProfile.id}`).send({ colour: '#123456', splosePractitionerId: null })).status).toBe(200);
+    // The owner path: never onto a practitioner another active account holds …
+    const owner = await person('owner', org.id);
+    const oAgent = await login(owner);
+    const claimed = await oAgent.put(`/api/therapists/${malProfile.id}`).send({ splosePractitionerId: '501' });
+    expect(claimed.status).toBe(409);
+    expect((await profileOf(mallory.id)).splose_practitioner_id).toBeNull();
+    // … a free one is allowed and audited (self:false, with the target user).
+    const moved = await oAgent.put(`/api/therapists/${malProfile.id}`).send({ splosePractitionerId: '503' });
+    expect(moved.status).toBe(200);
+    expect((await profileOf(mallory.id)).splose_practitioner_id).toBe('503');
+    const a = await audits('splose.practitioner_linked');
+    expect(a).toHaveLength(1);
+    expect(a[0]).toEqual(expect.objectContaining({ actor_user_id: owner.id, target_id: '503' }));
+    expect(a[0].metadata).toEqual(expect.objectContaining({ self: false, userId: mallory.id }));
   });
 
   test.each(RUNS)('BUG ACCOUNTS-5 PUT /api/therapists/:id with a malformed id does not leak the database error (run %i)', async () => {
