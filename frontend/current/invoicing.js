@@ -469,7 +469,7 @@
     var body = rows.length ? '<p>Finalised invoices not sent yet. Each ticked one is emailed once, with its PDF and view link, to:</p>' +
       '<div class="inv-table-wrap" style="max-height:320px"><table class="inv-table"><thead><tr><th></th><th>Invoice #</th><th>Client</th><th>To</th><th class="num">Amount</th></tr></thead><tbody>' +
       rows.map(function (i) {
-        var held = Number(i.blocking_issues) > 0;   // the server skips it too (audit E102)
+        var held = i.held === true;   // the server skips it too (audit E102)
         return '<tr><td><input type="checkbox" data-bulk="' + esc(i.id) + '"' + (i.payer_email && !held ? ' checked' : ' disabled') + ' aria-label="Send ' + esc(i.invoice_number) + '"></td><td>' + esc(i.invoice_number) + '</td><td>' + esc(i.client_name || '—') + '</td><td>' + (held ? '<span class="inv-dim">Needs attention first</span>' : i.payer_email ? esc(i.payer_email) : '<span class="inv-dim">No email address</span>') + (i.email_last_error ? '<div class="inv-dim">Last try: ' + esc(i.email_last_error) + '</div>' : '') + '</td><td class="num">' + money(i.total) + '</td></tr>';
       }).join('') + '</tbody></table></div><div id="inv-send-result"></div>'
       : '<p class="inv-note">Every finalised invoice has been sent.</p>';
@@ -1036,7 +1036,7 @@
       }
       var sentNote = wasSent ? 'Already sent ' + (inv.sent_via === 'sms' ? 'by SMS' : inv.sent_via === 'manual' ? '(marked sent)' : 'by email') + ' · ' + dt(inv.sms_status === 'SENT' && inv.sent_via === 'sms' ? inv.sms_sent_at : inv.sent_at) + (inv.sent_to ? ' · ' + inv.sent_to : '') : '';
       // A finalised, unsent invoice held by a blocking item is not sent until it is fixed (audit E102).
-      var heldFinal = !wasSent && inv.status === 'READY' && Number(inv.blocking_issues) > 0;
+      var heldFinal = !wasSent && inv.status === 'READY' && inv.display_status === 'NEEDS_ATTENTION';
       var dis = wasSent ? ' disabled aria-disabled="true" title="' + esc(sentNote) + '"'
         : heldFinal ? ' disabled aria-disabled="true" title="Fix the items below first, then send"' : '';
       actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '>' + MAIL_ICON + '' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');

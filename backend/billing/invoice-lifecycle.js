@@ -94,23 +94,23 @@ const openItemsSql = (blockingOnly) => {
     + CASE WHEN ${CLIENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${CLIENT_OPEN}${sev}) ELSE 0 END
     + CASE WHEN ${EVENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${EVENT_OPEN}${sev}) ELSE 0 END)`;
 };
-// Statuses an open BLOCKING item holds: not finalised, and not sent.
-const HOLDABLE_STATUSES = ['DRAFT', 'NEEDS_ATTENTION', 'READY'];
 /**
  * "Needs attention" is exactly what the pill says (audit B104): an invoice
- * marked so, or one not sent yet that an open BLOCKING item holds. A warning
- * does not hold an invoice, and a sent invoice's items are in the Needs
- * attention list, not in this count.
+ * marked so, or one that still follows the calendar (an open draft, or a
+ * finalised one not sent and not in Xero) held by an open BLOCKING item. A
+ * warning holds nothing; items about a sent invoice, or one Xero may hold,
+ * are in the Needs attention list but do not change its pill or this count.
  */
-const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR (i.status IN ('DRAFT','READY') AND ${openItemsSql(true)} > 0))`;
+const HELD_SQL = `(${UPDATABLE_SQL('i')} AND ${openItemsSql(true)} > 0)`;
+const NEEDS_ATTENTION_SQL = `(i.status = 'NEEDS_ATTENTION' OR ${HELD_SQL})`;
 /**
- * The display status: a draft — or a finalised, unsent invoice — held by an
- * open BLOCKING item is shown and treated as Needs attention everywhere
- * (audit A2/E1/B3/E102): the pill, the greyed Finalise / send, the send list
- * and the server's refusal all agree.
+ * The display status: a draft — or a finalised invoice that still follows the
+ * calendar — held by an open BLOCKING item is shown and treated as Needs
+ * attention everywhere (audit A2/E1/B3/E102): the pill, the greyed Finalise /
+ * send, the send list and the server's refusal all agree.
  */
 function displayStatusOf(inv, today) {
-  if ((inv.status === 'DRAFT' || inv.status === 'READY') && Number(inv.blocking_issues) > 0) return 'NEEDS_ATTENTION';
+  if ((inv.status === 'DRAFT' || (inv.status === 'READY' && inv.follows_calendar === true)) && Number(inv.blocking_issues) > 0) return 'NEEDS_ATTENTION';
   return S.displayStatus(inv, today);
 }
 
@@ -174,7 +174,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = i.id AND ${HELD_LINK('xl')}) AS xero_held,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
-            ${openItemsSql(false)} AS open_issues, ${openItemsSql(true)} AS blocking_issues,
+            ${openItemsSql(false)} AS open_issues, ${openItemsSql(true)} AS blocking_issues, ${UPDATABLE_SQL('i')} AS follows_calendar,
             COUNT(*) OVER() AS total_count
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
       WHERE ${where.join(' AND ')}
@@ -229,6 +229,7 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
             ri.invoice_number AS reissue_of_number,
             (SELECT r.invoice_number FROM invoices r WHERE r.reissue_of_invoice_id = i.id ORDER BY r.created_at DESC LIMIT 1) AS reissued_as_number,
             (SELECT r.id FROM invoices r WHERE r.reissue_of_invoice_id = i.id ORDER BY r.created_at DESC LIMIT 1) AS reissued_as_id,
+            ${UPDATABLE_SQL('i')} AS follows_calendar,
             xl.state AS xero_state, COALESCE(${HELD_LINK('xl')}, FALSE) AS xero_held, (xl.xero_invoice_id IS NOT NULL) AS xero_copy_known, xl.xero_status, xl.last_error AS xero_error, xl.pushed_at AS xero_pushed_at, xl.payments_synced_at AS xero_payments_synced_at
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
        LEFT JOIN xero_invoice_links xl ON xl.invoice_id = i.id
@@ -745,16 +746,20 @@ async function ensureFinalPdf({ pool = defaultPool, orgId, userId, invoiceId }) 
 
 /** Labels of the open BLOCKING items that hold an unsent invoice (the same three sets as NEEDS_ATTENTION_SQL). */
 async function blockingItems(q, inv) {
-  if (!HOLDABLE_STATUSES.includes(inv.status)) return [];
+  if (!['DRAFT', 'NEEDS_ATTENTION', 'READY'].includes(inv.status)) return [];
   const { rows } = await q.query(
     `SELECT DISTINCT b.issue_type FROM invoices i JOIN billing_issues b
          ON (${OWN_OPEN}) OR (${CLIENT_OPEN_APPLIES} AND ${CLIENT_OPEN}) OR (${EVENT_OPEN_APPLIES} AND ${EVENT_OPEN})
-      WHERE i.id = $1 AND b.severity = 'BLOCKING' ORDER BY 1`, [inv.id]);
+      WHERE i.id = $1 AND b.severity = 'BLOCKING' AND ${UPDATABLE_SQL('i')} ORDER BY 1`, [inv.id]);
   const T = require('./billing-issues').ISSUE_TYPES;
   return rows.map(r => (T[r.issue_type] || {}).label || r.issue_type);
 }
 
-/** A finalised, unsent invoice an open BLOCKING item holds is never sent or copied to Xero (audit E102). */
+/**
+ * A finalised invoice that still follows the calendar, held by an open
+ * BLOCKING item, is never sent or copied to Xero (audit E102). One Xero may
+ * already hold is not held here: finishing or voiding that copy comes first.
+ */
 async function assertNotHeld(q, inv) {
   if (inv.status !== 'READY') return;
   const held = await blockingItems(q, inv);
@@ -1103,7 +1108,7 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
 }
 
 module.exports = {
-  voidAndReissue, ensureFinalPdf, NUMBER_ORDER, openItemsSql, assertNotHeld, blockingItems,
+  voidAndReissue, ensureFinalPdf, NUMBER_ORDER, HELD_SQL, assertNotHeld, blockingItems,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, updateDraftHeaderTx, profileSnapshot, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
   voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided,

@@ -264,7 +264,7 @@ function statusWord(s) {
 async function unsentFinal(q, orgId) {
   const { rows } = await q.query(
     `SELECT id, invoice_number, client_name, payer_name, payer_email, total, sent_status, email_last_error,
-            to_char(due_date,'YYYY-MM-DD') AS due_date, ${Life().openItemsSql(true)} AS blocking_issues
+            to_char(due_date,'YYYY-MM-DD') AS due_date, ${Life().HELD_SQL} AS held
        FROM invoices i WHERE organisation_id = $1 AND status = 'READY' AND sent_status IN ('NOT_SENT', 'FAILED') AND sms_status <> 'SENT'
       -- Number order, as the invoice list (INV-2 before INV-11 — audit E6).
       ORDER BY ${Life().NUMBER_ORDER} NULLS LAST, invoice_number`, [orgId]);
