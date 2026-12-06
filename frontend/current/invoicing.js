@@ -2482,11 +2482,24 @@
         }
         case 'email-go': {
           var mf = document.getElementById('inv-mail-form');
+          // "Send it again" (below) is the only way resend is ever asked for: shown once the server says an
+          // earlier send did not finish (SEND_OUTCOME_UNKNOWN), after the owner has read that warning.
+          var resend = btn.getAttribute('data-resend') === '1';
           btn.disabled = true;
           try {
-            var mr = await post('/invoices/' + id + '/email', { to: mf.elements.to.value, subject: mf.elements.subject.value, body: mf.elements.body.value });
-            closeModal(); toast(mr.sent ? 'Invoice emailed' : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent', mr.sent ? undefined : 'warn'); refreshDetail();
-          } catch (e) { btn.disabled = false; document.getElementById('inv-mail-msg').innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+            var mail = { to: mf.elements.to.value, subject: mf.elements.subject.value, body: mf.elements.body.value };
+            if (resend) mail.resend = true;
+            var mr = await post('/invoices/' + id + '/email', mail);
+            closeModal(); toast(mr.sent ? (resend ? 'Invoice emailed again' : 'Invoice emailed') : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent', mr.sent ? undefined : 'warn'); refreshDetail();
+          } catch (e) {
+            btn.disabled = false;
+            var mm = document.getElementById('inv-mail-msg');
+            mm.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>';
+            if (e.code === 'SEND_OUTCOME_UNKNOWN') {
+              mm.innerHTML += '<div class="inv-warn">The payer may already have this email. Only send it again once you have checked. ' +
+                '<button class="btn btn-xs danger" data-inv="email-go" data-resend="1" data-id="' + esc(id) + '">Send it again</button></div>';
+            }
+          }
           break;
         }
         case 'sms-open': {
