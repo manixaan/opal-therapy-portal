@@ -1,0 +1,578 @@
+'use strict';
+
+/**
+ * WORKFLOW AUDIT (6 Dec 2026) — contractor timesheets & the approval workflow.
+ *
+ * Every workflow runs three times (ROUNDS) on fresh data, and the file itself
+ * is run three separate times by the auditor, so a pass is reproducible.
+ * No external service is touched: timesheet-routes / app-routes read only
+ * Postgres; nothing here writes to Splose, Outlook, Xero or email.
+ *
+ * Tests whose name starts with "BUG TIMESHEETS-n" assert the EXPECTED
+ * behaviour and currently FAIL — the fixer turns them green.
+ * Tests whose name starts with "DECISION TIMESHEETS-n" pin today's behaviour
+ * (they pass) for an owner decision; change them only if the owner decides so.
+ */
+
+const express = require('express');
+const session = require('express-session');
+const bodyParser = require('body-parser');
+const request = require('supertest');
+const bcrypt = require('bcryptjs');
+
+const { db, truncateAll, seedUser, seedOrganisation, closePool } = require('./helpers');
+
+const PASSWORD = 'WfaTimesheetPass1';
+const ROUNDS = [[1], [2], [3]];
+
+// One long-lived listener per test (not supertest's per-request ephemeral
+// server): on a busy shared machine ephemeral-port reuse produced stray
+// 404s / ETIMEDOUT that had nothing to do with the app.
+let server;
+function buildApp() {
+  const app = express();
+  app.use(bodyParser.json());
+  app.use(session({ secret: process.env.SESSION_SECRET, resave: false, saveUninitialized: false, cookie: { secure: false } }));
+  app.use('/', require('../../auth'));
+  app.use('/', require('../../app-routes'));
+  app.use('/', require('../../timesheet-routes'));
+  server = app.listen(0, '127.0.0.1');
+  return server;
+}
+
+async function login(app, overrides) {
+  const u = await seedUser({ password_hash: await bcrypt.hash(PASSWORD, 4), ...overrides });
+  const agent = request.agent(app);
+  const res = await agent.post('/api/auth/login').send({ email: u.email, password: PASSWORD });
+  expect(res.status).toBe(200);
+  return { agent, user: u };
+}
+const asContractor = id => db.pool.query(`UPDATE users SET employment_type = 'contractor' WHERE id = $1`, [id]);
+
+// Weeks well in the past, Perth-local Mondays. Each round uses its own week.
+const WEEKS = { 1: '2026-11-02', 2: '2026-11-09', 3: '2026-11-16' };
+const utc = (date, hm) => new Date(`${date}T${hm}:00+08:00`).toISOString();
+const plusDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+
+async function block(user, { date, start = '09:00', minutes = 60, type = 'therapy', status = 'confirmed', booking }) {
+  const s = utc(date, start);
+  const e = new Date(Date.parse(s) + minutes * 60000).toISOString();
+  const { rows: [ev] } = await db.pool.query(
+    `INSERT INTO events (user_id, title, start_time, end_time, event_type, status, client_id, client_name, custom_metadata, organisation_id)
+     VALUES ($1, 'Block', $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+    [user.id, s, e, type, status, booking && booking.clientId ? booking.clientId : null,
+      booking && booking.clientName ? booking.clientName : null,
+      JSON.stringify(booking ? { booking } : {}), user.organisation_id]);
+  return ev.id;
+}
+
+let app, org, owner, hui;
+beforeEach(async () => {
+  await truncateAll();
+  require('../../auth')._resetLoginRateLimit();
+  app = buildApp();
+  org = await seedOrganisation('Opal');
+  owner = await login(app, { role: 'owner', organisation_id: org.id, name: 'Ann Owner' });
+  hui = await login(app, { role: 'therapist', organisation_id: org.id, name: 'Hui Hui Lim' });
+  await asContractor(hui.user.id);
+});
+afterEach(done => { if (!server) return done(); if (server.closeAllConnections) server.closeAllConnections(); server.close(() => done()); });
+afterAll(async () => { require('../../auth')._resetLoginRateLimit(); await closePool(); });
+
+async function openWeek(agent, date) {
+  const res = await agent.get(`/api/timesheets/me/week?date=${date}`);
+  expect(res.status).toBe(200);
+  return res.body.timesheet;
+}
+const allLines = s => [...s.clients.flatMap(c => c.lines), ...s.overheads];
+const lineOf = (sheet, clientId, activity) => {
+  const lines = clientId ? (sheet.clients.find(c => c.clientId === clientId) || { lines: [] }).lines : sheet.overheads;
+  return lines.find(l => l.activity === activity);
+};
+async function draftWithAdmin(week, hours = 1) {
+  const s = await openWeek(hui.agent, week);
+  const r = await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ clientId: null, activity: 'Admin' });
+  expect(r.status).toBe(200);
+  await hui.agent.put(`/api/timesheets/${s.id}/lines/${r.body.lineId}/days/0`).send({ hours }).expect(200);
+  return { id: s.id, lineId: r.body.lineId };
+}
+async function submitted(week, hours = 1) {
+  const d = await draftWithAdmin(week, hours);
+  const r = await hui.agent.post(`/api/timesheets/${d.id}/submit`);
+  expect(r.status).toBe(200);
+  expect(r.body.timesheet.status).toBe('pending');
+  return d;
+}
+async function statusOf(id) {
+  const { rows: [r] } = await db.pool.query(`SELECT status, owner_comment, decided_by, decided_at, submitted_at, revoked_at FROM timesheets WHERE id = $1`, [id]);
+  return r;
+}
+async function auditActions(id) {
+  const { rows } = await db.pool.query(`SELECT action, actor_user_id, metadata FROM audit_logs WHERE target_id = $1 ORDER BY created_at, id`, [id]);
+  return rows;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+describe.each(ROUNDS)('round %i — employee: create, edit, submit', (round) => {
+  const WEEK = WEEKS[round];
+
+  test('WF-1 create: any date in the week opens the same single sheet (no duplicate periods)', async () => {
+    const ids = new Set();
+    for (let i = 0; i < 7; i++) ids.add((await openWeek(hui.agent, plusDays(WEEK, i))).id);
+    expect(ids.size).toBe(1);
+    const s = await openWeek(hui.agent, WEEK);
+    expect(s).toMatchObject({ status: 'draft', editable: true, weekStart: WEEK });
+    expect(s.days.map(d => d.date)).toEqual([0, 1, 2, 3, 4, 5, 6].map(i => plusDays(WEEK, i)));
+    const { rows } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM timesheets WHERE user_id = $1`, [hui.user.id]);
+    expect(rows[0].n).toBe(1);
+  });
+
+  test('WF-2 concurrent first opens of one week make one sheet and one set of auto lines', async () => {
+    await block(hui.user, { date: WEEK, minutes: 60, booking: { kind: 'therapy', group: 'direct', clientId: '1' + round, clientName: 'Client R' } });
+    const res = await Promise.all([1, 2, 3, 4].map(() => hui.agent.get(`/api/timesheets/me/week?date=${WEEK}`)));
+    expect(res.map(r => r.status)).toEqual([200, 200, 200, 200]);
+    expect(new Set(res.map(r => r.body.timesheet.id)).size).toBe(1);
+    const { rows } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM timesheet_lines WHERE timesheet_id = $1`, [res[0].body.timesheet.id]);
+    expect(rows[0].n).toBe(1);
+  });
+
+  test('WF-3 auto-fill maths: split multi-client nf2f, travel legs, cancelled/lunch excluded, totals add up', async () => {
+    const e1 = await block(hui.user, { date: WEEK, minutes: 50, booking: { kind: 'therapy', group: 'direct', clientId: 'A', clientName: 'Alpha' } });
+    // 25 minutes of case noting for two clients → 13 + 12 minutes
+    await block(hui.user, { date: plusDays(WEEK, 1), minutes: 25, type: 'report', booking: { kind: 'case-noting', group: 'nf2f', clients: [{ clientId: 'A', clientName: 'Alpha' }, { clientId: 'B', clientName: 'Beta' }] } });
+    await block(hui.user, { date: plusDays(WEEK, 2), minutes: 120, status: 'cancelled', booking: { kind: 'therapy', group: 'direct', clientId: 'A', clientName: 'Alpha' } });
+    await block(hui.user, { date: plusDays(WEEK, 2), start: '12:00', minutes: 30, booking: { kind: 'lunch' } });
+    await db.pool.query(
+      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side)
+       VALUES ($1, $2, 'home', 'a', 'Home', 'A', 20, $3, 'before'), ($1, $4, 'x', 'y', 'X', 'Y', 15, NULL, 'before')`,
+      [hui.user.id, WEEK, e1, plusDays(WEEK, 3)]);
+    const s = await openWeek(hui.agent, WEEK);
+    expect(lineOf(s, 'A', 'Direct session').hours).toEqual([0.83, 0, 0, 0, 0, 0, 0]);
+    expect(lineOf(s, 'A', 'Case noting').hours).toEqual([0, 0.22, 0, 0, 0, 0, 0]);
+    expect(lineOf(s, 'B', 'Case noting').hours).toEqual([0, 0.2, 0, 0, 0, 0, 0]);
+    expect(lineOf(s, 'A', 'Travel').hours).toEqual([0.33, 0, 0, 0, 0, 0, 0]);
+    expect(lineOf(s, null, 'Travel').hours).toEqual([0, 0, 0, 0.25, 0, 0, 0]);
+    // Totals are the sum of the cells as shown
+    const cells = allLines(s);
+    const days = [0, 1, 2, 3, 4, 5, 6].map(i => Math.round(cells.reduce((a, l) => a + l.hours[i], 0) * 100) / 100);
+    expect(s.totals.days).toEqual(days);
+    expect(s.totals.week).toBe(Math.round(days.reduce((a, b) => a + b, 0) * 100) / 100);
+    for (const l of cells) expect(l.total).toBe(Math.round(l.hours.reduce((a, b) => a + b, 0) * 100) / 100);
+  });
+
+  test('WF-4 Perth week boundary: Sun 23:30 counts in this week, next Mon 00:30 does not', async () => {
+    await block(hui.user, { date: plusDays(WEEK, 6), start: '23:00', minutes: 30, type: 'admin' });
+    await block(hui.user, { date: plusDays(WEEK, 7), start: '00:30', minutes: 45, type: 'admin' });
+    await block(hui.user, { date: plusDays(WEEK, -1), start: '23:00', minutes: 45, type: 'admin' });
+    const s = await openWeek(hui.agent, WEEK);
+    expect(lineOf(s, null, 'Admin').hours).toEqual([0, 0, 0, 0, 0, 0, 0.5]);
+    expect(s.totals.week).toBe(0.5);
+  });
+
+  test('WF-5 edit cells: valid values save, totals follow, invalid values 400 and keep the previous value', async () => {
+    const { id, lineId } = await draftWithAdmin(WEEK, 2);
+    let r = await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/6`).send({ hours: '.5' });
+    expect(r.status).toBe(200);
+    expect(r.body.timesheet.totals).toEqual({ days: [2, 0, 0, 0, 0, 0, 0.5], week: 2.5 });
+    r = await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/3`).send({ hours: 24 });
+    expect(r.status).toBe(200);
+    for (const bad of ['24.01', '1e1', '1,5', 'abc', -1, true, [], {}, null]) {
+      expect((await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/1`).send({ hours: bad })).status).toBe(400);
+    }
+    for (const day of ['7', '-1', 'x', '1.5']) {
+      expect((await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/${day}`).send({ hours: 1 })).status).toBe(400);
+    }
+    const s = await openWeek(hui.agent, WEEK);
+    expect(lineOf(s, null, 'Admin').hours).toEqual([2, 0, 0, 24, 0, 0, 0.5]);
+  });
+
+  test('WF-6 lines: add under client / overheads; refuse client-only activity in overheads, unknown client, unknown activity; delete own only', async () => {
+    await block(hui.user, { date: WEEK, booking: { kind: 'therapy', group: 'direct', clientId: 'C', clientName: 'Gamma' } });
+    const s = await openWeek(hui.agent, WEEK);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ clientId: null, activity: 'Direct session' })).status).toBe(400);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ clientId: 'Z', activity: 'Admin' })).status).toBe(400);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Lunch' })).status).toBe(400);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({})).status).toBe(400);
+    const r = await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ clientId: 'C', activity: 'Report writing' });
+    expect(r.status).toBe(200);
+    expect(lineOf(r.body.timesheet, 'C', 'Report writing')).toMatchObject({ source: 'manual', deletable: true });
+    const auto = lineOf(r.body.timesheet, 'C', 'Direct session');
+    expect(auto.deletable).toBe(false);
+    expect((await hui.agent.delete(`/api/timesheets/${s.id}/lines/${auto.id}`)).status).toBe(409);
+    expect((await hui.agent.delete(`/api/timesheets/${s.id}/lines/${r.body.lineId}`)).status).toBe(200);
+    expect((await hui.agent.delete(`/api/timesheets/${s.id}/lines/${r.body.lineId}`)).status).toBe(404);
+    expect((await hui.agent.delete(`/api/timesheets/${s.id}/lines/not-a-uuid`)).status).toBe(404);
+  });
+
+  test('WF-7 a line id from another sheet cannot be edited or deleted through this sheet', async () => {
+    const a = await draftWithAdmin(WEEK);
+    const b = await draftWithAdmin(plusDays(WEEK, 21));
+    expect((await hui.agent.put(`/api/timesheets/${a.id}/lines/${b.lineId}/days/0`).send({ hours: 9 })).status).toBe(404);
+    expect((await hui.agent.delete(`/api/timesheets/${a.id}/lines/${b.lineId}`)).status).toBe(404);
+    const s = await openWeek(hui.agent, plusDays(WEEK, 21));
+    expect(lineOf(s, null, 'Admin').hours[0]).toBe(1);
+  });
+
+  test('WF-8 refill: draft follows the calendar, her edited cells are kept, an un-edited auto line disappears with its block', async () => {
+    const id1 = await block(hui.user, { date: WEEK, booking: { kind: 'therapy', group: 'direct', clientId: 'D', clientName: 'Delta' } });
+    const id2 = await block(hui.user, { date: plusDays(WEEK, 1), type: 'admin' });
+    let s = await openWeek(hui.agent, WEEK);
+    const direct = lineOf(s, 'D', 'Direct session');
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${direct.id}/days/0`).send({ hours: 0.75 }).expect(200);
+    await db.pool.query(`UPDATE events SET status = 'cancelled' WHERE id = ANY($1::uuid[])`, [[id1, id2]]);
+    s = await openWeek(hui.agent, WEEK);
+    expect(lineOf(s, 'D', 'Direct session').hours).toEqual([0.75, 0, 0, 0, 0, 0, 0]);
+    expect(lineOf(s, null, 'Admin')).toBeUndefined();
+  });
+
+  test('WF-9 submit → pending, submitted_at set, audited; listed for her and for the owner', async () => {
+    const { id } = await submitted(WEEK, 3.25);
+    const row = await statusOf(id);
+    expect(row.status).toBe('pending');
+    expect(row.submitted_at).toBeTruthy();
+    expect((await auditActions(id)).map(a => a.action)).toEqual(['timesheet.submitted']);
+    const mine = (await hui.agent.get('/api/timesheets/me')).body;
+    expect(mine.access).toBe('full');
+    expect(mine.timesheets).toEqual([expect.objectContaining({ id, status: 'pending', weekTotal: 3.25 })]);
+    const review = (await owner.agent.get('/api/timesheets/review')).body.timesheets;
+    expect(review).toEqual([expect.objectContaining({ id, status: 'pending', weekTotal: 3.25, userName: 'Hui Hui Lim', employmentType: 'contractor' })]);
+    const people = (await owner.agent.get('/api/admin/people')).body.people;
+    expect(people.find(p => p.id === hui.user.id)).toMatchObject({ employmentType: 'contractor', pendingTimesheets: 1 });
+  });
+
+  test('WF-10 double submit: sequential second submit 409; four concurrent submits → exactly one 200', async () => {
+    const { id } = await submitted(WEEK);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(409);
+    const d = await draftWithAdmin(plusDays(WEEK, 7));
+    const res = await Promise.all([1, 2, 3, 4].map(() => hui.agent.post(`/api/timesheets/${d.id}/submit`)));
+    expect(res.map(r => r.status).sort()).toEqual([200, 409, 409, 409]);
+    expect((await auditActions(d.id)).filter(a => a.action === 'timesheet.submitted')).toHaveLength(1);
+  });
+
+  test('WF-11 pending is read-only and the calendar no longer changes it', async () => {
+    await block(hui.user, { date: WEEK, type: 'admin', minutes: 60 });
+    const s = await openWeek(hui.agent, WEEK);
+    await hui.agent.post(`/api/timesheets/${s.id}/submit`).expect(200);
+    await block(hui.user, { date: plusDays(WEEK, 2), type: 'admin', minutes: 120 });
+    const again = await openWeek(hui.agent, WEEK);
+    expect(again).toMatchObject({ status: 'pending', editable: false });
+    expect(again.totals.week).toBe(1);
+    const line = lineOf(again, null, 'Admin');
+    expect((await hui.agent.put(`/api/timesheets/${s.id}/lines/${line.id}/days/0`).send({ hours: 2 })).status).toBe(409);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' })).status).toBe(409);
+    expect((await hui.agent.delete(`/api/timesheets/${s.id}/lines/${line.id}`)).status).toBe(409);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+describe.each(ROUNDS)('round %i — owner decisions and amendments', (round) => {
+  const WEEK = WEEKS[round];
+
+  test('WF-12 approve: locked for both sides; approve twice / reject / revoke / submit → 409; audited', async () => {
+    const { id, lineId } = await submitted(WEEK);
+    const r = await owner.agent.post(`/api/timesheets/${id}/approve`);
+    expect(r.status).toBe(200);
+    expect(r.body.timesheet).toMatchObject({ status: 'approved', editable: false });
+    const row = await statusOf(id);
+    expect(row.decided_by).toBe(owner.user.id);
+    expect(row.decided_at).toBeTruthy();
+    expect((await owner.agent.post(`/api/timesheets/${id}/approve`)).status).toBe(409);
+    expect((await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'x' })).status).toBe(409);
+    expect((await hui.agent.post(`/api/timesheets/${id}/revoke`)).status).toBe(409);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(409);
+    expect((await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 5 })).status).toBe(409);
+    expect((await hui.agent.post(`/api/timesheets/${id}/lines`).send({ activity: 'Admin' })).status).toBe(409);
+    expect((await auditActions(id)).map(a => a.action)).toEqual(['timesheet.submitted', 'timesheet.approved']);
+    expect((await statusOf(id)).status).toBe('approved');
+  });
+
+  test('WF-13 reject with reason → she sees the reason, amends, resubmits; owner re-approves; audit trail complete', async () => {
+    const { id, lineId } = await submitted(WEEK);
+    const r = await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: '  Tuesday looks short  ' });
+    expect(r.body.timesheet).toMatchObject({ status: 'rejected', ownerComment: 'Tuesday looks short' });
+    const seen = (await hui.agent.get(`/api/timesheets/${id}`)).body.timesheet;
+    expect(seen).toMatchObject({ status: 'rejected', editable: true, ownerComment: 'Tuesday looks short' });
+    expect((await hui.agent.get('/api/timesheets/me')).body.timesheets[0]).toMatchObject({ status: 'rejected', ownerComment: 'Tuesday looks short' });
+    await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/1`).send({ hours: 4 }).expect(200);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).body.timesheet.status).toBe('pending');
+    const forOwner = (await owner.agent.get(`/api/timesheets/${id}`)).body.timesheet;
+    expect(forOwner.totals.week).toBe(5);
+    const a = await owner.agent.post(`/api/timesheets/${id}/approve`);
+    expect(a.body.timesheet).toMatchObject({ status: 'approved', ownerComment: null });
+    expect((await auditActions(id)).map(x => x.action)).toEqual(['timesheet.submitted', 'timesheet.rejected', 'timesheet.submitted', 'timesheet.approved']);
+  });
+
+  test('WF-14 reject with no / blank comment stores null; a 2,000+ char comment is cut to 2,000', async () => {
+    const { id } = await submitted(WEEK);
+    expect((await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: '   ' })).body.timesheet.ownerComment).toBeNull();
+    await hui.agent.post(`/api/timesheets/${id}/submit`).expect(200);
+    const long = 'x'.repeat(2500);
+    expect((await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: long })).body.timesheet.ownerComment).toHaveLength(2000);
+  });
+
+  test('WF-15 revoke (withdraw) → revoked stays in the owner\'s view; owner cannot decide it; she amends + resubmits', async () => {
+    const { id, lineId } = await submitted(WEEK);
+    const r = await hui.agent.post(`/api/timesheets/${id}/revoke`);
+    expect(r.body.timesheet).toMatchObject({ status: 'revoked', editable: true });
+    expect((await statusOf(id)).revoked_at).toBeTruthy();
+    expect((await owner.agent.get('/api/timesheets/review')).body.timesheets).toEqual([expect.objectContaining({ id, status: 'revoked' })]);
+    for (const a of ['approve', 'reject', 'unapprove']) expect((await owner.agent.post(`/api/timesheets/${id}/${a}`)).status).toBe(409);
+    expect((await hui.agent.post(`/api/timesheets/${id}/revoke`)).status).toBe(409);
+    await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/2`).send({ hours: 1.5 }).expect(200);
+    const sub = await hui.agent.post(`/api/timesheets/${id}/submit`);
+    expect(sub.body.timesheet.status).toBe('pending');
+    expect((await statusOf(id)).revoked_at).toBeNull();
+    expect((await auditActions(id)).map(x => x.action)).toEqual(['timesheet.submitted', 'timesheet.revoked', 'timesheet.submitted']);
+  });
+
+  test('WF-16 unapprove → pending; decided fields cleared; she revokes, amends, resubmits; owner re-approves', async () => {
+    const { id, lineId } = await submitted(WEEK);
+    await owner.agent.post(`/api/timesheets/${id}/approve`).expect(200);
+    const u = await owner.agent.post(`/api/timesheets/${id}/unapprove`);
+    expect(u.body.timesheet.status).toBe('pending');
+    const row = await statusOf(id);
+    expect(row.decided_at).toBeNull();
+    expect(row.decided_by).toBeNull();
+    expect((await owner.agent.post(`/api/timesheets/${id}/unapprove`)).status).toBe(409);
+    await hui.agent.post(`/api/timesheets/${id}/revoke`).expect(200);
+    await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 7 }).expect(200);
+    await hui.agent.post(`/api/timesheets/${id}/submit`).expect(200);
+    const re = await owner.agent.post(`/api/timesheets/${id}/approve`);
+    expect(re.body.timesheet).toMatchObject({ status: 'approved' });
+    expect(re.body.timesheet.totals.week).toBe(7);
+    expect((await auditActions(id)).map(x => x.action)).toEqual([
+      'timesheet.submitted', 'timesheet.approved', 'timesheet.unapproved', 'timesheet.revoked', 'timesheet.submitted', 'timesheet.approved']);
+  });
+
+  test('WF-17 races: approve vs reject vs her revoke on one pending sheet → exactly one wins', async () => {
+    const { id } = await submitted(WEEK);
+    const res = await Promise.all([
+      owner.agent.post(`/api/timesheets/${id}/approve`),
+      owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'no' }),
+      hui.agent.post(`/api/timesheets/${id}/revoke`),
+    ]);
+    expect(res.map(r => r.status).filter(s => s === 200)).toHaveLength(1);
+    expect(res.map(r => r.status).filter(s => s === 409)).toHaveLength(2);
+    const decisions = (await auditActions(id)).filter(a => a.action !== 'timesheet.submitted');
+    expect(decisions).toHaveLength(1);
+  });
+
+  test('WF-18 a rejected sheet refills from the calendar when she reopens it (edits kept)', async () => {
+    await block(hui.user, { date: WEEK, type: 'admin', minutes: 60 });
+    const s = await openWeek(hui.agent, WEEK);
+    await hui.agent.post(`/api/timesheets/${s.id}/submit`).expect(200);
+    await owner.agent.post(`/api/timesheets/${s.id}/reject`).send({ comment: 'missing Wednesday' }).expect(200);
+    await block(hui.user, { date: plusDays(WEEK, 2), type: 'admin', minutes: 90 });
+    const again = (await hui.agent.get(`/api/timesheets/${s.id}`)).body.timesheet;
+    expect(lineOf(again, null, 'Admin').hours).toEqual([1, 0, 1.5, 0, 0, 0, 0]);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+describe.each(ROUNDS)('round %i — who can see and do what', (round) => {
+  const WEEK = WEEKS[round];
+
+  test('WF-19 contractor cannot approve/reject/unapprove her own, cannot open the review list or anyone\'s history', async () => {
+    const { id } = await submitted(WEEK);
+    for (const a of ['approve', 'reject', 'unapprove']) expect((await hui.agent.post(`/api/timesheets/${id}/${a}`)).status).toBe(403);
+    expect((await hui.agent.get('/api/timesheets/review')).status).toBe(403);
+    expect((await hui.agent.get(`/api/timesheets/user/${hui.user.id}`)).status).toBe(403);
+    expect((await hui.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(403);
+    expect((await statusOf(id)).status).toBe('pending');
+  });
+
+  test('WF-20 another contractor gets 404 for every operation on her sheet and sees only her own list', async () => {
+    const { id, lineId } = await submitted(WEEK);
+    const other = await login(app, { role: 'therapist', organisation_id: org.id, name: 'Other' });
+    await asContractor(other.user.id);
+    expect((await other.agent.get(`/api/timesheets/${id}`)).status).toBe(404);
+    expect((await other.agent.post(`/api/timesheets/${id}/revoke`)).status).toBe(404);
+    expect((await other.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(404);
+    expect((await other.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 2 })).status).toBe(404);
+    expect((await other.agent.delete(`/api/timesheets/${id}/lines/${lineId}`)).status).toBe(404);
+    expect((await other.agent.post(`/api/timesheets/${id}/lines`).send({ activity: 'Admin' })).status).toBe(404);
+    expect((await other.agent.get('/api/timesheets/me')).body.timesheets).toEqual([]);
+    expect((await statusOf(id)).status).toBe('pending');
+  });
+
+  test('WF-21 owner cannot edit, add, delete, submit or revoke on her behalf', async () => {
+    const { id, lineId } = await draftWithAdmin(WEEK);
+    expect((await owner.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 2 })).status).toBe(403);
+    expect((await owner.agent.post(`/api/timesheets/${id}/lines`).send({ activity: 'Admin' })).status).toBe(403);
+    expect((await owner.agent.delete(`/api/timesheets/${id}/lines/${lineId}`)).status).toBe(403);
+    expect((await owner.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(403);
+    await hui.agent.post(`/api/timesheets/${id}/submit`).expect(200);
+    expect((await owner.agent.post(`/api/timesheets/${id}/revoke`)).status).toBe(403);
+    expect((await owner.agent.get('/api/timesheets/me')).body).toEqual({ access: 'none', timesheets: [] });
+    expect((await owner.agent.get(`/api/timesheets/me/week?date=${WEEK}`)).status).toBe(403);
+  });
+
+  test('WF-22 admin is not the owner: cannot approve, review, see history, open her sheet or flip the switch', async () => {
+    const { id } = await submitted(WEEK);
+    const admin = await login(app, { role: 'admin', organisation_id: org.id });
+    for (const a of ['approve', 'reject', 'unapprove']) expect((await admin.agent.post(`/api/timesheets/${id}/${a}`)).status).toBe(403);
+    expect((await admin.agent.get('/api/timesheets/review')).status).toBe(403);
+    expect((await admin.agent.get(`/api/timesheets/user/${hui.user.id}`)).status).toBe(403);
+    expect((await admin.agent.get(`/api/timesheets/${id}`)).status).toBe(404);
+    expect((await admin.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' })).status).toBe(403);
+  });
+
+  test('WF-23 an owner of another organisation sees nothing and can decide nothing', async () => {
+    const { id } = await submitted(WEEK);
+    const org2 = await seedOrganisation('Elsewhere');
+    const owner2 = await login(app, { role: 'owner', organisation_id: org2.id });
+    expect((await owner2.agent.get('/api/timesheets/review')).body.timesheets).toEqual([]);
+    expect((await owner2.agent.get(`/api/timesheets/${id}`)).status).toBe(404);
+    for (const a of ['approve', 'reject', 'unapprove']) expect((await owner2.agent.post(`/api/timesheets/${id}/${a}`)).status).toBe(404);
+    expect((await owner2.agent.get(`/api/timesheets/user/${hui.user.id}`)).status).toBe(404);
+    expect((await owner2.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' })).status).toBe(404);
+    expect((await statusOf(id)).status).toBe('pending');
+  });
+
+  test('WF-24 signed-out requests get 401 on every timesheet route', async () => {
+    const { id, lineId } = await draftWithAdmin(WEEK);
+    const anon = request(app);
+    expect((await anon.get('/api/timesheets/me')).status).toBe(401);
+    expect((await anon.get(`/api/timesheets/me/week?date=${WEEK}`)).status).toBe(401);
+    expect((await anon.get('/api/timesheets/review')).status).toBe(401);
+    expect((await anon.get(`/api/timesheets/${id}`)).status).toBe(401);
+    expect((await anon.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 1 })).status).toBe(401);
+    expect((await anon.post(`/api/timesheets/${id}/submit`)).status).toBe(401);
+    expect((await anon.post(`/api/timesheets/${id}/approve`)).status).toBe(401);
+    expect((await anon.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' })).status).toBe(401);
+  });
+
+  test('WF-25 a deactivated contractor is signed out of timesheets immediately', async () => {
+    const { id } = await draftWithAdmin(WEEK);
+    await db.pool.query(`UPDATE users SET is_active = FALSE WHERE id = $1`, [hui.user.id]);
+    expect((await hui.agent.get(`/api/timesheets/${id}`)).status).toBe(401);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(401);
+  });
+
+  test('WF-26 owner history: every sheet incl. drafts; review list excludes drafts; owner open does not rewrite a draft', async () => {
+    await block(hui.user, { date: WEEK, type: 'admin', minutes: 60 });
+    const d = await openWeek(hui.agent, WEEK);
+    const p = await submitted(plusDays(WEEK, 7));
+    const hist = (await owner.agent.get(`/api/timesheets/user/${hui.user.id}`)).body;
+    expect(hist.user).toMatchObject({ id: hui.user.id, name: 'Hui Hui Lim', employmentType: 'contractor' });
+    expect(hist.timesheets.map(t => t.id).sort()).toEqual([d.id, p.id].sort());
+    expect((await owner.agent.get('/api/timesheets/review')).body.timesheets.map(t => t.id)).toEqual([p.id]);
+    await block(hui.user, { date: plusDays(WEEK, 1), type: 'admin', minutes: 60 });
+    expect((await owner.agent.get(`/api/timesheets/${d.id}`)).body.timesheet.totals.week).toBe(1);
+    expect((await owner.agent.get('/api/timesheets/user/not-a-uuid')).status).toBe(404);
+    expect((await owner.agent.get('/api/timesheets/not-a-uuid')).status).toBe(404);
+    expect((await owner.agent.get('/api/timesheets/00000000-0000-4000-8000-000000000000')).status).toBe(404);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+describe.each(ROUNDS)('round %i — the Contractor / Full time switch', (round) => {
+  const WEEK = WEEKS[round];
+
+  test('WF-27 switch to full time with a pending sheet: pending-only; resolved → none; back to contractor restores history', async () => {
+    const draft = await draftWithAdmin(plusDays(WEEK, 14));
+    const { id } = await submitted(WEEK);
+    await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
+    const me = (await hui.agent.get('/api/timesheets/me')).body;
+    expect(me.access).toBe('pending-only');
+    expect(me.timesheets.map(t => t.id)).toEqual([id]);
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${WEEK}`)).body.timesheet.id).toBe(id);
+    expect((await hui.agent.get(`/api/timesheets/${draft.id}`)).status).toBe(403);
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, 14)}`)).status).toBe(403);
+    await owner.agent.post(`/api/timesheets/${id}/approve`).expect(200);
+    expect((await hui.agent.get('/api/timesheets/me')).body.access).toBe('none');
+    await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'contractor' }).expect(200);
+    const back = (await hui.agent.get('/api/timesheets/me')).body;
+    expect(back.access).toBe('full');
+    expect(back.timesheets.map(t => t.id).sort()).toEqual([id, draft.id].sort());
+    const { rows } = await db.pool.query(`SELECT metadata FROM audit_logs WHERE action = 'user.employment_type_changed' AND target_id = $1 ORDER BY created_at`, [hui.user.id]);
+    expect(rows.map(r => r.metadata.employmentType)).toEqual(['full_time', 'contractor']);
+  });
+
+  test('WF-28 the switch: bad type 400, bad id 404, never on an owner', async () => {
+    expect((await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'casual' })).status).toBe(400);
+    expect((await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({})).status).toBe(400);
+    expect((await owner.agent.patch('/api/admin/users/nope/employment-type').send({ employmentType: 'full_time' })).status).toBe(404);
+    expect((await owner.agent.patch(`/api/admin/users/${owner.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(404);
+  });
+
+  test('DECISION TIMESHEETS-1 a full-time person who revokes her last pending sheet can never resubmit it (stranded as Revoked)', async () => {
+    const { id } = await submitted(WEEK);
+    await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
+    expect((await hui.agent.post(`/api/timesheets/${id}/revoke`)).status).toBe(200);
+    // Today: she has lost access to it, the owner cannot act on a revoked sheet.
+    expect((await hui.agent.get('/api/timesheets/me')).body.access).toBe('none');
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).status).toBe(403);
+    for (const a of ['approve', 'reject']) expect((await owner.agent.post(`/api/timesheets/${id}/${a}`)).status).toBe(409);
+    expect((await statusOf(id)).status).toBe('revoked');
+  });
+
+  test('DECISION TIMESHEETS-1b a full-time person whose pending sheet is rejected never sees the reason and cannot amend', async () => {
+    const { id } = await submitted(WEEK);
+    await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
+    await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'Please fix Monday' }).expect(200);
+    expect((await hui.agent.get('/api/timesheets/me')).body).toEqual({ access: 'none', timesheets: [] });
+    expect((await hui.agent.get(`/api/timesheets/${id}`)).status).toBe(403);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+describe.each(ROUNDS)('round %i — edge input and open questions', (round) => {
+  const WEEK = WEEKS[round];
+
+  test('WF-29 bad week dates are refused with 400', async () => {
+    for (const d of ['2026-02-30', '2026-13-01', '26-11-02', 'yesterday', '2026-11-02T00:00']) {
+      expect((await hui.agent.get(`/api/timesheets/me/week?date=${encodeURIComponent(d)}`)).status).toBe(400);
+    }
+  });
+
+  test('BUG TIMESHEETS-2 a year-0000 date is refused with 400, not a 500', async () => {
+    const r = await hui.agent.get('/api/timesheets/me/week?date=0000-01-05');
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('date must be YYYY-MM-DD');
+  });
+
+  test('DECISION TIMESHEETS-3 an empty (0.00 h) sheet can be submitted and approved', async () => {
+    const s = await openWeek(hui.agent, WEEK);
+    expect(s.totals.week).toBe(0);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).status).toBe(200);
+    expect((await owner.agent.post(`/api/timesheets/${s.id}/approve`)).status).toBe(200);
+  });
+
+  test('DECISION TIMESHEETS-4 a future week (and a far-future one) can be opened and submitted before it happens', async () => {
+    const far = await openWeek(hui.agent, '2999-01-07');
+    expect(far.status).toBe('draft');
+    expect(new Date(far.weekStart + 'T00:00:00Z').getUTCDay()).toBe(1);
+    expect((await hui.agent.post(`/api/timesheets/${far.id}/submit`)).status).toBe(200);
+  });
+
+  test('DECISION TIMESHEETS-5 one day can total more than 24 hours across lines', async () => {
+    const s = await openWeek(hui.agent, WEEK);
+    const a = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' })).body.lineId;
+    const b = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Supervision' })).body.lineId;
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/0`).send({ hours: 20 }).expect(200);
+    const r = await hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/0`).send({ hours: 20 });
+    expect(r.status).toBe(200);
+    expect(r.body.timesheet.totals.days[0]).toBe(40);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).status).toBe(200);
+  });
+
+  test('DECISION TIMESHEETS-6 the same activity can appear twice under one heading (manual duplicate of a line)', async () => {
+    const s = await openWeek(hui.agent, WEEK);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' })).status).toBe(200);
+    const r = await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' });
+    expect(r.status).toBe(200);
+    expect(r.body.timesheet.overheads.filter(l => l.activity === 'Admin')).toHaveLength(2);
+  });
+
+  test('DECISION TIMESHEETS-7 no notification reaches the owner on submit, or the therapist on approve/reject', async () => {
+    const { id } = await submitted(WEEK);
+    await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'fix' }).expect(200);
+    const { rows } = await db.pool.query(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name ILIKE '%notification%'`);
+    for (const t of rows) {
+      const { rows: [c] } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM ${t.table_name}`);
+      expect(c.n).toBe(0);
+    }
+  });
+});

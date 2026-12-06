@@ -83,7 +83,12 @@ const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 /** Minutes → hours to 2 dp (35 → 0.58, 90 → 1.5). */
 const minutesToHours = m => r2((Number(m) || 0) / 60);
 
-/** The Monday of the Perth week holding `date` (YYYY-MM-DD, default today). null if invalid. */
+/**
+ * The Monday of the Perth week holding `date` (YYYY-MM-DD, default today). null if invalid.
+ * Also null when that Monday falls before 0001-01-01: JavaScript accepts year 0
+ * but Postgres DATE does not, so such a week could never be stored.
+ */
+const MIN_WEEK_START = '0001-01-01';
 function weekStartOf(date, now = new Date()) {
   let d = date;
   if (d == null || d === '') d = iso(now.getTime() + PERTH_OFFSET_MS);
@@ -91,7 +96,8 @@ function weekStartOf(date, now = new Date()) {
   const t = Date.parse(d + 'T00:00:00Z');
   if (!Number.isFinite(t) || iso(t) !== d) return null;
   const dow = new Date(t).getUTCDay();
-  return iso(t - ((dow + 6) % 7) * DAY_MS);
+  const monday = iso(t - ((dow + 6) % 7) * DAY_MS);
+  return monday < MIN_WEEK_START ? null : monday;
 }
 
 /** Perth local date (YYYY-MM-DD) of a UTC timestamp. */

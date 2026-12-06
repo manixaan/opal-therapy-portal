@@ -41,6 +41,11 @@ describe('week', () => {
     expect(TS.weekStartOf('2026-11-30')).toBe(WEEK);
     expect(TS.weekStartOf('2026-13-01')).toBeNull();
     expect(TS.weekStartOf('nope')).toBeNull();
+    // Year 0 parses in JS but Postgres DATE rejects it (TIMESHEETS-2).
+    expect(TS.weekStartOf('0000-01-05')).toBeNull();
+    expect(TS.weekStartOf('0000-12-31')).toBeNull();
+    expect(TS.weekStartOf('0001-01-01')).toBe('0001-01-01'); // a Monday
+    expect(TS.weekStartOf('0001-01-07')).toBe('0001-01-01');
   });
 });
 
