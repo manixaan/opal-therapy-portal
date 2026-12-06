@@ -8,6 +8,7 @@
  *   POST /api/sync-settings/:direction/plan       what "Sync now" would do — reads only, writes nothing
  *   POST /api/sync-settings/:direction/apply      { decisions: [{ key, action, counterpartId? }] }
  *   POST /api/sync-settings/outlook/pull          run the Outlook → portal catch-up now (this calendar)
+ *   POST /api/sync-settings/refresh-now           header sync pill: drop the Splose copy + my Outlook catch-up
  *   GET  /api/sync-settings/outlook/pending       my portal events not (yet) in Outlook (100)
  *   POST /api/sync-settings/outlook/retry         push them now (the Outlook push sweep, me only)
  *
@@ -136,6 +137,37 @@ router.post('/api/sync-settings/outlook/pull', safe(async (req, res) => {
   res.json({ ok: true, skipped: !!stats.skipped, upserted: stats.upserted, cancelled: stats.cancelled, removed: stats.removed, skippedOld: stats.skippedOld, errors: (stats.errors || []).length });
 }));
 
+// The header sync pill (6 Dec 2026): one click reads Splose and Outlook fresh.
+// Splose: the shared 10-minute copy is dropped so the next read is live (at most
+// once per SPLOSE_REFRESH_GAP_MS across the server, to spare Splose's rate limit).
+// Outlook: the caller's own catch-up, when Outlook → portal is not switched off.
+const SPLOSE_REFRESH_GAP_MS = 30 * 1000;
+let lastSploseRefresh = 0;
+router.post('/api/sync-settings/refresh-now', safe(async (req, res) => {
+  const userId = String(req.session.userId);
+  let splose = 'not_configured';
+  try {
+    const api = require('./splose-api');
+    if (api.isConfigured()) {
+      if (Date.now() - lastSploseRefresh < SPLOSE_REFRESH_GAP_MS) splose = 'recent';
+      else { api.invalidateCache(); lastSploseRefresh = Date.now(); splose = 'refreshed'; }
+    }
+  } catch (_) { /* Splose not set up on this server */ }
+
+  const outlook = { ran: false };
+  const effective = await prefs.effectiveOrNull(db, userId);
+  const runner = req.app.get('forceSyncRunner');
+  if (!prefs.allows(effective, 'outlook_to_portal', { manual: true })) outlook.reason = 'sync_off';
+  else if (typeof runner !== 'function') outlook.reason = 'runner_unavailable';
+  else {
+    const stats = await runner({ manual: true, userId });
+    if (stats && stats.skipped) outlook.reason = 'already_running';
+    else Object.assign(outlook, { ran: true, upserted: stats.upserted || 0, removed: stats.removed || 0, errors: (stats.errors || []).length });
+  }
+  await audit(req, 'sync_settings.refreshed_now', userId, { splose, outlookRan: outlook.ran, upserted: outlook.upserted, removed: outlook.removed });
+  res.json({ ok: true, splose, outlook });
+}));
+
 // Outlook push sweep (migration 100). Always the caller's own calendar.
 router.get('/api/sync-settings/outlook/pending', safe(async (req, res) => {
   const p = await prefs.effectiveOrNull(db, req.user.id);
@@ -190,4 +222,4 @@ router.post('/api/sync-settings/:direction/apply', safe(async (req, res) => {
 
 module.exports = router;
 module.exports._backfill = backfill;
-module.exports._resetBackfill = () => { _backfill = null; running.clear(); };
+module.exports._resetBackfill = () => { _backfill = null; running.clear(); lastSploseRefresh = 0; };

@@ -4539,7 +4539,7 @@ window.opIcon = function (name, size) {
     </div>
   </div>
   <div class="sync-pill" data-help="sync-status" id="hdr-sync-pill" style="cursor:pointer;"
-       title="Real data freshness — click to refresh now" onclick="refreshFreshnessNow(true)">
+       title="Click to sync now — pulls new clients from Splose and changes from Outlook" onclick="refreshFreshnessNow(true)">
     <span class="sync-dot" id="hdr-sync-dot"></span>
     <span id="hdr-sync-text">Checking sync…</span>
   </div>
@@ -18573,6 +18573,31 @@ async function refreshFreshnessNow(manual) {
     return;
   }
   if (manual) txt.textContent = 'Refreshing…';
+  // A click on the pill (6 Dec 2026) reads Splose and Outlook fresh, then
+  // reloads the client list and the calendar — no waiting for the 10-minute copy.
+  if (manual && window.APP_USER && window.APP_USER.role !== 'read_only') {
+    if (window.__syncPillBusy) return;
+    window.__syncPillBusy = true;
+    txt.textContent = 'Syncing with Outlook and Splose…';
+    try {
+      var rr = await fetch('/api/sync-settings/refresh-now', { method: 'POST', credentials: 'include' });
+      var r = rr.ok ? await rr.json() : null;
+      var reloads = [];
+      if (r && r.splose !== 'not_configured' && typeof loadSplosePatients === 'function') reloads.push(loadSplosePatients());
+      if (typeof loadOutlookEventsToCalendar === 'function') reloads.push(loadOutlookEventsToCalendar());
+      await Promise.all(reloads.map(function (p) { return Promise.resolve(p).catch(function () {}); }));
+      if (typeof window.showToast === 'function') {
+        if (!r) window.showToast('Sync did not run — try again in a moment', true);
+        else {
+          var said = [];
+          said.push(r.outlook && r.outlook.ran ? 'Outlook checked' : (r.outlook && r.outlook.reason === 'sync_off' ? 'Outlook sync is off' : 'Outlook already syncing'));
+          if (r.splose === 'refreshed' || r.splose === 'recent') said.push('Splose clients reloaded');
+          window.showToast('Synced — ' + said.join(' · '));
+        }
+      }
+    } catch (e) { /* the status below still refreshes */ }
+    finally { window.__syncPillBusy = false; }
+  }
   try {
     var parts = [];
     var ok = true;
