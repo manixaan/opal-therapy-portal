@@ -72,19 +72,25 @@
   }
 
   // ── Access (drives the tab) ───────────────────────────────────────────────
+  // Resolves null when the server answered, or an error message when it could
+  // not be asked (server error, offline). Only a real answer changes access:
+  // a failed request leaves the tab exactly as it was and is reported as an
+  // error, never as "not available for your account".
   function refreshAccess() {
-    if (!window.APP_USER) return Promise.resolve();
-    if (isOwner()) { window.TIMESHEET_ACCESS = true; return Promise.resolve(); }
+    if (!window.APP_USER) return Promise.resolve(null);
+    if (isOwner()) { window.TIMESHEET_ACCESS = true; return Promise.resolve(null); }
     return api('/api/timesheets/me').then(function (r) {
-      var had = window.TIMESHEET_ACCESS;
-      window.TIMESHEET_ACCESS = !!(r.ok && r.data && r.data.access && r.data.access !== 'none');
-      if (r.ok) {
-        state.list = r.data.timesheets || [];
-        state.activities = r.data.activities || [];
-        state.overheadActivities = r.data.overheadActivities || [];
-        state.access = r.data.access;
+      if (!r.ok || !r.data || typeof r.data.access !== 'string') {
+        return (r.data && r.data.error) || 'Could not load timesheets';
       }
+      var had = window.TIMESHEET_ACCESS;
+      window.TIMESHEET_ACCESS = r.data.access !== 'none';
+      state.list = r.data.timesheets || [];
+      state.activities = r.data.activities || [];
+      state.overheadActivities = r.data.overheadActivities || [];
+      state.access = r.data.access;
       if (had !== window.TIMESHEET_ACCESS && typeof window.applyNavRoleVisibility === 'function') window.applyNavRoleVisibility();
+      return null;
     });
   }
 
@@ -94,7 +100,12 @@
     state.weekStart = weekStart || state.weekStart || mondayOf();
     var el = root(); if (!el) return;
     if (!state.sheet) el.innerHTML = '<div class="ts-page"><p class="ts-sub">Loading timesheet…</p></div>';
-    return refreshAccess().then(function () {
+    return refreshAccess().then(function (loadError) {
+      if (loadError) {
+        el.innerHTML = '<div class="ts-page"><div class="ts-error">' + esc(loadError) + ' — try again.</div>' +
+          '<div class="ts-actions"><button class="btn" type="button" data-ts="retry">Try again</button></div></div>';
+        return;
+      }
       if (!window.TIMESHEET_ACCESS) { el.innerHTML = '<div class="ts-page"><p class="ts-sub">Timesheets are not available for your account.</p></div>'; return; }
       if (state.access === 'pending-only') {
         var pend = state.list.filter(function (t) { return t.status === 'pending'; });
@@ -326,6 +337,7 @@
     if (a === 'prev') return openMine(addDays(state.weekStart, -7));
     if (a === 'next') return openMine(addDays(state.weekStart, 7));
     if (a === 'today') return openMine(mondayOf());
+    if (a === 'retry') return openMine(state.weekStart);
     if (a === 'filter') { state.filter = b.getAttribute('data-filter'); return renderReview(); }
     if (a === 'back') return openReview();
     if (a === 'history') return openHistory(b.getAttribute('data-user'));
