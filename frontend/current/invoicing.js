@@ -967,7 +967,8 @@
     if (finalised) {
       // Lifecycle (migration 098): Revert while nothing has left Opal; Email / SMS exactly once; manual paid / cancel.
       var wasSent = inv.sent_status === 'SENT' || inv.sms_status === 'SENT';
-      var inXero = inv.xero_state === 'PUSHED' || inv.xero_state === 'PENDING';
+      // xero_held: pushed, in flight, or a failed copy that may have reached Xero (audit D1) — never reverted.
+      var inXero = !!inv.xero_held || inv.xero_state === 'PUSHED' || inv.xero_state === 'PENDING';
       if (inv.status === 'READY' && !wasSent && inv.sent_status !== 'SENDING' && inv.sms_status !== 'SENDING' && !inXero) {
         actions.push('<button class="btn" data-inv="revert" data-id="' + esc(inv.id) + '" title="Back to draft so it can be edited (only before it is sent)">Revert</button>');
       }
@@ -1086,7 +1087,8 @@
     var bits = [];
     if (inv.sent_status === 'SENT') bits.push('Sent ' + dt(inv.sent_at) + (inv.sent_to ? ' to ' + esc(inv.sent_to) : ''));
     else if (inv.sent_status === 'FAILED') bits.push('<span class="inv-save-bad">Not sent: ' + esc(inv.email_last_error || 'email failed') + '</span>');
-    if (inv.xero_state === 'PUSHED') bits.push('In Xero as ' + esc(inv.invoice_number) + (inv.xero_status ? ' (' + esc(String(inv.xero_status).toLowerCase()) + ')' : '') + ' — paid status follows Xero');
+    if (inv.xero_state === 'PUSHED') bits.push('In Xero as ' + esc(inv.invoice_number) + (inv.xero_status ? ' (' + esc(String(inv.xero_status).toLowerCase()) + ')' : '') + ' — paid status follows Xero' + (inv.xero_error ? ' · <span class="inv-save-bad">' + esc(inv.xero_error) + '</span>' : ''));
+    else if (inv.xero_state === 'FAILED' && inv.xero_held) bits.push('<span class="inv-save-bad">May already be in Xero: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; Email invoice again to finish the copy (Opal takes over the copy Xero holds), or Void it.</span>');
     else if (inv.xero_state === 'FAILED') bits.push('<span class="inv-save-bad">Not in Xero: ' + esc(inv.xero_error || 'copy failed') + '</span>');
     else if (['READY', 'SENT', 'PART_PAID', 'PAID'].indexOf(inv.status) >= 0) bits.push('Not in Xero yet');
     return bits.length ? '<div class="inv-xero-strip">' + bits.join(' · ') + '</div>' : '';

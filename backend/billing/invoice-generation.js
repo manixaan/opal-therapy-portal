@@ -46,6 +46,7 @@ const Settings = require('./billing-settings');
 const Issues = require('./billing-issues');
 const SB = require('./splose-billing-source');
 const PD = require('./payer-directory');
+const XP = require('./xero-invoice-push');
 const { recordAudit } = require('./billing-audit');
 
 const OPEN_STATUSES = ['DRAFT', 'NEEDS_ATTENTION'];
@@ -64,7 +65,7 @@ const UPDATABLE_SQL = a => `(${a}.status IN ('DRAFT','NEEDS_ATTENTION') OR (${a}
   AND (${a}.sent_status = 'NOT_SENT' OR (${a}.sent_status = 'FAILED' AND COALESCE(${a}.email_send_count, 0) = 0))
   AND COALESCE(${a}.sms_status, 'NOT_SENT') NOT IN ('SENT','SENDING')
   AND COALESCE(${a}.amount_paid, 0) = 0
-  AND NOT EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = ${a}.id AND xl.state IN ('PUSHED','PENDING'))))`;
+  AND NOT EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = ${a}.id AND ${XP.HELD_LINK('xl')})))`;
 /** A claim's invoice still follows the calendar (loadClaims sets invoice_updatable). */
 function isUpdatable(claim) {
   return !!claim && (claim.invoice_updatable === true || (claim.invoice_updatable == null && OPEN_STATUSES.includes(claim.invoice_status)));

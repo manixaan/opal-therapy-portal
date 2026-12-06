@@ -32,6 +32,16 @@ const M = require('./money');
 const FINAL = ['READY', 'SENT', 'PART_PAID', 'PAID'];
 function err(status, message, code) { return Object.assign(new Error(message), { status, code }); }
 
+/**
+ * Xero holds (or may hold) this invoice's copy: pushed, in flight, or a failed
+ * attempt that reached Xero's create call or knows a Xero id (audit D1,
+ * migration 112). Such an invoice is frozen like a pushed one — it never
+ * follows the calendar, is never reverted or renumbered — and a retry adopts
+ * the copy Xero holds. `a` is the xero_invoice_links alias.
+ */
+const HELD_LINK = a => `(${a}.state IN ('PUSHED','PENDING') OR (${a}.state = 'FAILED' AND ${a}.may_be_in_xero))`;
+const linkHeld = l => !!l && (l.state === 'PUSHED' || l.state === 'PENDING' || (l.state === 'FAILED' && l.may_be_in_xero === true));
+
 function isEnabled() {
   return process.env.ENABLE_XERO_WRITE === 'true' && process.env.ENABLE_XERO_INVOICE_PUSH === 'true';
 }
@@ -235,7 +245,15 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
     if (link && link.state === 'PUSHED') return { done: link, inv };
     if (link && link.state === 'VOIDED') throw err(409, 'This invoice was voided in Xero', 'XERO_VOIDED');
     if (isFreshPending(link)) throw err(409, 'This invoice is being copied to Xero right now', 'XERO_PENDING');
-    if (link && link.xero_tenant_id !== tenantId) throw err(409, 'This invoice was linked to a different Xero organisation', 'XERO_TENANT_CHANGED');
+    if (link && link.xero_tenant_id !== tenantId) {
+      // A failed copy that never reached Xero has nothing to protect in the old
+      // organisation: it moves to the connected one (audit D3). One that may be
+      // in the old organisation stays refused — void it there first.
+      if (linkHeld(link)) throw err(409, 'This invoice may already be in a different Xero organisation (the one connected before). Void it there, then send again.', 'XERO_TENANT_CHANGED');
+      await tx.query(`UPDATE xero_invoice_links SET xero_tenant_id = $2, xero_contact_id = NULL, updated_at = NOW() WHERE invoice_id = $1`, [invoiceId, tenantId]);
+      await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.xero_link_retargeted', entityType: 'invoice', entityId: invoiceId, invoiceId,
+        before: { xeroTenantId: link.xero_tenant_id }, after: { xeroTenantId: tenantId }, reason: 'The failed copy never reached Xero; Xero is now connected to another organisation' });
+    }
     const attempt = link ? link.attempts + 1 : 1;
     // A fresh key per attempt: safe, because every attempt first looks the number up in Xero and adopts what is there.
     const base = link ? link.idempotency_key : `opal-inv-${invoiceId}-${inv.invoice_number}`.slice(0, 110);
@@ -283,8 +301,9 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
       return { state: 'PUSHED', xeroInvoiceId: same.InvoiceID, adopted: true };
     }
 
-    // 3. Create it, once.
+    // 3. Create it, once. From here Xero may hold a copy even if no answer comes back (audit D1).
     const payload = buildXeroInvoice(inv, lines, settings, contactId);
+    await markLink(pool, invoiceId, { may_be_in_xero: true }, 'PENDING');
     const created = await xc().createInvoice(orgId, payload, key);
     if (!created || !created.InvoiceID) throw err(502, 'Xero did not return the invoice', 'XERO_PUSH_FAILED');
     // Remember the Xero id at once, so nothing can lose track of a live Xero invoice.
@@ -292,7 +311,8 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
     if (M.toCents(created.Total) !== totalCents) {
       let voided = false;
       try { await xc().voidInvoice(orgId, created.InvoiceID, `${key}-void-mismatch`); voided = true; } catch (_) { /* reported below */ }
-      if (voided) await markLink(pool, invoiceId, { xero_status: 'VOIDED' }, 'PENDING');
+      // Voided: nothing live is left in Xero, so a corrected retry may copy it afresh. Not voided: it stays held.
+      if (voided) await markLink(pool, invoiceId, { xero_status: 'VOIDED', may_be_in_xero: false }, 'PENDING');
       throw err(502, `Xero calculated ${created.Total} but the invoice is ${inv.total}; ${voided ? 'the Xero copy was voided' : 'the Xero copy could NOT be voided — void it in Xero'}. Check the line amounts.`, 'XERO_TOTAL_MISMATCH');
     }
     await markLink(pool, invoiceId, { state: 'PUSHED', xero_total: created.Total, xero_amount_paid: created.AmountPaid || 0,
@@ -324,8 +344,17 @@ async function beforeVoid({ pool, orgId, userId, invoiceId }) {
   if (!isEnabled()) throw err(409, 'This invoice is linked to Xero, and copying to Xero is switched off — void it in Xero first, or switch it back on', 'XERO_PUSH_DISABLED');
   let target = null;
   try {
+    // A copy Xero may hold must be voided in the organisation that holds it (audit D2).
+    if (linkHeld(link) || link.xero_invoice_id) {
+      const tenantId = await xc().tenant(orgId);
+      if (link.xero_tenant_id !== tenantId) {
+        throw err(409, 'This invoice was copied to a different Xero organisation than the one connected now. Void it in that Xero organisation first, then void it here.', 'XERO_TENANT_CHANGED');
+      }
+    }
     if (link.xero_invoice_id) {
       [target] = await xc().getInvoices(orgId, [link.xero_invoice_id]);
+      // Xero not returning a copy it has an id for is not "nothing to void": refuse, never mark it voided.
+      if (!target) throw err(409, `Xero could not find this invoice's copy (${link.invoice_number}) in the connected organisation. Check Xero and void it there first.`, 'XERO_NOT_FOUND');
     } else {
       const found = (await xc().findInvoiceByNumber(orgId, link.invoice_number)).filter(x => !['VOIDED', 'DELETED'].includes(x.Status));
       if (found.length > 1) throw err(409, `Xero has more than one invoice ${link.invoice_number}; void the right one in Xero first`, 'XERO_NUMBER_CLASH');
@@ -352,18 +381,32 @@ async function beforeVoid({ pool, orgId, userId, invoiceId }) {
  */
 async function syncPayments({ pool, orgId, userId }) {
   const { rows: links } = await pool.query(
-    `SELECT l.invoice_id, l.xero_invoice_id FROM xero_invoice_links l JOIN invoices i ON i.id = l.invoice_id
+    `SELECT l.invoice_id, l.xero_invoice_id, l.xero_tenant_id FROM xero_invoice_links l JOIN invoices i ON i.id = l.invoice_id
       WHERE l.organisation_id = $1 AND l.state = 'PUSHED' AND l.xero_invoice_id IS NOT NULL
         AND i.status IN ('READY', 'SENT', 'PART_PAID', 'PAID')`, [orgId]);
-  const out = { checked: links.length, updated: 0, voidedInXero: 0 };
-  for (let i = 0; i < links.length; i += 50) {
-    const chunk = links.slice(i, i + 50);
+  const out = { checked: links.length, updated: 0, voidedInXero: 0, notFound: 0 };
+  if (!links.length) return out;
+  let tenantId;
+  try { tenantId = await xc().tenant(orgId); } catch (e) { throw asOwn(e, 'XERO_SYNC_FAILED'); }
+  // A copy Xero no longer returns (deleted, or Xero now connected to another
+  // organisation) is said on the invoice and counted — never skipped silently (audit D7).
+  const notFound = async (l, why) => {
+    await markLink(pool, l.invoice_id, { last_error: why }, 'PUSHED');
+    out.notFound++;
+  };
+  const here = [];
+  for (const l of links) {
+    if (l.xero_tenant_id !== tenantId) await notFound(l, 'Not in the connected Xero organisation (Xero was reconnected to another one) — payments no longer follow Xero');
+    else here.push(l);
+  }
+  for (let i = 0; i < here.length; i += 50) {
+    const chunk = here.slice(i, i + 50);
     let xs;
     try { xs = await xc().getInvoices(orgId, chunk.map(l => l.xero_invoice_id)); } catch (e) { throw asOwn(e, 'XERO_SYNC_FAILED'); }
     const byId = new Map(xs.map(x => [x.InvoiceID, x]));
     for (const l of chunk) {
       const x = byId.get(l.xero_invoice_id);
-      if (!x) continue;
+      if (!x) { await notFound(l, 'Not found in the connected Xero organisation — payments no longer follow Xero'); continue; }
       if (x.Status === 'VOIDED' || x.Status === 'DELETED') {
         // Voided in Xero by hand: say so; Opal's invoice is not changed silently.
         await markLink(pool, l.invoice_id, { xero_status: x.Status, last_error: 'Voided in Xero but not in Opal — void it in Opal too, or re-approve it in Xero' }, 'PUSHED');
@@ -377,7 +420,7 @@ async function syncPayments({ pool, orgId, userId }) {
         const { rows: [inv] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 FOR UPDATE`, [l.invoice_id]);
         const { rows: [lk] } = await tx.query(`SELECT state FROM xero_invoice_links WHERE invoice_id = $1 FOR UPDATE`, [l.invoice_id]);
         if (!inv || inv.status === 'VOID' || !lk || lk.state !== 'PUSHED') return;      // voided meanwhile
-        await tx.query(`UPDATE xero_invoice_links SET xero_status = $2, xero_amount_paid = $3, payments_synced_at = NOW(), updated_at = NOW() WHERE invoice_id = $1`,
+        await tx.query(`UPDATE xero_invoice_links SET xero_status = $2, xero_amount_paid = $3, payments_synced_at = NOW(), last_error = NULL, updated_at = NOW() WHERE invoice_id = $1`,
           [l.invoice_id, x.Status, M.fromCents(paidCents)]);
         // Manual override (migration 098): kept while Xero still says what it said when it was
         // set; once Xero reports a different paid figure, Xero wins — audited, never silent.
@@ -404,8 +447,8 @@ async function syncPayments({ pool, orgId, userId }) {
 
 /** Is this invoice's money tracked in Xero (so payments are not entered in Opal, and voids go through Xero)? */
 async function isLinked(q, invoiceId) {
-  const { rows } = await q.query(`SELECT 1 FROM xero_invoice_links WHERE invoice_id = $1 AND state IN ('PUSHED', 'PENDING')`, [invoiceId]);
+  const { rows } = await q.query(`SELECT 1 FROM xero_invoice_links l WHERE l.invoice_id = $1 AND ${HELD_LINK('l')}`, [invoiceId]);
   return rows.length > 0;
 }
 
-module.exports = { isEnabled, setClient, buildXeroInvoice, pushInvoice, beforeEmail, beforeVoid, syncPayments, isLinked, xeroErrorText };
+module.exports = { HELD_LINK, linkHeld, isEnabled, setClient, buildXeroInvoice, pushInvoice, beforeEmail, beforeVoid, syncPayments, isLinked, xeroErrorText };

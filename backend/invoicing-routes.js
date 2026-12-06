@@ -364,7 +364,7 @@ router.get('/api/invoicing/invoices/:id/email-draft', uuidParam('id'), safe(asyn
 
 router.post('/api/invoicing/invoices/:id/sms', uuidParam('id'), safe(async (req, res) => {
   const b = req.body || {};
-  res.json(await Delivery.sendSms({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, to: b.to, text: typeof b.text === 'string' ? b.text : null }));
+  res.json(await Delivery.sendSms({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, to: b.to, text: typeof b.text === 'string' ? b.text : null, hooks: sendHooks() }));
 }));
 
 router.post('/api/invoicing/invoices/:id/mark-paid', uuidParam('id'), safe(async (req, res) => {

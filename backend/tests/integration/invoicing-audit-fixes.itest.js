@@ -133,7 +133,6 @@ async function invoices(agent, q = '') {
 async function detail(agent, id) {
   const res = await agent.get(`/api/invoicing/invoices/${id}`);
   // Diagnostic for a rare, unreproduced 404 (seen 3 times, 21 Nov 2026): logs only when it happens.
-  if (res.status !== 200) { const { rows } = await db.pool.query('SELECT id, status, organisation_id FROM invoices WHERE id::text = $1', [String(id)]); console.log('DBG404', res.status, JSON.stringify(res.body), id, JSON.stringify(rows)); }
   expect(res.status).toBe(200);
   return res.body;
 }
@@ -292,5 +291,175 @@ describe('A2/E1/B3/B4/B8/E4 — an open BLOCKING item holds its draft everywhere
     const issues = (await agent.get('/api/invoicing/issues')).body;
     const row = (issues.issues || issues).find(x => x.issue_type === 'CLIENT_MISSING_PAYER');
     expect(row.invoice_number).toBe(inv.c1.invoice_number);
+  });
+});
+
+describe('D1–D8 — Xero copies: frozen once Xero may hold one, honest voids, payments and sends', () => {
+  const XP = require('../../billing/xero-invoice-push');
+  const Gen = require('../../billing/invoice-generation');
+  const Delivery = require('../../billing/invoice-delivery');
+  function fakeXero() {
+    const X = { tenant: 'tenant-1', invoices: [], contacts: [{ ContactID: 'c-alpha', Name: 'Alpha PM', ContactStatus: 'ACTIVE' }], posts: [], voids: [],
+      loseResponse: false, roundOff: 0, refuseVoid: false };
+    X.client = {
+      tenant: async () => X.tenant,
+      findInvoiceByNumber: async (_o, n) => X.invoices.filter(i => i.InvoiceNumber === n && i._tenant === X.tenant),
+      getInvoices: async (_o, ids) => X.invoices.filter(i => ids.includes(i.InvoiceID) && i._tenant === X.tenant),
+      findContacts: async (_o, name) => X.contacts.filter(c => c.Name === name),
+      createContact: async () => { throw new Error('not allowed in test'); },
+      createInvoice: async (_o, p, key) => {
+        X.posts.push(p);
+        let inv = X.invoices.find(i => i._key === key);
+        if (!inv) {
+          const total = p.LineItems.reduce((a, l) => a + Math.round(l.LineAmount * 100), 0) / 100 + X.roundOff;
+          inv = { InvoiceID: 'x-' + (X.invoices.length + 1), InvoiceNumber: p.InvoiceNumber, Type: 'ACCREC', Status: p.Status,
+            Contact: p.Contact, Total: total.toFixed(2), AmountPaid: 0, _key: key, _tenant: X.tenant };
+          X.invoices.push(inv);
+        }
+        if (X.loseResponse) { X.loseResponse = false; const e = new Error('timeout'); e.isAxiosError = true; throw e; }
+        return inv;
+      },
+      voidInvoice: async (_o, id) => {
+        if (X.refuseVoid) { const e = new Error('no'); e.isAxiosError = true; e.response = { status: 400 }; throw e; }
+        X.voids.push(id); const i = X.invoices.find(x => x.InvoiceID === id); if (i) i.Status = 'VOIDED'; return i;
+      },
+    };
+    XP.setClient(X.client);
+    return X;
+  }
+  const live = X => X.invoices.filter(i => !['VOIDED', 'DELETED'].includes(i.Status));
+  const ENV = { ENABLE_XERO_WRITE: process.env.ENABLE_XERO_WRITE, ENABLE_XERO_INVOICE_PUSH: process.env.ENABLE_XERO_INVOICE_PUSH, INVOICE_SMS_ENABLED: process.env.INVOICE_SMS_ENABLED };
+  beforeEach(() => { MAIL.sent.length = 0; MAIL.fail = false; MAIL.configured = true; process.env.ENABLE_XERO_WRITE = 'true'; process.env.ENABLE_XERO_INVOICE_PUSH = 'true'; });
+  afterAll(() => { Object.entries(ENV).forEach(([k, v]) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; }); XP.setClient(null); Delivery.setSmsProvider(null); });
+
+  async function finalised(pm = 'Alpha PM') {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958', xeroSalesAccountCode: '200' });
+    const pr = await practitioner(org.id, 'Xero P', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'x1', planManaged('Xero Client', 1, pm));
+    const ev = await event(pr, { clientId: 'x1', clientName: 'Xero Client', date: day(0), start: '09:00', minutes: 50, location: 'Base, Perth WA 6000' });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    return { agent, org, inv, ev };
+  }
+
+  test('D1 — a lost create answer: frozen (no calendar follow, no revert, no renumber); a retry adopts the one Xero copy', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const X = fakeXero();
+      const { agent, org, inv, ev } = await finalised();
+      X.loseResponse = true;
+      const p = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+      expect(p.status).toBe(502);
+      const { rows: [l] } = await db.pool.query(`SELECT state, may_be_in_xero FROM xero_invoice_links WHERE invoice_id = $1`, [inv.id]);
+      expect(l).toEqual({ state: 'FAILED', may_be_in_xero: true });
+      const { rows: [u] } = await db.pool.query(`SELECT ${Gen.UPDATABLE_SQL('i')} AS upd FROM invoices i WHERE id = $1`, [inv.id]);
+      expect(u.upd).toBe(false);
+      // The calendar changes: the held invoice keeps its total.
+      const before = (await detail(agent, inv.id)).invoice.total;
+      await db.pool.query(`UPDATE events SET end_time = end_time + interval '10 minutes' WHERE id = $1`, [ev]);
+      await run(agent, day(0), day(0));
+      expect((await detail(agent, inv.id)).invoice.total).toBe(before);
+      expect((await detail(agent, inv.id)).invoice.xero_held).toBe(true);
+      const rv = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({ reason: 'try' });
+      expect(rv.status).toBe(409);
+      expect(rv.body.code).toBe('IN_XERO');
+      // The Splose watch may not renumber it.
+      const SW = require('../../billing/splose-watch');
+      expect(await SW.renumberClashes(db.pool, org.id, new Set([inv.invoice_number]))).toEqual([]);
+      // Retry adopts the copy Xero holds: one live Xero invoice.
+      const r2 = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+      expect(r2.status).toBe(200);
+      expect(r2.body).toMatchObject({ state: 'PUSHED', adopted: true });
+      expect(live(X)).toHaveLength(1);
+    }
+  });
+
+  test('D1 — a total mismatch whose void Xero refused is held; one that was voided is not', async () => {
+    const X = fakeXero();
+    X.roundOff = 0.01; X.refuseVoid = true;
+    const { agent, inv } = await finalised();
+    const r = await agent.post('/api/invoicing/invoices/send-batch').send({ ids: [inv.id] });
+    // D4: the owner reads Xero's own message, not "Could not send".
+    expect(r.body.results[0]).toMatchObject({ outcome: 'failed', code: 'XERO_TOTAL_MISMATCH' });
+    expect(r.body.results[0].message).toMatch(/could NOT be voided — void it in Xero/);
+    expect((await detail(agent, inv.id)).invoice.xero_held).toBe(true);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).status).toBe(409);
+  });
+
+  test('D2 — void refuses when Xero does not return the linked copy (other organisation / not found); nothing marked voided', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const X = fakeXero();
+      const { agent, inv } = await finalised();
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).status).toBe(200);
+      X.tenant = 'tenant-2';
+      let v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong payer' });
+      expect(v.status).toBe(409);
+      expect(v.body.code).toBe('XERO_TENANT_CHANGED');
+      X.tenant = 'tenant-1'; X.invoices.forEach(i => { i._tenant = 'gone'; });
+      v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong payer' });
+      expect(v.status).toBe(409);
+      expect(v.body.code).toBe('XERO_NOT_FOUND');
+      const { rows: [l] } = await db.pool.query(`SELECT state FROM xero_invoice_links WHERE invoice_id = $1`, [inv.id]);
+      expect(l.state).toBe('PUSHED');
+      expect((await detail(agent, inv.id)).invoice.status).toBe('READY');
+      const { rows: a } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'invoice.xero_voided'`);
+      expect(a).toHaveLength(0);
+    }
+  });
+
+  test('D3 — a failed copy that never reached Xero moves to the newly connected organisation', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const X = fakeXero();
+      const { agent, inv } = await finalised('Beta PM');
+      let p = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+      expect(p.body.code).toBe('XERO_CONTACT_MISSING');
+      X.tenant = 'tenant-2';
+      X.contacts.push({ ContactID: 'c-beta', Name: 'Beta PM', ContactStatus: 'ACTIVE' });
+      p = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+      expect(p.status).toBe(200);
+      expect(p.body.state).toBe('PUSHED');
+      const { rows: [l] } = await db.pool.query(`SELECT xero_tenant_id FROM xero_invoice_links WHERE invoice_id = $1`, [inv.id]);
+      expect(l.xero_tenant_id).toBe('tenant-2');
+    }
+  });
+
+  test('D7 — a copy Xero no longer returns is flagged on the invoice and counted', async () => {
+    const X = fakeXero();
+    const { agent, inv } = await finalised();
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).status).toBe(200);
+    X.tenant = 'tenant-2';
+    for (let t = 0; t < 3; t++) {
+      const s = await agent.post('/api/invoicing/xero/sync-payments');
+      expect(s.status).toBe(200);
+      expect(s.body).toMatchObject({ checked: 1, updated: 0, notFound: 1 });
+      expect((await detail(agent, inv.id)).invoice.xero_error).toMatch(/payments no longer follow Xero/);
+    }
+    X.tenant = 'tenant-1';
+    expect((await agent.post('/api/invoicing/xero/sync-payments')).body).toMatchObject({ notFound: 0 });
+    expect((await detail(agent, inv.id)).invoice.xero_error).toBeNull();
+  });
+
+  test('D8 — an SMS send copies to Xero first; Xero refusing stops the SMS', async () => {
+    const X = fakeXero();
+    process.env.INVOICE_SMS_ENABLED = 'true';
+    const texts = [];
+    Delivery.setSmsProvider({ send: async m => { texts.push(m); } });
+    const { agent, inv } = await finalised();
+    const s = await agent.post(`/api/invoicing/invoices/${inv.id}/sms`).send({ to: '0400 000 000' });
+    expect(s.status).toBe(200);
+    expect(texts).toHaveLength(1);
+    expect(live(X)).toHaveLength(1);
+    X.tenant = 'tenant-3';   // the second organisation numbers from INV-1 too: its own Xero
+    const b = await finalised('Gamma PM');
+    const s2 = await b.agent.post(`/api/invoicing/invoices/${b.inv.id}/sms`).send({ to: '0400 000 000' });
+    expect(s2.status).toBe(409);
+    expect(s2.body.code).toBe('XERO_CONTACT_MISSING');
+    expect(texts).toHaveLength(1);
   });
 });

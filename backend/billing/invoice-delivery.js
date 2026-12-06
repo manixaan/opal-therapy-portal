@@ -40,8 +40,8 @@ const ymd = v => {
 function Life() { return require('./invoice-lifecycle'); }
 
 async function isInXero(q, invoiceId) {
-  const { rows } = await q.query(`SELECT 1 FROM xero_invoice_links WHERE invoice_id = $1 AND state IN ('PUSHED', 'PENDING')`, [invoiceId]);
-  return rows.length > 0;
+  // A failed copy that may have reached Xero counts too (audit D1, migration 112).
+  return require('./xero-invoice-push').isLinked(q, invoiceId);
 }
 
 // ── Revert ────────────────────────────────────────────────────────────────
@@ -59,7 +59,7 @@ async function revertToDraft({ pool, orgId, userId, invoiceId, reason }) {
     if (inv.sent_status !== 'NOT_SENT' && !(inv.sent_status === 'FAILED' && !inv.email_send_count)) throw err(409, 'This invoice has been sent — use Void & reissue', 'ALREADY_SENT');
     if (inv.sms_status === 'SENT' || inv.sms_status === 'SENDING') throw err(409, 'This invoice has been sent by SMS — use Void & reissue', 'ALREADY_SENT');
     if (M.toCents(inv.amount_paid) > 0) throw err(409, 'This invoice has payments against it', 'HAS_PAYMENTS');
-    if (await isInXero(tx, invoiceId)) throw err(409, 'This invoice is in Xero — use Void & reissue', 'IN_XERO');
+    if (await isInXero(tx, invoiceId)) throw err(409, 'This invoice is (or may already be) in Xero — void it, then restore it as a draft', 'IN_XERO');
     await tx.query(`UPDATE invoices SET status = 'DRAFT', finalised_at = NULL, finalised_by_user_id = NULL, sent_status = 'NOT_SENT',
                            email_last_error = NULL, sms_status = 'NOT_SENT', sms_last_error = NULL, updated_at = NOW() WHERE id = $1`, [invoiceId]);
     await tx.query(`UPDATE invoice_view_links SET revoked_at = NOW() WHERE invoice_id = $1 AND revoked_at IS NULL`, [invoiceId]);
@@ -146,11 +146,20 @@ function smsEnabled() { return process.env.INVOICE_SMS_ENABLED === 'true'; }
 function smsAvailable() { return smsEnabled() && !!smsProvider; }
 const PHONE_RE = /^\+?[0-9 ()-]{8,20}$/;
 
-async function sendSms({ pool, orgId, userId, invoiceId, to, text }) {
+async function sendSms({ pool, orgId, userId, invoiceId, to, text, hooks = {} }) {
   if (!smsEnabled()) throw err(409, 'Sending invoices by SMS is switched off', 'SMS_DISABLED');
   if (!smsProvider) throw err(409, 'No SMS provider is set up', 'SMS_NOT_CONFIGURED');
   const phone = String(to || '').trim();
   if (!PHONE_RE.test(phone)) throw err(400, 'Enter a valid mobile number', 'NO_PHONE');
+  {
+    const { rows: [pre] } = await pool.query(`SELECT status, sent_status, sms_status FROM invoices WHERE id = $1 AND organisation_id = $2`, [invoiceId, orgId]);
+    if (!pre) throw err(404, 'Invoice not found');
+    if (!Life().FINAL_STATUSES.includes(pre.status)) throw err(409, 'Finalise the invoice before sending it', 'NOT_FINAL');
+    if (pre.sent_status === 'SENT' || pre.sms_status === 'SENT') throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
+  }
+  // Every sent invoice is copied to Xero once, whichever way it goes out (audit D8):
+  // the same hook as email, before anything is sent; Xero refusing stops the SMS.
+  if (hooks.beforeEmail) await hooks.beforeEmail({ pool, orgId, userId, invoiceId });
   const inv = await Life().withTx(pool, async tx => {
     const { rows: [i] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
     if (!i) throw err(404, 'Invoice not found');

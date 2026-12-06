@@ -31,6 +31,7 @@ const PD = require('./payer-directory');
 const { renderInvoicePdf } = require('./invoice-pdf');
 const storage = require('../storage');
 const { ISSUE_EVENT_JOIN, ISSUE_EVENT_COLUMNS } = require('./billing-issues');
+const { HELD_LINK } = require('./xero-invoice-push');
 
 const EDITABLE_STATUSES = ['DRAFT', 'NEEDS_ATTENTION'];
 const FINAL_STATUSES = ['READY', 'SENT', 'PART_PAID', 'PAID'];
@@ -156,6 +157,7 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             (SELECT u.name FROM users u WHERE u.id = i.voided_by_user_id) AS voided_by_name,
             (SELECT r.invoice_number FROM invoices r WHERE r.reissue_of_invoice_id = i.id AND r.status <> 'VOID' ORDER BY r.created_at DESC LIMIT 1) AS replaced_by_number,
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,
+            EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = i.id AND ${HELD_LINK('xl')}) AS xero_held,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
             ${openItemsSql(false)} AS open_issues, ${openItemsSql(true)} AS blocking_issues,
@@ -206,7 +208,7 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
             ri.invoice_number AS reissue_of_number,
             (SELECT r.invoice_number FROM invoices r WHERE r.reissue_of_invoice_id = i.id ORDER BY r.created_at DESC LIMIT 1) AS reissued_as_number,
             (SELECT r.id FROM invoices r WHERE r.reissue_of_invoice_id = i.id ORDER BY r.created_at DESC LIMIT 1) AS reissued_as_id,
-            xl.state AS xero_state, xl.xero_status, xl.last_error AS xero_error, xl.pushed_at AS xero_pushed_at, xl.payments_synced_at AS xero_payments_synced_at
+            xl.state AS xero_state, COALESCE(${HELD_LINK('xl')}, FALSE) AS xero_held, xl.xero_status, xl.last_error AS xero_error, xl.pushed_at AS xero_pushed_at, xl.payments_synced_at AS xero_payments_synced_at
        FROM invoices i LEFT JOIN trips t ON t.id = i.trip_id
        LEFT JOIN xero_invoice_links xl ON xl.invoice_id = i.id
        LEFT JOIN users fu ON fu.id = i.finalised_by_user_id LEFT JOIN users vu ON vu.id = i.voided_by_user_id
@@ -877,7 +879,9 @@ async function sendBatch({ pool = defaultPool, orgId, userId, ids, mailer, pause
         if (!r.sent) results.push({ ...base, outcome: 'failed', code: r.reason, message: 'Email is not set up' });
         else results.push({ ...base, outcome: 'sent', to: r.to });
       } catch (e) {
-        results.push({ ...base, outcome: 'failed', code: e.code || 'ERROR', message: e.status && e.status < 500 || e.code === 'SEND_FAILED' || e.code === 'XERO_PUSH_FAILED' ? e.message : 'Could not send' });
+        // Every Xero refusal is the owner's to act on (e.g. "the Xero copy could NOT be voided — void it in Xero"),
+        // passed through as the single Email route does (audit D4).
+        results.push({ ...base, outcome: 'failed', code: e.code || 'ERROR', message: (e.status && e.status < 500) || e.code === 'SEND_FAILED' || /^XERO_/.test(String(e.code || '')) ? e.message : 'Could not send' });
       }
       if (pauseMs && i < list.length - 1 && results[results.length - 1].outcome === 'sent') await new Promise(r => setTimeout(r, pauseMs));
     }
@@ -908,8 +912,8 @@ async function voidInvoice({ pool = defaultPool, orgId, userId, invoiceId, reaso
     const refusal = voidRefusal(inv);
     if (refusal) throw refusal;
     // An invoice copied to Xero is voided there first (xero-invoice-push beforeVoid); never leave a live Xero copy behind.
-    const { rows: [xl] } = await tx.query(`SELECT state FROM xero_invoice_links WHERE invoice_id = $1 FOR UPDATE`, [invoiceId]);
-    if (xl && (xl.state === 'PUSHED' || xl.state === 'PENDING')) throw err(409, 'This invoice is in Xero; void it through Opal so Xero is voided too', 'XERO_LINKED');
+    const { rows: [xl] } = await tx.query(`SELECT state, may_be_in_xero FROM xero_invoice_links WHERE invoice_id = $1 FOR UPDATE`, [invoiceId]);
+    if (require('./xero-invoice-push').linkHeld(xl)) throw err(409, 'This invoice is in Xero; void it through Opal so Xero is voided too', 'XERO_LINKED');
     await tx.query(`UPDATE invoice_view_links SET revoked_at = NOW() WHERE invoice_id = $1 AND revoked_at IS NULL`, [invoiceId]);
     await tx.query(`UPDATE invoices SET status = 'VOID', voided_at = NOW(), voided_by_user_id = $2, void_reason = $3, updated_at = NOW() WHERE id = $1`,
       [invoiceId, userId, why]);
