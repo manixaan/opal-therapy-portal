@@ -136,24 +136,62 @@ class IssueCollector {
   forClient(clientId) { return this.list().filter(i => i.clientId === clientId); }
 }
 
+// ── What a Dismiss covers [ATTENTION-3] ───────────────────────────────────
+// Dismissing a client-level zone item covers the sessions it held when the
+// owner clicked — not the client's later sessions (owner, 6 Dec 2026). A
+// dismissed row's fix_target.held lists exactly those sessions. A row
+// dismissed before items listed their sessions has no list: it covers every
+// session dated up to the later of its heldTo and the day it was dismissed, so
+// the weeks the owner already waved through stay quiet and only later work asks.
+
+/** Is held session h covered by one of these dismissed rows? */
+function dismissedCovers(dismissed, h) {
+  return dismissed.some(d => {
+    const ft = d.fix_target || {};
+    if (Array.isArray(ft.held)) return ft.held.some(x => heldKey(heldEntry(x.date, x.practitionerId)) === heldKey(h));
+    const until = [ft.heldTo, d.dismissed_on].filter(x => /^\d{4}-\d{2}-\d{2}$/.test(String(x || ''))).sort().pop();
+    return !!until && h.date <= until;
+  });
+}
+
 async function upsertIssue(q, orgId, runId, it, scope = null) {
   if (it.fixTarget && Array.isArray(it.fixTarget.held)) {
     // The open item's sessions outside this run's reach stay held; inside it,
     // the sessions this run raised are the ones held now [ATTENTION-R1-1].
     const { rows: [open] } = await q.query(
-      `SELECT fix_target FROM billing_issues WHERE organisation_id = $1 AND dedupe_key = $2 AND status = 'OPEN' FOR UPDATE`,
+      `SELECT id, fix_target FROM billing_issues WHERE organisation_id = $1 AND dedupe_key = $2 AND status = 'OPEN' FOR UPDATE`,
       [orgId, it.dedupeKey]);
     const prior = open && open.fix_target && Array.isArray(open.fix_target.held) ? open.fix_target.held : [];
     const kept = prior.filter(h => !vouches(scope, it.clientId, h));
-    it = { ...it, fixTarget: withHeld(it.fixTarget, mergeHeld(kept, it.fixTarget.held)) };
+    // Sessions a Dismiss already covered are not asked about again; any other
+    // held session raises (or stays on) an OPEN item [ATTENTION-3].
+    const { rows: dismissed } = await q.query(
+      `SELECT fix_target, to_char((resolved_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS dismissed_on
+         FROM billing_issues WHERE organisation_id = $1 AND dedupe_key = $2 AND status = 'DISMISSED'`,
+      [orgId, it.dedupeKey, (scope && scope.timezone) || 'Australia/Perth']);
+    const held = mergeHeld(kept, it.fixTarget.held).filter(h => !dismissedCovers(dismissed, h));
+    if (!held.length) {
+      // Everything it would hold was dismissed: no item. An open one left holding nothing closes.
+      if (open) {
+        await q.query(
+          `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(),
+                  resolution_note = 'Only dismissed sessions held (run ' || COALESCE($2::text, '') || ')'
+            WHERE id = $1 AND status = 'OPEN'`, [open.id, runId || null]);
+      }
+      return null;
+    }
+    it = { ...it, fixTarget: withHeld(it.fixTarget, held) };
   }
   const { rows } = await q.query(
     // A dismissed item stays dismissed: the next run does not raise it again
     // (except a missing payer / NDIS number, which still holds the invoice).
+    // An item that lists its held sessions arrives here with the dismissed ones
+    // already taken out, so what is left is new work [ATTENTION-3].
     `INSERT INTO billing_issues (organisation_id, run_id, issue_type, severity, calendar_event_id, client_id,
         practitioner_user_id, trip_id, invoice_id, service_date, message, fix_target, dedupe_key)
      SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, $6::text, $7::uuid, $8::uuid, $9::uuid, $10::date, $11::text, $12::jsonb, $13::text
       WHERE $3::text IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
+         OR jsonb_typeof($12::jsonb->'held') = 'array'
          OR NOT EXISTS (SELECT 1 FROM billing_issues d WHERE d.organisation_id = $1 AND d.dedupe_key = $13 AND d.status = 'DISMISSED')
      ON CONFLICT (organisation_id, dedupe_key) WHERE status = 'OPEN'
      DO UPDATE SET last_seen_at = NOW(), run_id = EXCLUDED.run_id, message = EXCLUDED.message,

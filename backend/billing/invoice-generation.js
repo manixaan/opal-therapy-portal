@@ -1806,7 +1806,7 @@ async function saveRun(q, opts, plan) {
     for (const [key, invoiceId] of book.byKey) invoiceByClient.set(key.split('|')[0], invoiceId);
     for (const it of issues.list()) {
       if (RECIPIENT_ISSUES.has(it.type) && invoiceByClient.has(it.clientId)) it.invoiceId = invoiceByClient.get(it.clientId);
-      await Issues.upsertIssue(tx, orgId, runId, it, { from, to, practitionerIds: opts.practitionerIds,
+      await Issues.upsertIssue(tx, orgId, runId, it, { from, to, practitionerIds: opts.practitionerIds, timezone: plan.tz,
         onlyClientIds: opts.clientIds && opts.clientIds.length ? opts.clientIds : null });
     }
     await Issues.resolveStale(tx, orgId, {

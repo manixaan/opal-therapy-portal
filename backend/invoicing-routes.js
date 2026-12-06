@@ -563,7 +563,8 @@ router.get('/api/invoicing/issues', safe(async (req, res) => {
 }));
 
 router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (req, res) => {
-  // One click, no note (owner, 29 Nov 2026); a dismissed item is never raised again.
+  // One click, no note (owner, 29 Nov 2026); a dismissed item is never raised again for
+  // the work it held — a client zone item covers only the sessions held now [ATTENTION-3].
   const reason = String((req.body || {}).reason || '').trim() || 'Dismissed';
   const r = await Life.withTx(pool, async tx => {
     const { rows: [it] } = await tx.query(

@@ -448,17 +448,85 @@ describe('CLIENT_ADDRESS_MISSING — client with no address seen in person outsi
     expect(await activeLines(ev)).toHaveLength(1);
   });
 
-  test.each(ROUNDS)('[DECISION ATTENTION-3] Dismiss on a BLOCKING client item silently stops billing that client\'s later sessions too (round %i)', async () => {
-    const app = buildApp(); const { agent, pr, it } = await setup(app);
+  // Owner decision 6 Dec 2026: a Dismiss covers the sessions held when it was
+  // clicked; a later unbilled session for the client raises a fresh item.
+  const clientItems = async () => (await db.pool.query(
+    `SELECT status, fix_target FROM billing_issues WHERE client_id = 'k1' AND issue_type = 'CLIENT_ADDRESS_MISSING' ORDER BY created_at`)).rows;
+  const heldDates = ft => (ft.held || []).map(h => h.date).sort();
+
+  test.each(ROUNDS)('[ATTENTION-3] Dismiss covers only the sessions held then: next week\'s session raises a fresh OPEN item (round %i)', async () => {
+    const app = buildApp(); const { agent, pr, ev, it } = await setup(app);
     expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})).status).toBe(200);
-    // A week later, another in-person session in Kununurra for the same client.
     const next = await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(7), location: KUNU });
     await run(agent, day(7), day(11));
-    // Today: nothing billed and nothing in Needs attention — the session is invisible to invoicing.
+    const open = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect(open).toHaveLength(1);
+    expect(open[0].id).not.toBe(it.id);
+    expect(open[0]).toMatchObject({ client_id: 'k1', severity: 'BLOCKING' });
+    expect(heldDates(open[0].fix_target)).toEqual([day(7)]);
+    expect((await issueRow(it.id)).status).toBe('DISMISSED');
     expect(await activeLines(next)).toHaveLength(0);
+    expect(await activeLines(ev)).toHaveLength(0);
+    // Fixing the address from the fresh item bills the new session.
+    await profile(agent, 'k1', { serviceAddress: 'Kit home, Zone MM7' });
+    const r = await agent.post(`/api/invoicing/issues/${open[0].id}/quick-fix`).send({});
+    expect(r.status).toBe(202);
+    expect((await waitJob(agent, r.body.job.jobId)).state).toBe('DONE');
+    expect((await issueRow(open[0].id)).status).toBe('RESOLVED');
+    expect(await activeLines(next)).toHaveLength(1);
+  });
+
+  test.each(ROUNDS)('[ATTENTION-3] re-running the dismissed week (twice) raises nothing again (round %i)', async () => {
+    const app = buildApp(); const { agent, it } = await setup(app);
+    expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})).status).toBe(200);
+    await run(agent, day(0), day(4));
+    await run(agent, day(0), day(4));
     expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
-    const { rows } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM billing_issues WHERE client_id = 'k1' AND status = 'OPEN'`);
-    expect(rows[0].n).toBe(0);
+    expect((await clientItems()).map(r => r.status)).toEqual(['DISMISSED']);
+  });
+
+  test.each(ROUNDS)('[ATTENTION-3] same week, a second session added after the Dismiss on another day raises an item for that session only (round %i)', async () => {
+    const app = buildApp(); const { agent, pr, it } = await setup(app);
+    expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})).status).toBe(200);
+    await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(2), location: KUNU });
+    await run(agent, day(0), day(4));
+    const open = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect(open).toHaveLength(1);
+    expect(heldDates(open[0].fix_target)).toEqual([day(2)]);
+    // A repeat run keeps that one item, still holding only the new session.
+    await run(agent, day(0), day(4));
+    const again = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect(again.map(i => i.id)).toEqual([open[0].id]);
+    expect(heldDates(again[0].fix_target)).toEqual([day(2)]);
+  });
+
+  test.each(ROUNDS)('[ATTENTION-3] a run over both weeks holds only the new week; re-running just the dismissed week leaves that item alone (round %i)', async () => {
+    const app = buildApp(); const { agent, pr, it } = await setup(app);
+    expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})).status).toBe(200);
+    await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(7), location: KUNU });
+    await run(agent, day(0), day(11));
+    const [open] = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect(heldDates(open.fix_target)).toEqual([day(7)]);
+    await run(agent, day(0), day(4));
+    expect((await issueRow(open.id)).status).toBe('OPEN');
+    const { rows: [row] } = await db.pool.query(`SELECT fix_target FROM billing_issues WHERE id = $1`, [open.id]);
+    expect(heldDates(row.fix_target)).toEqual([day(7)]);
+    expect((await clientItems()).map(r => r.status)).toEqual(['DISMISSED', 'OPEN']);
+  });
+
+  test.each(ROUNDS)('[ATTENTION-3] a row dismissed before items listed their sessions still covers its own weeks, not later ones (round %i)', async () => {
+    const app = buildApp(); const { agent, pr, it } = await setup(app);
+    expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})).status).toBe(200);
+    // Legacy shape: no held list, no heldFrom/heldTo, dismissed on day 2 (Perth noon).
+    await db.pool.query(`UPDATE billing_issues SET fix_target = jsonb_build_object('kind', 'client', 'clientId', 'k1'),
+                                resolved_at = $2::timestamptz WHERE id = $1`, [it.id, `${day(2)}T12:00:00+08:00`]);
+    await run(agent, day(0), day(4));
+    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
+    await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(7), location: KUNU });
+    await run(agent, day(0), day(11));
+    const open = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect(open).toHaveLength(1);
+    expect(heldDates(open[0].fix_target)).toEqual([day(7)]);
   });
 });
 
