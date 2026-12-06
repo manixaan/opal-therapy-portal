@@ -866,6 +866,8 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
     expect((await queued()).map(r => r.event_id)).toEqual([eU]);
     // Re-runnable.
     await db.pool.query(require('fs').readFileSync(require('path').join(__dirname, '../../migrations/109_invoicing_follow_calendar_until_sent.sql'), 'utf8'));
+    // 109 redefines trigger functions that migration 114 replaced: put the current ones back so later tests see today's schema.
+    await db.pool.query(require('fs').readFileSync(require('path').join(__dirname, '../../migrations/114_invoicing_wording_and_xero_hold.sql'), 'utf8'));
   });
 
   test('a fix made outside the events table (a case-noting timer, attendance) queues its event too (migration 106)', async () => {

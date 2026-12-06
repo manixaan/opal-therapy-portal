@@ -156,7 +156,9 @@ afterAll(async () => {
 });
 
 // Two clients on one day: base → A (30) → B (20) → base (30); 80 min pool.
+let CUR_ORG = null;   // the organisation the current test set up: every direct query is scoped to it
 async function sharedDay(agent, org) {
+  CUR_ORG = org.id;
   const d = day(1);
   const pr = await practitioner(org.id, 'Ann Shared', 'Base Rd, Canning Vale', [d]);
   await profile(agent, 'c1', planManaged('Oscar One', 1));
@@ -284,7 +286,7 @@ describe('A2/E1/B3/B4/B8/E4 — an open BLOCKING item holds its draft everywhere
 
   test('B4 — a payer cleared while the client already has a draft: the item points at that draft', async () => {
     const { agent, inv } = await oneDraft();
-    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL WHERE client_id = 'c1'`);
+    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL WHERE client_id = 'c1' AND organisation_id = $1`, [CUR_ORG]);
     await run(agent, day(0), day(4));
     const { rows: [it] } = await db.pool.query(`SELECT invoice_id FROM billing_issues WHERE issue_type = 'CLIENT_MISSING_PAYER' AND status = 'OPEN'`);
     expect(it.invoice_id).toBe(inv.c1.id);
@@ -537,7 +539,7 @@ describe('A3/A8/B1 — a recipient edit remembered on the client is one step: on
     const inv = Object.fromEntries((await invoices(agent)).map(i => [i.client_id, i]));
     return { agent, inv };
   }
-  const profileOf = async (cid) => (await db.pool.query(`SELECT payer_name, payer_reference, payer_email FROM billing_profiles WHERE client_id = $1`, [cid])).rows[0];
+  const profileOf = async (cid) => (await db.pool.query(`SELECT payer_name, payer_reference, payer_email FROM billing_profiles WHERE client_id = $1 AND organisation_id = $2`, [cid, CUR_ORG])).rows[0];
 
   test('Ref edited and undone: one Undo restores the invoice and the profile; the next run keeps it undone (3 times)', async () => {
     const { agent, inv } = await setup();
@@ -558,7 +560,7 @@ describe('A3/A8/B1 — a recipient edit remembered on the client is one step: on
 
   test('a recipient added to a draft with none, then undone: Needs attention again, the item reopened, Finalise refused', async () => {
     const { agent, inv } = await setup();
-    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL, payer_email = NULL WHERE client_id = 'c2'`);
+    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL, payer_email = NULL WHERE client_id = 'c2' AND organisation_id = $1`, [CUR_ORG]);
     await run(agent, day(0), day(4));
     const id = (await invoices(agent)).find(i => i.client_id === 'c2').id;
     expect((await detail(agent, id)).invoice.status).toBe('NEEDS_ATTENTION');
@@ -609,8 +611,8 @@ describe('B1/B6/A12 — Needs attention fixes only close on a real answer; wordi
 
   test('B1 — a payer of spaces, or an address of spaces, is refused and the item stays open (3 times)', async () => {
     const { agent } = await setup();
-    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL WHERE client_id = 'c1'`);
-    await db.pool.query(`UPDATE billing_profiles SET service_address = NULL WHERE client_id = 'c2'`);
+    await db.pool.query(`UPDATE billing_profiles SET payer_name = NULL WHERE client_id = 'c1' AND organisation_id = $1`, [CUR_ORG]);
+    await db.pool.query(`UPDATE billing_profiles SET service_address = NULL WHERE client_id = 'c2' AND organisation_id = $1`, [CUR_ORG]);
     await run(agent, day(0), day(4));
     const payer = await openItem('CLIENT_MISSING_PAYER');
     for (let t = 0; t < 3; t++) {
@@ -624,7 +626,7 @@ describe('B1/B6/A12 — Needs attention fixes only close on a real answer; wordi
     const { rows: [addr] } = await db.pool.query(
       `INSERT INTO billing_issues (organisation_id, issue_type, severity, client_id, message, fix_target, dedupe_key)
        SELECT organisation_id, 'CLIENT_ADDRESS_MISSING', 'BLOCKING', 'c2', 'Isla Two has no service address', '{}', 'CLIENT_ADDRESS_MISSING|c2||||'
-         FROM billing_profiles WHERE client_id = 'c2' RETURNING id`);
+         FROM billing_profiles WHERE client_id = 'c2' AND organisation_id = $1 RETURNING id`, [CUR_ORG]);
     {
       for (let t = 0; t < 3; t++) {
         expect((await agent.put('/api/invoicing/clients/c2').send({ serviceAddress: '   ' })).status).toBe(200);
