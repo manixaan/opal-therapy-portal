@@ -1140,7 +1140,7 @@
       }
       case 'NDIS_NUMBER_MISSING':
         title = 'NDIS number' + (who ? ' for ' + who : '');
-        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>NDIS number<input name="ndisNumber" inputmode="numeric" pattern="[0-9 ]{9,12}" required></label></form>';
+        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>NDIS number<input name="ndisNumber" inputmode="numeric" pattern="[ ]*([0-9][ ]*){9}" title="9 digits" required></label></form>';
         foot = qfButtons([['save', 'Save']]); break;
       case 'CLIENT_ADDRESS_MISSING':
         title = 'Where are ' + (who ? who + "'s" : 'the') + ' sessions?';
@@ -1225,6 +1225,11 @@
     var f = document.getElementById('inv-qf-form');
     if (ans === 'save' && f && !f.reportValidity()) return;
     var v = function (n) { return f && f.elements[n] ? f.elements[n].value.trim() : ''; };
+    // HTML "required" accepts spaces; spaces alone are no answer [ATTENTION-6].
+    if (ans === 'save' && f) {
+      var blank = Array.prototype.find.call(f.elements, function (el) { return el.required && typeof el.value === 'string' && !el.value.trim(); });
+      if (blank) { if (msg) msg.innerHTML = '<div class="inv-error">Fill in ' + esc((blank.closest('label') || {}).textContent || 'the required field') + '</div>'; blank.focus(); return; }
+    }
     btn.disabled = true;
     try {
       var out;
@@ -1264,6 +1269,12 @@
           out = await post('/issues/' + i.id + '/quick-fix', { decision: ans }); break;
         default:
           out = await post('/issues/' + i.id + '/quick-fix', { decision: ans });
+      }
+      // The answer did not fix this card's own item: say so and keep the card [ATTENTION-6].
+      if (out && out.stillMissing && out.stillMissing.indexOf(i.issue_type) >= 0) {
+        btn.disabled = false;
+        if (msg) msg.innerHTML = '<div class="inv-error">Not fixed yet — this is still missing. Check what you entered and save again.</div>';
+        return;
       }
       closeModal();
       if (q.host) { collapseAttn(); }
@@ -2626,8 +2637,11 @@
           break;
         }
         case 'reprocess': {
+          var label0 = btn.textContent;
           btn.disabled = true; btn.textContent = 'Reprocessing…';
-          var rp = await post('/issues/' + id + '/reprocess');
+          var rp;
+          try { rp = await post('/issues/' + id + '/reprocess'); }
+          catch (e) { btn.textContent = label0; throw e; }
           toast(rp.issueStatus === 'RESOLVED' ? 'Resolved' : 'Reprocessed', rp.issueStatus === 'OPEN' ? 'Still needs attention — check the record' : '');
           loadOverview(); go('attention'); break;
         }
