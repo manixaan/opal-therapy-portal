@@ -2618,6 +2618,11 @@
           //    NDIS number, MMM zone) — the client's session on the invoice it holds
           //    up, else this week (6 Dec 2026).
           var itDay = String(it.service_date || '').slice(0, 10) || null;
+          // A client item points at the client's latest session: open on that session's week.
+          if (!itDay && it.event_start) {
+            var es = new Date(it.event_start);
+            if (!isNaN(es)) itDay = es.getFullYear() + '-' + String(es.getMonth() + 1).padStart(2, '0') + '-' + String(es.getDate()).padStart(2, '0');
+          }
           if (split.canOpen()) {
             if (it.event_id) { split.open(it.event_id, itDay); split.markAttention(); btn.classList.add('picked'); }
             else if (itDay) split.open(null, itDay);

@@ -539,3 +539,26 @@ describe('one address everywhere (owner, 6 Dec 2026)', () => {
     expect(rows).toHaveLength(1);
   });
 });
+
+describe('every attention item leads to the calendar (owner, 6 Dec 2026)', () => {
+  test('an item about a client points at the client\'s most recent session, never another organisation\'s', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0), day(1)]);
+    // No payer: a client item (Client missing payer) with no event of its own.
+    await profile(agent, 'np', { participantName: 'Nora Payless', ndisNumber: '431793102', managementType: 'PLAN_MANAGED', serviceAddress: 'Nora home, Zone MM1' });
+    await session_(pr, { clientId: 'np', clientName: 'Nora Payless', date: day(0) });
+    const later = await session_(pr, { clientId: 'np', clientName: 'Nora Payless', date: day(1) });
+    // The same client id in another organisation is never picked.
+    const other = await seedOrganisation();
+    const otherPr = await practitioner(other.id, [day(2)]);
+    await session_(otherPr, { clientId: 'np', clientName: 'Someone Else', date: day(2) });
+    await run(agent, day(0), day(1));
+    const [it] = await openIssues(agent, 'CLIENT_MISSING_PAYER');
+    expect(it).toBeTruthy();
+    expect(it.calendar_event_id).toBeNull();          // still an item about the client …
+    expect(it.event_id).toBe(later);                  // … that leads to their latest session
+    expect(it.event_title).toBe('Nora Payless');
+    expect(it.event_start).toBeTruthy();
+  });
+});

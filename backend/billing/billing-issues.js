@@ -136,10 +136,18 @@ async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId
 
 /**
  * The calendar event an item is about — its own event, else the one its Fix
- * points at — so the Needs attention list and the invoice can link to it.
+ * points at, else (an item about a client: payer, NDIS number, address, MMM
+ * zone — owner, 6 Dec 2026) the client's most recent session, so every item
+ * leads to something on the calendar.
  */
-const ISSUE_EVENT_JOIN = `LEFT JOIN events ie ON ie.id = COALESCE(b.calendar_event_id,
-    CASE WHEN b.fix_target->>'eventId' ~ '^[0-9a-fA-F-]{36}$' THEN (b.fix_target->>'eventId')::uuid END)`;
+const ISSUE_EVENT_JOIN = `LEFT JOIN LATERAL (
+      SELECT ce.id FROM events ce JOIN users cu ON cu.id = ce.user_id
+       WHERE b.calendar_event_id IS NULL AND NOT (COALESCE(b.fix_target->>'eventId', '') ~ '^[0-9a-fA-F-]{36}$')
+         AND b.client_id IS NOT NULL AND ce.client_id = b.client_id AND cu.organisation_id = b.organisation_id
+         AND COALESCE(ce.is_deleted, FALSE) = FALSE AND ce.event_type IN ('therapy', 'outlook')
+       ORDER BY (ce.start_time <= NOW()) DESC, ce.start_time DESC LIMIT 1) ice ON TRUE
+    LEFT JOIN events ie ON ie.id = COALESCE(b.calendar_event_id,
+    CASE WHEN b.fix_target->>'eventId' ~ '^[0-9a-fA-F-]{36}$' THEN (b.fix_target->>'eventId')::uuid END, ice.id)`;
 const ISSUE_EVENT_COLUMNS = 'ie.id::text AS event_id, ie.title AS event_title, ie.start_time AS event_start, ie.is_deleted AS event_deleted';
 
 async function listIssues(q, orgId, { status = 'OPEN', type, clientId, limit = 500 } = {}) {
