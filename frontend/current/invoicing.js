@@ -289,8 +289,8 @@
     }
   }
 
-  /* How do we know drafts are in sync? One line: when they last caught up by
-     themselves, how often that happens, and how many drafts are still waiting. */
+  /* How do we know drafts are in sync? One short line: up to date and when it
+     was last checked; an error or drafts still catching up only when there are some. */
   function ago(iso) {
     var m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
     return m < 1 ? 'just now' : m === 1 ? '1 min ago' : m < 60 ? m + ' min ago' : dt(iso);
@@ -300,13 +300,12 @@
     var a = o.autoDrafts || {}, live = o.live || {}, c = o.counts || {};
     if (state.syncJob) { el.innerHTML = '<span class="inv-spin" aria-hidden="true"></span> Syncing… ' + esc(state.syncStage || ''); return; }
     if (!a.enabled) { el.innerHTML = '<span class="inv-save-bad">Automatic updates are off</span> (Billing settings). Use Sync now.'; return; }
+    // One short status (owner, 6 Dec 2026: minimal means clearer). Only what needs
+    // the owner's eye is added: an error, or drafts still catching up.
     var bits = [];
-    bits.push(live.lastAt ? (live.lastOk === false ? '<span class="inv-save-bad">Last automatic update had an error ' + ago(live.lastAt) + '</span>' : '✓ Drafts checked ' + ago(live.lastAt))
-      : 'Automatic updates run every ' + (live.everyMinutes || 3) + ' min');
-    bits.push('updates within seconds of a calendar change');
-    if (state.lastPush) bits.push('<b>' + esc(state.lastPush.text) + '</b> ' + ago(state.lastPush.at));
-    if (c.stale) bits.push('<b>' + c.stale + '</b> draft' + (c.stale === 1 ? '' : 's') + ' waiting to update');
-    if (a.lastAt) bits.push('full check ' + dt(a.lastAt));
+    if (live.lastOk === false) bits.push('<span class="inv-save-bad">Automatic update failed ' + ago(live.lastAt) + '</span>');
+    else if (c.stale) bits.push('Updating ' + c.stale + ' draft' + (c.stale === 1 ? '' : 's') + '…');
+    else bits.push('✓ Up to date' + (live.lastAt ? ' · checked ' + ago(live.lastAt) : ''));
     if (a.lastError) bits.push('<span class="inv-save-bad">' + esc(a.lastError) + '</span>');
     el.innerHTML = bits.join(' · ');
   }
