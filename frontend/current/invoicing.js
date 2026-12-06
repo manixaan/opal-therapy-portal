@@ -1878,6 +1878,8 @@
     if (r.newSploseInvoices) bits.push(r.newSploseInvoices + ' new Splose invoice' + (r.newSploseInvoices === 1 ? '' : 's'));
     if (r.sessionsRechecked) bits.push(r.sessionsRechecked + ' session' + (r.sessionsRechecked === 1 ? '' : 's') + ' rechecked');
     if (r.renumbered && r.renumbered.length) bits.push('renumbered ' + r.renumbered.map(function (x) { return x.from + ' → ' + x.to; }).join(', '));
+    // A Splose invoice whose work could not be re-checked is said, and retried at the next look (audit D6).
+    if (r.failed) bits.push('could not re-check ' + r.failed + ' Splose invoice' + (r.failed === 1 ? '' : 's') + ' (' + (r.failedInvoices || []).join(', ') + ') — tried again at the next look');
     return bits.join(' · ') + '.';
   }
   function rateCardHtml(c) {
@@ -2794,7 +2796,8 @@
             var wr = await post('/splose-watch/run');
             if (wr && wr.skipped) toast('Splose not checked', wr.skipped === 'off' ? 'Check Splose invoicing is off' : wr.skipped === 'not_connected' ? 'Splose is not connected' : 'Splose could not be read just now');
             else {
-              toast('Splose checked', (wr.renumbered && wr.renumbered.length ? wr.renumbered.length + ' renumbered · ' : '') + (wr.sessionsRechecked || 0) + ' sessions rechecked');
+              if (wr.failed) fail('Splose checked, but ' + wr.failed + ' Splose invoice' + (wr.failed === 1 ? '' : 's') + ' could not be re-checked', 'Tried again at the next look');
+              else toast('Splose checked', (wr.renumbered && wr.renumbered.length ? wr.renumbered.length + ' renumbered · ' : '') + (wr.sessionsRechecked || 0) + ' sessions rechecked');
               if (wl) wl.firstChild.textContent = sploseWatchLine({ sploseInvoiceCheck: true, sploseWatchLastAt: wr.at, sploseWatchLastResult: wr }) + ' ';
             }
           } finally { btn.disabled = false; }

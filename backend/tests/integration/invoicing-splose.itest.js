@@ -599,4 +599,47 @@ describe('Check Splose invoicing — one switch, and the watch (owner, 6 Dec 202
     expect(s.splose).toBe('OFF');
     expect(fake.invoiceReads).toBe(reads);
   });
+
+  test('audit D5/D6: a Splose draft issued later is still handled; a failed re-check is said and retried, 3 times over', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const app = buildApp();
+      const org = await seedOrganisation();
+      const { agent } = await login(app, 'owner', org.id);
+      await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+      const pr = await practitioner(org.id, 'Ann Mary Mathew', [day(0)]);
+      const cid = String(ROBERT.id);
+      expect((await agent.put(`/api/invoicing/clients/${cid}`).send({ participantName: 'Robert Weaver', ndisNumber: '431876925', managementType: 'PLAN_MANAGED',
+        payerType: 'PLAN_MANAGER', payerName: 'NDSP', payerEmail: 'invoices@ndsp.com.au', serviceAddress: '288 Orton Rd, Casuarina WA 6167' })).status).toBe(200);
+      fake.appointments = [];
+      fake.invoices = [];
+      const ev = await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(0) });
+      await run(agent, day(0), day(0));
+      const N = 5000 + t * 10;
+      // Look 1: N is still a draft in Splose, N+5 (another client) is issued.
+      fake.invoices = [
+        { id: N, invoiceNumber: `SP-${N}`, patientId: ROBERT.id, issueDate: `${day(1)}T01:00:00.000Z`, isArchived: false, status: 'Draft', invoiceItems: [] },
+        { id: N + 5, invoiceNumber: `SP-${N + 5}`, patientId: 999, issueDate: `${day(1)}T01:00:00.000Z`, isArchived: false, status: 'Awaiting Payment', invoiceItems: [] },
+      ];
+      const calls = [];
+      const ok = async o => { calls.push(...o.eventIds); };
+      await SW.watchOrg({ pool: db.pool, orgId: org.id, reprice: ok, now: new Date(`${day(1)}T06:00:00Z`) });
+      expect(calls).toEqual([]);
+      // Splose issues N later; re-pricing fails this time.
+      fake.invoices[0].status = 'Awaiting Payment';
+      const boom = async () => { throw new Error('database busy'); };
+      const r1 = await SW.watchOrg({ pool: db.pool, orgId: org.id, reprice: boom, now: new Date(`${day(1)}T06:05:00Z`) });
+      expect(r1).toMatchObject({ newSploseInvoices: 0, sessionsRechecked: 0, failed: 1, failedInvoices: [`SP-${N}`] });
+      const { rows: [st] } = await db.pool.query(`SELECT splose_watch_last_result AS r FROM billing_settings WHERE organisation_id = $1`, [org.id]);
+      expect(st.r).toMatchObject({ failed: 1 });
+      // Next look: tried again, and handled.
+      const r2 = await SW.watchOrg({ pool: db.pool, orgId: org.id, reprice: ok, now: new Date(`${day(1)}T06:10:00Z`) });
+      expect(r2).toMatchObject({ newSploseInvoices: 1, sessionsRechecked: 1 });
+      expect(r2.failed).toBeUndefined();
+      expect(calls).toEqual([ev]);
+      // And then never again.
+      const r3 = await SW.watchOrg({ pool: db.pool, orgId: org.id, reprice: ok, now: new Date(`${day(1)}T06:15:00Z`) });
+      expect(r3).toMatchObject({ newSploseInvoices: 0, sessionsRechecked: 0 });
+    }
+  });
 });

@@ -109,25 +109,48 @@ async function watchOrg({ pool = defaultPool, orgId, reprice, now = new Date(), 
   await SB.recordSploseHigh(pool, orgId, SB.highestNumber([...numbers], settings.invoicePrefix));
   const renumbered = await renumberClashes(pool, orgId, numbers);
 
-  // Splose invoices issued since the last look (first look: the last month's).
-  const { rows: [w] } = await pool.query(`SELECT splose_watch_last_invoice_id AS last FROM billing_settings WHERE organisation_id = $1`, [orgId]);
-  const last = w && w.last != null ? Number(w.last) : null;
+  // Splose invoices issued since the last look: every issued id not handled yet
+  // (first look: the last month's). Ids are not issued in order — a Splose
+  // draft issued later keeps its lower id — so no watermark (audit D5).
+  const { rows: [w] } = await pool.query(
+    `SELECT splose_watch_last_invoice_id AS last, splose_watch_seen_ids AS seen FROM billing_settings WHERE organisation_id = $1`, [orgId]);
+  const seen = w && Array.isArray(w.seen) ? new Set(w.seen.map(String)) : null;
   const since = new Date(now.getTime() - LOOKBACK_DAYS * 86400000).toISOString().slice(0, 10);
-  const issuedList = list.filter(SB.issued);
-  const fresh_ = issuedList.filter(i => (last != null ? Number(i.id) > last : (ymd(i.issueDate) || '') >= since));
-  const eventIds = fresh_.length ? await eventsCoveredBy(pool, orgId, fresh_) : [];
-  let repriced = 0;
-  for (let k = 0; k < eventIds.length; k += 20) {
-    const batch = eventIds.slice(k, k + 20);
-    try { await reprice({ pool, orgId, eventIds: batch, now }); repriced += batch.length; }
-    catch (e) { console.error('Splose watch: re-pricing after a new Splose invoice failed:', e && e.message); }
+  const issuedList = list.filter(SB.issued).filter(i => i.id != null);
+  const isNew = i => (seen ? !seen.has(String(i.id)) : (ymd(i.issueDate) || '') >= since);
+  const fresh_ = issuedList.filter(isNew);
+  // Each new Splose invoice is handled on its own: only one whose work was all
+  // re-priced is marked handled. A failure is recorded and retried next look (audit D6).
+  let repriced = 0, budget = MAX_EVENTS_PER_PASS;
+  const handled = new Set(), failures = [];
+  let deferred = 0;
+  for (const inv of fresh_) {
+    const eventIds = await eventsCoveredBy(pool, orgId, [inv]);
+    if (eventIds.length > budget && handled.size) { deferred++; continue; }   // next look
+    let ok = true;
+    for (let k = 0; k < eventIds.length; k += 20) {
+      const batch = eventIds.slice(k, k + 20);
+      try { await reprice({ pool, orgId, eventIds: batch, now }); repriced += batch.length; }
+      catch (e) {
+        ok = false;
+        console.error('Splose watch: re-pricing after a new Splose invoice failed:', e && e.message);
+        failures.push(String(inv.invoiceNumber || inv.id));
+        break;
+      }
+    }
+    if (ok) { handled.add(String(inv.id)); budget -= eventIds.length; }
   }
-  const maxId = issuedList.reduce((m, i) => (Number.isFinite(Number(i.id)) ? Math.max(m, Number(i.id)) : m), last || 0);
-  const result = { at: now.toISOString(), sploseInvoices: list.length, newSploseInvoices: fresh_.length,
-    renumbered: renumbered.map(r => ({ from: r.from, to: r.to })), sessionsRechecked: repriced };
+  // Handled from now on: what was handled before (still listed), every issued
+  // invoice that was not new, and the new ones handled now.
+  const nextSeen = issuedList.filter(i => !isNew(i) || handled.has(String(i.id))).map(i => String(i.id));
+  const maxId = issuedList.reduce((m, i) => (Number.isFinite(Number(i.id)) ? Math.max(m, Number(i.id)) : m), (w && w.last != null ? Number(w.last) : 0));
+  const result = { at: now.toISOString(), sploseInvoices: list.length, newSploseInvoices: handled.size,
+    renumbered: renumbered.map(r => ({ from: r.from, to: r.to })), sessionsRechecked: repriced,
+    ...(failures.length ? { failed: failures.length, failedInvoices: failures.slice(0, 20), error: 'The portal could not re-check the work on these Splose invoices; it tries again at the next look.' } : {}),
+    ...(deferred ? { waiting: deferred } : {}) };
   await pool.query(
-    `UPDATE billing_settings SET splose_watch_last_invoice_id = $2, splose_watch_last_at = $3, splose_watch_last_result = $4
-      WHERE organisation_id = $1`, [orgId, maxId || null, now, JSON.stringify(result)]);
+    `UPDATE billing_settings SET splose_watch_last_invoice_id = $2, splose_watch_last_at = $3, splose_watch_last_result = $4, splose_watch_seen_ids = $5
+      WHERE organisation_id = $1`, [orgId, maxId || null, now, JSON.stringify(result), JSON.stringify(nextSeen)]);
   return result;
 }
 
