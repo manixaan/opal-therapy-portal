@@ -12,7 +12,7 @@ const bodyParser = require('body-parser');
 const request = require('supertest');
 const bcrypt = require('bcryptjs');
 
-const { db, truncateAll, seedUser, seedOrganisation, closePool } = require('./helpers');
+const { db, truncateAll, seedUser, seedOrganisation, closePool, listen, closeServers } = require('./helpers');
 
 const PASSWORD = 'TimesheetPass1';
 
@@ -55,12 +55,13 @@ let app, org, owner, hui;
 beforeEach(async () => {
   await truncateAll();
   require('../../auth')._resetLoginRateLimit();
-  app = buildApp();
+  app = await listen(buildApp());
   org = await seedOrganisation('Opal');
   owner = await login(app, { role: 'owner', organisation_id: org.id, name: 'Ann Owner' });
   hui = await login(app, { role: 'therapist', organisation_id: org.id, name: 'Hui Hui Lim' });
   await db.pool.query(`UPDATE users SET employment_type = 'contractor' WHERE id = $1`, [hui.user.id]);
 });
+afterEach(closeServers);
 afterAll(closePool);
 
 async function openWeek(agent = hui.agent, date = WEEK) {

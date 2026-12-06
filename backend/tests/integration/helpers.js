@@ -148,4 +148,28 @@ async function closePool() {
   await db.pool.end();
 }
 
-module.exports = { db, truncateAll, seedUser, seedOrganisation, seedSession, closePool };
+/**
+ * Start `app` on ONE long-lived 127.0.0.1 listener and resolve with the server,
+ * for `request.agent(server)`. Passing the bare app to supertest opens a fresh
+ * ephemeral listener per request; on a busy shared machine that produced stray
+ * 404s / ETIMEDOUT unrelated to the code under test (TIMESHEETS-9).
+ * Pair with `afterEach(closeServers)`.
+ */
+const openServers = new Set();
+function listen(app) {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, '127.0.0.1');
+    server.once('listening', () => { openServers.add(server); resolve(server); });
+    server.once('error', reject);
+  });
+}
+function closeServers() {
+  const all = [...openServers];
+  openServers.clear();
+  return Promise.all(all.map(s => new Promise(resolve => {
+    if (s.closeAllConnections) s.closeAllConnections();
+    s.close(() => resolve());
+  })));
+}
+
+module.exports = { db, truncateAll, seedUser, seedOrganisation, seedSession, closePool, listen, closeServers };
