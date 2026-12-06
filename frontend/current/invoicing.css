@@ -370,3 +370,62 @@ body.inv-split #booking-panel-backdrop { right: 42vw; }
 .inv-tb-t tr.tot td { border-bottom: 0; font-weight: 600; }
 .inv-tb-notes { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft, #fdf3dc); font-size: 12.5px; }
 .inv-tb-notes ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* ── Motion (6 Dec 2026) ─────────────────────────────────────────────────
+   One easing, three short durations: things fade and slide into place and
+   fold away instead of popping. Height folds (attention cards, travel
+   breakdown, removed rows) run from invoicing.js with the Web Animations API;
+   everything here is CSS. Reduced motion turns it all off (end of section). */
+:root { --inv-ease: cubic-bezier(.2, .8, .2, 1); --inv-t-fast: 140ms; --inv-t: 200ms; --inv-t-slow: 260ms; }
+@keyframes invFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes invFadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes invDialogIn { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes invChipIn { from { opacity: 0; transform: translate(-50%, 14px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+/* Pop-ups: the backdrop fades, the dialog rises and settles. A pop-up that
+   replaces another keeps the dim (no double fade). Leaving ones ignore clicks. */
+.inv-backdrop { animation: invFadeIn var(--inv-t) ease-out; }
+.inv-backdrop .inv-modal { animation: invDialogIn var(--inv-t-slow) var(--inv-ease); }
+.inv-backdrop.inv-swap { animation: none; }
+.inv-backdrop.inv-swap .inv-modal { animation: invFadeIn var(--inv-t-fast) ease-out; }
+.inv-backdrop.inv-leaving { pointer-events: none; }
+.inv-x { border-radius: 6px; transition: color var(--inv-t-fast), background-color var(--inv-t-fast); }
+.inv-x:hover { color: var(--ink); background: var(--panel-soft); }
+
+/* Content that replaces a loading skeleton fades up (class added by invoicing.js). */
+.inv-enter { animation: invFadeUp var(--inv-t) var(--inv-ease) both; }
+/* Skeletons wait a moment before showing, so a quick load never flashes them. */
+.inv-skel { animation: invFadeIn var(--inv-t) ease-out 120ms both, inv-shimmer 1.2s infinite; }
+
+/* Hover and press feedback, and smooth state changes. */
+.inv-subnav button { transition: color var(--inv-t-fast), background-color var(--inv-t-fast), border-color var(--inv-t-fast); }
+.inv-subnav button:not(.active):hover { color: var(--ink); background: var(--panel-soft); }
+.inv-card { transition: border-color var(--inv-t-fast), box-shadow var(--inv-t-fast), transform var(--inv-t-fast) var(--inv-ease); }
+.inv-card:hover { box-shadow: 0 2px 10px rgba(15, 23, 42, .06); }
+.inv-card:active { transform: scale(.985); }
+.inv-chip { transition: background-color var(--inv-t-fast), border-color var(--inv-t-fast), color var(--inv-t-fast); }
+.inv-chip:not(.on):hover { border-color: var(--accent); color: var(--ink); }
+.inv-table td { transition: background-color var(--inv-t-fast); }
+.inv-tabs button, .inv-seg button { transition: background-color var(--inv-t-fast), border-color var(--inv-t-fast), color var(--inv-t-fast); }
+.inv-paper .mini { transition: border-color var(--inv-t-fast), color var(--inv-t-fast); }
+.inv-paper td { transition: background-color var(--inv-t); }
+.inv-progress > i { transition: width var(--inv-t-slow) var(--inv-ease); }
+.inv-attn-card { transition: background var(--inv-t-fast), border-color var(--inv-t-fast), box-shadow var(--inv-t), transform var(--inv-t-fast) var(--inv-ease); }
+.inv-attn-card:not(.expanded):active:not(:has(button:active, input:active, select:active)) { transform: scale(.995); }
+.inv-attn-card:focus-visible { transition: outline-offset var(--inv-t-fast); }
+.inv-attn-card.inv-leaving, .inv-attn-day.inv-leaving, .inv-attn-expand.inv-leaving { pointer-events: none; }
+
+/* Notes that appear beside the calendar, and the split screen's calendar side. */
+#inv-attn-pick:not([hidden]), #inv-split-mismatch { animation: invFadeUp var(--inv-t) var(--inv-ease); }
+body.inv-split #view-calendar { animation: invFadeIn var(--inv-t-slow) ease-out; }
+
+/* Back-to-invoice chip rises in from the bottom edge. */
+.inv-return-chip { animation: invChipIn var(--inv-t-slow) var(--inv-ease); transition: filter var(--inv-t-fast); }
+.inv-return-chip.inv-leaving { pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .inv-backdrop, .inv-backdrop .inv-modal, .inv-enter, .inv-return-chip, .inv-skel,
+  #inv-attn-pick:not([hidden]), #inv-split-mismatch, body.inv-split #view-calendar { animation: none !important; }
+  .inv-card:active, .inv-attn-card:active { transform: none !important; }
+  .inv-progress > i { transition: none; }
+}

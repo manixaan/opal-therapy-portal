@@ -39,6 +39,117 @@
   function toast(msg, sub) { if (typeof window.showToast === 'function') window.showToast(msg, sub || ''); }
   function skel(n) { var h = ''; for (var i = 0; i < (n || 4); i++) h += '<div class="inv-skel" style="width:' + (60 + (i * 13) % 40) + '%"></div>'; return h; }
 
+  // ── Motion (6 Dec 2026) ──────────────────────────────────────────────────
+  // Things fold, fade and slide instead of popping. Every exit takes the
+  // element out of lookups first (ids stripped, marker classes dropped), so
+  // a call straight after never finds the leaving copy; it is removed after
+  // its animation, or after a timeout if the animation never reports.
+  var EASE = 'cubic-bezier(.2,.8,.2,1)';
+  function calm() { try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (_) { return false; } }
+  function canAnimate(el) { return !!(el && typeof el.animate === 'function' && el.isConnected) && !calm(); }
+  /** fn once: when the animation ends or is cancelled, or after ms (+ slack) regardless. */
+  function afterAnim(anim, ms, fn) {
+    var done = false;
+    function f() { if (done) return; done = true; fn(); }
+    if (anim) { anim.onfinish = f; anim.oncancel = f; }
+    setTimeout(f, ms + 120);
+  }
+  function stripIds(el) {
+    if (!el || !el.querySelectorAll) return;
+    el.removeAttribute('id');
+    el.querySelectorAll('[id]').forEach(function (x) { x.removeAttribute('id'); });
+  }
+  function stopAnims(el) { if (el && el.getAnimations) el.getAnimations().forEach(function (a) { if (a.effect && a.effect.target === el) a.cancel(); }); }
+  function boxOf(el) {
+    var cs = getComputedStyle(el);
+    return { h: el.getBoundingClientRect().height, mt: cs.marginTop, mb: cs.marginBottom, pt: cs.paddingTop, pb: cs.paddingBottom };
+  }
+  /** Unfold an element from nothing to its natural height, fading in. */
+  function growIn(el, ms) {
+    ms = ms || 220;
+    if (!canAnimate(el)) return;
+    stopAnims(el);
+    var b = boxOf(el);
+    if (!b.h) return;
+    el.style.overflow = 'hidden'; el.style.boxSizing = 'border-box';
+    var a = el.animate([
+      { height: '0px', marginTop: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 },
+      { height: b.h + 'px', marginTop: b.mt, marginBottom: b.mb, paddingTop: b.pt, paddingBottom: b.pb, opacity: 1 }
+    ], { duration: ms, easing: EASE });
+    afterAnim(a, ms, function () { el.style.overflow = ''; el.style.boxSizing = ''; });
+  }
+  /** Fold an element away (height, padding, margins, opacity), then done().
+      gap: the flex gap it sits in, closed too so nothing below jumps. */
+  function shrinkOut(el, ms, done, gap) {
+    ms = ms || 200;
+    if (!canAnimate(el)) { done(); return; }
+    var b = boxOf(el);
+    stopAnims(el);
+    el.style.overflow = 'hidden'; el.style.boxSizing = 'border-box';
+    var a = el.animate([
+      { height: b.h + 'px', marginTop: b.mt, marginBottom: b.mb, paddingTop: b.pt, paddingBottom: b.pb, opacity: 1 },
+      { height: '0px', marginTop: '0px', marginBottom: (gap ? -gap : 0) + 'px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 }
+    ], { duration: ms, easing: EASE, fill: 'forwards' });
+    afterAnim(a, ms, done);
+  }
+  /** Fade an element out (no height change), then done(). */
+  function fadeOut(el, ms, done, toKeyframe) {
+    ms = ms || 160;
+    if (!canAnimate(el)) { done(); return; }
+    var to = toKeyframe || {}; to.opacity = 0;
+    var a = el.animate([{ opacity: getComputedStyle(el).opacity }, to], { duration: ms, easing: 'ease-in', fill: 'forwards' });
+    afterAnim(a, ms, done);
+  }
+  /** Travel breakdown row under a line: unfolds / folds instead of appearing.
+      A click while it is still folding reverses it; the row is hidden only
+      once its fold has finished (token-guarded against a later reopen). */
+  function foldCalcRow(row, open) {
+    var cell = row.firstElementChild, inner = cell && cell.firstElementChild;
+    var tok = (row._invTok || 0) + 1; row._invTok = tok;
+    if (open) {
+      delete row.dataset.invClosing;
+      [row, cell, inner].forEach(stopAnims);
+      row.hidden = false;
+      if (inner) { growIn(inner, 220); if (canAnimate(cell)) cell.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' }); }
+      return;
+    }
+    row.dataset.invClosing = '1';
+    var hide = function () {
+      if (row._invTok !== tok) return;
+      delete row.dataset.invClosing;
+      row.hidden = true;
+      row._invTok = tok + 1;   // so cancelling the held end frames below is ignored
+      [row, cell, inner].forEach(stopAnims);
+      if (inner) { inner.style.overflow = ''; inner.style.boxSizing = ''; }
+    };
+    if (inner) { shrinkOut(inner, 180, hide); if (canAnimate(cell)) cell.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: 'ease-in', fill: 'forwards' }); }
+    else fadeOut(row, 160, hide);
+  }
+  /** New content fades up (class removed when done, so a later quiet redraw does not re-animate). */
+  function enter(nodes) {
+    if (calm()) return;
+    Array.prototype.forEach.call(nodes, function (n) {
+      if (!n || n.nodeType !== 1 || n.classList.contains('inv-skel')) return;
+      n.classList.add('inv-enter');
+      var clear = function () { n.classList.remove('inv-enter'); };
+      n.addEventListener('animationend', function h(e) { if (e.target === n) { n.removeEventListener('animationend', h); clear(); } });
+      setTimeout(clear, 600);
+    });
+  }
+  /* Wherever a loading skeleton is swapped for content, the content fades up
+     instead of snapping in. Quiet redraws (no skeleton) are left still. */
+  var skelWatch = null;
+  function watchSkeletons(rootEl) {
+    if (skelWatch || !rootEl || typeof MutationObserver !== 'function') return;
+    skelWatch = new MutationObserver(function (recs) {
+      recs.forEach(function (r) {
+        var hadSkel = Array.prototype.some.call(r.removedNodes, function (n) { return n.nodeType === 1 && n.classList.contains('inv-skel'); });
+        if (hadSkel && r.addedNodes.length) enter(r.addedNodes);
+      });
+    });
+    skelWatch.observe(rootEl, { childList: true, subtree: true });
+  }
+
   async function api(method, path, body) {
     var opt = { method: method, credentials: 'include', headers: {} };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
@@ -87,9 +198,11 @@
 
   // ── Modal ────────────────────────────────────────────────────────────────
   function modal(title, bodyHtml, footerHtml, opts) {
-    closeModal();
+    // A pop-up replacing another (open or still fading out) keeps the dim: the old one goes at once.
+    var prev = document.querySelectorAll('.inv-backdrop');
+    prev.forEach(function (x) { x.remove(); });
     var bd = document.createElement('div');
-    bd.className = 'inv-backdrop';
+    bd.className = 'inv-backdrop' + (prev.length ? ' inv-swap' : '');
     bd.id = 'inv-backdrop';
     bd.innerHTML = '<div class="inv-modal ' + ((opts && opts.wide) ? 'wide' : '') + '" role="dialog" aria-modal="true" aria-labelledby="inv-modal-title">' +
       '<header><h3 id="inv-modal-title">' + esc(title) + '</h3><button class="inv-x" type="button" aria-label="Close" data-inv="close-modal">×</button></header>' +
@@ -101,7 +214,16 @@
     if (first) first.focus();
     return bd;
   }
-  function closeModal() { var m = document.getElementById('inv-backdrop'); if (m) m.remove(); }
+  function closeModal() {
+    var m = document.getElementById('inv-backdrop');
+    if (!m) return;
+    // Out of every lookup now (a new pop-up can open at once); faded, then removed.
+    stripIds(m);
+    m.classList.add('inv-leaving');
+    var dlg = m.querySelector('.inv-modal');
+    if (dlg && canAnimate(dlg)) dlg.animate([{ transform: 'none' }, { transform: 'translateY(6px) scale(.98)' }], { duration: 160, easing: 'ease-in', fill: 'forwards' });
+    fadeOut(m, 160, function () { m.remove(); });
+  }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.getElementById('inv-backdrop')) closeModal(); });
 
   // ── Shell ────────────────────────────────────────────────────────────────
@@ -123,6 +245,7 @@
         return '<button type="button" data-sec="' + s[0] + '"' + (s[0] === state.section ? ' class="active"' : '') + '>' + esc(s[1]) + (s[0] === 'attention' ? ' <span class="cnt" id="inv-attn-cnt"></span>' : '') + '</button>';
       }).join('') + '</nav>' +
       '<div id="inv-section"></div>';
+    watchSkeletons(el);
   }
 
   /* One overview request at a time; a burst of calendar updates asks at most
@@ -1138,7 +1261,8 @@
   function collapseAttn() {
     document.querySelectorAll('#view-invoicing .inv-attn-card.expanded').forEach(function (c) {
       c.classList.remove('expanded'); c.setAttribute('aria-expanded', 'false');
-      var x = c.querySelector('.inv-attn-expand'); if (x) x.remove();
+      var x = c.querySelector('.inv-attn-expand:not(.inv-leaving)');
+      if (x) { stripIds(x); x.classList.add('inv-leaving'); shrinkOut(x, 180, function () { x.remove(); }); }
     });
     if (state.qf && state.qf.host) state.qf = null;
   }
@@ -1151,13 +1275,14 @@
     card.appendChild(host);
     if (QUICK_FIX.indexOf(it.issue_type) >= 0 && it.issue_type !== 'NF2F_UNTIMED') {
       await openQuickFix(it.id, host);
-      if (host.innerHTML) return;
+      if (host.innerHTML) { growIn(host); return; }
     }
     // No form for this one: say where it is fixed, with its button.
     var fix = fixButton(it) || '';
     var how = it.event_id ? 'Fix it on the calendar beside this list: right-click the highlighted event → Open details.' : '';
     host.innerHTML = '<div class="inv-attn-fixfoot">' + (fix ? fix.replace('>Fix</button>', '>Open the fix</button>') : '') +
       '<button class="btn" data-inv="attn-collapse">Close</button></div>' + (how ? '<div class="inv-dim">' + esc(how) + '</div>' : '');
+    growIn(host);
   }
 
   /** Drop a fixed/dismissed item's row in place; the empty message only when none are left. */
@@ -1165,15 +1290,26 @@
     var b = document.querySelector('#view-invoicing [data-inv="dismiss"][data-id="' + String(issueId).replace(/"/g, '') + '"]');
     var row = b && (b.closest('.inv-attn-row') || b.closest('tr')); if (!row) return;
     var day = row.closest('.inv-attn-day'), body = row.parentNode;
-    row.remove();
+    // Out of the counts and lookups now; folded away, then removed (the whole
+    // day when it was its last item, so its heading goes with it).
+    row.classList.remove('inv-attn-row', 'picked'); row.classList.add('inv-leaving');
+    var gone = row;
     if (day) {
       var left = day.querySelectorAll('.inv-attn-row').length;
-      if (!left) day.remove();
+      if (!left) { gone = day; day.classList.add('inv-leaving'); }
       else { var c = day.querySelector('.inv-attn-dayhead .inv-dim'); if (c) c.textContent = ' · ' + left + ' item' + (left === 1 ? '' : 's'); }
     }
-    if (!document.querySelector('#view-invoicing .inv-attn-row') && !(body && body.children && body.children.length)) {
-      var el = section(); if (el) el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>';
-    }
+    var finish = function () {
+      if (!gone.isConnected) return;   // the list was redrawn meanwhile
+      if (row.parentNode) row.remove();
+      if (gone !== row && gone.parentNode) gone.remove();
+      if (!document.querySelector('#view-invoicing .inv-attn-row') && !(body && body.children && body.children.length)) {
+        var el = section(); if (el) { el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>'; enter(el.children); }
+      }
+    };
+    if (gone.tagName === 'TR') { fadeOut(gone, 180, finish); return; }
+    var gap = gone.parentNode ? parseFloat(getComputedStyle(gone.parentNode).rowGap) || 0 : 0;
+    shrinkOut(gone, 220, finish, gap);
   }
 
   // Every attention item has one "Fix": a pop-up asking only for the missing
@@ -1828,7 +1964,13 @@
     if (state.section !== 'invoices') { state.section = 'invoices'; }
     document.querySelectorAll('#inv-subnav button').forEach(function (b) { b.classList.toggle('active', b.dataset.sec === 'invoices'); });
     var el = section();
-    if (el) renderInvoiceDetail(el, id, opts).then(function () { split.afterInvoice(id, opts && opts.eventId); }).catch(function (e) { denied(el, e); });
+    var hadSkel = !!(el && el.querySelector(':scope > .inv-skel'));
+    var before = el && el.firstElementChild;
+    if (el) renderInvoiceDetail(el, id, opts).then(function () {
+      // Drawn straight from memory (no skeleton in between): fade it up all the same.
+      if (!(opts && opts.quiet) && !hadSkel && el.firstElementChild !== before && !el.querySelector(':scope > .inv-enter')) enter(el.children);
+      split.afterInvoice(id, opts && opts.eventId);
+    }).catch(function (e) { denied(el, e); });
     if (!split.active()) window.scrollTo(0, 0);
   }
 
@@ -1892,6 +2034,9 @@
       if (!on) return;
       on = false; pickedEvent = null;
       document.body.classList.remove('inv-split');
+      // The invoice side widens back to the page: settle it in rather than snapping.
+      var ivw = document.getElementById('view-invoicing');
+      if (canAnimate(ivw)) ivw.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' });
       document.querySelectorAll('.inv-split-pick').forEach(function (x) { x.classList.remove('inv-split-pick'); });
       var b = document.getElementById('inv-split-bar'); if (b) b.remove();
       var ib = document.getElementById('inv-split-invbar'); if (ib) ib.remove();
@@ -2112,7 +2257,8 @@
   var SECTION_LABEL = { attention: 'Needs attention', invoices: 'Invoices' };
   var returnTimer = null;
   function dropReturnChip() {
-    var c = document.getElementById('inv-return-chip'); if (c) c.remove();
+    var c = document.getElementById('inv-return-chip');
+    if (c) { stripIds(c); c.classList.add('inv-leaving'); fadeOut(c, 160, function () { c.remove(); }, { transform: 'translate(-50%, 10px)' }); }
     if (returnTimer) { clearInterval(returnTimer); returnTimer = null; }
   }
   function showReturnChip(ret) {
@@ -2347,8 +2493,10 @@
         case 'calc': {
           var row = document.getElementById('calc-' + btn.dataset.line);
           if (row) {
-            row.hidden = !row.hidden; btn.setAttribute('aria-expanded', String(!row.hidden));
-            if (btn.classList.contains('inv-tb-btn')) btn.textContent = row.hidden ? 'Travel breakdown' : 'Hide travel breakdown';
+            var opening = row.hidden || row.dataset.invClosing === '1';
+            foldCalcRow(row, opening);
+            btn.setAttribute('aria-expanded', String(opening));
+            if (btn.classList.contains('inv-tb-btn')) btn.textContent = opening ? 'Hide travel breakdown' : 'Travel breakdown';
           }
           break;
         }
