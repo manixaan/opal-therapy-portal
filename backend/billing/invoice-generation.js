@@ -156,6 +156,31 @@ function ymd(v) {
   return new Date(v).toISOString().slice(0, 10);
 }
 
+/**
+ * Can this session location be placed on a map? A WA suburb or postcode in it
+ * (the MMM dataset), or the maps provider finds it. The quick fix and the run
+ * use the same test, so text typed on the calendar that names no place is
+ * treated like no location (audit B6 / B101). Answers are remembered for a
+ * while in this process so a run does not ask the geocoder again and again.
+ */
+const PLACE_CACHE = new Map();   // address key → { ok, at }
+const PLACE_OK_MS = 24 * 3600000, PLACE_NO_MS = 10 * 60000;
+async function addressIsPlaceable(address) {
+  const text = String(address || '').trim();
+  if (!text) return false;
+  const loc = Loc.lookupAddress(text);
+  if (loc && loc.matchedBy && loc.reason !== 'unknown_postcode') return true;
+  const key = text.toLowerCase();
+  const hit = PLACE_CACHE.get(key);
+  if (hit && Date.now() - hit.at < (hit.ok ? PLACE_OK_MS : PLACE_NO_MS)) return hit.ok;
+  let ok;
+  try { ok = !!(await require('./maps-adapter').getMapsProvider().geocode(text)); }
+  catch (_) { ok = false; }   // the provider's own failure: not placed, so asked about — never billed on a guess
+  if (PLACE_CACHE.size > 5000) PLACE_CACHE.clear();
+  PLACE_CACHE.set(key, { ok, at: Date.now() });
+  return ok;
+}
+
 function validRange(from, to) {
   return S.isYmd(from) && S.isYmd(to) && from <= to;
 }
@@ -559,11 +584,28 @@ async function prepare(q, orgId, opts) {
     const issues = context ? new Issues.IssueCollector() : allIssues;
     if (p) {
       // An event already blocked (no location, no client…) is not zoned — its own issue says why.
-      const zone = res.state === 'ISSUE' ? { mmm: null } : pricedZone(ev, res, p, sessionZone(ev, res, p, addressZones), whereWorking);
+      const raw = res.state === 'ISSUE' ? null : sessionZone(ev, res, p, addressZones);
+      let zone = res.state === 'ISSUE' ? { mmm: null } : pricedZone(ev, res, p, raw, whereWorking);
+      // An in-person session for a metro client is MM1 wherever it is — but only
+      // when "wherever" is a place. Text typed on the calendar that names no place
+      // (neither a WA suburb or postcode nor anything the map finds) cannot be
+      // routed either: it is held like a session with no location, never billed
+      // at MM1 with travel to the old address (audit B101). Clients outside MM1
+      // are asked for the zone instead (SESSION_MMM_UNRESOLVED), as before.
+      // A preview never calls the geocoder, so it does not judge this.
+      if (!dry && raw && raw.mmm == null && !res.telehealth && zone.mmm === 1 && ev.mmm_set_zone == null
+          && !(await addressIsPlaceable(DR.eventAddress(ev)))) {
+        const address = DR.eventAddress(ev);
+        entry.blocked = true;
+        issues.raise('EVENT_NO_LOCATION', { eventId: ev.id, clientId: ev.client_id, practitionerId: ev.user_id, serviceDate: ev.local_date,
+          message: `${p.participant_name || ev.client_name || 'Client'}'s in-person session on ${S.displayDate(ev.local_date)} is at "${String(address).slice(0, 120)}", which cannot be found on the map. Enter its address.`,
+          fixTarget: { kind: 'event', eventId: ev.id, date: ev.local_date, address } });
+        zone = { mmm: null, unplaced: true };
+      }
       const mmm = zone.mmm;
       entry.mmm = mmm;
       entry.mmmSnapshot = zone.snapshot || null;
-      if (res.state === 'ISSUE') {
+      if (res.state === 'ISSUE' || zone.unplaced) {
         entry.blocked = true;
       } else if (mmm == null) {
         entry.blocked = true;
@@ -1947,5 +1989,6 @@ async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
 }
 
 module.exports = {
+  addressIsPlaceable,
   UPDATABLE_SQL, isUpdatable, lineChanged,
   isEarlyIntervention, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

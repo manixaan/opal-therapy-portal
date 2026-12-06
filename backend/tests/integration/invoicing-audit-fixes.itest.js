@@ -773,6 +773,29 @@ describe('B1/B6/A12 — Needs attention fixes only close on a real answer; wordi
     expect(ok.status).toBe(200);
   });
 
+  test('B101 — a location typed on the calendar that names no place holds the draft of an MM1 client, like no location (3 times)', async () => {
+    const { agent, e1 } = await setup();
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    for (const junk of ['qwerty zxcvb nowhere', 'asdf jkl nowhere', 'zzzz yyyy xxxx']) {
+      await db.pool.query(`UPDATE events SET location = $2 WHERE id = $1`, [e1, junk]);
+      await run(agent, day(0), day(4));
+      const it = await openItem('EVENT_NO_LOCATION');
+      expect(it.status).toBe('OPEN');
+      const { rows: [row] } = await db.pool.query(`SELECT invoice_id, message, severity FROM billing_issues WHERE id = $1`, [it.id]);
+      expect(row).toMatchObject({ invoice_id: inv.id, severity: 'BLOCKING' });
+      expect(row.message).toMatch(/cannot be found on the map/);
+      const f = await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`);
+      expect(f.status).toBe(409);
+      expect(f.body.code).toBe('NEEDS_ATTENTION');
+      // The same fix as a missing location: a real address closes it.
+      const ok = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: 'A home, Perth WA 6000' });
+      expect(ok.status).toBe(200);
+      await run(agent, day(0), day(4));
+      expect((await openItem('EVENT_NO_LOCATION')).status).toBe('RESOLVED');
+    }
+  });
+
   test('A12 — the item a change to a sent invoice raises names Void, never "Void and reissue"; revert refusals too', async () => {
     const { agent, e1 } = await setup();
     await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });

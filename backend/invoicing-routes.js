@@ -735,13 +735,8 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   return res.status(400).json({ error: 'This item has no quick fix; use its own button.' });
 }));
 
-/** A WA suburb or postcode in it, or the maps provider can place it. */
-async function addressIsPlaceable(address) {
-  const loc = require('./billing/mmm-locality').lookupAddress(address);
-  if (loc && loc.matchedBy && loc.reason !== 'unknown_postcode') return true;
-  try { return !!(await require('./billing/maps-adapter').getMapsProvider().geocode(address)); }
-  catch (_) { return false; }
-}
+/** A WA suburb or postcode in it, or the maps provider can place it — the run's own test (audit B101). */
+const addressIsPlaceable = address => require('./billing/invoice-generation').addressIsPlaceable(address);
 
 router.post('/api/invoicing/issues/:id/reprocess', uuidParam('id'), safe(async (req, res) => {
   const { rows: [it] } = await pool.query(
