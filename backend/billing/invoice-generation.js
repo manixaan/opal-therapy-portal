@@ -543,7 +543,8 @@ async function prepare(q, orgId, opts) {
         } else {
           const type = !BP.serviceAddressOf(p) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
           issues.raise(type, { clientId: ev.client_id, message: issueMessage(type, ev, p),
-            fixTarget: { kind: 'client', clientId: ev.client_id, heldFrom: ev.local_date, heldTo: ev.local_date } });
+            fixTarget: { kind: 'client', clientId: ev.client_id, heldFrom: ev.local_date, heldTo: ev.local_date,
+              held: [Issues.heldEntry(ev.local_date, ev.user_id)] } });
         }
       } else {
         entry.rate = RC.resolveRule(cards, { serviceDate: ev.local_date, mmm, discipline: 'OT' });
@@ -580,7 +581,8 @@ async function prepare(q, orgId, opts) {
         entry.blocked = true;
         const type = !BP.serviceAddressOf(p) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
         issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p),
-          fixTarget: { kind: 'client', clientId: n.part.clientId, heldFrom: n.block.local_date, heldTo: n.block.local_date } });
+          fixTarget: { kind: 'client', clientId: n.part.clientId, heldFrom: n.block.local_date, heldTo: n.block.local_date,
+            held: [Issues.heldEntry(n.block.local_date, n.block.user_id)] } });
       } else {
         mmm = cz;
         entry.mmmSnapshot = { ...MMM.mmmSnapshot(p), zone: cz, source: `${NF2F_ACTIVITY[kind] || 'case work'} — the client's own zone (MM${cz})` };
@@ -1804,7 +1806,8 @@ async function saveRun(q, opts, plan) {
     for (const [key, invoiceId] of book.byKey) invoiceByClient.set(key.split('|')[0], invoiceId);
     for (const it of issues.list()) {
       if (RECIPIENT_ISSUES.has(it.type) && invoiceByClient.has(it.clientId)) it.invoiceId = invoiceByClient.get(it.clientId);
-      await Issues.upsertIssue(tx, orgId, runId, it);
+      await Issues.upsertIssue(tx, orgId, runId, it, { from, to, practitionerIds: opts.practitionerIds,
+        onlyClientIds: opts.clientIds && opts.clientIds.length ? opts.clientIds : null });
     }
     await Issues.resolveStale(tx, orgId, {
       runId, from, to, practitionerIds: opts.practitionerIds, tripId: opts.trip ? opts.trip.id : null,

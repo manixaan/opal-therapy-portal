@@ -18,7 +18,7 @@ const bodyParser = require('body-parser');
 const request = require('supertest');
 const bcrypt = require('bcryptjs');
 
-const { db, truncateAll, seedUser, seedOrganisation, closePool } = require('./helpers');
+const { db, truncateAll, seedUser, seedOrganisation, closePool, listen, closeServers } = require('./helpers');
 const { setMapsProvider } = require('../../billing/maps-adapter');
 const DR = require('../../billing/day-route');
 const RJ = require('../../billing/run-jobs');
@@ -66,7 +66,9 @@ function buildApp() {
 async function login(app, role, orgId) {
   const hash = await bcrypt.hash(PASSWORD, 4);
   const user = await seedUser({ password_hash: hash, role, organisation_id: orgId, name: `${role} user` });
-  const agent = request.agent(app);
+  // One long-lived 127.0.0.1 listener per app (helpers.listen, TIMESHEETS-9): no stray 404s from supertest's per-request servers.
+  if (!app.__srv) app.__srv = await listen(app);
+  const agent = request.agent(app.__srv);
   const lr = await agent.post('/api/auth/login').send({ email: user.email, password: PASSWORD });
   if (lr.status !== 200) {
     const { rows } = await db.pool.query(`SELECT id, is_active, account_status FROM users WHERE id = $1`, [user.id]);
@@ -142,6 +144,7 @@ async function settleJobs() {
 }
 
 beforeAll(async () => { await seedMmmDataset(); });
+afterEach(async () => { await settleJobs(); await closeServers(); });
 beforeEach(async () => { await settleJobs(); await truncateAll(); require('../../auth')._resetLoginRateLimit(); });
 afterAll(async () => {
   await settleJobs();
@@ -696,5 +699,106 @@ describe('[DECISION ATTENTION-5] a session address no map can route', () => {
     // Pin today's behaviour: no travel billed for the whole day and nothing asks about it.
     expect(travel).toHaveLength(0);
     expect(all.filter(t => /TRAVEL|LOCATION|MMM/.test(t))).toEqual([]);
+  });
+});
+
+// ───────────────────────────────────────────────────────────────────────────
+// RETEST ROUND 1 probes (6 Dec 2026) — checks on the fixer's commits.
+describe('Retest round 1 probes', () => {
+  const KUNU = '9 Coolibah Dr, Kununurra WA 6743';
+
+  test.each(ROUNDS)('[R1 ATTENTION-1] two different addresses saved at once: exactly one wins (200), the other gets 409, the winner\'s address stays (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'l1', planManaged('Lou One', 1));
+    const ev = await session_(pr, { clientId: 'l1', clientName: 'Lou One', date: day(0), location: '' });
+    await run(agent, day(0), day(4));
+    const [it] = await openIssues(agent, 'EVENT_NO_LOCATION');
+    const addrs = ['1 First St, Perth WA 6000', '2 Second St, Perth WA 6000'];
+    const rs = await Promise.all(addrs.map(a => agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: a })));
+    const st = rs.map(r => r.status).sort();
+    expect(st).toEqual([200, 409]);
+    const winner = addrs[rs.findIndex(r => r.status === 200)];
+    expect(await locOf(ev)).toBe(winner);
+    expect(rs.find(r => r.status === 409).body.code).toBe('ALREADY_FIXED');
+  });
+
+  test.each(ROUNDS)('[R1 ATTENTION-2] client item held in two weeks, BOTH sessions corrected on the calendar: the calendar re-price must clear the item (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0), day(7)]);
+    await profile(agent, 'k1', { ...planManaged('Kit Kununurra', 7), serviceAddress: null });
+    const ev1 = await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(0), location: KUNU });
+    const ev2 = await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(7), location: KUNU });
+    await run(agent, day(0), day(4));
+    await run(agent, day(7), day(11));
+    const [it] = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    const { rows: [ft] } = await db.pool.query(`SELECT fix_target FROM billing_issues WHERE id = $1`, [it.id]);
+    expect(ft.fix_target).toMatchObject({ heldFrom: day(0), heldTo: day(7) });
+    // The sessions were really at the metro clinic: corrected on the calendar, one after the other.
+    await calendarEdit(ev1, `location = $2`, ['Clinic, Perth WA 6000']);
+    await tick();
+    await calendarEdit(ev2, `location = $2`, ['Clinic, Perth WA 6000']);
+    await tick();
+    const l1 = await activeLines(ev1), l2 = await activeLines(ev2);
+    const row = await issueRow(it.id);
+    const { rows: inv } = await db.pool.query(`SELECT status FROM invoices WHERE client_id = 'k1' AND status NOT IN ('VOID','DELETED')`);
+    // Record what happened for the report before asserting.
+    console.log('R1-A2-ghost', JSON.stringify({ l1: l1.length, l2: l2.length, item: row.status, invoices: inv.map(i => i.status) }));
+    expect(l1).toHaveLength(1);
+    expect(l2).toHaveLength(1);
+    expect(row.status).toBe('RESOLVED');   // nothing is held any more
+  });
+
+  test.each(ROUNDS)('[R1 ATTENTION-R1-1 fix] only ONE of the two held weeks corrected on the calendar: the item stays open, now holding just the other week (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0), day(7)]);
+    await profile(agent, 'k1', { ...planManaged('Kit Kununurra', 7), serviceAddress: null });
+    const ev1 = await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(0), location: KUNU });
+    const ev2 = await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(7), location: KUNU });
+    await run(agent, day(0), day(4));
+    await run(agent, day(7), day(11));
+    const [it] = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    await calendarEdit(ev1, `location = $2`, ['Clinic, Perth WA 6000']);
+    await tick();
+    expect(await activeLines(ev1)).toHaveLength(1);
+    expect(await activeLines(ev2)).toHaveLength(0);
+    const row = await issueRow(it.id);
+    expect(row.status).toBe('OPEN');
+    const { rows: [ft] } = await db.pool.query(`SELECT fix_target FROM billing_issues WHERE id = $1`, [it.id]);
+    expect(ft.fix_target).toMatchObject({ heldFrom: day(7), heldTo: day(7) });
+    expect(ft.fix_target.held).toEqual([{ date: day(7), practitionerId: String(pr.id) }]);
+    // A later run of week 1 alone does not close it either: week 2 is still held.
+    await run(agent, day(0), day(4));
+    expect((await issueRow(it.id)).status).toBe('OPEN');
+  });
+
+  test.each(ROUNDS)('[R1 ATTENTION-4] a spaces-only service address stored BEFORE the trim fix is still no address: CLIENT_ADDRESS_MISSING, not MMM_UNRESOLVED (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'k1', { ...planManaged('Kit Kununurra', 7), serviceAddress: null });
+    await db.pool.query(`UPDATE billing_profiles SET service_address = '   ' WHERE client_id = 'k1'`);
+    await session_(pr, { clientId: 'k1', clientName: 'Kit Kununurra', date: day(0), location: KUNU });
+    await run(agent, day(0), day(4));
+    const types = (await openIssues(agent)).filter(i => i.client_id === 'k1').map(i => i.issue_type);
+    console.log('R1-A4-legacy', JSON.stringify(types));
+    expect(types).toContain('CLIENT_ADDRESS_MISSING');
+  });
+
+  test.each(ROUNDS)('[R1 ATTENTION-4] a spaces-only payer name stored BEFORE the trim fix: the item stays open and the draft is held (round %i)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'n1', planManaged('Nat One', 1));
+    await db.pool.query(`UPDATE billing_profiles SET payer_name = '   ' WHERE client_id = 'n1'`);
+    await session_(pr, { clientId: 'n1', clientName: 'Nat One', date: day(0), location: 'Clinic, Perth WA 6000' });
+    await run(agent, day(0), day(4));
+    const types = (await openIssues(agent)).filter(i => i.client_id === 'n1').map(i => i.issue_type);
+    expect(types).toContain('CLIENT_MISSING_PAYER');
+    const { rows } = await db.pool.query(`SELECT status, payer_name FROM invoices WHERE client_id = 'n1'`);
+    expect(rows.every(r => r.status === 'NEEDS_ATTENTION')).toBe(true);
   });
 });

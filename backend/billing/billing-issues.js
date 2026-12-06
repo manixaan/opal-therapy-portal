@@ -61,6 +61,51 @@ async function closeRetired(q, orgId) {
       WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type = ANY($2)`, [orgId, RETIRED_ISSUE_TYPES]);
 }
 
+// ── Held sessions of a client-level item [ATTENTION-R1-1] ─────────────────
+// A client-level zone item (CLIENT_ADDRESS_MISSING, MMM_UNRESOLVED, MMM_REVIEW)
+// lists every session it holds back: fix_target.held = [{ date, practitionerId }],
+// with heldFrom..heldTo its span (what Fix and Reprocess re-run). A run vouches
+// for the sessions inside what it covered — its dates, its practitioners (if
+// limited), its clients (if limited) — so each run replaces the item's held
+// sessions there with the ones it raised, and keeps the rest. The item closes
+// when it holds nothing: two weeks corrected on the calendar, each re-priced on
+// its own, clear it as surely as one run over both weeks.
+
+function heldEntry(date, practitionerId) {
+  return { date: String(date || '').slice(0, 10), practitionerId: practitionerId ? String(practitionerId) : null };
+}
+
+const heldKey = h => `${h.date}|${h.practitionerId || ''}`;
+
+function mergeHeld(a, b) {
+  const out = new Map();
+  for (const h of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+    if (h && /^\d{4}-\d{2}-\d{2}$/.test(String(h.date || ''))) out.set(heldKey(h), heldEntry(h.date, h.practitionerId));
+  }
+  return [...out.values()].sort((x, y) => heldKey(x).localeCompare(heldKey(y)));
+}
+
+/** Does a run over this scope vouch for (re-examine) the held session h of a client's item? */
+function vouches(scope, clientId, h) {
+  if (!scope || !scope.from || !scope.to || !h) return false;
+  if (h.date < scope.from || h.date > scope.to) return false;
+  if (scope.practitionerIds && scope.practitionerIds.length
+      && !(h.practitionerId && scope.practitionerIds.map(String).includes(String(h.practitionerId)))) return false;
+  if (scope.onlyClientIds && scope.onlyClientIds.length && !scope.onlyClientIds.map(String).includes(String(clientId))) return false;
+  return true;
+}
+
+/** fix_target with held replaced, and heldFrom..heldTo recomputed from it. */
+function withHeld(ft, held) {
+  const out = { ...(ft || {}), held };
+  if (held.length) {
+    const dates = held.map(h => h.date).sort();
+    out.heldFrom = dates[0];
+    out.heldTo = dates[dates.length - 1];
+  }
+  return out;
+}
+
 /**
  * Collects issues during a run, then flushes them in one pass.
  */
@@ -82,6 +127,7 @@ class IssueCollector {
         if (b.heldFrom < a.heldFrom) a.heldFrom = b.heldFrom;
         if (b.heldTo > a.heldTo) a.heldTo = b.heldTo;
       }
+      if (a && b && Array.isArray(b.held)) a.held = mergeHeld(a.held, b.held);
     }
     return key;
   }
@@ -90,7 +136,17 @@ class IssueCollector {
   forClient(clientId) { return this.list().filter(i => i.clientId === clientId); }
 }
 
-async function upsertIssue(q, orgId, runId, it) {
+async function upsertIssue(q, orgId, runId, it, scope = null) {
+  if (it.fixTarget && Array.isArray(it.fixTarget.held)) {
+    // The open item's sessions outside this run's reach stay held; inside it,
+    // the sessions this run raised are the ones held now [ATTENTION-R1-1].
+    const { rows: [open] } = await q.query(
+      `SELECT fix_target FROM billing_issues WHERE organisation_id = $1 AND dedupe_key = $2 AND status = 'OPEN' FOR UPDATE`,
+      [orgId, it.dedupeKey]);
+    const prior = open && open.fix_target && Array.isArray(open.fix_target.held) ? open.fix_target.held : [];
+    const kept = prior.filter(h => !vouches(scope, it.clientId, h));
+    it = { ...it, fixTarget: withHeld(it.fixTarget, mergeHeld(kept, it.fixTarget.held)) };
+  }
   const { rows } = await q.query(
     // A dismissed item stays dismissed: the next run does not raise it again
     // (except a missing payer / NDIS number, which still holds the invoice).
@@ -104,7 +160,9 @@ async function upsertIssue(q, orgId, runId, it) {
                    invoice_id = COALESCE(EXCLUDED.invoice_id, billing_issues.invoice_id),
                    -- A client-level item keeps the dates of every session it still holds
                    -- (heldFrom..heldTo), across runs of different weeks [ATTENTION-2].
-                   fix_target = CASE WHEN billing_issues.fix_target ? 'heldFrom' AND EXCLUDED.fix_target ? 'heldFrom'
+                   -- One that lists its held sessions arrives already merged [ATTENTION-R1-1].
+                   fix_target = CASE WHEN EXCLUDED.fix_target ? 'held' THEN EXCLUDED.fix_target
+                     WHEN billing_issues.fix_target ? 'heldFrom' AND EXCLUDED.fix_target ? 'heldFrom'
                      THEN EXCLUDED.fix_target || jsonb_build_object(
                        'heldFrom', LEAST(billing_issues.fix_target->>'heldFrom', EXCLUDED.fix_target->>'heldFrom'),
                        'heldTo', GREATEST(billing_issues.fix_target->>'heldTo', EXCLUDED.fix_target->>'heldTo'))
@@ -122,16 +180,42 @@ async function upsertIssue(q, orgId, runId, it) {
  * trip for a trip run, and client-level issues of the clients the run examined. SOURCE_CHANGED_AFTER_FINALISE is never auto-resolved.
  */
 async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId, raisedKeys, clientIds = [], onlyClientIds = null }) {
+  // Client-level items that list their held sessions: drop the sessions this run
+  // vouched for and did not raise again; an item left holding nothing is resolved
+  // with the rest below [ATTENTION-R1-1]. Items this run raised were merged by upsertIssue.
+  const scope = { from, to, practitionerIds, onlyClientIds };
+  const { rows: listed } = await q.query(
+    `SELECT id, client_id, fix_target FROM billing_issues
+      WHERE organisation_id = $1 AND status = 'OPEN' AND service_date IS NULL AND trip_id IS NULL
+        AND jsonb_typeof(fix_target->'held') = 'array' AND NOT (dedupe_key = ANY($2::text[])) FOR UPDATE`,
+    [orgId, raisedKeys]);
+  const emptied = [];
+  for (const r of listed) {
+    const held = r.fix_target.held;
+    const kept = mergeHeld(held.filter(h => !vouches(scope, r.client_id, h)));
+    if (kept.length === held.length) continue;
+    if (!kept.length) { emptied.push(r.id); continue; }
+    await q.query(`UPDATE billing_issues SET fix_target = $2 WHERE id = $1`, [r.id, JSON.stringify(withHeld(r.fix_target, kept))]);
+  }
+  let resolvedHeld = 0;
+  if (emptied.length) {
+    const r = await q.query(
+      `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(),
+              resolution_note = 'No session held any more (run ' || COALESCE($2::text, '') || ')'
+        WHERE id = ANY($1::uuid[]) AND status = 'OPEN'`, [emptied, runId || null]);
+    resolvedHeld = r.rowCount;
+  }
   const params = [orgId, raisedKeys, runId || null, clientIds];
   // Client-level issues (no service date) are in scope for the clients this run looked at.
   // A client-level item that records the dates of the sessions it holds
   // (heldFrom..heldTo) is only vouched for by a run that covered all of them: a
   // run of a later week must not close the item still holding an earlier
   // week's unbilled session [ATTENTION-2].
-  const covered = (f, t) => `NOT (fix_target ? 'heldFrom') OR ((fix_target->>'heldFrom')::date >= ${f} AND (fix_target->>'heldTo')::date <= ${t})`;
-  let scope;
-  if (tripId) { params.push(tripId, from, to); scope = `(trip_id = $5 OR service_date BETWEEN $6 AND $7 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[]) AND (${covered('$6', '$7')})))`; }
-  else { params.push(from, to); scope = `(service_date BETWEEN $5 AND $6 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[]) AND (${covered('$5', '$6')})))`; }
+  // Items that list their held sessions were settled above, session by session.
+  const covered = (f, t) => `NOT (fix_target ? 'held') AND (NOT (fix_target ? 'heldFrom') OR ((fix_target->>'heldFrom')::date >= ${f} AND (fix_target->>'heldTo')::date <= ${t}))`;
+  let where;
+  if (tripId) { params.push(tripId, from, to); where = `(trip_id = $5 OR service_date BETWEEN $6 AND $7 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[]) AND (${covered('$6', '$7')})))`; }
+  else { params.push(from, to); where = `(service_date BETWEEN $5 AND $6 OR (service_date IS NULL AND trip_id IS NULL AND client_id = ANY($4::text[]) AND (${covered('$5', '$6')})))`; }
   // A run limited to some clients (quick fix, stale-draft catch-up, reprocess) can
   // only vouch for those clients' items: other clients' items stay as they are.
   let only = '';
@@ -150,8 +234,8 @@ async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId
     `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(),
             resolution_note = 'Not raised again by run ' || COALESCE($3::text, '')
       WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type NOT IN ('SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED')
-        AND NOT (dedupe_key = ANY($2::text[])) AND ${scope}${only}${prac}`, params);
-  return rowCount;
+        AND NOT (dedupe_key = ANY($2::text[])) AND ${where}${only}${prac}`, params);
+  return rowCount + resolvedHeld;
 }
 
 /**
@@ -191,4 +275,4 @@ async function listIssues(q, orgId, { status = 'OPEN', type, clientId, limit = 5
   return rows.map(r => ({ ...r, label: (ISSUE_TYPES[r.issue_type] || {}).label || r.issue_type }));
 }
 
-module.exports = { ISSUE_EVENT_JOIN, ISSUE_EVENT_COLUMNS, ISSUE_TYPES, RETIRED_ISSUE_TYPES, closeRetired, IssueCollector, upsertIssue, resolveStale, listIssues };
+module.exports = { ISSUE_EVENT_JOIN, ISSUE_EVENT_COLUMNS, ISSUE_TYPES, RETIRED_ISSUE_TYPES, closeRetired, IssueCollector, upsertIssue, resolveStale, listIssues, heldEntry, mergeHeld };
