@@ -514,11 +514,29 @@ function startCalendarSync({ pool = defaultPool } = {}) {
   return true;
 }
 
+const SPLOSE_WATCH_EVERY_MS = Number(process.env.INVOICING_SPLOSE_WATCH_EVERY_MS || 5 * 60 * 1000);
+
 let timer = null;
 function startAutoDrafts({ pool = defaultPool } = {}) {
   if (timer || process.env.NODE_ENV === 'test') return false;
   // Payments from Xero run whatever the nightly-drafts switch says.
   setInterval(() => { paymentsTick({ pool }).catch(() => {}); }, PAYMENTS_EVERY_MS).unref();
+  // Splose invoicing watch (owner, 6 Dec 2026): only for organisations with
+  // "Check Splose invoicing" on; one instance at a time.
+  let watchBusy = false;
+  setInterval(async () => {
+    if (watchBusy) return;
+    watchBusy = true;
+    const c = await pool.connect().catch(() => null);
+    try {
+      if (!c) return;
+      const { rows: [l] } = await c.query(`SELECT pg_try_advisory_lock(hashtext('opal-splose-watch')) AS ok`);
+      if (!l.ok) return;
+      try { await require('./splose-watch').watchTick({ pool, reprice: repriceNow }); }
+      finally { await c.query(`SELECT pg_advisory_unlock(hashtext('opal-splose-watch'))`).catch(() => {}); }
+    } catch (e) { console.error('Splose watch tick:', e && e.message); }
+    finally { if (c) c.release(); watchBusy = false; }
+  }, SPLOSE_WATCH_EVERY_MS).unref();
   if (process.env.INVOICING_AUTO_DRAFTS === 'off') return false;
   startCalendarSync({ pool });
   let busy = false;

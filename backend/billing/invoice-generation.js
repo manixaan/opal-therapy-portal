@@ -324,7 +324,10 @@ async function prepare(q, orgId, opts) {
 
   // 0. Splose: read once. Anything Splose must judge is held back when it cannot be read.
   if (opts.progress) opts.progress('Checking Splose for what is already invoiced');
-  const splose = dry ? { status: 'NOT_READ' } : await SB.loadForRun({ from: opts.from, to: opts.to });
+  // Billing settings → "Check Splose invoicing" off (the migration to the portal is
+  // complete): Splose's invoicing is never read — no skips, numbers or double-billing checks.
+  const splose = dry ? { status: 'NOT_READ' } : settings.sploseInvoiceCheck === false ? { status: 'OFF' }
+    : await SB.loadForRun({ from: opts.from, to: opts.to });
   summary.splose = splose.status;
   const sploseHeld = splose.status !== 'OK';
   const eventScoped = !!(opts.eventIds && opts.eventIds.length);

@@ -549,6 +549,7 @@ async function clearNumberOfSplose(pool, orgId, userId, invoiceId) {
     `SELECT invoice_number, status FROM invoices WHERE id = $1 AND organisation_id = $2`, [invoiceId, orgId]);
   if (!inv || !EDITABLE_STATUSES.includes(inv.status)) return;
   const settings = await Settings.ensureSettings(pool, orgId);
+  if (settings.sploseInvoiceCheck === false) return;   // Splose invoicing is no longer looked at (owner switch)
   const chk = await SB.checkNumber(pool, orgId, inv.invoice_number, settings.invoicePrefix);
   if (chk.status === 'UNAVAILABLE') {
     throw err(409, 'Splose could not be read to confirm this invoice number is not already used there. Try again shortly.', 'SPLOSE_UNAVAILABLE');

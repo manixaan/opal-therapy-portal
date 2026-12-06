@@ -593,6 +593,12 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
  *  - address / MMM: the profile or session zone was saved; the client's drafts are
  *    recalculated in the background.
  */
+// "Check Splose invoicing" → Check now: one look at Splose straight away (6 Dec 2026).
+router.post('/api/invoicing/splose-watch/run', safe(async (req, res) => {
+  const out = await require('./billing/splose-watch').watchOrg({ pool, orgId: orgId(req), reprice: RJ.repriceNow, fresh: true });
+  res.json(out);
+}));
+
 router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (req, res) => {
   const { rows: [it] } = await pool.query(
     `SELECT b.*, b.calendar_event_id::text AS event_id, to_char(b.service_date,'YYYY-MM-DD') AS sd FROM billing_issues b

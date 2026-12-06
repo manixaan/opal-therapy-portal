@@ -375,8 +375,14 @@ async function checkNumber(q, orgId, number, prefix) {
   return { status: numbers.includes(number) ? 'TAKEN' : 'FREE', high };
 }
 
+/** Splose's invoice list alone (the shared 10-minute copy unless fresh): { ok, list }. */
+async function readInvoices({ fresh = false } = {}) {
+  if (!isConnected()) return { ok: false, reason: 'not_connected', list: [] };
+  return readList('invoices', () => api().getInvoices({}, fresh ? { fresh: true } : {}));
+}
+
 module.exports = {
-  invoicedWork,
+  invoicedWork, issued, readInvoices,
   setSploseSource, isConnected, loadForRun, loadForClient, loadDirectorySource, managementFromFund, sploseProfileFill,
   fillProfile, needsFill, activitiesInRange, serviceLabel, baseItemCode, practitionerMap, highestNumber, recordSploseHigh,
   checkNumber, localDate, latestInvoices,

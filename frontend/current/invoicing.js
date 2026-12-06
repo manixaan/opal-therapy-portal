@@ -1684,8 +1684,9 @@
       '<label>Completion rule<select name="completionRule">' + opt('PAST_CONFIRMED', 'Past confirmed sessions are delivered', s.completionRule) + opt('EXPLICIT_ONLY', 'Only sessions marked Completed', s.completionRule) + '</select></label>' +
       '<label>Timezone<input name="timezone" value="' + esc(s.timezone) + '"></label>' +
       '<label class="wide inv-check"><input type="checkbox" name="autoDraftsEnabled"' + (s.autoDraftsEnabled !== false ? ' checked' : '') + '> Keep drafts up to date automatically — within minutes of calendar changes, plus a full check each night</label>' +
-      // Interim, while Splose still invoices (4 Dec 2026): untick once the portal is the only invoicer.
-      '<label class="wide inv-check"><input type="checkbox" name="sploseInvoiceCheck"' + (s.sploseInvoiceCheck !== false ? ' checked' : '') + '> Skip work Splose has already invoiced — while both Splose and the portal invoice. Sessions, case noting and reports on an issued Splose invoice (same appointment, or same client and day) are left off drafts. Untick once you invoice only from the portal.</label>' +
+      // Interim, while Splose still invoices (4–6 Dec 2026): one switch for everything read from Splose's invoicing.
+      '<label class="wide inv-check"><input type="checkbox" name="sploseInvoiceCheck"' + (s.sploseInvoiceCheck !== false ? ' checked' : '') + '> <span><b>Check Splose invoicing</b> — while both Splose and the portal invoice. Every few minutes the portal reads Splose’s invoices: work Splose has invoiced (same appointment, or same client and day) leaves the portal’s drafts, and a draft whose number Splose has since used gets the next free number. Untick once the move to the portal is complete: the portal then never looks at Splose invoicing.</span></label>' +
+      '<div class="wide inv-dim inv-splose-watch">' + sploseWatchLine(s) + ' <button type="button" class="btn btn-xs" data-inv="splose-watch-now"' + (s.sploseInvoiceCheck === false ? ' disabled' : '') + '>Check Splose now</button></div>' +
       '<label>Xero sales account code<input name="xeroSalesAccountCode" value="' + esc(s.xeroSalesAccountCode || '') + '" placeholder="e.g. 200" title="The revenue account in Xero these invoices post to. Blank = nothing is copied to Xero."></label>' +
       '<label>Xero tax type — GST-free<input name="xeroTaxTypeGstFree" value="' + esc(s.xeroTaxTypeGstFree || 'EXEMPTOUTPUT') + '"></label>' +
       '<label>Xero tax type — GST 10%<input name="xeroTaxTypeGst" value="' + esc(s.xeroTaxTypeGst || 'OUTPUT') + '"></label>' +
@@ -1699,6 +1700,17 @@
       '<div class="inv-field-row"><button class="btn" data-inv="new-rate-card">New rate card version</button></div></div>';
   }
 
+  /* The Splose watch's last look, in words (6 Dec 2026). */
+  function sploseWatchLine(st) {
+    if (st.sploseInvoiceCheck === false) return 'Splose invoicing is not looked at.';
+    var r = st.sploseWatchLastResult;
+    if (!st.sploseWatchLastAt || !r) return 'Splose has not been checked yet (it is checked every few minutes).';
+    var bits = ['Last checked ' + dt(st.sploseWatchLastAt)];
+    if (r.newSploseInvoices) bits.push(r.newSploseInvoices + ' new Splose invoice' + (r.newSploseInvoices === 1 ? '' : 's'));
+    if (r.sessionsRechecked) bits.push(r.sessionsRechecked + ' session' + (r.sessionsRechecked === 1 ? '' : 's') + ' rechecked');
+    if (r.renumbered && r.renumbered.length) bits.push('renumbered ' + r.renumbered.map(function (x) { return x.from + ' → ' + x.to; }).join(', '));
+    return bits.join(' · ') + '.';
+  }
   function rateCardHtml(c) {
     return '<div class="inv-panel" style="background:var(--panel-soft)"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><div><b>' + esc(c.name) + '</b> · ' + esc(c.discipline) + ' v' + c.version + ' · ' + dmy(c.effectiveFrom) + ' – ' + (c.effectiveTo ? dmy(c.effectiveTo) : 'open') + ' <span class="inv-pill ' + (c.status === 'ACTIVE' ? 'PAID' : '') + '">' + esc(c.status.toLowerCase()) + '</span>' + (c.locked ? ' <span class="inv-pill READY">locked — in use</span>' : '') + '</div>' +
       '<div>' + (c.locked ? '' : '<button class="btn btn-xs" data-inv="edit-rate-card" data-id="' + esc(c.id) + '">Edit</button> ') + '<button class="btn btn-xs" data-inv="copy-rate-card" data-id="' + esc(c.id) + '">New version from this</button>' + (c.status === 'ACTIVE' ? ' <button class="btn btn-xs" data-inv="retire-rate-card" data-id="' + esc(c.id) + '">Set end date</button>' : '') + '</div></div>' +
@@ -2538,6 +2550,19 @@
         case 'del-cost': {
           if (!(await confirmIt('Remove this cost from the trip? (kept in the audit trail)'))) return;
           await api('DELETE', '/trips/' + id + '/costs/' + btn.dataset.cost); openTrip(id, 'costs'); break;
+        }
+        case 'splose-watch-now': {
+          btn.disabled = true;
+          var wl = document.querySelector('.inv-splose-watch');
+          try {
+            var wr = await post('/splose-watch/run');
+            if (wr && wr.skipped) toast('Splose not checked', wr.skipped === 'off' ? 'Check Splose invoicing is off' : wr.skipped === 'not_connected' ? 'Splose is not connected' : 'Splose could not be read just now');
+            else {
+              toast('Splose checked', (wr.renumbered && wr.renumbered.length ? wr.renumbered.length + ' renumbered · ' : '') + (wr.sessionsRechecked || 0) + ' sessions rechecked');
+              if (wl) wl.firstChild.textContent = sploseWatchLine({ sploseInvoiceCheck: true, sploseWatchLastAt: wr.at, sploseWatchLastResult: wr }) + ' ';
+            }
+          } finally { btn.disabled = false; }
+          break;
         }
         case 'save-settings': {
           var sf = document.getElementById('inv-settings-form'), sb = {};

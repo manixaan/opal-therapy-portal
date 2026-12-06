@@ -42,6 +42,8 @@ function rowToSettings(r) {
   out.paymentTermsDays = Number(out.paymentTermsDays);
   out.sploseInvoiceNumberHigh = r.splose_invoice_number_high == null ? null : Number(r.splose_invoice_number_high);
   out.sploseNumbersCheckedAt = r.splose_numbers_checked_at || null;
+  out.sploseWatchLastAt = r.splose_watch_last_at || null;
+  out.sploseWatchLastResult = r.splose_watch_last_result || null;
   out.autoDraftsLastAt = r.auto_drafts_last_at || null;
   out.autoDraftsLastPeriod = r.auto_drafts_last_period || null;
   out.autoDraftsLastError = r.auto_drafts_last_error || null;

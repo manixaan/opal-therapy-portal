@@ -41,6 +41,7 @@ const fail = () => { throw new Error('Splose down'); };
 SB.setSploseSource({
   isConfigured: () => fake.connected,
   async getInvoices(params = {}) {
+    fake.invoiceReads = (fake.invoiceReads || 0) + 1;
     if (fake.failInvoices) fail();
     return params.patientId ? fake.invoices.filter(i => String(i.patientId) === String(params.patientId)) : fake.invoices;
   },
@@ -542,5 +543,60 @@ describe('the payer directory — Opal\'s own memory of where invoices go (migra
     const { agent: therapist } = await login(app, 'therapist', org.id);
     expect((await therapist.get('/api/invoicing/payers')).status).toBe(403);
     expect((await therapist.post('/api/invoicing/payers').send({ name: 'X', payerType: 'OTHER' })).status).toBe(403);
+  });
+});
+
+describe('Check Splose invoicing — one switch, and the watch (owner, 6 Dec 2026)', () => {
+  const SW = require('../../billing/splose-watch');
+  const RJ = require('../../billing/run-jobs');
+  test('on: a clashing number is renumbered and work on a new Splose invoice leaves the draft; off: Splose invoicing is never read', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const pr = await practitioner(org.id, 'Ann Mary Mathew', [day(0)]);
+    const cid = String(ROBERT.id);
+    expect((await agent.put(`/api/invoicing/clients/${cid}`).send({ participantName: 'Robert Weaver', ndisNumber: '431876925', managementType: 'PLAN_MANAGED',
+      payerType: 'PLAN_MANAGER', payerName: 'NDSP', payerEmail: 'invoices@ndsp.com.au', serviceAddress: '288 Orton Rd, Casuarina WA 6167' })).status).toBe(200);
+    fake.appointments = [{ id: 'A1', patients: [{ patientId: ROBERT.id, invoiceId: null, doNotInvoice: false }] }];
+    const ev = await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(0), sploseId: 'A1' });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    expect(live((await detail(agent, inv.id)).lines, 'SESSION')).toHaveLength(1);
+
+    // Splose then issues an invoice with the draft's number, billing that appointment.
+    fake.invoices = [{ id: 77, invoiceNumber: inv.invoice_number, patientId: ROBERT.id, contactId: NDSP.id, issueDate: `${day(1)}T01:00:00.000Z`,
+      isArchived: false, status: 'Awaiting Payment', invoiceItems: [{ type: 'Appointment', typeId: 'A1' }] }];
+    const rechecked = [];
+    const reprice = async o => { rechecked.push(...o.eventIds); return RJ.repriceNow(o); };
+    const out = await SW.watchOrg({ pool: db.pool, orgId: org.id, reprice, now: new Date(`${day(1)}T06:00:00Z`) });
+    expect(out.renumbered).toHaveLength(1);
+    expect(out.renumbered[0].from).toBe(inv.invoice_number);
+    expect(out.renumbered[0].to).not.toBe(inv.invoice_number);
+    expect(out).toMatchObject({ newSploseInvoices: 1, sessionsRechecked: 1 });
+    expect(rechecked).toEqual([ev]);
+    const after = await detail(agent, inv.id);
+    expect(after.invoice.invoice_number).toBe(out.renumbered[0].to);
+    expect(live(after.lines, 'SESSION')).toHaveLength(0);                // Splose's now: off the draft
+    const { rows: [st] } = await db.pool.query(`SELECT splose_watch_last_invoice_id AS last, splose_watch_last_result AS r FROM billing_settings WHERE organisation_id = $1`, [org.id]);
+    expect(Number(st.last)).toBe(77);
+    expect(st.r).toMatchObject({ newSploseInvoices: 1 });
+    // Nothing new: nothing rechecked again.
+    expect(await SW.watchOrg({ pool: db.pool, orgId: org.id, reprice, now: new Date(`${day(1)}T06:05:00Z`) })).toMatchObject({ newSploseInvoices: 0, sessionsRechecked: 0, renumbered: [] });
+
+    // The settings page shows the last look; Check now is guarded like every invoicing route.
+    expect((await agent.get('/api/invoicing/settings')).body.settings).toMatchObject({ sploseInvoiceCheck: true, sploseWatchLastResult: { newSploseInvoices: 0 } });
+    const { agent: ther } = await login(app, 'therapist', org.id);
+    expect((await ther.post('/api/invoicing/splose-watch/run')).status).toBe(403);
+
+    // Off: runs, the watch and Check now never read Splose's invoices.
+    expect((await agent.put('/api/invoicing/settings').send({ sploseInvoiceCheck: false })).status).toBe(200);
+    const reads = fake.invoiceReads;
+    expect(await SW.watchOrg({ pool: db.pool, orgId: org.id, reprice })).toEqual({ skipped: 'off' });
+    expect((await agent.post('/api/invoicing/splose-watch/run')).body).toEqual({ skipped: 'off' });
+    await event(pr, { clientId: cid, clientName: 'Robert Weaver', date: day(0), start: '13:00', sploseId: 'A2' });
+    const s = await run(agent, day(0), day(0));
+    expect(s.splose).toBe('OFF');
+    expect(fake.invoiceReads).toBe(reads);
   });
 });
