@@ -57,7 +57,8 @@ SB.setSploseSource({
 });
 
 const ROBERT = { id: 5204151, fullName: 'Robert Weaver', email: null, ndisNumber: '431876925', fundManagement: 'Plan-managed',
-  formattedAddress: '288 Orton Rd, Casuarina WA 6167' };
+  formattedAddress: '288 Orton Rd, Casuarina WA 6167',
+  dateOfBirth: '1979-04-12' };   // an adult: Splose fills the date of birth early intervention is decided by (7 Dec 2026)
 const NDSP = { id: 344246, type: 'Plan manager', name: 'NDSP', email: 'invoices@ndsp.com.au', archived: false };
 const OLD_PM = { id: 900001, type: 'Plan manager', name: 'Old Plan Co', email: 'old@pm.test', archived: false };
 const COORD = { id: 1333890, type: 'Support Coordinator', name: 'Ben Beckingham', email: null, archived: false };
@@ -442,7 +443,7 @@ describe('the payer directory — Opal\'s own memory of where invoices go (migra
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
-    const SAM = { id: 7000010, fullName: 'Sam Self', ndisNumber: '431876930', fundManagement: 'Self-managed', formattedAddress: 'A home, Perth WA 6000' };
+    const SAM = { id: 7000010, fullName: 'Sam Self', ndisNumber: '431876930', fundManagement: 'Self-managed', formattedAddress: 'A home, Perth WA 6000', dateOfBirth: '1988-09-01' };
     const MUM = { id: 55, type: 'Mother', name: 'Jo Self', email: 'jo@self.test', archived: false };
     fake.patients = [ROBERT, SAM];
     fake.contacts = [NDSP, NDSP_DUP, OLD_PM, MUM];
@@ -518,7 +519,7 @@ describe('the payer directory — Opal\'s own memory of where invoices go (migra
     // Entered by hand: the payer is added to the directory and linked.
     const saved = await agent.put('/api/invoicing/clients/new-1').send({ participantName: 'New Client', ndisNumber: '431876940',
       managementType: 'PLAN_MANAGED', payerType: 'PLAN_MANAGER', payerName: 'Fresh Plan Co', payerEmail: 'inv@fresh.test',
-      serviceAddress: '288 Orton Rd, Casuarina WA 6167' });
+      serviceAddress: '288 Orton Rd, Casuarina WA 6167', dateOfBirth: '1990-01-01' });
     expect(saved.status).toBe(200);
     const { payers } = (await agent.get('/api/invoicing/payers')).body;
     expect(payers).toHaveLength(1);

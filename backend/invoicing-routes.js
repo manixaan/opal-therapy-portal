@@ -739,7 +739,12 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     const p = it.client_id ? await BP.getProfile(pool, o, it.client_id) : null;
     if (!(p && p.service_address && String(p.service_address).trim())) return res.status(400).json({ error: 'Enter the address', code: 'STILL_MISSING' });
   }
-  if (['CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW'].includes(it.issue_type)) {
+  // Early intervention by age (owner, 7 Dec 2026): only a date of birth on the profile fixes it.
+  if (it.issue_type === 'CLIENT_DOB_MISSING') {
+    const p = it.client_id ? await BP.getProfile(pool, o, it.client_id) : null;
+    if (!(p && p.date_of_birth)) return res.status(400).json({ error: 'Enter the date of birth', code: 'STILL_MISSING' });
+  }
+  if (['CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW', 'CLIENT_DOB_MISSING'].includes(it.issue_type)) {
     // The period of the run that raised it (a client whose sessions were all held has no draft yet).
     const { rows: [p] } = await pool.query(
       `SELECT to_char(period_start,'YYYY-MM-DD') AS f, to_char(period_end,'YYYY-MM-DD') AS t FROM invoice_runs
@@ -806,7 +811,7 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
     Object.assign(body, { payerType: chosen.payer_type, payerName: chosen.name, payerEmail: chosen.email,
       payerAddress: chosen.address, payerReference: chosen.reference });
   }
-  const { out, applied } = await Life.withTx(pool, async tx => {
+  const { out, applied, dobChanged } = await Life.withTx(pool, async tx => {
     const before = await BP.getProfile(tx, orgId(req), clientId);
     const after = await saveClientProfile(tx, req, clientId, body, chosen);
     // A changed recipient or NDIS number reaches the client's open drafts in the
@@ -814,12 +819,32 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
     // finalised right after never carries what the profile no longer says (audit E101).
     const applied = recipientChanged(before, after)
       ? await QF.applyProfileToDrafts(tx, { orgId: orgId(req), userId: req.user.id, clientId }) : null;
-    return { out: after, applied };
+    // Compared as plain dates: a row read straight from pg carries a Date object.
+    const dobOf = r => String((r && BP.normaliseProfile({ ...r }).date_of_birth) || '');
+    return { out: after, applied, dobChanged: dobOf(before) !== dobOf(after) };
   });
   // Classify now (may geocode) so the owner sees the zone immediately.
-  const classified = await MMM.ensureClassified(pool, out);
-  res.json({ profile: classified, effectiveMmm: MMM.effectiveMmm(classified), draftsUpdated: applied ? applied.draftsUpdated : 0 });
+  const classified = BP.normaliseProfile(await MMM.ensureClassified(pool, out));
+  // A changed date of birth changes the item code the client's work bills under
+  // (early intervention by age, owner 7 Dec 2026): their drafts are re-priced now.
+  const job = dobChanged ? await repriceClientDrafts(orgId(req), req.user.id, clientId) : null;
+  res.json({ profile: classified, effectiveMmm: MMM.effectiveMmm(classified), draftsUpdated: applied ? applied.draftsUpdated : 0,
+    ...(job ? { job } : {}) });
 }));
+
+/**
+ * Re-price one client's open invoices (drafts, and finalised ones not sent) in
+ * the background over their periods. Used when their date of birth changes.
+ * A client with none has nothing to re-price (the Needs attention quick fix
+ * re-runs the held period itself); returns null then.
+ */
+async function repriceClientDrafts(o, userId, clientId) {
+  const { rows: [p] } = await pool.query(
+    `SELECT to_char(MIN(period_start),'YYYY-MM-DD') AS f, to_char(MAX(period_end),'YYYY-MM-DD') AS t FROM invoices
+      WHERE organisation_id = $1 AND client_id = $2 AND status IN ('DRAFT','NEEDS_ATTENTION','READY')`, [o, clientId]);
+  if (!p || !p.f || !p.t) return null;
+  return RJ.startRun({ pool, orgId: o, userId, from: p.f, to: p.t, clientIds: [clientId] });
+}
 
 /** Did a profile save change what an invoice carries for its recipient (payer, NDIS number, plan type, name)? */
 function recipientChanged(before, after) {
@@ -850,11 +875,13 @@ async function saveClientProfile(tx, req, clientId, body, chosen) {
       const { rows: [linked] } = await tx.query(
         `UPDATE billing_profiles SET payer_id = $3, payer_source = CASE WHEN $3::uuid IS NULL THEN NULL ELSE 'OWNER' END, payer_source_detail = NULL
           WHERE organisation_id = $1 AND client_id = $2 RETURNING *`, [orgId(req), clientId, payer ? payer.id : null]);
-      r = { ...r, after: linked };
+      r = { ...r, after: BP.normaliseProfile(linked) };
     }
     const changed = Object.keys(values).reduce((acc, k) => {
       const col = BP.EDITABLE[k];
       if (String(r.before ? r.before[col] ?? '' : '') !== String(r.after[col] ?? '')) acc[k] = { from: r.before ? r.before[col] : null, to: r.after[col] };
+      // A date of birth identifies a person: the audit says it was set / changed / cleared, never the date.
+      if (acc[k] && k === 'dateOfBirth') acc[k] = { from: acc[k].from ? 'recorded' : null, to: acc[k].to ? 'recorded' : null };
       return acc;
     }, {});
     if (Object.keys(changed).length) {

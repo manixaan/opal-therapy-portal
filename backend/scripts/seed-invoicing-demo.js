@@ -125,14 +125,18 @@ async function main() {
   await Settings.ensureSettings(pool, org.id);
   await pool.query(`UPDATE billing_settings SET abn = '49 699 791 958', auto_drafts_enabled = TRUE, splose_invoice_check = FALSE WHERE organisation_id = $1`, [org.id]);
 
-  // Clients' billing profiles (two with a deliberate gap).
+  // Clients' billing profiles (three with a deliberate gap). Early intervention is
+  // decided by age (owner, 7 Dec 2026): the EI children are six, everyone else an
+  // adult, and Oscar Reid (c11) has no date of birth — his invoice is held for it.
+  const sixYearsAgo = `${new Date().getFullYear() - 6}-03-15`;
   for (const [id, c] of Object.entries(C)) {
+    const dob = id === 'c11' ? null : (c.ei ? sixYearsAgo : '1985-07-20');
     await pool.query(
       `INSERT INTO billing_profiles (organisation_id, client_id, participant_name, ndis_number, management_type, payer_type, payer_name, payer_email,
-          service_address, mmm_manual_override, mmm_override_reason, payment_terms_days)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'Demo data',7)`,
+          service_address, mmm_manual_override, mmm_override_reason, payment_terms_days, date_of_birth, date_of_birth_source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'Demo data',7,$11::date,CASE WHEN $11::date IS NULL THEN NULL ELSE 'OWNER' END)`,
       [org.id, id, c.name, c.ndis, c.selfManaged ? 'SELF_MANAGED' : 'PLAN_MANAGED', c.selfManaged ? 'PARTICIPANT' : (c.payer ? 'PLAN_MANAGER' : null),
-        c.selfManaged ? c.name : (c.payer ? c.payer.name : null), c.selfManaged ? 'mia.robinson@example.test' : (c.payer ? c.payer.email : null), c.addr, c.zone]);
+        c.selfManaged ? c.name : (c.payer ? c.payer.name : null), c.selfManaged ? 'mia.robinson@example.test' : (c.payer ? c.payer.email : null), c.addr, c.zone, dob]);
   }
 
   // Drive times between every pair of places.

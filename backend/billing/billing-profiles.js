@@ -29,7 +29,11 @@ const EDITABLE = {
   serviceAddress: 'service_address',
   billingNotes: 'billing_notes',
   paymentTermsDays: 'payment_terms_days',
+  // Early intervention by age (owner, 7 Dec 2026; billing/early-intervention.js).
+  dateOfBirth: 'date_of_birth',
 };
+const EI = require('./early-intervention');
+const todayYmd = () => new Date().toISOString().slice(0, 10);
 
 function validateProfilePatch(patch) {
   const errors = [];
@@ -60,6 +64,13 @@ function validateProfilePatch(patch) {
         if (v != null && !(Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 365)) errors.push('paymentTermsDays must be 0–365');
         else values[k] = v == null ? null : Number(v);
         break;
+      case 'dateOfBirth': {
+        if (v == null) { values[k] = null; break; }
+        const dob = EI.validDob(String(v), todayYmd());
+        if (!dob) errors.push('Date of birth must be a real date (YYYY-MM-DD), not in the future');
+        else values[k] = dob;
+        break;
+      }
       case 'defaultPractitionerUserId':
         if (v != null && !/^[0-9a-f-]{36}$/i.test(String(v))) errors.push('defaultPractitionerUserId is invalid'); else values[k] = v;
         break;
@@ -101,11 +112,21 @@ function ndisNumberRequired(p) {
   return !p || p.management_type !== 'OTHER';
 }
 
+/**
+ * A DATE column comes back from pg as a local-midnight Date; the profile
+ * carries the plain 'YYYY-MM-DD' so the browser and the age rule read the same
+ * day whatever the server's time zone.
+ */
+function norm(r) {
+  if (r && r.date_of_birth != null) r.date_of_birth = EI.ymdOf(r.date_of_birth);
+  return r;
+}
+
 async function getProfilesByClient(q, orgId, clientIds) {
   if (!clientIds.length) return new Map();
   const { rows } = await q.query(
     `SELECT * FROM billing_profiles WHERE organisation_id = $1 AND client_id = ANY($2::text[])`, [orgId, clientIds]);
-  return new Map(rows.map(r => [r.client_id, r]));
+  return new Map(rows.map(r => [r.client_id, norm(r)]));
 }
 
 /** Create stub profiles (name only) for clients that have none. */
@@ -132,13 +153,13 @@ async function listProfiles(q, orgId, { search, limit = 500 } = {}) {
                AND b.client_id = bp.client_id AND b.status = 'OPEN') AS open_issues
        FROM billing_profiles bp LEFT JOIN users u ON u.id = bp.default_practitioner_user_id
       WHERE ${where} ORDER BY LOWER(COALESCE(bp.participant_name, bp.client_id)) LIMIT $${params.length}`, params);
-  return rows;
+  return rows.map(norm);
 }
 
 async function getProfile(q, orgId, clientId) {
   const { rows: [r] } = await q.query(
     `SELECT * FROM billing_profiles WHERE organisation_id = $1 AND client_id = $2`, [orgId, clientId]);
-  return r || null;
+  return r ? norm(r) : null;
 }
 
 async function upsertProfile(q, orgId, clientId, userId, values) {
@@ -158,11 +179,13 @@ async function upsertProfile(q, orgId, clientId, userId, values) {
   if ('serviceAddress' in values && (before.service_address || '') !== (values.serviceAddress || '')) {
     sets.push('latitude = NULL', 'longitude = NULL', 'mmm_checked_at = NULL');
   }
+  // A date of birth saved here is the owner's (splose-billing-source.js#fillProfile marks its own fill).
+  if ('dateOfBirth' in values) sets.push(values.dateOfBirth == null ? 'date_of_birth_source = NULL' : "date_of_birth_source = 'OWNER'");
   params.push(userId || null);
   sets.push(`updated_by_user_id = $${params.length}`, 'updated_at = NOW()');
   const { rows: [after] } = await q.query(
     `UPDATE billing_profiles SET ${sets.join(', ')} WHERE organisation_id = $1 AND client_id = $2 RETURNING *`, params);
-  return { before, after };
+  return { before, after: norm(after) };
 }
 
 async function setMmmOverride(q, orgId, clientId, userId, { zone, reason }) {
@@ -174,7 +197,7 @@ async function setMmmOverride(q, orgId, clientId, userId, { zone, reason }) {
             updated_at = NOW()
       WHERE organisation_id = $1 AND client_id = $2 RETURNING *`,
     [orgId, clientId, zone == null ? null : Number(zone), zone == null ? null : reason, zone == null ? null : userId]);
-  return { before, after };
+  return { before, after: norm(after) };
 }
 
 /** Fills blank name / NDIS number / service address from a Splose patient. Never overwrites owner data. */
@@ -186,11 +209,16 @@ function fieldsFromSplosePatient(patient, existing) {
     out.ndisNumber = String(patient.ndisNumber).replace(/\s+/g, '');
   }
   if ((!existing || !existing.service_address) && patient.formattedAddress) out.serviceAddress = patient.formattedAddress;
+  // A blank date of birth from Splose's patient record — only a real, past date (owner, 7 Dec 2026).
+  if ((!existing || !existing.date_of_birth) && patient.dateOfBirth) {
+    const dob = EI.validDob(String(patient.dateOfBirth).slice(0, 10), todayYmd());
+    if (dob) out.dateOfBirth = dob;
+  }
   return out;
 }
 
 module.exports = {
   MANAGEMENT_TYPES, PAYER_TYPES, EDITABLE, validateProfilePatch, resolvePayer, payerKey, ndisNumberRequired,
   getProfilesByClient, ensureStubProfiles, listProfiles, getProfile, upsertProfile, setMmmOverride,
-  fieldsFromSplosePatient,
+  fieldsFromSplosePatient, normaliseProfile: norm,
 };

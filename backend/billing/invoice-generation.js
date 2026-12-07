@@ -33,6 +33,7 @@ const { pool: defaultPool } = require('../database');
 const M = require('./money');
 const S = require('./session-billing');
 const NIC = require('./ndis-item-codes');
+const EI = require('./early-intervention');
 const RC = require('./rate-cards');
 const BP = require('./billing-profiles');
 const MMM = require('./mmm-classification');
@@ -139,11 +140,16 @@ function flagLockedLine(issues, claim, line, who) {
 }
 
 /**
- * Early Intervention Under 9 (2 Dec 2026): booked with the booking panel's EI
- * switch (booking.earlyIntervention, or a direct `-ei` kind), or named so by
- * Splose/Outlook. EI work bills the same rates under the Early Childhood
- * codes (registration group 0118 in place of 0128, same claim suffix) — see
- * ndis-item-codes.js. Owner, 3 Dec 2026.
+ * Early Intervention (owner, 7 Dec 2026 — supersedes the booking switch):
+ * decided per client by age on the session date, or by the event's per-client
+ * override (billing/early-intervention.js). EI work bills the same rates under
+ * the Early Childhood codes (registration group 0118 in place of 0128, same
+ * claim suffix) — see ndis-item-codes.js.
+ *
+ * isEarlyIntervention(ev) is only what the event was BOOKED as (the retired
+ * switch, a `-ei` kind, or a Splose/Outlook title): it decides nothing now. A
+ * client with no date of birth is drafted at that code, provisionally, while
+ * CLIENT_DOB_MISSING holds the draft.
  */
 const EI_TITLE = /early\s*intervention|under\s*9\b/i;
 function isEarlyIntervention(ev) {
@@ -151,8 +157,26 @@ function isEarlyIntervention(ev) {
   return bk.earlyIntervention === true || /-ei$/.test(String(bk.kind || '')) || EI_TITLE.test(String((ev && ev.title) || ''));
 }
 /** A planned line's EI version: same quantity and price, Early Childhood item code. */
-function asEarlyIntervention(line) {
-  return { ...line, itemCode: NIC.earlyInterventionCode(line.itemCode), calculation: { ...(line.calculation || {}), earlyIntervention: true } };
+function asEarlyIntervention(line, basis = null) {
+  return { ...line, itemCode: NIC.earlyInterventionCode(line.itemCode),
+    calculation: { ...(line.calculation || {}), earlyIntervention: true, ...(basis ? { earlyInterventionBasis: basis } : {}) } };
+}
+/** One client's EI decision on one event (override, else age on the session date, else unknown). */
+function eiDecision(ev, clientId, profile, serviceDate) {
+  return EI.decide({ dob: profile && profile.date_of_birth, serviceDate, override: EI.overrideFor(ev, clientId) });
+}
+/** The planned lines under the decided code; an undecided client keeps the booked code, marked provisional. */
+function withEi(lines, decision, booked) {
+  const ei = decision.ei === null ? !!booked : decision.ei;
+  const basis = EI.basisFor(decision, { booked });
+  return lines.map(l => (ei ? asEarlyIntervention(l, basis)
+    : { ...l, calculation: { ...(l.calculation || {}), earlyIntervention: false, earlyInterventionBasis: basis } }));
+}
+/** CLIENT_DOB_MISSING: one item per client; it holds the client's open drafts until a date of birth is entered. */
+function raiseDobMissing(issues, clientId, name) {
+  issues.raise('CLIENT_DOB_MISSING', { clientId,
+    message: `${name || 'This client'}'s date of birth is not recorded, so whether their work bills under the early intervention (aged 9 or under) codes cannot be decided. Enter their date of birth.`,
+    fixTarget: { kind: 'client', clientId } });
 }
 
 function ymd(v) {
@@ -652,6 +676,9 @@ async function prepare(q, orgId, opts) {
         entry.recipientIssues.push('NDIS_NUMBER_MISSING');
         issues.raise('NDIS_NUMBER_MISSING', { clientId: ev.client_id, message: issueMessage('NDIS_NUMBER_MISSING', ev, p), fixTarget: { kind: 'client', clientId: ev.client_id } });
       }
+      // Early intervention by age on the session date, or the event's override (owner, 7 Dec 2026).
+      entry.ei = eiDecision(ev, ev.client_id, p, ev.local_date);
+      if (entry.ei.ei === null && !entry.blocked) raiseDobMissing(issues, ev.client_id, p.participant_name || ev.client_name);
     }
     sessions.push(entry);
   }
@@ -688,6 +715,9 @@ async function prepare(q, orgId, opts) {
       entry.recipientIssues.push('NDIS_NUMBER_MISSING');
       issues.raise('NDIS_NUMBER_MISSING', { clientId: n.part.clientId, message: issueMessage('NDIS_NUMBER_MISSING', n.ev, p), fixTarget: { kind: 'client', clientId: n.part.clientId } });
     }
+    // Each client on the block is decided on their own (owner, 7 Dec 2026).
+    entry.ei = eiDecision(n.block, n.part.clientId, p, n.block.local_date);
+    if (entry.ei.ei === null && !entry.blocked) raiseDobMissing(issues, n.part.clientId, (p && p.participant_name) || n.part.clientName);
     nf2f.push(entry);
   }
 
@@ -1728,7 +1758,7 @@ function sessionPlannedLines(s, settings) {
     planned.push(...S.buildTravelLines({ serviceDate: ev.local_date, allocation: s.travel.allocation, rate: s.rate,
       practitionerName: ev.practitioner_name, legs: s.travel.legs }));
   }
-  return isEarlyIntervention(ev) ? planned.map(asEarlyIntervention) : planned;
+  return withEi(planned, s.ei || eiDecision(ev, ev.client_id, s.profile, ev.local_date), isEarlyIntervention(ev));
 }
 
 /** The one NF2F (or report, claimType NDIA_REPORT) line for a client's share of a block. */
@@ -1736,7 +1766,7 @@ function nf2fPlannedLine(n) {
   const line = S.buildNf2fLine({ serviceDate: n.block.local_date, seconds: n.part.seconds, rate: n.rate, mmm: n.mmm,
     activity: n.activity, sharePercent: n.part.percent, timedSeconds: n.timed, clientsOnBlock: n.clientsOnBlock,
     nonBillablePercent: n.alloc.nonBillablePercent, mmmSnapshot: n.mmmSnapshot, claimType: n.claimType });
-  return isEarlyIntervention(n.block) ? asEarlyIntervention(line) : line;
+  return withEi([line], n.ei || eiDecision(n.block, n.part.clientId, n.profile, n.block.local_date), isEarlyIntervention(n.block))[0];
 }
 
 /**
@@ -2226,4 +2256,4 @@ async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
 module.exports = {
   addressIsPlaceable,
   UPDATABLE_SQL, isUpdatable, lineChanged,
-  pricedZone, isEarlyIntervention, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

@@ -92,8 +92,10 @@ async function session_(user, { clientId, clientName, date, start = '09:00', min
     [user.id, clientName, s, e, location ?? `${clientName} home, Zone MM1`, clientId, clientName, user.organisation_id, JSON.stringify(meta), teams]);
   return r.id;
 }
+const ADULT_DOB = '1980-01-01';
 const planManaged = (name, zone) => ({ participantName: name, ndisNumber: '431793102', managementType: 'PLAN_MANAGED', payerType: 'PLAN_MANAGER',
-  payerName: 'MARS Plan Manager', payerEmail: 'mars@pm.test', serviceAddress: `${name} home, Zone MM${zone}` });
+  payerName: 'MARS Plan Manager', payerEmail: 'mars@pm.test', serviceAddress: `${name} home, Zone MM${zone}`,
+  dateOfBirth: ADULT_DOB });   // early intervention by age (7 Dec 2026): an adult bills the standard codes
 
 async function profile(agent, clientId, body) { const r = await agent.put(`/api/invoicing/clients/${clientId}`).send(body); expect(r.status).toBe(200); return r.body; }
 async function run(agent, from, to) { const r = await agent.post('/api/invoicing/runs').send({ from, to }); expect(r.status).toBe(201); return r.body.summary; }

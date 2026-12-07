@@ -130,9 +130,11 @@ async function profile(agent, clientId, body) {
   expect(res.status).toBe(200);
   return res.body;
 }
+const ADULT_DOB = '1980-01-01';
 const planManaged = (name, zone, pm = 'MARS Plan Manager') => ({
   participantName: name, ndisNumber: '431793102', managementType: 'PLAN_MANAGED', payerType: 'PLAN_MANAGER',
   payerName: pm, payerEmail: `${pm.split(' ')[0].toLowerCase()}@pm.test`, serviceAddress: `${name} home, Zone MM${zone}`,
+  dateOfBirth: ADULT_DOB,   // early intervention by age (7 Dec 2026): an adult bills the standard codes
 });
 
 async function invoices(agent, q = '') {

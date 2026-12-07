@@ -228,15 +228,23 @@ async function fillProfile(q, orgId, profile, data, userId) {
       [orgId, profile.client_id, payer.id, payer.source === 'OPAL' ? 'OPAL_INVOICE' : 'SPLOSE_INVOICE', detail.slice(0, 255)]);
     after = p;
   }
+  // A date of birth filled here came from Splose's patient record (an owner's entry is never replaced).
+  if (values.dateOfBirth) {
+    const { rows: [p] } = await q.query(
+      `UPDATE billing_profiles SET date_of_birth_source = 'SPLOSE' WHERE organisation_id = $1 AND client_id = $2 RETURNING *`,
+      [orgId, profile.client_id]);
+    if (p) after = p;
+  }
+  after = BP.normaliseProfile(after);
   await recordAudit(q, { orgId, actorUserId: userId || null, action: 'billing_profile.imported_from_splose',
     entityType: 'billing_profile', entityId: profile.client_id,
     after: { fields: Object.keys(values), payerSource: detail } });
   return { profile: after, fields: Object.keys(values) };
 }
 
-/** Profiles that still lack a payer, an NDIS number or a management type. */
+/** Profiles that still lack a payer, an NDIS number, a management type, an address or a date of birth. */
 function needsFill(p) {
-  return !!p && (!BP.resolvePayer(p) || !p.ndis_number || !p.management_type || !p.service_address);
+  return !!p && (!BP.resolvePayer(p) || !p.ndis_number || !p.management_type || !p.service_address || !p.date_of_birth);
 }
 
 // ── 2. Support activities ───────────────────────────────────────────────────

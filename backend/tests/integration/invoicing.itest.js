@@ -126,9 +126,11 @@ async function profile(agent, clientId, body) {
   expect(res.status).toBe(200);
   return res.body;
 }
+const ADULT_DOB = '1980-01-01';
 const planManaged = (name, zone, pm = 'MARS Plan Manager') => ({
   participantName: name, ndisNumber: '431793102', managementType: 'PLAN_MANAGED', payerType: 'PLAN_MANAGER',
   payerName: pm, payerEmail: `${pm.split(' ')[0].toLowerCase()}@pm.test`, serviceAddress: `${name} home, Zone MM${zone}`,
+  dateOfBirth: ADULT_DOB,   // early intervention by age (7 Dec 2026): an adult bills the standard codes
 });
 
 async function invoices(agent, q = '') {
@@ -595,11 +597,10 @@ describe('normal invoicing', () => {
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0), day(1)]);
-    await profile(agent, 'ei', planManaged('Early', 1));
+    // Early intervention is decided by age on the session date now (owner, 7 Dec 2026): a five-year-old.
+    await profile(agent, 'ei', { ...planManaged('Early', 1), dateOfBirth: `${Number(day(0).slice(0, 4)) - 5}-01-01` });
     await profile(agent, 'std', planManaged('Plain', 1));
-    const eiId = await event(pr, { clientId: 'ei', clientName: 'Early', date: day(0) });
-    await db.pool.query(`UPDATE events SET custom_metadata = $2 WHERE id = $1`,
-      [eiId, JSON.stringify({ booking: { kind: 'therapy-ei', group: 'direct', clientId: 'ei', earlyIntervention: true } })]);
+    await event(pr, { clientId: 'ei', clientName: 'Early', date: day(0) });
     await event(pr, { clientId: 'std', clientName: 'Plain', date: day(1), minutes: 40 });
     await run(agent, day(0), day(1));
     const issues = (await agent.get('/api/invoicing/issues')).body.issues;

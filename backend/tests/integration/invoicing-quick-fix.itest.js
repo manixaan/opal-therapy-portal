@@ -109,8 +109,10 @@ async function block(user, { date, start = '14:00', minutes = 30, booking, event
   return r.id;
 }
 const caseNote = (clientId, clientName) => ({ kind: 'case-noting', group: 'nf2f', clientId, clientName, clients: [{ clientId, clientName }] });
+const ADULT_DOB = '1980-01-01';
 const planManaged = (name, zone) => ({ participantName: name, ndisNumber: '431793102', managementType: 'PLAN_MANAGED', payerType: 'PLAN_MANAGER',
-  payerName: 'MARS Plan Manager', payerEmail: 'mars@pm.test', serviceAddress: `${name} home, Zone MM${zone}` });
+  payerName: 'MARS Plan Manager', payerEmail: 'mars@pm.test', serviceAddress: `${name} home, Zone MM${zone}`,
+  dateOfBirth: ADULT_DOB });   // early intervention by age (7 Dec 2026): an adult bills the standard codes
 
 async function profile(agent, clientId, body) { const r = await agent.put(`/api/invoicing/clients/${clientId}`).send(body); expect(r.status).toBe(200); return r.body; }
 async function run(agent, from, to) { const r = await agent.post('/api/invoicing/runs').send({ from, to }); if (r.status !== 201) console.warn('RUN', r.status, JSON.stringify(r.body)); expect(r.status).toBe(201); return r.body.summary; }

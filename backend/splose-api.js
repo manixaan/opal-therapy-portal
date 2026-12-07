@@ -646,6 +646,9 @@ async function getPatientBillingDetails() {
       ndisNumber: p.ndisNumber || null,
       fundManagement: (p.ndisInfo && p.ndisInfo.fundManagement) || null,
       formattedAddress: addr.formattedAddress || null,
+      // Early intervention is decided by age on the session date (owner, 7 Dec 2026).
+      // Server-only like the rest of this list; never sent to the browser or logged.
+      dateOfBirth: p.dateOfBirth || p.birthDate || p.dob || null,
     };
   });
 }

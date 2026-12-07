@@ -850,6 +850,15 @@
         return '<div class="' + (g.included ? '' : 'out') + '">' + (g.included ? '✓ ' : '✗ ') + esc(String(g.kind).toLowerCase()) + ' · ' + esc(g.minutes == null ? '?' : g.minutes) + ' min · ' + esc(g.km == null ? '?' : g.km) + ' km — ' + esc(String(g.reason || '').replace(/_/g, ' ')) + '</div>';
       }).join('') + '</div>';
     }
+    // Which rule chose the item code (early intervention by age, owner 7 Dec 2026).
+    var eb = c.earlyInterventionBasis;
+    if (eb) {
+      var code = c.earlyIntervention ? 'Early intervention (Early Childhood code)' : 'Standard code';
+      var why = eb.source === 'override' ? 'set on this calendar event (overrides the age rule)'
+        : eb.source === 'age' ? 'aged ' + esc(eb.age) + ' on the session date'
+        : 'date of birth not recorded — provisional (as booked); held until it is entered';
+      rows.push('<div>Item code</div><div>' + code + ' — ' + why + '</div>');
+    }
     var ovr = '';
     if (Array.isArray(c.overrides) && c.overrides.length) {
       ovr = '<div class="legs"><b>Owner overrides</b>' + c.overrides.map(function (o) {
@@ -1182,7 +1191,7 @@
   // already have them; block answers are remembered per calendar block.
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
     'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'SESSION_MMM_ASSUMED', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
-    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION'];
+    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'CLIENT_DOB_MISSING'];
   state.issueCache = state.issueCache || {};
   function zoneSelect(only) {
     var o = '<option value="">Choose…</option>';
@@ -1229,6 +1238,12 @@
       case 'NDIS_NUMBER_MISSING':
         title = 'NDIS number' + (who ? ' for ' + who : '');
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>NDIS number<input name="ndisNumber" inputmode="numeric" pattern="[0-9 ]{9,12}" required></label></form>';
+        foot = qfButtons([['save', 'Save']]); break;
+      case 'CLIENT_DOB_MISSING':
+        // Early intervention by age (owner, 7 Dec 2026): aged 9 or under on the session date bills the Early Childhood codes.
+        title = 'Date of birth' + (who ? ' for ' + who : '');
+        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Date of birth<input type="date" name="dateOfBirth" max="' + new Date().toISOString().slice(0, 10) + '" required></label></form>' +
+          '<div class="inv-dim">Saved on ' + esc(who || 'the client') + '’s billing profile. Aged 9 or under on a session’s date bills the early intervention codes; older bills the standard codes. Their drafts are updated in the background.</div>';
         foot = qfButtons([['save', 'Save']]); break;
       case 'CLIENT_ADDRESS_MISSING':
         title = 'Where are ' + (who ? who + "'s" : 'the') + ' sessions?';
@@ -1340,6 +1355,9 @@
           out = await post('/issues/' + i.id + '/quick-fix'); break;
         case 'CLIENT_ADDRESS_MISSING':
           await put('/clients/' + encodeURIComponent(i.client_id), { serviceAddress: v('serviceAddress') });
+          out = await post('/issues/' + i.id + '/quick-fix'); break;
+        case 'CLIENT_DOB_MISSING':
+          await put('/clients/' + encodeURIComponent(i.client_id), { dateOfBirth: v('dateOfBirth') });
           out = await post('/issues/' + i.id + '/quick-fix'); break;
         case 'MMM_UNRESOLVED': case 'MMM_REVIEW':
           await put('/clients/' + encodeURIComponent(i.client_id) + '/mmm-override', { zone: v('zone'), reason: 'Quick fix' });
@@ -1734,6 +1752,9 @@
         '<form class="inv-form" id="inv-client-form">' +
         '<label>Participant name<input name="participantName" value="' + esc(p.participant_name || '') + '"></label>' +
         '<label>NDIS number<input name="ndisNumber" inputmode="numeric" maxlength="9" value="' + esc(p.ndis_number || '') + '"></label>' +
+        // Early intervention by age (owner, 7 Dec 2026): aged 9 or under on the session date bills the Early Childhood codes.
+        '<label>Date of birth<input type="date" name="dateOfBirth" max="' + new Date().toISOString().slice(0, 10) + '" value="' + esc(String(p.date_of_birth || '').slice(0, 10)) + '">' +
+          '<span class="inv-dim">' + (p.date_of_birth ? (p.date_of_birth_source === 'SPLOSE' ? 'From Splose. ' : '') + 'Aged 9 or under on a session’s date bills the early intervention codes.' : 'Not recorded — their invoices are held until it is entered.') + '</span></label>' +
         '<label>Plan start<input type="date" name="planStart" value="' + esc((p.plan_start || '').slice(0, 10)) + '"></label>' +
         '<label>Plan end<input type="date" name="planEnd" value="' + esc((p.plan_end || '').slice(0, 10)) + '"></label>' +
         '<label>Management type<select name="managementType">' + opt('', '—', p.management_type) + opt('PLAN_MANAGED', 'Plan managed', p.management_type) + opt('SELF_MANAGED', 'Self managed', p.management_type) + opt('NDIA_MANAGED', 'NDIA (agency) managed', p.management_type) + opt('OTHER', 'Other / private', p.management_type) + '</select></label>' +
@@ -1767,7 +1788,9 @@
       var dn = Number(r.draftsUpdated) || 0;
       msg.innerHTML = '<div class="inv-ok">Saved. Effective MMM: ' + (r.effectiveMmm ? 'MM' + r.effectiveMmm : 'unresolved') + '.'
         + (dn ? ' ' + dn + ' open draft' + (dn === 1 ? '' : 's') + ' now carr' + (dn === 1 ? 'ies' : 'y') + ' the new payer and NDIS details.' : '')
+        + (r.job ? ' Their drafts are being updated for the new date of birth.' : '')
         + ' A changed address or zone is priced on the next Sync now.</div>';
+      if (r.job) watchJob(r.job.jobId, null);
       loadOverview();
     } catch (e) { msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
   }
@@ -2807,7 +2830,7 @@
         case 'dismiss': {
           // Say what Dismiss really does before it does it.
           var di = state.issueCache[id] || {};
-          if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING'].indexOf(di.issue_type) >= 0) {
+          if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_DOB_MISSING'].indexOf(di.issue_type) >= 0) {
             if (!(await confirmIt('This hides the item for now, but it comes back on the next update until the client’s details are filled in. Dismiss it?'))) break;
           } else if (['INVOICED_LINE_DIFFERS', 'SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'SPLOSE_DOUBLE_BILLED'].indexOf(di.issue_type) >= 0) {
             if (!(await confirmIt('The invoice has already gone out and stays exactly as it is. Dismiss this item (nothing is billed or changed)?'))) break;

@@ -44,6 +44,9 @@ const ISSUE_TYPES = Object.freeze({
   SPLOSE_DOUBLE_BILLED:      { severity: 'BLOCKING', label: 'Invoiced in both Splose and Opal' },
   // A voided invoice's work not re-drafted yet (owner, 6 Dec 2026 — audit A101; billing/voided-redraft.js)
   VOIDED_WORK_NOT_REDRAFTED: { severity: 'WARNING',  label: 'Voided invoice’s work not on a draft yet' },
+  // Early intervention by age (owner, 7 Dec 2026; billing/early-intervention.js): with no
+  // date of birth the item code cannot be decided, so the client's drafts are held.
+  CLIENT_DOB_MISSING:        { severity: 'BLOCKING', label: 'Client date of birth missing (early intervention code)' },
 });
 
 /**
@@ -87,11 +90,11 @@ class IssueCollector {
 async function upsertIssue(q, orgId, runId, it) {
   const { rows } = await q.query(
     // A dismissed item stays dismissed: the next run does not raise it again
-    // (except a missing payer / NDIS number, which still holds the invoice).
+    // (except a missing payer / NDIS number / date of birth, which still holds the invoice).
     `INSERT INTO billing_issues (organisation_id, run_id, issue_type, severity, calendar_event_id, client_id,
         practitioner_user_id, trip_id, invoice_id, service_date, message, fix_target, dedupe_key)
      SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, $6::text, $7::uuid, $8::uuid, $9::uuid, $10::date, $11::text, $12::jsonb, $13::text
-      WHERE $3::text IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
+      WHERE $3::text IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING','CLIENT_DOB_MISSING')
          OR NOT EXISTS (SELECT 1 FROM billing_issues d WHERE d.organisation_id = $1 AND d.dedupe_key = $13 AND d.status = 'DISMISSED')
      ON CONFLICT (organisation_id, dedupe_key) WHERE status = 'OPEN'
      DO UPDATE SET last_seen_at = NOW(), run_id = EXCLUDED.run_id, message = EXCLUDED.message,
