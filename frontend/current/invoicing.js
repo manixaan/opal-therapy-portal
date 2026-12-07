@@ -3122,6 +3122,7 @@
      a calendar change touches within seconds and notes which invoices changed
      (GET /live, behind the invoicing permission). The tab refreshes what is on
      screen; the calendar says which invoice the change went to. */
+  var toastedFlags = {}, FLAG_TOAST_QUIET_MS = 10000;
   function onInvoicingUpdated(p) {
     p = p || {};
     var invs = Array.isArray(p.invoices) ? p.invoices : [], flagged = Array.isArray(p.flagged) ? p.flagged : [];
@@ -3148,7 +3149,14 @@
     // quietly following the calendar is routine, so no "Invoice updated" toast —
     // the red "no longer matches the calendar" warnings stay.
     if (cal && cal.classList.contains('active') && typeof window.showToast === 'function') {
+      // One warning per invoice and item (fix12 G1-4): the same change can arrive
+      // as two flagged rows (its session and travel lines), and again from the
+      // split screen's own re-price and the live poll — said once.
+      var nowT = Date.now();
       flagged.forEach(function (f) {
+        var fk = (f.invoice_id || f.invoice_number || f.id || '') + '|' + (f.issue_type || '');
+        if (toastedFlags[fk] && nowT - toastedFlags[fk] < FLAG_TOAST_QUIET_MS) return;
+        toastedFlags[fk] = nowT;
         window.showToast((f.invoice_number ? f.invoice_number + ' ' : 'An invoice ') + 'no longer matches the calendar',
           f.issue_type === 'INVOICED_LINE_DIFFERS' ? 'It is finalised, so it was not changed — review it in Invoicing.' : 'A hand-edited line was kept — review it in Invoicing.', 'warn');
       });
