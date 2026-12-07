@@ -18,3 +18,14 @@ test('the side panel is never wider than the calendar side, and its rows may shr
   expect(CSS).toContain('body.inv-split .detail-drawer .bd-scroll { overflow-x: hidden; }');
   expect(CSS).toContain('body.inv-split #view-invoicing td { overflow-wrap: anywhere; }');
 });
+
+test('fix12 G1-3: the invoice fits its side of the split, and long messages wrap', () => {
+  // Measured headless at 1100/1280/1440 px on the demo practice: the paper was
+  // 419 px of content in a 396 px box with overflow hidden ("Amount AUD" cut),
+  // and #view-invoicing scrolled 660–715 px wide in a 462–605 px pane.
+  expect(CSS).toContain('body.inv-split #view-invoicing .inv-paper { overflow-x: auto; }');
+  expect(CSS).toContain('body.inv-split #view-invoicing .inv-paper .parties { grid-template-columns: minmax(0, 1fr);');
+  expect(CSS).toContain('body.inv-split #view-invoicing .inv-paper th.num { white-space: normal; }');
+  expect(CSS).toContain('body.inv-split #view-invoicing .inv-paper .totals { width: auto; max-width: 290px; }');
+  expect(CSS).toContain('#view-invoicing :is(.inv-note, .inv-warn, .inv-error, .inv-held, .inv-attn-card, .inv-xero-strip) { overflow-wrap: anywhere; min-width: 0; }');
+});
