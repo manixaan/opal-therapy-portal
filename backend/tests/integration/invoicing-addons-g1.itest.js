@@ -551,3 +551,42 @@ describe('D304/D306 — Xero renumber checks Splose; Void with Xero off for a co
   });
 });
 
+describe('E301 — a dismissed recipient item comes back on the next update; the draft is never held with no item', () => {
+  const openItem = async (orgId, type) => (await db.pool.query(
+    `SELECT id, invoice_id FROM billing_issues WHERE organisation_id = $1 AND client_id = 'c1' AND issue_type = $2 AND status = 'OPEN'`, [orgId, type])).rows;
+  for (const [type, gap] of [['NDIS_NUMBER_MISSING', { ndisNumber: null }], ['CLIENT_MISSING_PAYER', { payerType: null, payerName: null, payerEmail: null }]]) {
+    test(`${type}: back after a calendar update and after Update from calendar`, async () => {
+      const app = buildApp();
+      const org = await seedOrganisation();
+      CUR_ORG = org.id;
+      const { agent } = await login(app, 'owner', org.id);
+      await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+      const pr = await practitioner(org.id, 'Ann E', 'Base Rd, Canning Vale', [day(0), day(1)]);
+      await profile(agent, 'c1', { ...planManaged('Oscar One', 1), ...gap });
+      const e1 = await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: day(0), start: '09:00', location: 'A home, Perth WA 6000' });
+      await event(pr, { clientId: 'c2', clientName: 'Isla Two', date: day(1), start: '09:00', location: 'B home, Perth WA 6000' });
+      await profile(agent, 'c2', planManaged('Isla Two', 1));
+      await run(agent, day(0), day(6));
+      const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+      for (const update of ['calendar', 'regenerate', 'other-week']) {
+        let [it] = await openItem(org.id, type);
+        expect(it).toBeTruthy();
+        expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({})).status).toBe(200);
+        if (update === 'calendar') {
+          await db.pool.query(`UPDATE events SET end_time = end_time + interval '5 minutes' WHERE id = $1`, [e1]);
+          await run(agent, day(0), day(6), pr.id);
+        } else if (update === 'regenerate') {
+          expect((await agent.post(`/api/invoicing/invoices/${inv.id}/regenerate`).send({})).status).toBe(200);
+        } else {
+          // An update that touches the draft without re-reading this client's sessions.
+          await run(agent, day(1), day(1), pr.id);
+        }
+        const d = await detail(agent, inv.id);
+        expect(d.invoice.status).toBe('NEEDS_ATTENTION');
+        [it] = await openItem(org.id, type);
+        expect(it).toMatchObject({ invoice_id: inv.id });
+        expect(d.issues.map(i => i.issue_type)).toContain(type);
+      }
+    });
+  }
+});

@@ -1276,6 +1276,43 @@ class DraftBook {
   }
 }
 
+/**
+ * A recipient item (no payer / no NDIS number) that was dismissed hides it
+ * "for now": it comes back on the next update while the client's details are
+ * still missing (audit E301). Every run — the live calendar re-price included,
+ * whichever clients it read — looks for a draft held for its recipient with no
+ * open recipient item, and raises the item again tied to it; a draft whose
+ * client has since been filled in stops being held. Never a held draft with
+ * nothing to say why.
+ */
+async function reraiseDismissedRecipients(tx, orgId, userId) {
+  const { rows } = await tx.query(
+    `SELECT i.id, i.client_id, i.client_name FROM invoices i
+      WHERE i.organisation_id = $1 AND i.status = 'NEEDS_ATTENTION' AND i.client_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM billing_issues b WHERE b.organisation_id = i.organisation_id AND b.status = 'OPEN'
+                          AND b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
+                          AND (b.invoice_id = i.id OR (b.invoice_id IS NULL AND b.client_id = i.client_id)))
+      ORDER BY i.created_at FOR UPDATE OF i`, [orgId]);
+  for (const inv of rows) {
+    const p = await BP.getProfile(tx, orgId, inv.client_id);
+    const missing = [];
+    if (!BP.resolvePayer(p)) missing.push('CLIENT_MISSING_PAYER');
+    if (BP.ndisNumberRequired(p) && !(p && p.ndis_number)) missing.push('NDIS_NUMBER_MISSING');
+    if (!missing.length) {
+      await tx.query(`UPDATE invoices SET status = 'DRAFT', updated_at = NOW() WHERE id = $1 AND status = 'NEEDS_ATTENTION'`, [inv.id]);
+      await recordAudit(tx, { orgId, actorUserId: userId || null, action: 'invoice.recipient_from_profile', entityType: 'invoice', entityId: inv.id,
+        invoiceId: inv.id, before: { status: 'NEEDS_ATTENTION' }, after: { status: 'DRAFT' }, reason: 'The client\'s billing details are complete' });
+      continue;
+    }
+    const c = new Issues.IssueCollector();
+    for (const type of missing) {
+      c.raise(type, { clientId: inv.client_id, invoiceId: inv.id, message: issueMessage(type, { client_name: inv.client_name }, p),
+        fixTarget: { kind: 'client', clientId: inv.client_id } });
+    }
+    for (const it of c.list()) await Issues.upsertIssue(tx, orgId, null, it);
+  }
+}
+
 async function insertLine(tx, orgId, invoiceId, line, extra) {
   const gst = S.gstFor(line.amountCents, extra.taxTreatment);
   const { rows: [r] } = await tx.query(
@@ -2044,6 +2081,7 @@ async function saveRun(q, opts, plan) {
       onlyClientIds: opts.clientIds && opts.clientIds.length ? opts.clientIds : null,
       raisedKeys: issues.list().map(i => i.dedupeKey), clientIds: [...new Set(sessions.map(s => s.ev.client_id).concat(nf2f.map(n => n.part.clientId), activities.map(a => a.clientId)).filter(Boolean))],
     });
+    await reraiseDismissedRecipients(tx, orgId, userId);
     // Voided invoices whose work this run put back on a draft: their item updates or closes (audit A101).
     await require('./voided-redraft').sync(tx, orgId, { userId });
     summary.itemsNeedAttention = issues.list().filter(i => i.severity === 'BLOCKING').length;
