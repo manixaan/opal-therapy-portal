@@ -246,6 +246,8 @@
       '<div class="inv-head"><div><h1>Invoicing</h1><div class="inv-sub" id="inv-sub">Calendar sessions and travel become NDIS invoice drafts.</div></div>' +
       '<div class="inv-head-actions"><button class="btn" data-inv="sync-now" id="inv-sync-btn" title="Read the latest from Splose and the calendar and bring every draft from last week to today up to date">Sync now</button><button class="btn" data-inv="xero-payments" title="Read payments recorded in Xero onto invoices copied there">Update payments from Xero</button><button class="btn" data-inv="bulk-send" title="Email every finalised invoice that has not been sent yet">Bulk send</button><button class="btn" data-inv="adjust-travel" title="Pick a day: see its calendar and invoices, and share that day\'s travel across its clients by hand">Adjust travel</button><button class="btn" data-inv="complete">Complete invoicing…</button><button class="btn primary" data-inv="complete-last" title="Draft every client\'s invoice for last Monday to Friday, all practitioners">Invoice last week</button></div></div>' +
       '<div id="inv-sync" class="inv-sync inv-dim" aria-live="polite"></div>' +
+      // "Invoicing starts from" (owner, 7 Dec 2026): on the header, where every visit sees it.
+      '<div id="inv-start" class="inv-start inv-dim"></div>' +
       '<div id="inv-cards" class="inv-cards">' + skel(1) + '</div>' +
       '<nav class="inv-subnav" id="inv-subnav" aria-label="Invoicing sections">' + SECTIONS.map(function (s) {
         return '<button type="button" data-sec="' + s[0] + '"' + (s[0] === state.section ? ' class="active"' : '') + '>' + esc(s[1]) + (s[0] === 'attention' ? ' <span class="cnt" id="inv-attn-cnt"></span>' : '') + '</button>';
@@ -291,6 +293,7 @@
         return '<button type="button" class="inv-card ' + (k[4] || '') + '" data-inv="card" data-status="' + k[2] + '"><div class="lbl">' + esc(k[0]) + '</div><div class="val">' + esc(k[1] == null ? 0 : k[1]) + '</div>' + (k[3] ? '<div class="inv-dim">' + esc(k[3]) + '</div>' : '') + '</button>';
       }).join('');
       renderSyncLine(o);
+      renderStartLine(o.invoicingStart);
       var cnt = document.getElementById('inv-attn-cnt');
       if (cnt) { cnt.textContent = c.open_issues ? String(c.open_issues) : ''; if (!c.open_issues) cnt.setAttribute('data-zero', '1'); else cnt.removeAttribute('data-zero'); }
     } catch (e) {
@@ -324,6 +327,90 @@
     if (a.lastError) bits.push('<span class="inv-save-bad">' + esc(a.lastError) + '</span>');
     el.innerHTML = bits.join(' · ');
   }
+  /* ── Invoicing starts from (owner, 7 Dec 2026; migration 121) ────────────
+     Work before this day is never drafted, re-priced or flagged. Shown under
+     the header (the Billing settings tab is hidden), and in Complete invoicing.
+     Only the owner changes it; the server enforces that. */
+  function startText(st) {
+    return st && st.date ? 'Invoicing starts from <b>' + esc(dmy(st.date)) + '</b> — earlier work is never drafted (it was invoiced in Splose).'
+      : 'No invoicing start date — every date can be drafted.';
+  }
+  function renderStartLine(st) {
+    state.invoicingStart = st || { date: null, canChange: false };
+    var el = document.getElementById('inv-start'); if (!el) return;
+    el.innerHTML = startText(state.invoicingStart) +
+      (state.invoicingStart.canChange ? ' <button type="button" class="inv-link" data-inv="start-change">' + (state.invoicingStart.date ? 'Change' : 'Set a start date') + '</button>' : '');
+  }
+  function openStartDialog() {
+    var st = state.invoicingStart || {};
+    var body =
+      '<div class="inv-field-row"><label class="inv-dim">Invoicing starts from <input type="date" id="inv-start-date" value="' + esc(st.date || '') + '"></label></div>' +
+      '<div class="inv-note">Sessions, non-face-to-face work, reports and travel dated before this day are never drafted, re-priced or flagged — by Complete invoicing, Invoice last week, Sync now, the automatic updates or the Splose watch. ' +
+      'A later date takes earlier work off unsent invoices (you will see what first); sent invoices are never changed. An earlier date brings nothing back by itself.</div>' +
+      '<div id="inv-start-out" aria-live="polite"></div>';
+    modal('Invoicing starts from', body,
+      '<button class="btn" data-inv="close-modal">Cancel</button>' + (st.date ? '<button class="btn" data-inv="start-clear">Remove start date</button>' : '') +
+      '<button class="btn primary" id="inv-start-go" data-inv="start-check">Continue</button>');
+  }
+  function sentList(sent) {
+    if (!sent || !sent.length) return '';
+    return '<div class="inv-start-sent"><b>Sent invoices with earlier work — never changed.</b> Void any that Splose already invoiced:<ul>' + sent.map(function (x) {
+      return '<li><button type="button" class="inv-link" data-inv="open" data-id="' + esc(x.id) + '">' + esc(x.invoiceNumber) + '</button> ' + esc(x.clientName || '') +
+        ' · ' + esc(dmy(x.from)) + (x.to && x.to !== x.from ? ' – ' + esc(dmy(x.to)) : '') + ' · ' + aud(x.total) + '</li>';
+    }).join('') + '</ul></div>';
+  }
+  async function startCheck(btn, clear) {
+    var out = document.getElementById('inv-start-out');
+    var date = clear ? null : (document.getElementById('inv-start-date') || {}).value || null;
+    var st = state.invoicingStart || {};
+    if (!clear && !date) { out.innerHTML = '<div class="inv-error">Choose a date, or Remove start date.</div>'; return; }
+    if (date === (st.date || null)) { closeModal(); return; }
+    btn.disabled = true;
+    try {
+      var later = !!date && (!st.date || date > st.date);
+      // A preview answers for one date: a date changed after it is previewed again.
+      if (later && (btn.dataset.inv !== 'start-confirm' || btn.dataset.date !== date)) {
+        var p = await post('/invoicing-start/preview', { date: date });
+        var empties = p.unsent.filter(function (u) { return u.empties; }).length;
+        out.innerHTML = (p.lines
+          ? '<div class="inv-warn"><b>' + p.lines + ' line' + (p.lines === 1 ? '' : 's') + ' dated before ' + esc(dmy(date)) + '</b> come off ' + p.invoices + ' unsent invoice' + (p.invoices === 1 ? '' : 's') +
+            (p.readyInvoices ? ' (' + p.readyInvoices + ' finalised, not sent — they get a new PDF)' : '') + '.' +
+            (empties ? ' ' + empties + ' would be left empty: deleted, or voided where a draft may not be deleted.' : '') + ' Every change is in the audit trail.</div>'
+          : '<div class="inv-ok">No unsent invoice holds work before ' + esc(dmy(date)) + '.</div>') + sentList(p.sent);
+        btn.dataset.inv = 'start-confirm'; btn.dataset.date = date;
+        btn.textContent = p.lines ? 'Take ' + p.lines + ' line' + (p.lines === 1 ? '' : 's') + ' off and save' : 'Save';
+        btn.disabled = false;
+        return;
+      }
+      var r = await put('/invoicing-start', { date: date, confirm: true });
+      renderStartLine({ date: r.date, canChange: true });
+      var html = '<div class="inv-ok">' + (r.date ? 'Invoicing now starts from ' + esc(dmy(r.date)) + '.' : 'Start date removed.') + '</div>';
+      if (r.later) {
+        var nLines = (r.removed || []).reduce(function (a, x) { return a + x.lines; }, 0);
+        html += '<div class="inv-dim">' + nLines + ' line' + (nLines === 1 ? '' : 's') + ' taken off ' + (r.removed || []).length + ' invoice' + ((r.removed || []).length === 1 ? '' : 's') +
+          ((r.deleted || []).length ? ' · deleted ' + r.deleted.map(function (x) { return esc(x.invoiceNumber); }).join(', ') : '') +
+          ((r.voided || []).length ? ' · voided ' + r.voided.map(function (x) { return esc(x.invoiceNumber); }).join(', ') : '') +
+          (r.issuesClosed ? ' · ' + r.issuesClosed + ' Needs attention item' + (r.issuesClosed === 1 ? '' : 's') + ' closed' : '') + '.</div>' +
+          ((r.notVoided || []).length ? '<div class="inv-error">Left empty, could not be voided: ' + r.notVoided.map(function (x) { return esc(x.invoiceNumber) + ' (' + esc(x.reason) + ')'; }).join(', ') + '</div>' : '') +
+          sentList(r.sent);
+      } else if (r.reopened) {
+        html += '<div class="inv-note">Nothing comes back by itself. To draft the work ' + (r.reopened.from ? 'from ' + esc(dmy(r.reopened.from)) + ' ' : '') + 'up to ' + esc(dmy(r.reopened.to)) +
+          ', run Complete invoicing for it' + (r.reopened.from ? '' : ' (choose the dates)') + '.</div>';
+      }
+      var bd = document.getElementById('inv-backdrop');
+      document.getElementById('inv-modal-body').innerHTML = html;
+      document.getElementById('inv-modal-foot').innerHTML = '<button class="btn" data-inv="close-modal">Close</button>' +
+        (r.reopened ? '<button class="btn primary" data-inv="complete"' + (r.reopened.from ? ' data-from="' + esc(r.reopened.from) + '" data-to="' + esc(r.reopened.to) + '"' : '') + '>Complete invoicing…</button>' : '');
+      if (bd && bd.querySelector('.btn.primary')) bd.querySelector('.btn.primary').focus();
+      loadOverview();
+      if (state.section === 'invoices' && !state.invoiceId) loadInvoiceList();
+      refreshAttention();
+    } catch (e) {
+      btn.disabled = false;
+      out.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>';
+    }
+  }
+
   /* After a sync ends, however it ends: fresh numbers and the view on screen. */
   function syncCaughtUp() {
     for (var k in detailCache) delete detailCache[k];
@@ -1540,6 +1627,7 @@
       '<div class="inv-field-row"><label class="inv-dim">From <input type="date" id="inv-run-from" value="' + ranges.lastwork[0] + '"></label><label class="inv-dim">To <input type="date" id="inv-run-to" value="' + ranges.lastwork[1] + '"></label>' +
       '<label class="inv-dim">Practitioner <select id="inv-run-prac"><option value="">All practitioners</option>' + state.practitioners.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join('') + '</select></label></div>' +
       '<div class="inv-note">Completed, billable sessions in this period are priced from each client\'s MMM zone and the rate card for the service date, travel is divided across each practitioner\'s day, and sessions are grouped into one draft per client and plan manager. Anything that cannot be billed safely goes to <b>Needs attention</b>. Running it again never duplicates a charge.</div>' +
+      '<div id="inv-run-start" class="inv-dim">' + startText(state.invoicingStart) + '</div>' +
       '<div id="inv-run-auto" class="inv-dim"></div>' +
       '<div id="inv-run-result"></div>';
     var bd = modal('Complete invoicing', body, '<button class="btn" data-inv="close-modal">Close</button><button class="btn" data-inv="goto" data-sec="invoices" data-status="DRAFT,NEEDS_ATTENTION" id="inv-run-open">Open invoices</button><button class="btn primary" id="inv-run-go" data-inv="run-go">Create drafts</button>');
@@ -1624,8 +1712,15 @@
   }
 
   function renderRunSummary(s, from, to, out) {
+    if (s.beforeInvoicingStart) {
+      out.innerHTML = '<div class="inv-note">Nothing to draft: ' + dmy(from) + ' – ' + dmy(to) + ' is before the invoicing start date (' + esc(dmy(s.invoicingStartsFrom)) + ').</div>';
+      var b0 = document.getElementById('inv-run-go'); if (b0) { b0.disabled = false; b0.textContent = 'Create drafts'; }
+      return;
+    }
     var skipped = Object.keys(s.skipped || {}).reduce(function (a, k) { return a + s.skipped[k]; }, 0);
-    out.innerHTML = '<div class="inv-ok">Drafts ready for ' + dmy(from) + ' – ' + dmy(to) + '.</div><div class="inv-summary">' +
+    out.innerHTML = '<div class="inv-ok">Drafts ready for ' + dmy(from) + ' – ' + dmy(to) + '.</div>' +
+      (s.invoicingStartsFrom ? '<div class="inv-dim">Work before ' + esc(dmy(s.invoicingStartsFrom)) + ' (the invoicing start date) was left out.</div>' : '') +
+      '<div class="inv-summary">' +
       '<div><b>' + (s.invoicesCreated || 0) + '</b><span>invoices created</span></div>' +
       '<div><b>' + (s.invoicesUpdated || 0) + '</b><span>drafts updated</span></div>' +
       '<div><b>' + (s.sessionsIncluded || 0) + '</b><span>sessions included</span></div>' +
@@ -2515,6 +2610,9 @@
         case 'complete': openCompleteInvoicing(btn.dataset.from && btn.dataset.to ? { from: btn.dataset.from, to: btn.dataset.to } : null); break;
         case 'complete-last': openCompleteInvoicing({ autorun: true }); break;
         case 'run-go': await runInvoicing(btn); break;
+        case 'start-change': openStartDialog(); break;
+        case 'start-check': case 'start-confirm': await startCheck(btn, false); break;
+        case 'start-clear': await startCheck(document.getElementById('inv-start-go') || btn, true); break;
         case 'sync-now': await syncNow(btn); break;
         case 'card': state.filters.status = btn.dataset.status; go('invoices'); break;
         case 'chip': state.filters.status = btn.dataset.status; go('invoices'); break;

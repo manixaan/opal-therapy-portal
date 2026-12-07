@@ -94,8 +94,11 @@ async function upsertIssue(q, orgId, runId, it) {
     `INSERT INTO billing_issues (organisation_id, run_id, issue_type, severity, calendar_event_id, client_id,
         practitioner_user_id, trip_id, invoice_id, service_date, message, fix_target, dedupe_key)
      SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, $6::text, $7::uuid, $8::uuid, $9::uuid, $10::date, $11::text, $12::jsonb, $13::text
-      WHERE $3::text IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING','CLIENT_DOB_MISSING')
-         OR NOT EXISTS (SELECT 1 FROM billing_issues d WHERE d.organisation_id = $1 AND d.dedupe_key = $13 AND d.status = 'DISMISSED')
+      WHERE ($3::text IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING','CLIENT_DOB_MISSING')
+         OR NOT EXISTS (SELECT 1 FROM billing_issues d WHERE d.organisation_id = $1 AND d.dedupe_key = $13 AND d.status = 'DISMISSED'))
+     -- Never about work before the invoicing start date (migration 121, billing/invoicing-start.js).
+       AND NOT EXISTS (SELECT 1 FROM billing_settings bs WHERE bs.organisation_id = $1::uuid
+                          AND bs.invoicing_starts_from IS NOT NULL AND $10::date < bs.invoicing_starts_from)
      ON CONFLICT (organisation_id, dedupe_key) WHERE status = 'OPEN'
      DO UPDATE SET last_seen_at = NOW(), run_id = EXCLUDED.run_id, message = EXCLUDED.message,
                    invoice_id = COALESCE(EXCLUDED.invoice_id, billing_issues.invoice_id),

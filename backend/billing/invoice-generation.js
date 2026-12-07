@@ -1809,9 +1809,26 @@ async function runInvoicing(opts) {
   const q = opts.pool || defaultPool;
   const { orgId, from, to } = opts;
   if (!validRange(from, to)) throw Object.assign(new Error('from/to must be YYYY-MM-DD with from <= to'), { status: 400 });
+  // "Invoicing starts from" (owner, 7 Dec 2026; billing/invoicing-start.js): every
+  // path runs through here, so work dated before it is never drafted, re-priced
+  // or flagged — the range starts on that day, and a range wholly before it does nothing.
+  const startsFrom = await require('./invoicing-start').get(q, orgId);
+  if (startsFrom && to < startsFrom) return beforeStartResult(startsFrom, from, to);
+  if (startsFrom && from < startsFrom) opts = { ...opts, from: startsFrom, requestedFrom: from };
   const plan = await prepare(q, orgId, opts);
+  if (opts.requestedFrom) plan.summary.invoicingStartsFrom = startsFrom;
   if (opts.preparePhase) await opts.preparePhase(q, plan);
   return inOrgTurn(orgId, () => saveRun(q, opts, plan));
+}
+
+/** A run whose whole range is before the invoicing start date: nothing read, nothing written. */
+function beforeStartResult(startsFrom, from, to) {
+  return { runId: null, beforeInvoicingStart: true,
+    summary: { eventsExamined: 0, skipped: {}, sessionsIncluded: 0, nf2fIncluded: 0, travelAllocations: 0,
+      alreadyInvoiced: 0, excludedByOwner: 0, invoicesCreated: 0, invoicesUpdated: 0,
+      itemsNeedAttention: 0, linesAdded: 0, linesUpdated: 0, totalCents: 0,
+      sploseActivitiesIncluded: 0, invoicedInSplose: 0, splose: null, invoiceIds: [],
+      invoicingStartsFrom: startsFrom, beforeInvoicingStart: true, requested: { from, to } } };
 }
 
 async function saveRun(q, opts, plan) {
