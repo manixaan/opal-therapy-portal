@@ -239,6 +239,10 @@ async function loadOwnAppointments(req, date, days = 1) {
 function deriveTrips(rawEvents, startBase = null) {
   const stops = rawEvents
     .filter((e) => e.event_type === 'therapy' && e.status !== 'cancelled')
+    // Online = no travel, anywhere (owner, 6 Dec 2026): the calendar's and the
+    // invoice's stop-less rule — marked Online, a Teams meeting, a telehealth
+    // booking, an online MDT, desk work — whatever address the block carries.
+    .filter((e) => !dayRoute.isStopless(e))
     .filter((e) => !VIRTUAL_RE.test(String(bestAddress(e) || '')))
     .sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
 
