@@ -1510,11 +1510,12 @@ describe('non-face-to-face billable time (migration 076)', () => {
     return e.id;
   }
 
-  test('timed work is split across the block\'s clients; case management is priced at each client\'s own zone (3 Dec 2026)', async () => {
+  // Working from Kununurra (MM7) that day: each client at the lower of MM7 and their own zone (owner, 6 Dec 2026).
+  test('timed work is split across the block\'s clients; case management is priced at the lower of the work location and each client\'s zone', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
-    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0)]);
+    const pr = await practitioner(org.id, 'P', '2 Messmate Way, Kununurra WA 6743', [day(0)]);
     await profile(agent, 'n1', planManaged('Nina One', 1));
     await profile(agent, 'n7', planManaged('Ned Seven', 7));
     const ev = await nf2fBlock(pr, { date: day(0), clients: [{ clientId: 'n1', clientName: 'Nina One' }, { clientId: 'n7', clientName: 'Ned Seven' }],
@@ -1540,11 +1541,13 @@ describe('non-face-to-face billable time (migration 076)', () => {
     expect(nf2.map(l => [l.client_id, l.amount])).toEqual([['n1', '193.99']]);   // n7's 0% share left its draft
   });
 
-  test('case noting follows the client zone; resource preparation stays MM1; no client zone holds case noting for the address (3 Dec 2026)', async () => {
+  // Superseded 6 Dec 2026: every kind (resource preparation included) is the lower of the
+  // therapist's work-location zone and the client's; working remotely, no client zone holds it.
+  test('working from Kununurra: case noting and resource preparation follow the client zone; no client zone holds the work for the address', async () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
-    const pr = await practitioner(org.id, 'P', 'Base, Perth WA 6000', [day(0)]);
+    const pr = await practitioner(org.id, 'P', '2 Messmate Way, Kununurra WA 6743', [day(0)]);
     await profile(agent, 'z6', planManaged('Zed Six', 6));
     await profile(agent, 'zn', { ...planManaged('Zoe None', 1), serviceAddress: null });
     const one = (id, name) => [{ clientId: id, clientName: name }];
@@ -1556,7 +1559,7 @@ describe('non-face-to-face billable time (migration 076)', () => {
     const lines = [];
     for (const inv of await invoices(agent)) lines.push(...active((await detail(agent, inv.id)).lines));
     const nf = lines.filter(l => l.component === 'NF2F').sort((a, b) => Number(b.unit_price) - Number(a.unit_price));
-    expect(nf.map(l => [l.client_id, l.unit_price, l.mmm_zone])).toEqual([['z6', '271.59', 6], ['z6', '193.99', 1]]);
+    expect(nf.map(l => [l.client_id, l.unit_price, l.mmm_zone])).toEqual([['z6', '271.59', 6], ['z6', '271.59', 6]]);
     const issues = (await agent.get('/api/invoicing/issues')).body.issues;
     expect(issues.filter(i => i.issue_type === 'CLIENT_ADDRESS_MISSING').map(i => i.client_id)).toEqual(['zn']);
   });

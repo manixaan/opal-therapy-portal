@@ -3,6 +3,8 @@
 /**
  * Invoicing add-ons, group 2 (owner, 6–7 Dec 2026):
  *   1. MDT meetings are never telehealth; session lines name the booked type.
+ *   2. MMM zone = the lower of the therapist's work-location zone that day and
+ *      the client's zone, for every activity ("Charge at" still wins).
  * Same harness as invoicing-pricing-rules.itest.js: real Postgres, synthetic
  * MMM squares, a deterministic maps provider, Splose disconnected.
  */
@@ -164,5 +166,96 @@ describe('1. MDT meetings are never telehealth; lines name the booked type', () 
     const [l] = (await linesFor(agent, 'm1')).filter(x => x.component === 'SESSION');
     expect(l.item_code).toBe('15_617_0128_1_3_TH');
     expect(l.description).toMatch(/Telehealth \(Occupational Therapy\)$/);
+  });
+});
+
+async function block(user, { date, start = '14:00', minutes = 60, booking, eventType = 'admin', seconds = 3600 }) {
+  const s = utc(date, start), e = new Date(Date.parse(s) + minutes * 60000).toISOString();
+  const { rows: [r] } = await db.pool.query(
+    `INSERT INTO events (user_id, title, start_time, end_time, location, event_type, status, organisation_id, custom_metadata)
+     VALUES ($1,$2,$3,$4,'',$5,'confirmed',$6,$7) RETURNING id`,
+    [user.id, booking.kind, s, e, eventType, user.organisation_id, JSON.stringify({ booking })]);
+  if (booking.group === 'nf2f') {
+    await db.pool.query(`INSERT INTO event_billing_timers (event_id, organisation_id, user_id, status, accumulated_seconds, limit_seconds)
+                         VALUES ($1,$2,$3,'STOPPED',$4,$4)`, [r.id, user.organisation_id, user.id, seconds]);
+  }
+  return r.id;
+}
+const nf2f = (kind, clientId, clientName) => ({ kind, group: 'nf2f', clientId, clientName, clients: [{ clientId, clientName }] });
+const report = (kind, clientId, clientName) => ({ kind, group: 'report', clientId, clientName });
+const nfLine = (lines, eventId) => lines.find(l => l.component === 'NF2F' && l.calendar_event_id === eventId);
+
+describe('2. MMM zone = the lower of the therapist\'s day work location and the client, for every activity', () => {
+  test('therapist working in Kununurra: a Perth client is MM1, a Kununurra client is MM7 (case noting, case management, emails, reports)', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)], { perDay: { [day(0)]: 'kun' } });
+    await profile(agent, 'p1', planManaged('Perth Pat', 1));
+    await profile(agent, 'k7', planManaged('Kai Kununurra', 7));
+    const cnP = await block(pr, { date: day(0), start: '09:00', booking: nf2f('case-noting', 'p1', 'Perth Pat') });
+    const cnK = await block(pr, { date: day(0), start: '10:00', booking: nf2f('case-noting', 'k7', 'Kai Kununurra') });
+    const cmK = await block(pr, { date: day(0), start: '11:00', booking: nf2f('case-management', 'k7', 'Kai Kununurra') });
+    const emK = await block(pr, { date: day(0), start: '12:00', booking: nf2f('emails', 'k7', 'Kai Kununurra') });
+    const rpK = await block(pr, { date: day(0), start: '13:00', booking: report('progress-report', 'k7', 'Kai Kununurra'), eventType: 'report' });
+    await run(agent, day(0), day(4));
+    const p = await linesFor(agent, 'p1'), k = await linesFor(agent, 'k7');
+    expect(Number(nfLine(p, cnP).mmm_zone)).toBe(1);
+    for (const id of [cnK, cmK, emK, rpK]) expect(Number(nfLine(k, id).mmm_zone)).toBe(7);
+    // The zone's source is on the line's calculation snapshot.
+    const calc = nfLine(k, cnK).calculation;
+    expect(calc.mmmSource).toMatchObject({ zone: 7, clientZone: 7, workingFromZone: 7, workingFromSource: "the day's work location" });
+    expect(nfLine(p, cnP).calculation.mmmSource).toMatchObject({ zone: 1, clientZone: 1, workingFromZone: 7 });
+    expect(nfLine(k, rpK).item_code).toBe('15_617_0128_1_3_RR');
+  });
+
+  test('therapist in Perth with a Kununurra client: MM1, and no client address is needed', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'k7', planManaged('Kai Kununurra', 7));
+    await profile(agent, 'nz', { ...planManaged('No Zone', 1), serviceAddress: null });
+    const a = await block(pr, { date: day(0), start: '09:00', booking: nf2f('case-management', 'k7', 'Kai Kununurra') });
+    const b = await block(pr, { date: day(0), start: '10:00', booking: nf2f('case-noting', 'nz', 'No Zone') });
+    await run(agent, day(0), day(4));
+    expect(Number(nfLine(await linesFor(agent, 'k7'), a).mmm_zone)).toBe(1);
+    expect(Number(nfLine(await linesFor(agent, 'nz'), b).mmm_zone)).toBe(1);
+    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
+  });
+
+  test('working remotely with a client of unknown zone: held and asked, never guessed', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)], { perDay: { [day(0)]: 'kun' } });
+    await profile(agent, 'nz', { ...planManaged('No Zone', 1), serviceAddress: null });
+    await block(pr, { date: day(0), booking: nf2f('emails', 'nz', 'No Zone') });
+    await run(agent, day(0), day(4));
+    expect((await linesFor(agent, 'nz')).filter(l => l.component === 'NF2F')).toHaveLength(0);
+    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(1);
+  });
+
+  test('in-person sessions in a remote town raise the day: case noting that day for a remote client is priced there', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);   // dropdown still says Perth
+    await profile(agent, 'k7', planManaged('Kai Kununurra', 7));
+    await session_(pr, { clientId: 'k7', clientName: 'Kai Kununurra', date: day(0), start: '09:00', location: '5 Ivanhoe Rd, Kununurra WA 6743' });
+    const cn = await block(pr, { date: day(0), start: '13:00', booking: nf2f('case-noting', 'k7', 'Kai Kununurra') });
+    await run(agent, day(0), day(4));
+    const l = nfLine(await linesFor(agent, 'k7'), cn);
+    expect(Number(l.mmm_zone)).toBe(7);
+    expect(l.calculation.mmmSource.workingFromSource).toBe('in-person sessions that day');
+  });
+
+  test('"Charge at" set on a block still wins', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'k7', planManaged('Kai Kununurra', 7));
+    const cn = await block(pr, { date: day(0), booking: nf2f('case-noting', 'k7', 'Kai Kununurra') });
+    await db.pool.query(`INSERT INTO calendar_event_mmm (event_id, organisation_id, mmm_zone, source) VALUES ($1, $2, 6, 'OWNER')`, [cn, org.id]);
+    await run(agent, day(0), day(4));
+    const l = nfLine(await linesFor(agent, 'k7'), cn);
+    expect(Number(l.mmm_zone)).toBe(6);
+    expect(l.calculation.mmmSource).toMatchObject({ zone: 6, source: 'set by owner' });
   });
 });

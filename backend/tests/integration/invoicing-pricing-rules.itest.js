@@ -113,7 +113,7 @@ afterAll(async () => {
   await closePool();
 });
 
-describe('non-face-to-face work is always the MM1 rate', () => {
+describe('non-face-to-face work from a metro base is the MM1 rate', () => {
   test('a report and resource prep for a very remote client are MM1 and carry no travel', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
@@ -131,7 +131,9 @@ describe('non-face-to-face work is always the MM1 rate', () => {
     expect(await openIssues(agent, 'MMM_UNRESOLVED')).toHaveLength(0);
   });
 
-  test('resource preparation needs no client address; case management asks for it (3 Dec 2026)', async () => {
+  // Superseded 6 Dec 2026: every kind is the lower of the therapist's work-location
+  // zone and the client's — working from Perth that is MM1, no client address needed.
+  test('working from Perth, neither resource preparation nor case management needs a client address (6 Dec 2026)', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
@@ -141,8 +143,8 @@ describe('non-face-to-face work is always the MM1 rate', () => {
     await db.pool.query(`INSERT INTO event_billing_timers (event_id, organisation_id, user_id, status, accumulated_seconds, limit_seconds)
                          SELECT id, $1, $2, 'STOPPED', 1800, 3600 FROM events WHERE user_id = $2`, [org.id, pr.id]);
     await run(agent, day(0), day(4));
-    expect(zoneOf(await linesFor(agent, 'nz'), 'NF2F')).toEqual([1]);                    // resource prep only
-    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(1);           // case management waits
+    expect(zoneOf(await linesFor(agent, 'nz'), 'NF2F')).toEqual([1, 1]);                 // both, MM1
+    expect(await openIssues(agent, 'CLIENT_ADDRESS_MISSING')).toHaveLength(0);
   });
 });
 

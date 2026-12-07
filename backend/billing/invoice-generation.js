@@ -263,9 +263,11 @@ async function loadNf2fBlocks(q, orgId, { from, to, practitionerIds, eventIds, t
             to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date, 'YYYY-MM-DD') AS local_date,
             COALESCE(tp.display_name, u.name) AS practitioner_name, ceb.attendance,
             t.event_id AS t_event_id, t.status AS t_status, t.run_started_at, t.accumulated_seconds, t.limit_seconds,
-            t.auto_stopped, t.stopped_at, t.non_billable_percent, t.allocation, t.resolution, t.client_seconds
+            t.auto_stopped, t.stopped_at, t.non_billable_percent, t.allocation, t.resolution, t.client_seconds,
+            cem.mmm_zone AS mmm_set_zone, cem.source AS mmm_set_source
        FROM events e
        JOIN users u ON u.id = e.user_id
+       LEFT JOIN calendar_event_mmm cem ON cem.event_id = e.id
        LEFT JOIN event_billing_timers t ON t.event_id = e.id
        LEFT JOIN therapist_profiles tp ON tp.user_id = u.id
        LEFT JOIN calendar_event_billing ceb ON ceb.event_id = e.id
@@ -557,10 +559,17 @@ async function prepare(q, orgId, opts) {
     // Every direct service is capped at the client's own zone, so every session client is classified.
     if (ev.mmm_set_zone == null) profileZoneClients.add(ev.client_id);
   }
-  // Non-face-to-face work (reports, resource prep, case noting…) is always the MM1
-  // rate, whoever and wherever: no client zone needed.
+  // Where each therapist worked each day (their work location, in-person
+  // sessions, trips): every activity is capped at it (owner, 6 Dec 2026).
+  // Zones the owner already gave for an address (migration 097) are never asked again.
+  const addressZones = await loadAddressZones(q, orgId);
+  const whereWorking = await workingZones(q, orgId, evaluated, addressZones, opts,
+    { tz, now, extraUsers: nf2fParts.map(n => n.block.user_id) });
+  // Non-face-to-face work and reports: the client's zone matters only when the
+  // therapist worked outside MM1 that day (working from MM1 it is MM1).
   for (const n of nf2fParts) {
     if (!clientNames.has(n.part.clientId)) clientNames.set(n.part.clientId, n.part.clientName);
+    if (n.block.mmm_set_zone == null && whereWorking(n.block.user_id, n.block.local_date) > 1) profileZoneClients.add(n.part.clientId);
   }
   for (const x of activityParts) {
     if (!clientNames.has(x.clientId)) clientNames.set(x.clientId, x.clientName);
@@ -576,9 +585,6 @@ async function prepare(q, orgId, opts) {
   const cards = await RC.loadRateCards(q, orgId);
 
   // 3. Client-level checks + pricing per event
-  // Zones the owner already gave for an address (migration 097) are never asked again.
-  const addressZones = await loadAddressZones(q, orgId);
-  const whereWorking = await workingZones(q, orgId, evaluated, addressZones, opts);
   const allIssues = issues;
   const sessions = []; // billable or calc-blocked, not skipped
   for (const { ev, res, context } of evaluated) {
@@ -650,26 +656,21 @@ async function prepare(q, orgId, opts) {
     sessions.push(entry);
   }
 
-  // 3b. Non-face-to-face shares, the client's payer. Never travel.
-  //     Case noting and case management: the client's own zone (owner, 3 Dec 2026).
-  //     Everything else (reports, resource preparation, emails, phone calls): MM1.
+  // 3b. Non-face-to-face shares and reports, the client's payer. Never travel.
+  //     Every kind: the lower of the therapist's work-location zone that day
+  //     and the client's zone (owner, 6 Dec 2026 — replaces "always MM1" and
+  //     "case noting / management at the client's own zone").
   const nf2f = [];
   for (const n of nf2fParts) {
     const p = profiles.get(n.part.clientId);
     const entry = { ...n, profile: p, blocked: false, recipientIssues: [] };
-    const kind = ((n.block && n.block.custom_metadata && n.block.custom_metadata.booking) || {}).kind;
-    let mmm = NF2F_ZONE;
-    entry.mmmSnapshot = { zone: mmm, source: 'non-face-to-face work — MM1 rate' };
-    if (CLIENT_ZONE_NF2F.has(kind) && !n.claimType) {
-      const cz = MMM.effectiveMmm(p);
-      if (cz == null) {
-        entry.blocked = true;
-        const type = !(p && p.service_address) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
-        issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p), fixTarget: { kind: 'client', clientId: n.part.clientId } });
-      } else {
-        mmm = cz;
-        entry.mmmSnapshot = { ...MMM.mmmSnapshot(p), zone: cz, source: `${NF2F_ACTIVITY[kind] || 'case work'} — the client's own zone (MM${cz})` };
-      }
+    const zone = nf2fZone(n.block, p, whereWorking, n.activity);
+    let mmm = zone.mmm;
+    entry.mmmSnapshot = zone.snapshot || null;
+    if (zone.needsClientZone) {
+      entry.blocked = true;
+      const type = !(p && p.service_address) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
+      issues.raise(type, { clientId: n.part.clientId, message: issueMessage(type, n.ev, p), fixTarget: { kind: 'client', clientId: n.part.clientId } });
     }
     entry.mmm = mmm;
     if (!entry.blocked) {
@@ -1060,34 +1061,102 @@ function sessionZone(ev, res, profile, addressZones = new Map()) {
   return { mmm, snapshot: mmm == null ? null : { ...MMM.mmmSnapshot(profile), source: 'client profile (telehealth)' } };
 }
 
+/** Splose support activities (not billed — SPLOSE_ACTIVITIES_BILLED) would price at MM1. */
 const NF2F_ZONE = 1;
-/** Non-face-to-face kinds billed at the client's own MMM zone (owner, 3 Dec 2026). */
-const CLIENT_ZONE_NF2F = new Set(['case-noting', 'case-management']);
 /** Splose support activities are not a source of billable work (the portal is the master). */
 const SPLOSE_ACTIVITIES_BILLED = false;
 
 /**
- * Where each clinician is physically working each day: the highest zone of their
- * in-person sessions that day, or "in the region" (7) on a trip covering the day.
- * Otherwise their metro base (1). Online work is never priced above this.
+ * Where each clinician is working each day — the zone of their work location
+ * (owner, 6 Dec 2026: the day's location dropdown, users.work_location_schedule),
+ * raised by the in-person sessions they actually did that day (the highest
+ * zone), or "in the region" (7) on a trip covering the day. Nothing known →
+ * their metro base (1). Every activity's rate is capped at this.
+ *
+ * The in-person sessions are read from the practitioner's WHOLE day, not only
+ * the run's own events, so a run scoped to one client or to non-face-to-face
+ * blocks sees the same day as a whole-practice run.
+ *
+ * Returns whereWorking(userId, date) → zone, with .detail(userId, date) →
+ * { zone, source, baseZone, sessionZone }.
  */
-async function workingZones(q, orgId, evaluated, addressZones, opts) {
+async function workingZones(q, orgId, evaluated, addressZones, opts, { tz = 'Australia/Perth', now = new Date(), extraUsers = [] } = {}) {
   const day = new Map();
-  for (const { ev, res } of evaluated) {
-    if (res.state === 'SKIP' || res.online) continue;
+  const seen = new Set();
+  const users = new Map();   // userId → users row bits (work_location_schedule, default_work_location)
+  const take = (ev, res) => {
+    if (seen.has(ev.id)) return;
+    seen.add(ev.id);
+    if (!users.has(String(ev.user_id)) && ev.work_location_schedule !== undefined) users.set(String(ev.user_id), ev);
+    if (!res || res.state === 'SKIP' || onlineRes(res)) return;
     const z = sessionZone(ev, res, null, addressZones).mmm;
-    if (z == null) continue;
+    if (z == null) return;
     const k = `${ev.user_id}|${ev.local_date}`;
     day.set(k, Math.max(day.get(k) || 1, z));
+  };
+  for (const { ev, res } of evaluated) take(ev, res);
+  const practitioners = [...new Set([...evaluated.map(x => String(x.ev.user_id)), ...extraUsers.map(String)])];
+  if (practitioners.length && opts.from && opts.to) {
+    const whole = await loadCandidateEvents(q, orgId, { from: opts.from, to: opts.to, tz, practitionerIds: practitioners });
+    for (const ev of whole) take(ev, S.evaluateEvent(ev, { now }));
+  }
+  const missing = practitioners.filter(u => !users.has(u));
+  if (missing.length) {
+    const { rows } = await q.query(`SELECT id::text AS user_id, work_location_schedule, default_work_location FROM users WHERE id = ANY($1::uuid[])`, [missing]);
+    for (const r of rows) users.set(r.user_id, r);
   }
   const { rows: trips } = await q.query(
     `SELECT tp.user_id::text AS user_id, to_char(t.start_date,'YYYY-MM-DD') AS s, to_char(t.end_date,'YYYY-MM-DD') AS e
        FROM trips t JOIN trip_practitioners tp ON tp.trip_id = t.id
       WHERE t.organisation_id = $1 AND t.end_date >= $2::date AND t.start_date <= $3::date`, [orgId, opts.from, opts.to]);
-  return (userId, date) => {
-    const onTrip = trips.some(t => t.user_id === String(userId) && date >= t.s && date <= t.e);
-    return onTrip ? 7 : (day.get(`${userId}|${date}`) || 1);
+  const baseZoneOf = (userId, date) => {
+    const base = DR.dayBase(users.get(String(userId)), date);
+    if (!base || base.remote || !base.address) return null;
+    const remembered = addressZones.get(addressKey(base.address));
+    if (remembered) return remembered;
+    const r = Loc.lookupAddress(base.address);
+    return r.confident ? r.zone : null;
   };
+  const detail = (userId, date) => {
+    if (trips.some(t => t.user_id === String(userId) && date >= t.s && date <= t.e)) {
+      return { zone: 7, source: 'on a trip in the region' };
+    }
+    const baseZone = baseZoneOf(userId, date);
+    const sessionZ = day.get(`${userId}|${date}`) || null;
+    const zone = Math.max(baseZone || 1, sessionZ || 1);
+    const source = sessionZ && sessionZ >= (baseZone || 1) && sessionZ > 1 ? 'in-person sessions that day'
+      : baseZone ? "the day's work location" : 'no work location known — metro base';
+    return { zone, source, baseZone, sessionZone: sessionZ };
+  };
+  const whereWorking = (userId, date) => detail(userId, date).zone;
+  whereWorking.detail = detail;
+  return whereWorking;
+}
+
+/**
+ * The zone non-face-to-face work and reports are priced at (owner, 6 Dec 2026):
+ * the LOWER of the therapist's work-location zone that day and the client's
+ * zone — as for every other activity. A "Charge at" set on the block stands.
+ * Working from a metro (MM1) location it is MM1 whoever the client is, so no
+ * client zone is needed; working remotely, an unknown client zone is asked
+ * about (held), never guessed. Returns { mmm, snapshot } or { mmm: null, needsClientZone: true }.
+ */
+function nf2fZone(block, p, whereWorking, activity) {
+  if (block.mmm_set_zone != null) {
+    const zone = Number(block.mmm_set_zone);
+    return { mmm: zone, snapshot: { zone, source: block.mmm_set_source === 'OWNER' ? 'set by owner' : 'set at booking' } };
+  }
+  const here = whereWorking.detail ? whereWorking.detail(block.user_id, block.local_date) : { zone: whereWorking(block.user_id, block.local_date), source: null };
+  const what = activity || 'non-face-to-face work';
+  if (here.zone === 1) {
+    return { mmm: 1, snapshot: { zone: 1, workingFromZone: 1, workingFromSource: here.source,
+      source: `${what} — working from MM1, the MM1 rate` } };
+  }
+  const cz = MMM.effectiveMmm(p);
+  if (cz == null) return { mmm: null, needsClientZone: true };
+  const z = Math.min(cz, here.zone);
+  return { mmm: z, snapshot: { ...MMM.mmmSnapshot(p), zone: z, clientZone: cz, workingFromZone: here.zone, workingFromSource: here.source,
+    source: z === cz ? `${what} — the client's zone (MM${cz}), the lower of the two` : `${what} — working from MM${here.zone}, the lower of the two` } };
 }
 
 /**
@@ -1121,11 +1190,12 @@ function pricedZone(ev, res, p, raw, whereWorking) {
     if (cz == null && raw.mmm > 1) return { mmm: null };
     return raw;
   }
-  const here = whereWorking(ev.user_id, ev.local_date);
+  const hereDetail = whereWorking.detail ? whereWorking.detail(ev.user_id, ev.local_date) : null;
+  const here = hereDetail ? hereDetail.zone : whereWorking(ev.user_id, ev.local_date);
   // Online, the client's address is never needed (owner, 3 Dec 2026): unknown zone → metro rate.
   if (cz == null) return { mmm: 1, snapshot: { zone: 1, source: "online, client's zone not known — MM1 rate" } };
   const z = Math.min(cz, here);
-  return { mmm: z, snapshot: { ...(raw.snapshot || {}), zone: z, clientZone: cz, workingFromZone: here,
+  return { mmm: z, snapshot: { ...(raw.snapshot || {}), zone: z, clientZone: cz, workingFromZone: here, workingFromSource: hereDetail ? hereDetail.source : null,
     source: z === cz ? "online while working in the client's region" : `online from MM${here} — capped at MM${z}` } };
 }
 
@@ -1523,8 +1593,10 @@ async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf
   const { rows } = await q.query(
     `SELECT e.id, e.user_id, e.title, e.start_time, e.end_time, e.status, e.custom_metadata,
             to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date, 'YYYY-MM-DD') AS local_date,
-            COALESCE(tp.display_name, u.name) AS practitioner_name, ceb.attendance, d.decision
+            COALESCE(tp.display_name, u.name) AS practitioner_name, ceb.attendance, d.decision,
+            cem.mmm_zone AS mmm_set_zone, cem.source AS mmm_set_source
        FROM events e JOIN users u ON u.id = e.user_id
+       LEFT JOIN calendar_event_mmm cem ON cem.event_id = e.id
        LEFT JOIN therapist_profiles tp ON tp.user_id = u.id
        LEFT JOIN calendar_event_billing ceb ON ceb.event_id = e.id
        LEFT JOIN billing_event_decisions d ON d.event_id = e.id
