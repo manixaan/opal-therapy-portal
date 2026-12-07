@@ -41,7 +41,8 @@ async function seedMmmDataset() {
        VALUES ($1,$2,0,$3,-20,$4,-19,$5)`, [ds.id, k, x0, x1, Buffer.from(coords.buffer)]);
   }
 }
-// Geocodes only "Zone MMn" test addresses and real-looking WA/Perth ones; "zzqx" gibberish never resolves.
+// Geocodes only "Zone MMn" test addresses and real-looking WA/Perth ones; "zzqx" never resolves or routes. A "zzqx Rd, Perth WA 6000" still names a
+// place (suburb + postcode), so it reaches routing and fails there [ATTENTION-5]; text that names no place is main's EVENT_NO_LOCATION (B101/B302).
 setMapsProvider({
   async geocode(address) {
     const m = /Zone MM(\d)/.exec(address);
@@ -191,7 +192,9 @@ describe('guards on every Needs attention endpoint', () => {
     await run(agent, day(0), day(4));
     const [cn] = await openIssues(agent, 'CASE_NOTE_MISSING');
     const rs = await Promise.all([1, 2, 3].map(() => agent.post(`/api/invoicing/issues/${cn.id}/dismiss`).send({})));
-    expect(rs.map(r => r.status).sort()).toEqual([200, 404, 404]);
+    // Main 83f75c3 / B301: a repeat Dismiss is quiet (200), but only one dismissal is recorded.
+    expect(rs.map(r => r.status).every(st => st === 200 || st === 404)).toBe(true);
+    expect(rs.filter(r => r.status === 200).length).toBeGreaterThanOrEqual(1);
     const { rows } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'issue.dismissed' AND entity_id = $1`, [cn.id]);
     expect(rows).toHaveLength(1);
   });
@@ -407,9 +410,10 @@ describe('CLIENT_ADDRESS_MISSING — client with no address seen in person outsi
   test.each(ROUNDS)('done wrong: blank address saved then "fixed" — item stays open, nothing billed (round %i)', async () => {
     const app = buildApp(); const { agent, ev, it } = await setup(app);
     await profile(agent, 'k1', { serviceAddress: '' });
+    // A "fix" with no answer is refused outright (main 3e2e695: fixes close only on a real answer).
     const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({});
-    expect(r.status).toBe(202);
-    await waitJob(agent, r.body.job.jobId);
+    expect(r.status).toBe(400);
+    expect(r.body.code).toBe('STILL_MISSING');
     expect((await issueRow(it.id)).status).toBe('OPEN');
     expect(await activeLines(ev)).toHaveLength(0);
   });
@@ -551,8 +555,8 @@ describe('recipient items — NDIS number / payer', () => {
       expect(r.status).toBe(400);
     }
     const early = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({});
-    expect(early.status).toBe(200);
-    expect(early.body.stillMissing).toContain('NDIS_NUMBER_MISSING');
+    expect(early.status).toBe(400);                       // main 3e2e695: no answer, no fix
+    expect(early.body.code).toBe('STILL_MISSING');
     expect((await issueRow(it.id)).status).toBe('OPEN');
     const { rows: [inv0] } = await db.pool.query(`SELECT status FROM invoices WHERE client_id = 'n1'`);
     expect(inv0.status).toBe('NEEDS_ATTENTION');
@@ -571,7 +575,8 @@ describe('recipient items — NDIS number / payer', () => {
     // Either refused outright, or saved and still reported missing — never a payer called "   ".
     if (put.status === 200) {
       const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({});
-      expect(r.body.stillMissing).toContain('CLIENT_MISSING_PAYER');
+      expect(r.status).toBe(400);                         // main 3e2e695: a blank payer is no answer
+      expect(r.body.code).toBe('STILL_MISSING');
       expect((await issueRow(it.id)).status).toBe('OPEN');
     } else {
       expect(put.status).toBe(400);
@@ -759,7 +764,7 @@ describe('[DECISION ATTENTION-5] a session address no map can route', () => {
     await profile(agent, 'm1', planManaged('Mo Metro', 1));
     await profile(agent, 'm2', planManaged('Mia Metro', 1));
     const good = await session_(pr, { clientId: 'm2', clientName: 'Mia Metro', date: day(0), start: '09:00', location: '3 Good St, Perth WA 6000' });
-    const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx qqqq' });
+    const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx Rd, Perth WA 6000' });
     await run(agent, day(0), day(4));
     return { pr, good, bad };
   }
@@ -777,7 +782,7 @@ describe('[DECISION ATTENTION-5] a session address no map can route', () => {
     expect(items).toHaveLength(1);                             // only the unroutable session, not the good one
     expect(items[0]).toMatchObject({ event_id: bad, client_id: 'm1', severity: 'BLOCKING' });
     expect(items[0].label).toMatch(/not found on the map/);
-    expect(items[0].fix_target).toMatchObject({ kind: 'event_address', eventId: bad, address: 'zzqx qqqq' });
+    expect(items[0].fix_target).toMatchObject({ kind: 'event_address', eventId: bad, address: 'zzqx Rd, Perth WA 6000' });
     // A later run raises the same item again, not a second one, and it is not closed as "retired".
     await run(agent, day(0), day(4));
     const again = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
@@ -785,7 +790,7 @@ describe('[DECISION ATTENTION-5] a session address no map can route', () => {
     // Guard: a therapist cannot use the fix.
     const ther = await login(app, 'therapist', org.id);
     expect((await ther.agent.post(`/api/invoicing/issues/${items[0].id}/quick-fix`).send({ address: '5 Fixed St, Perth WA 6000' })).status).toBe(403);
-    expect(await locOf(bad)).toBe('zzqx qqqq');
+    expect(await locOf(bad)).toBe('zzqx Rd, Perth WA 6000');
   });
 
   test.each(ROUNDS)('fixed from the list: the corrected address goes on the session, the item clears and the day\'s travel bills (round %i)', async () => {
@@ -794,7 +799,7 @@ describe('[DECISION ATTENTION-5] a session address no map can route', () => {
     const { good, bad } = await unroutableDay(agent, org);
     const [it] = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
     // The same unroutable address again is no fix.
-    const same = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '  ZZQX qqqq ' });
+    const same = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '  ZZQX RD, Perth WA 6000 ' });
     expect(same.status).toBe(400);
     expect(same.body.code).toBe('SAME_ADDRESS');
     const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: '5 Fixed St, Perth WA 6000' });
@@ -944,25 +949,25 @@ describe('Final retest probes', () => {
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
     await profile(agent, 'm1', planManaged('Mo Metro', 1));
-    const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx qqqq' });
+    const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx Rd, Perth WA 6000' });
     await run(agent, day(0), day(4));
     const [it] = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
     expect(it).toBeTruthy();                                       // a single-session day also raises
-    const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: 'zzqx still wrong' });
+    const r = await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: 'zzqx Ave, Perth WA 6000' });
     expect(r.status).toBe(200);
     await tick();
     expect((await issueRow(it.id)).status).not.toBe('OPEN');
     const open = await openIssues(agent, 'TRAVEL_ROUTE_FAILED');
     expect(open).toHaveLength(1);
-    expect(open[0].fix_target).toMatchObject({ address: 'zzqx still wrong', eventId: bad });
+    expect(open[0].fix_target).toMatchObject({ address: 'zzqx Ave, Perth WA 6000', eventId: bad });
   });
 
   test.each(ROUNDS)('[F1 ATTENTION-5] client address the same unroutable one: the fix also corrects the client (round %i)', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const pr = await practitioner(org.id, [day(0)]);
-    await profile(agent, 'm1', { ...planManaged('Mo Metro', 1), serviceAddress: 'zzqx qqqq', mmmZone: 1 });
-    const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx qqqq' });
+    await profile(agent, 'm1', { ...planManaged('Mo Metro', 1), serviceAddress: 'zzqx Rd, Perth WA 6000', mmmZone: 1 });
+    const bad = await session_(pr, { clientId: 'm1', clientName: 'Mo Metro', date: day(0), start: '11:00', location: 'zzqx Rd, Perth WA 6000' });
     await run(agent, day(0), day(4));
     // The client address cannot be zoned either, so the session zone is asked first; answer it.
     const [mmm] = await openIssues(agent, 'SESSION_MMM_UNRESOLVED');

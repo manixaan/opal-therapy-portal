@@ -695,7 +695,11 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
           WHERE e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE FOR UPDATE OF e`, [it.event_id, o]);
       if (!cur) return null;
       // The session got its address meanwhile (on the calendar, or a double-submit): keep it [ATTENTION-1].
-      if (DR.eventAddress(cur)) return { conflict: true };
+      // An item raised about text that names no place (main's B101/B302) records that text: the
+      // session still holding exactly it is what this fix is for, so only a different address counts.
+      const curAddr = String(DR.eventAddress(cur) || '').trim();
+      const raisedAbout = String((it.fix_target && it.fix_target.address) || '').trim();
+      if (curAddr && curAddr !== raisedAbout) return { conflict: true };
       // A location typed on the calendar is kept as its manual override
       // (manual_location), which billing reads first: the answer replaces that
       // too, or the run would keep reading the old text and raise the item again
