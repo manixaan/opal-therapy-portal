@@ -4427,18 +4427,12 @@ window.opIcon = function (name, size) {
   .bk-item:hover { background: var(--accent-soft); color: var(--accent-deep); }
   .bk-item.active { background: var(--accent-soft); color: var(--accent-deep); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
   .bk-item[disabled] { opacity: .5; cursor: not-allowed; background: none; }
-  /* Early Intervention Under 9 switch (2 Dec 2026): on, every billable type
-     in the groups below books as Early Intervention and says so. */
+  /* Early intervention is decided by the client's age (owner, 7 Dec 2026): no
+     switch here; the picked client says "Early intervention" or "DOB unknown". */
   .bk-ei-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .bk-ei-toggle { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; font-weight: 600;
-    padding: 3px 10px 3px 4px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel);
-    color: var(--muted); cursor: pointer; transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast); }
-  .bk-ei-toggle:hover { border-color: var(--accent); color: var(--accent-deep); }
-  .bk-ei-icon { display: inline-grid; place-items: center; width: 22px; height: 18px; border-radius: 999px;
-    font-size: 10px; letter-spacing: .3px; background: var(--border-soft); color: var(--muted); }
-  .bk-ei-toggle.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-deep); }
-  .bk-ei-toggle.on .bk-ei-icon { background: var(--accent); color: #fff; }
-  .bk-picker.ei-on .bk-group .bk-item::after { content: " · Early Intervention Under 9"; color: var(--accent-deep); font-weight: 500; }
+  .pat-ei { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    line-height: 17px; vertical-align: 1px; background: var(--accent-soft); color: var(--accent-deep); }
+  .pat-ei.unknown { background: var(--warn-soft); color: #854d0e; }
   .bk-client-rule { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
   .bk-client-rule.required #bk-client-rule-text { color: var(--accent-deep); font-weight: 600; }
   .bk-client-none { margin-left: auto; font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface, transparent); color: inherit; cursor: pointer; }
@@ -4991,16 +4985,11 @@ window.opIcon = function (name, size) {
         <!-- Booking category cards -->
         <div class="bk-picker" id="booking-cat-chips" data-help="booking-type-cards">
 
-          <!-- Early Intervention Under 9 (2 Dec 2026): one switch instead of an
-               "– Early Intervention Under 9" copy of every type. On, it makes the
-               chosen direct service, requested report or non-face-to-face block
-               an Early Intervention one (its own NDIS code when invoiced). -->
+          <!-- No Early Intervention button (owner, 7 Dec 2026): early intervention
+               is decided by each client's age on the session date when invoiced;
+               the picked client shows "Early intervention" or "DOB unknown". -->
           <div class="bk-ei-row">
             <div class="bk-section-label">Billable</div>
-            <button type="button" class="bk-ei-toggle" id="bk-ei-toggle" aria-pressed="false" onclick="toggleBookingEarlyIntervention()"
-                    title="Early Intervention Under 9 — applies to direct services, telehealth, NDIA requested reports and non-face-to-face">
-              <span class="bk-ei-icon" aria-hidden="true">EI</span><span class="bk-ei-text">Under 9</span>
-            </button>
           </div>
 
           <details class="bk-group" open>
@@ -10063,6 +10052,7 @@ function renderPatients() {
       card.classList.add('selected');
       BOOKING_STATE.selectedPatient = p; // full object so getSelectedPatient() fallback works
       BOOKING_STATE.formData.patient = p.first + ' ' + p.last;
+      bookingEiIndicate(p, card);   // "Early intervention" / "DOB unknown" (7 Dec 2026)
       BOOKING_STATE.selectedCaseId = null; // reset while loading
       // Fetch active case for this patient from Splose
       fetch(`/api/splose/cases?patientId=${p.id}`, { credentials: 'include' })
@@ -13101,19 +13091,44 @@ function refreshDirectServiceAvailability() {
 }
 document.addEventListener('DOMContentLoaded', function () { try { refreshDirectServiceAvailability(); } catch (e) { /* booking panel not on this page */ } });
 
-/* ── Early Intervention Under 9 switch (2 Dec 2026) ── */
+/* ── Early intervention (owner, 7 Dec 2026) ──
+   Decided by each client's age on the session date when invoiced (aged 9 or
+   under), not chosen at booking: the Smart Booking switch is retired. These
+   stay so older callers keep working, but the switch is always off and a
+   booking never carries the old flag or an `-ei` kind. */
 var EI_GROUPS = { direct: 1, report: 1, nf2f: 1 };
 var EI_SUFFIX = ' – Early Intervention Under 9';
-function setBookingEarlyIntervention(on) {
-  BOOKING_STATE.earlyIntervention = !!on;
-  var b = document.getElementById('bk-ei-toggle');
-  if (b) { b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', !!on); }
-  var picker = document.getElementById('booking-cat-chips');
-  if (picker) picker.classList.toggle('ei-on', !!on);
+function setBookingEarlyIntervention() {
+  BOOKING_STATE.earlyIntervention = false;
   var leaf = currentBookingLeaf();
-  if (leaf) BOOKING_STATE.serviceLabel = leaf.label + (on && EI_GROUPS[leaf.group] ? EI_SUFFIX : '');
+  if (leaf) BOOKING_STATE.serviceLabel = leaf.label;
 }
-function toggleBookingEarlyIntervention() { setBookingEarlyIntervention(!BOOKING_STATE.earlyIntervention); }
+/* The picked client's early intervention by age on the booking's day:
+   "Early intervention", "DOB unknown", or nothing for an older client.
+   Never shows the date of birth (the server does not send it). */
+var _bkEiSeq = 0;
+function bookingEiIndicate(p, card) {
+  document.querySelectorAll('#patient-list .pat-ei').forEach(function (x) { x.remove(); });
+  if (!p || p.id == null || !card) return;
+  var chip = document.querySelector('.bsp-day-chip.active');
+  var dayKey = chip && chip.dataset ? chip.dataset.day : null;
+  var date = (dayKey && typeof DAY_DATES !== 'undefined' && DAY_DATES && DAY_DATES[dayKey]) || new Date().toISOString().slice(0, 10);
+  var seq = ++_bkEiSeq;
+  fetch('/api/early-intervention/clients/' + encodeURIComponent(p.id) + '?date=' + encodeURIComponent(date), { credentials: 'include' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (j) {
+      if (!j || seq !== _bkEiSeq || !card.classList.contains('selected')) return;
+      if (j.status !== 'EI' && j.status !== 'UNKNOWN') return;
+      var name = card.querySelector('.pat-name'); if (!name) return;
+      var tag = document.createElement('span');
+      tag.className = 'pat-ei' + (j.status === 'UNKNOWN' ? ' unknown' : '');
+      tag.textContent = j.status === 'EI' ? 'Early intervention' : 'DOB unknown';
+      tag.title = j.status === 'EI' ? 'Aged 9 or under on this day: billed under the early intervention codes'
+        : 'No date of birth on record, so early intervention cannot be decided. Invoicing will ask for it.';
+      name.appendChild(tag);
+    })
+    .catch(function () { /* the indication is a convenience; invoicing decides */ });
+}
 /* Does the switch apply to the chosen type? Travel and non-billable never are EI. */
 function bookingIsEarlyIntervention() {
   var leaf = currentBookingLeaf();
@@ -13126,12 +13141,12 @@ function bookingKindForSave() {
   if (st && leaf && leaf.group === 'direct' && bookingIsEarlyIntervention() && !/-ei$/.test(st) && BOOKING_LEAVES[st + '-ei']) return st + '-ei';
   return st;
 }
-function bookingEiFields() { return bookingIsEarlyIntervention() ? { earlyIntervention: true } : {}; }
+function bookingEiFields() { return {}; }   // retired (7 Dec 2026): age decides at invoicing
 
 function selectBookingLeaf(id) {
-  // An `-ei` kind (a swap or a prefill of an Early Intervention booking) is its
-  // plain type with the switch on.
-  if (/-ei$/.test(id) && BOOKING_LEAVES[id.slice(0, -3)]) { setBookingEarlyIntervention(true); id = id.slice(0, -3); }
+  // An `-ei` kind (a prefill of an older Early Intervention booking) is its
+  // plain type: early intervention is decided by age now (7 Dec 2026).
+  if (/-ei$/.test(id) && BOOKING_LEAVES[id.slice(0, -3)]) id = id.slice(0, -3);
   var leaf = BOOKING_LEAVES[id]; if (!leaf) return;
   if (leaf.group === 'direct' && !leaf.serviceId) {
     showToast('Not set up in Splose', leaf.label + ' has no Splose service yet, so it cannot be billed.', 'warn');

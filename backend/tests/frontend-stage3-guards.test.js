@@ -986,11 +986,11 @@ describe('grouped booking-type picker', () => {
       'Professional development', 'Supervision', 'Lunch']) {
       expect(HTML).toContain('>' + leaf + '</button>');
     }
-    // One Early Intervention switch, not an "– Early Intervention Under 9" copy
-    // of each type; MDU Meeting is gone (2 Dec 2026).
+    // No "– Early Intervention Under 9" copy of each type, and no Early
+    // Intervention switch either: age decides at invoicing (7 Dec 2026). MDU is gone.
     expect(HTML).not.toContain('Early Intervention Under 9</button>');
     expect(HTML).not.toContain('>MDU Meeting<');
-    expect(HTML).toContain('id="bk-ei-toggle"');
+    expect(HTML).not.toContain('id="bk-ei-toggle"');
     // Telehealth is its own group; reports are "NDIA Requested Reports" (3 Dec 2026).
     expect(HTML).toContain('<summary>Telehealth</summary>');
     expect(HTML).toContain('<summary>NDIA Requested Reports</summary>');
@@ -998,7 +998,14 @@ describe('grouped booking-type picker', () => {
     const tele = HTML.indexOf('id="bk-telehealth-services"');
     expect(HTML.indexOf("data-leaf=\"telehealth\"", tele)).toBeGreaterThan(tele);
     expect(HTML.slice(HTML.indexOf('id="bk-direct-services"'), tele)).not.toContain('data-leaf="telehealth"');
-    expect(HTML).toContain('onclick="toggleBookingEarlyIntervention()"');
+    expect(HTML).not.toContain('toggleBookingEarlyIntervention');
+    // Picking a client shows "Early intervention" / "DOB unknown" from the age rule.
+    expect(HTML).toContain('bookingEiIndicate(p, card);');
+    const ind = HTML.slice(HTML.indexOf('function bookingEiIndicate'), HTML.indexOf('function bookingIsEarlyIntervention'));
+    expect(ind).toContain("'/api/early-intervention/clients/'");
+    expect(ind).toContain("'Early intervention' : 'DOB unknown'");
+    // A booking never carries the old flag.
+    expect(HTML).toContain("function bookingEiFields() { return {}; }");
     expect(HTML).toContain('function selectBookingLeaf');
     expect(HTML).toContain('selectBookingCat(leaf.cat)'); // rides the existing category plumbing
   });
