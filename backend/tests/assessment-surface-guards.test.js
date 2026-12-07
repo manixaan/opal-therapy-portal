@@ -790,7 +790,7 @@ describe('changed assets are cache-busted', () => {
       // whether Splose already holds it, with Link / Send / Ignore and bulk actions.
       // 19 (js) / 9 (css): support activities (records only) in the review, and
       // "Change in Splose by hand" items with Done in Splose (7 Dec 2026).
-      ['splose-sync.js', 19], ['splose-sync.css', 9],
+      ['splose-sync.js', 20], ['splose-sync.css', 9],
       // 1: session-cancel.js is new — Cancel (greyed, kept, charged by choice) vs
       // Delete (booked by mistake), Reinstate on the two-finger menu (29 Nov 2026).
       ['session-cancel.js', 2],

@@ -604,7 +604,10 @@
     ['byhand', 'cancel', 'update', 'create'].forEach(function (act) {
       var list = groups[act];
       if (!list.length) return;
-      html += '<h3 class="ssp-group">' + esc(ACTION_LABEL[act]) + ' <span class="n">' + list.length + '</span></h3>';
+      // A group of support activities is not "New appointment" (G4-4).
+      var label = act === 'create' && list.every(isActivity) ? 'New support activity'
+        : act === 'create' && list.some(isActivity) ? 'New in Splose' : ACTION_LABEL[act];
+      html += '<h3 class="ssp-group">' + esc(label) + ' <span class="n">' + list.length + '</span></h3>';
       if (act === 'byhand') html += '<p class="ssp-intro">These support activities are already in Splose, and Splose cannot move or remove one for us. Change each one in Splose yourself, then press Done in Splose. Nothing here is sent.</p>';
       if (act === 'create') html += renderCreateSummary(list);
       html += '<ul class="ssp-list">';
@@ -613,6 +616,14 @@
         var cs = isActivity(c) && c.payload.start ? c.payload.start : c.start;
         var ce = isActivity(c) && c.payload.end ? c.payload.end : c.end;
         var when = fmtPerth(cs) + (ce ? ' – ' + fmtTimeOnly(ce) : '') + (isActivity(c) ? ' · support activity' : '');
+        // A by-hand item says where the activity is in Splose now, so it can be found
+        // there, and what to do with it (G4-4) — not a zero-length "8:00 am – 8:00 am".
+        if (c.byHand && c.inSplose && c.inSplose.start) {
+          var held = fmtPerth(c.inSplose.start) + (c.inSplose.end ? ' – ' + fmtTimeOnly(c.inSplose.end) : '');
+          when = 'In Splose: ' + held + ' · support activity' + (c.action === 'cancel' ? ' → delete it' : ' → move it to ' + fmtPerth(cs) + (ce ? ' – ' + fmtTimeOnly(ce) : ''));
+        } else if (c.byHand && c.action === 'cancel') {
+          when = fmtPerth(cs) + ' · support activity → delete it';
+        }
         var who = c.clientName ? esc(c.clientName) : (c.payload.patientId ? 'Client #' + esc(c.payload.patientId) : '');
         var create = c.action === 'create';
         html += '<li class="ssp-row ' + (c.byHand ? 'byhand' : c.status === 'failed' ? 'failed' : '') + '" data-id="' + esc(c.id) + '">' +

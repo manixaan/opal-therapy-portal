@@ -238,7 +238,8 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload }
 /** Live queue rows for a user (pending, publishing, failed), oldest first. */
 async function listPending(db, userId) {
   const { rows } = await db.pool.query(
-    `SELECT q.*, e.title AS event_title, e.start_time, e.end_time, e.splose_id, e.client_name, e.client_id
+    `SELECT q.*, e.title AS event_title, e.start_time, e.end_time, e.splose_id, e.client_name, e.client_id,
+            e.custom_metadata AS event_meta
        FROM splose_sync_queue q
        JOIN events e ON e.id = q.event_id
       WHERE q.user_id = $1 AND q.status IN ('pending', 'publishing', 'failed')

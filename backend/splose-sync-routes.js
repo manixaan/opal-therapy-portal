@@ -129,15 +129,31 @@ function notifyQueued(userId) {
 
 router.use('/api/splose-sync', requireAuth, denyReadOnly, requireDraftSync);
 
+/** A support activity's client by name, from the event's booking (G4-4). */
+function activityClientName(r, p) {
+  const b = (r.event_meta && r.event_meta.booking) || {};
+  const pid = String(p.patientId);
+  const hit = Array.isArray(b.clients) ? b.clients.find(c => c && String(c.clientId) === pid) : null;
+  if (hit && hit.clientName) return hit.clientName;
+  if (b.clientId != null && String(b.clientId) === pid && b.clientName) return b.clientName;
+  return r.client_id != null && String(r.client_id) === pid ? r.client_name || null : null;
+}
+
 function rowView(r) {
   const p = r.payload || {};
+  const isActivity = p.target === 'activity';
+  // Where Splose has a published activity now (custom_metadata.sploseActivities),
+  // so a by-hand item can be found in Splose (G4-4).
+  const held = isActivity && p.patientId != null && r.event_meta && r.event_meta.sploseActivities
+    ? r.event_meta.sploseActivities[String(p.patientId)] || null : null;
   return {
     id: r.id, eventId: r.event_id, action: r.action, status: r.status, error: r.error || null,
     byHand: require('./splose-activity-sync').isByHand(r),
     attempts: r.attempts, createdAt: r.created_at, updatedAt: r.updated_at,
     sploseAppointmentId: r.splose_appointment_id || r.splose_id || null,
     title: r.event_title, start: p.start || r.start_time, end: p.end || r.end_time,
-    clientName: r.client_name || null,
+    clientName: isActivity ? activityClientName(r, p) : r.client_name || null,
+    inSplose: held && held.start ? { start: held.start, end: held.end || null } : null,
     payload: {
       patientId: p.patientId || null, serviceId: p.serviceId || null, locationId: p.locationId || null,
       caseId: p.caseId || null, practitionerId: p.practitionerId || null, reasonId: p.reasonId || null,

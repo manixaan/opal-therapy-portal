@@ -367,3 +367,20 @@ describe('invoicing', () => {
     expect([...ids].sort()).toEqual(['9901', '9902', '9903']);
   });
 });
+
+describe('master G4-4 — a by-hand item says where the activity is in Splose and whose it is', () => {
+  test('a moved and a deleted published activity list Splose\'s own times and the client by name', async () => {
+    const { agent } = await agentFor(buildApp());
+    const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    await agent.post('/api/splose-sync/publish').send({});
+    await waitForIdle(agent);
+    const NEW_START = '2026-09-14T04:00:00.000Z', NEW_END = '2026-09-14T06:00:00.000Z';
+    expect((await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END })).status).toBeLessThan(300);
+    let row = (await agent.get('/api/splose-sync/pending')).body.changes.find(c => c.eventId === id && c.byHand);
+    expect(row).toMatchObject({ action: 'update', clientName: 'Casey L', inSplose: { start: START, end: END },
+      payload: { start: NEW_START, end: NEW_END } });
+    expect((await agent.delete(`/api/outlook/events/${id}`)).status).toBeLessThan(300);
+    row = (await agent.get('/api/splose-sync/pending')).body.changes.find(c => c.eventId === id && c.byHand);
+    expect(row).toMatchObject({ action: 'cancel', clientName: 'Casey L', inSplose: { start: START, end: END } });
+  });
+});
