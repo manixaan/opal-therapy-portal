@@ -257,7 +257,8 @@ router.get('/api/invoicing/invoices', safe(async (req, res) => {
   if (f.practitionerId && !UUID_RE.test(f.practitionerId)) delete f.practitionerId;
   if (f.tripId && !UUID_RE.test(f.tripId)) delete f.tripId;
   // A date filter that is not a real day is refused, never dropped silently or sent to the database (audit E8).
-  if ((f.from && !S.isYmd(f.from)) || (f.to && !S.isYmd(f.to))) return res.status(400).json({ error: 'Choose a valid date' });
+  if (['from', 'to', 'sessionFrom', 'sessionTo', 'dueFrom', 'dueTo'].some(k => f[k] && !S.isYmd(f[k]))) return res.status(400).json({ error: 'Choose a valid date' });
+  if (['minTotal', 'maxTotal'].some(k => f[k] != null && f[k] !== '' && !/^\d+(\.\d{1,2})?$/.test(String(f[k])))) return res.status(400).json({ error: 'Amounts must be a number of dollars' });
   if (f.limit != null && !(/^\d+$/.test(String(f.limit)) && Number(f.limit) >= 1)) return res.status(400).json({ error: 'limit must be a whole number of at least 1' });
   if (f.offset != null && !/^\d+$/.test(String(f.offset))) return res.status(400).json({ error: 'offset must be a whole number' });
   if (f.mmm && !/^[1-7]$/.test(String(f.mmm))) delete f.mmm;

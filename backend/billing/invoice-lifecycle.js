@@ -162,6 +162,29 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
   if (f.payer) add(`LOWER(i.payer_name) LIKE ? ESCAPE '\\'`, `%${likeEscape(String(f.payer).toLowerCase())}%`);
   if (f.from) add('i.issue_date >= ?::date', f.from);
   if (f.to) add('i.issue_date <= ?::date', f.to);
+  // Session date (7 Dec 2026): an invoice with at least one live line for work done in
+  // the range — "Prepare selected period" lands on exactly the period it drafted.
+  if (f.sessionFrom || f.sessionTo) {
+    const conds = [];
+    if (f.sessionFrom) { params.push(f.sessionFrom); conds.push(`l.service_date >= $${params.length}::date`); }
+    if (f.sessionTo) { params.push(f.sessionTo); conds.push(`l.service_date <= $${params.length}::date`); }
+    where.push(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND ${conds.join(' AND ')})`);
+  }
+  if (f.dueFrom) add('i.due_date >= ?::date', f.dueFrom);
+  if (f.dueTo) add('i.due_date <= ?::date', f.dueTo);
+  if (f.payerType && ['PLAN_MANAGER', 'PARTICIPANT', 'NOMINEE', 'OTHER'].includes(f.payerType)) add('i.payer_type = ?', f.payerType);
+  // Emailed or not (Sent / Not sent / Send failed).
+  if (f.sent === 'sent') where.push(`i.sent_status = 'SENT'`);
+  else if (f.sent === 'unsent') where.push(`COALESCE(i.sent_status, '') NOT IN ('SENT', 'SENDING')`);
+  else if (f.sent === 'failed') where.push(`i.sent_status = 'FAILED'`);
+  // In Xero or not.
+  if (f.xero === 'pushed') where.push(`EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = i.id AND xl.state = 'PUSHED')`);
+  else if (f.xero === 'failed') where.push(`EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = i.id AND xl.state = 'FAILED')`);
+  else if (f.xero === 'none') where.push(`NOT EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = i.id AND xl.state = 'PUSHED')`);
+  const minAmt = f.minTotal != null && f.minTotal !== '' ? Number(f.minTotal) : NaN;
+  const maxAmt = f.maxTotal != null && f.maxTotal !== '' ? Number(f.maxTotal) : NaN;
+  if (Number.isFinite(minAmt)) add('i.total >= ?::numeric', minAmt);
+  if (Number.isFinite(maxAmt)) add('i.total <= ?::numeric', maxAmt);
   if (f.trip === 'true' || f.trip === true) where.push('i.trip_id IS NOT NULL');
   if (f.tripId) add('i.trip_id = ?::uuid', f.tripId);
   if (f.mmm) add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.mmm_zone = ?::smallint AND l.line_status = 'ACTIVE')`, Number(f.mmm));

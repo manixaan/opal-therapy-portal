@@ -813,7 +813,7 @@ describe('changed assets are cache-busted', () => {
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
       // 87 (js) / 36 (css): "Invoicing starts from" line, split-screen fit, single red warning (7 Dec 2026 add-ons).
-      ['invoicing.js', 87], ['invoicing.css', 36], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      ['invoicing.js', 88], ['invoicing.css', 37], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

@@ -10,7 +10,7 @@
 
   var API = '/api/invoicing';
   var state = {
-    section: 'invoices', overview: null, practitioners: [], filters: { status: '', q: '', practitionerId: '', from: '', to: '', payer: '', trip: false, mmm: '', sort: 'issue', dir: 'desc' },
+    section: 'invoices', overview: null, practitioners: [], filters: blankFilters(),
     invoiceId: null, tripId: null, tripTab: 'overview', settings: null,
     // Send selected: every sendable row starts ticked; untick the ones to look into.
     unticked: {}, listRows: [],
@@ -38,6 +38,52 @@
   function ymdLocal(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   function addDays(d, n) { var x = new Date(d); x.setDate(x.getDate() + n); return x; }
   function mondayOf(d) { var x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+  /* Every filter the Invoices list understands, empty (7 Dec 2026). Issued = issue date,
+     Session = the date the work was done (any live line), Due = due date. */
+  function blankFilters() {
+    return { status: '', q: '', practitionerId: '', payer: '', trip: false, mmm: '', sort: 'issue', dir: 'desc',
+      from: '', to: '', sessionFrom: '', sessionTo: '', dueFrom: '', dueTo: '',
+      payerType: '', sent: '', xero: '', minTotal: '', maxTotal: '' };
+  }
+  /* The period presets shared by Complete invoicing and the list's date filters. */
+  function periodRanges() {
+    var today = new Date(), mon = mondayOf(today);
+    var m0 = new Date(today.getFullYear(), today.getMonth(), 1);
+    return {
+      lastwork: [ymdLocal(addDays(mon, -7)), ymdLocal(addDays(mon, -3))],   // the Monday routine: the previous working week
+      today: [ymdLocal(today), ymdLocal(today)],
+      week: [ymdLocal(mon), ymdLocal(addDays(mon, 6))],
+      last: [ymdLocal(addDays(mon, -7)), ymdLocal(addDays(mon, -1))],
+      month: [ymdLocal(m0), ymdLocal(new Date(today.getFullYear(), today.getMonth() + 1, 0))],
+      lastmonth: [ymdLocal(new Date(today.getFullYear(), today.getMonth() - 1, 1)), ymdLocal(addDays(m0, -1))],
+    };
+  }
+  var PERIOD_LABEL = { lastwork: 'Last Mon–Fri', today: 'Today', week: 'This week', last: 'Last week', month: 'This month', lastmonth: 'Last month' };
+  /* "Mon 30 Nov – Fri 4 Dec 2026 · 5 days" — what a range means, in words. */
+  function rangeWords(from, to) {
+    function d(ymd, withYear) { var p = String(ymd).split('-'); var x = new Date(+p[0], +p[1] - 1, +p[2]); return isNaN(x) ? '' : x.toLocaleDateString('en-AU', withYear ? { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' } : { weekday: 'short', day: 'numeric', month: 'short' }); }
+    if (from && to) {
+      var a = new Date(from + 'T00:00:00'), b = new Date(to + 'T00:00:00');
+      var n = Math.round((b - a) / 86400000) + 1;
+      if (n < 1) return 'The end is before the start';
+      return (from === to ? d(from, true) : d(from, from.slice(0, 4) !== to.slice(0, 4)) + ' – ' + d(to, true)) + ' · ' + n + ' day' + (n === 1 ? '' : 's');
+    }
+    if (from) return 'From ' + d(from, true);
+    if (to) return 'Up to ' + d(to, true);
+    return 'Any date';
+  }
+  /* Which preset a range is, if any. */
+  function presetOf(from, to) {
+    var r = periodRanges();
+    for (var k in r) if (r[k][0] === from && r[k][1] === to) return k;
+    return '';
+  }
+  var CAL_ICON = '<svg class="inv-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M2 6.5h12M5.25 1.75v2.5M10.75 1.75v2.5"/></svg>';
+  /* A big, fully clickable date field: the whole box opens the browser's calendar. */
+  function dateField(id, label, value) {
+    return '<label class="inv-datef"><span class="inv-datef-lbl">' + esc(label) + '</span><span class="inv-datef-box">' + CAL_ICON +
+      '<input type="date" id="' + id + '" value="' + esc(value || '') + '"></span></label>';
+  }
   var STATUS_LABEL = { DRAFT: 'Draft', NEEDS_ATTENTION: 'Needs attention', READY: 'Finalised', SENT: 'Awaiting payment', PART_PAID: 'Part paid', PAID: 'Paid', OVERDUE: 'Overdue', VOID: 'Void' };
   function pill(status) { return '<span class="inv-pill ' + esc(status) + '">' + esc(STATUS_LABEL[status] || status) + '</span>'; }
   function toast(msg, sub, kind) { if (typeof window.showToast === 'function') window.showToast(msg, sub || '', kind); }
@@ -230,7 +276,12 @@
     if (dlg && canAnimate(dlg)) dlg.animate([{ transform: 'none' }, { transform: 'translateY(6px) scale(.98)' }], { duration: 160, easing: 'ease-in', fill: 'forwards' });
     fadeOut(m, 160, function () { m.remove(); });
   }
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.getElementById('inv-backdrop')) closeModal(); });
+  document.addEventListener('keydown', function (e) {
+    var pop = document.querySelector('.inv-dpop');
+    if (pop && e.key === 'Escape') { var b = pop.parentElement.querySelector('.inv-dfilter-btn'); closeDateFilter(); if (b) b.focus(); return; }
+    if (pop && e.key === 'Enter' && e.target.closest && e.target.closest('.inv-dpop-custom')) { e.preventDefault(); var ap = pop.querySelector('[data-inv="dfilter-apply"]'); if (ap) ap.click(); return; }
+    if (e.key === 'Escape' && document.getElementById('inv-backdrop')) closeModal();
+  });
 
   // ── Shell ────────────────────────────────────────────────────────────────
   // Only Invoices and Needs attention are shown (29 Nov 2026). The Trips, Client
@@ -486,20 +537,92 @@
   // ── Invoices list ────────────────────────────────────────────────────────
   var FILTER_CHIPS = [['', 'All'], ['DRAFT', 'Draft'], ['NEEDS_ATTENTION', 'Needs attention'], ['READY', 'Ready'], ['SENT', 'Sent'], ['PART_PAID', 'Part paid'], ['PAID', 'Paid'], ['OVERDUE', 'Overdue']];
 
+  /* The three date filters on the list (7 Dec 2026): each is a button that names its range
+     and opens a small picker of presets plus a custom From/To. */
+  var DATE_FILTERS = { session: ['Session date', 'sessionFrom', 'sessionTo'], issue: ['Issued', 'from', 'to'], due: ['Due', 'dueFrom', 'dueTo'] };
+  function dateFilterButton(key) {
+    var d = DATE_FILTERS[key], f = state.filters, a = f[d[1]], b = f[d[2]];
+    var on = !!(a || b), k = presetOf(a, b);
+    var txt = !on ? 'Any' : k ? PERIOD_LABEL[k] : rangeWords(a, b).replace(/ · \d+ days?$/, '');
+    return '<div class="inv-dfilter' + (on ? ' on' : '') + '"><button type="button" class="inv-dfilter-btn" data-inv="dfilter" data-key="' + key + '" aria-haspopup="dialog" aria-expanded="false">' + CAL_ICON +
+      '<span class="inv-dfilter-lbl">' + esc(d[0]) + '</span><span class="inv-dfilter-val">' + esc(txt) + '</span></button>' +
+      (on ? '<button type="button" class="inv-dfilter-x" data-inv="dfilter-clear" data-key="' + key + '" aria-label="Clear ' + esc(d[0]) + ' filter" title="Clear">×</button>' : '') + '</div>';
+  }
+  function openDateFilter(btn) {
+    var key = btn.dataset.key, d = DATE_FILTERS[key], f = state.filters;
+    var wrap = btn.closest('.inv-dfilter');
+    var was = document.querySelector('.inv-dpop');
+    var same = was && was.dataset.key === key;
+    closeDateFilter();
+    if (same) return;
+    var cur = presetOf(f[d[1]], f[d[2]]);
+    var pop = document.createElement('div');
+    pop.className = 'inv-dpop'; pop.dataset.key = key; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', d[0] + ' range');
+    pop.innerHTML = '<div class="inv-dpop-presets">' + ['today', 'week', 'last', 'lastwork', 'month', 'lastmonth'].map(function (k) {
+      return '<button type="button" data-inv="dfilter-preset" data-key="' + key + '" data-range="' + k + '"' + (cur === k ? ' class="on"' : '') + '>' + esc(PERIOD_LABEL[k]) + '</button>';
+    }).join('') + '</div>' +
+      '<div class="inv-dpop-custom">' + dateField('inv-dp-from', 'From', f[d[1]]) + dateField('inv-dp-to', 'To', f[d[2]]) + '</div>' +
+      '<div class="inv-dpop-foot"><button type="button" class="btn btn-xs" data-inv="dfilter-clear" data-key="' + key + '">Any date</button><button type="button" class="btn btn-xs primary" data-inv="dfilter-apply" data-key="' + key + '">Apply</button></div>';
+    wrap.appendChild(pop);
+    btn.setAttribute('aria-expanded', 'true');
+    var first = pop.querySelector('button.on') || pop.querySelector('button');
+    if (first) first.focus();
+  }
+  function closeDateFilter() {
+    var p = document.querySelector('.inv-dpop');
+    if (p) { var b = p.parentElement && p.parentElement.querySelector('.inv-dfilter-btn'); if (b) b.setAttribute('aria-expanded', 'false'); p.remove(); }
+  }
+  function setDateFilter(key, from, to) {
+    var d = DATE_FILTERS[key];
+    state.filters[d[1]] = from || ''; state.filters[d[2]] = to || '';
+    closeDateFilter();
+    redrawFilterBar();
+    loadInvoiceList();
+  }
+  function moreCount() {
+    var f = state.filters;
+    return ['payerType', 'sent', 'xero', 'mmm', 'minTotal', 'maxTotal'].filter(function (k) { return !!f[k]; }).length + (f.trip ? 1 : 0) + (f.dueFrom || f.dueTo ? 1 : 0);
+  }
+  function anyFilter() {
+    var f = state.filters, b = blankFilters();
+    return Object.keys(b).some(function (k) { return k !== 'sort' && k !== 'dir' && k !== 'status' && f[k] !== b[k]; });
+  }
+  function opt(v, label, cur) { return '<option value="' + esc(v) + '"' + (String(cur || '') === String(v) ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+  function filterBarHtml() {
+    var f = state.filters, n = moreCount();
+    return '<div class="inv-filters">' +
+      '<input type="search" id="inv-f-q" placeholder="Search invoice #, client, NDIS number, plan manager" value="' + esc(f.q) + '" aria-label="Search invoices">' +
+      dateFilterButton('session') + dateFilterButton('issue') +
+      '<select id="inv-f-prac" aria-label="Practitioner"><option value="">All practitioners</option>' + state.practitioners.map(function (p) { return opt(p.id, p.name, f.practitionerId); }).join('') + '</select>' +
+      '<button type="button" class="btn btn-xs inv-more-btn' + (state.moreFilters ? ' on' : '') + '" data-inv="more-filters" aria-expanded="' + (state.moreFilters ? 'true' : 'false') + '">More filters' + (n ? ' <span class="inv-count">' + n + '</span>' : '') + '</button>' +
+      (anyFilter() ? '<button type="button" class="inv-clear-link" data-inv="clear-filters">Clear filters</button>' : '') +
+      '</div>' +
+      '<div class="inv-filters inv-more"' + (state.moreFilters ? '' : ' hidden') + '>' +
+      dateFilterButton('due') +
+      '<input type="text" id="inv-f-payer" placeholder="Plan manager name" value="' + esc(f.payer) + '" aria-label="Plan manager" style="width:160px">' +
+      '<select id="inv-f-payerType" aria-label="Who pays">' + opt('', 'Any payer type', f.payerType) + opt('PLAN_MANAGER', 'Plan managed', f.payerType) + opt('PARTICIPANT', 'Self managed (participant)', f.payerType) + opt('NOMINEE', 'Nominee', f.payerType) + opt('OTHER', 'Other payer', f.payerType) + '</select>' +
+      '<select id="inv-f-sent" aria-label="Emailed">' + opt('', 'Sent or not', f.sent) + opt('sent', 'Sent', f.sent) + opt('unsent', 'Not sent', f.sent) + opt('failed', 'Send failed', f.sent) + '</select>' +
+      '<select id="inv-f-xero" aria-label="Xero">' + opt('', 'Xero: any', f.xero) + opt('pushed', 'In Xero', f.xero) + opt('none', 'Not in Xero', f.xero) + opt('failed', 'Xero failed', f.xero) + '</select>' +
+      '<select id="inv-f-mmm" aria-label="MMM zone">' + opt('', 'Any MMM', f.mmm) + [1, 2, 3, 4, 5, 6, 7].map(function (z) { return opt(z, 'MM' + z, f.mmm); }).join('') + '</select>' +
+      '<label class="inv-dim inv-amt">$ <input type="number" min="0" step="0.01" id="inv-f-minTotal" placeholder="Min" value="' + esc(f.minTotal) + '" aria-label="Minimum amount"></label>' +
+      '<label class="inv-dim inv-amt">to $ <input type="number" min="0" step="0.01" id="inv-f-maxTotal" placeholder="Max" value="' + esc(f.maxTotal) + '" aria-label="Maximum amount"></label>' +
+      '<label class="inv-dim"><input type="checkbox" id="inv-f-trip"' + (f.trip ? ' checked' : '') + '> Rural trip</label>' +
+      '</div>';
+  }
+  /* Redraw the filter bar in place (focus and the list stay where they are). */
+  function redrawFilterBar() {
+    var host = document.getElementById('inv-filterbar');
+    if (host) host.innerHTML = filterBarHtml();
+  }
+
   async function renderInvoices(el) {
     if (state.invoiceId) return renderInvoiceDetail(el, state.invoiceId);
     var f = state.filters;
+    var prep = state.preparing;
     el.innerHTML =
+      (prep ? '<div class="inv-progress-line" id="inv-prep-note"><span class="inv-spin" aria-hidden="true"></span><span>Preparing drafts for ' + esc(rangeWords(prep.from, prep.to)) + ' — this list refreshes when it finishes.</span></div>' : '') +
       '<div class="inv-chips" role="group" aria-label="Status">' + FILTER_CHIPS.map(function (c) { return '<button type="button" class="inv-chip' + (f.status === c[0] ? ' on' : '') + '" data-inv="chip" data-status="' + c[0] + '">' + esc(c[1]) + '</button>'; }).join('') + '</div>' +
-      '<div class="inv-filters">' +
-      '<input type="search" id="inv-f-q" placeholder="Search invoice #, client, NDIS number, plan manager" value="' + esc(f.q) + '" aria-label="Search invoices">' +
-      '<select id="inv-f-prac" aria-label="Practitioner"><option value="">All practitioners</option>' + state.practitioners.map(function (p) { return '<option value="' + esc(p.id) + '"' + (f.practitionerId === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select>' +
-      '<input type="text" id="inv-f-payer" placeholder="Plan manager" value="' + esc(f.payer) + '" aria-label="Plan manager" style="width:150px">' +
-      '<label class="inv-dim">Issued <input type="date" id="inv-f-from" value="' + esc(f.from) + '" aria-label="Issued from"></label>' +
-      '<label class="inv-dim">to <input type="date" id="inv-f-to" value="' + esc(f.to) + '" aria-label="Issued to"></label>' +
-      '<select id="inv-f-mmm" aria-label="MMM zone"><option value="">Any MMM</option>' + [1, 2, 3, 4, 5, 6, 7].map(function (z) { return '<option value="' + z + '"' + (String(f.mmm) === String(z) ? ' selected' : '') + '>MM' + z + '</option>'; }).join('') + '</select>' +
-      '<label class="inv-dim"><input type="checkbox" id="inv-f-trip"' + (f.trip ? ' checked' : '') + '> Rural trip</label>' +
-      '</div><div id="inv-list">' + skel(6) + '</div>';
+      '<div id="inv-filterbar">' + filterBarHtml() + '</div><div id="inv-list">' + skel(6) + '</div>';
     await loadInvoiceList();
   }
 
@@ -507,11 +630,9 @@
     var f = state.filters, q = [];
     if (f.status) q.push('status=' + encodeURIComponent(f.status));
     if (f.q) q.push('q=' + encodeURIComponent(f.q));
-    if (f.practitionerId) q.push('practitionerId=' + encodeURIComponent(f.practitionerId));
-    if (f.payer) q.push('payer=' + encodeURIComponent(f.payer));
-    if (f.from) q.push('from=' + f.from);
-    if (f.to) q.push('to=' + f.to);
-    if (f.mmm) q.push('mmm=' + f.mmm);
+    ['practitionerId', 'payer', 'from', 'to', 'sessionFrom', 'sessionTo', 'dueFrom', 'dueTo', 'mmm', 'payerType', 'sent', 'xero', 'minTotal', 'maxTotal'].forEach(function (k) {
+      if (k !== 'q' && f[k]) q.push(k + '=' + encodeURIComponent(f[k]));
+    });
     if (f.trip) q.push('trip=true');
     q.push('sort=' + f.sort, 'dir=' + f.dir);
     q.push('limit=' + LIST_PAGE, 'offset=' + (state.listPage * LIST_PAGE));
@@ -690,18 +811,23 @@
     var f = state.filters;
     if (e.target.id === 'inv-f-q') f.q = e.target.value.trim();
     if (e.target.id === 'inv-f-payer') f.payer = e.target.value.trim();
+    if (e.target.id === 'inv-f-minTotal') f.minTotal = /^\d+(\.\d{1,2})?$/.test(e.target.value) ? e.target.value : '';
+    if (e.target.id === 'inv-f-maxTotal') f.maxTotal = /^\d+(\.\d{1,2})?$/.test(e.target.value) ? e.target.value : '';
     clearTimeout(searchTimer);
     searchTimer = setTimeout(loadInvoiceList, 250);
   });
   document.addEventListener('change', function (e) {
     var id = e.target.id || '';
     var f = state.filters;
+    if (id === 'inv-run-from' || id === 'inv-run-to') { runWords(); return; }
     if (id === 'inv-f-prac') f.practitionerId = e.target.value;
-    else if (id === 'inv-f-from') f.from = e.target.value;
-    else if (id === 'inv-f-to') f.to = e.target.value;
     else if (id === 'inv-f-mmm') f.mmm = e.target.value;
+    else if (id === 'inv-f-payerType') f.payerType = e.target.value;
+    else if (id === 'inv-f-sent') f.sent = e.target.value;
+    else if (id === 'inv-f-xero') f.xero = e.target.value;
     else if (id === 'inv-f-trip') f.trip = e.target.checked;
     else return;
+    redrawFilterBar();
     loadInvoiceList();
   });
 
@@ -1661,33 +1787,31 @@
 
   // ── Complete invoicing ───────────────────────────────────────────────────
   function openCompleteInvoicing(opts) {
-    var today = new Date();
-    var mon = mondayOf(today);
-    var ranges = {
-      today: [ymdLocal(today), ymdLocal(today)],
-      week: [ymdLocal(mon), ymdLocal(addDays(mon, 6))],
-      last: [ymdLocal(addDays(mon, -7)), ymdLocal(addDays(mon, -1))],
-      // The Monday routine: the previous working week, every practitioner.
-      lastwork: [ymdLocal(addDays(mon, -7)), ymdLocal(addDays(mon, -3))],
-    };
+    var ranges = periodRanges();
+    var seg = ['lastwork', 'today', 'week', 'last', 'custom'];
     var body =
-      '<div class="inv-seg" role="group" aria-label="Period"><button type="button" data-range="lastwork" class="on">Last Mon–Fri</button><button type="button" data-range="today">Today</button><button type="button" data-range="week">This week</button><button type="button" data-range="last">Last week</button><button type="button" data-range="custom">Custom</button></div>' +
-      '<div class="inv-field-row"><label class="inv-dim">From <input type="date" id="inv-run-from" value="' + ranges.lastwork[0] + '"></label><label class="inv-dim">To <input type="date" id="inv-run-to" value="' + ranges.lastwork[1] + '"></label>' +
-      '<label class="inv-dim">Practitioner <select id="inv-run-prac"><option value="">All practitioners</option>' + state.practitioners.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join('') + '</select></label></div>' +
+      '<div class="inv-period">' +
+      '<div class="inv-seg inv-seg-full" role="group" aria-label="Period">' + seg.map(function (k) { return '<button type="button" data-range="' + k + '"' + (k === 'lastwork' ? ' class="on"' : '') + '>' + (k === 'custom' ? 'Custom' : esc(PERIOD_LABEL[k])) + '</button>'; }).join('') + '</div>' +
+      '<div class="inv-period-dates">' + dateField('inv-run-from', 'From', ranges.lastwork[0]) + '<span class="inv-period-arrow" aria-hidden="true">→</span>' + dateField('inv-run-to', 'To', ranges.lastwork[1]) + '</div>' +
+      '<div class="inv-period-words" id="inv-run-words" aria-live="polite">' + esc(rangeWords(ranges.lastwork[0], ranges.lastwork[1])) + '</div>' +
+      '</div>' +
+      '<div class="inv-field-row"><label class="inv-dim">Practitioner <select id="inv-run-prac"><option value="">All practitioners</option>' + state.practitioners.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join('') + '</select></label></div>' +
       '<div class="inv-note">Completed, billable sessions in this period are priced from each client\'s MMM zone and the rate card for the service date, travel is divided across each practitioner\'s day, and sessions are grouped into one draft per client and plan manager. Anything that cannot be billed safely goes to <b>Needs attention</b>. Running it again never duplicates a charge.</div>' +
       '<div id="inv-run-start" class="inv-dim">' + startText(state.invoicingStart) + '</div>' +
       '<div id="inv-run-auto" class="inv-dim"></div>' +
       '<div id="inv-run-result"></div>';
-    var bd = modal('Complete invoicing', body, '<button class="btn" data-inv="close-modal">Close</button><button class="btn" data-inv="goto" data-sec="invoices" data-status="DRAFT,NEEDS_ATTENTION" id="inv-run-open">Open invoices</button><button class="btn primary" id="inv-run-go" data-inv="run-go">Create drafts</button>');
+    // Close · Open all invoices · Prepare selected period (owner, 7 Dec 2026): Prepare drafts the
+    // period and jumps to the Invoices list filtered to that period's sessions.
+    var bd = modal('Complete invoicing', body, '<button class="btn" data-inv="close-modal">Close</button><button class="btn" data-inv="goto-all" id="inv-run-open">Open all invoices</button><button class="btn primary" id="inv-run-go" data-inv="run-prepare">Prepare selected period</button>');
     // What the background already did, how many drafts wait, and a run still going.
     get('/overview').then(function (ov) {
       // The Draft + Needs-attention list this button opens (audit E4: the two counts overlap, never add them).
       var c = ov.counts || {}, pend = Number(c.open_drafts) || 0;
-      var ob = document.getElementById('inv-run-open'); if (ob && pend) ob.textContent = 'Open invoices (' + pend + ' pending)';
+      var ob = document.getElementById('inv-run-open'); if (ob && pend) ob.title = pend + ' draft or needs-attention invoice' + (pend === 1 ? '' : 's') + ' waiting';
       var a = ov.autoDrafts || {}, box = document.getElementById('inv-run-auto');
       if (box && a.enabled && a.lastAt && a.lastPeriod) {
         box.innerHTML = 'Drafts were prepared automatically ' + dt(a.lastAt) + ' for ' + dmy(a.lastPeriod.from) + ' – ' + dmy(a.lastPeriod.to) +
-          '. Since then drafts update by themselves within a few minutes of any calendar change — you do not need Create drafts.';
+          '. Since then drafts update by themselves within a few minutes of any calendar change — you only need Prepare selected period for a period they have not covered.';
       } else if (box && a.enabled) box.textContent = 'Drafts update by themselves within a few minutes of any calendar change (moved, cancelled, travel changed), and the whole week is checked each night.';
       if (box && a.lastError) box.innerHTML += ' <span class="inv-save-bad">' + esc(a.lastError) + '</span>';
       var j = ov.job;
@@ -1702,6 +1826,7 @@
       document.getElementById('inv-run-from').value = opts.from;
       document.getElementById('inv-run-to').value = opts.to;
       bd.querySelectorAll('[data-range]').forEach(function (b) { b.classList.toggle('on', b.dataset.range === 'custom'); });
+      runWords();
     }
     // One press on Monday: "Invoice last week" opens this and starts the run
     // for the previous Mon–Fri across all practitioners straight away.
@@ -1716,6 +1841,42 @@
     }).catch(function () {});
   }
 
+  /* The pop-up's range in words, and the preset it matches (Custom when none). */
+  function runWords() {
+    var f = document.getElementById('inv-run-from'), t = document.getElementById('inv-run-to'), w = document.getElementById('inv-run-words');
+    if (!f || !t) return;
+    if (w) { w.textContent = rangeWords(f.value, t.value); w.classList.toggle('bad', !!(f.value && t.value && f.value > t.value)); }
+    var k = presetOf(f.value, t.value) || 'custom';
+    document.querySelectorAll('#inv-backdrop [data-range]').forEach(function (b) { b.classList.toggle('on', b.dataset.range === k); });
+  }
+
+  /* Jump to the Invoices list with a fresh set of filters (from the pop-up or anywhere else). */
+  function openListWith(filters) {
+    closeModal();
+    var apply = function () { var keep = { sort: state.filters.sort, dir: state.filters.dir }; state.filters = Object.assign(blankFilters(), keep, filters || {}); state.listPage = 0; go('invoices'); };
+    if (!document.getElementById('inv-root') || !document.getElementById('view-invoicing').classList.contains('active')) return switchToInvoicing(apply);
+    apply();
+  }
+
+  /* Prepare selected period (7 Dec 2026): draft the period in the background and land on
+     the Invoices list showing that period's sessions; the list refreshes when the run ends. */
+  async function preparePeriod(btn) {
+    var from = document.getElementById('inv-run-from').value, to = document.getElementById('inv-run-to').value;
+    var prac = document.getElementById('inv-run-prac').value;
+    var out = document.getElementById('inv-run-result');
+    if (!from || !to || from > to) { out.innerHTML = '<div class="inv-error" role="alert">Choose a start and an end date, with the start first.</div>'; return; }
+    btn.disabled = true; btn.textContent = 'Starting…';
+    try {
+      var j = await post('/runs', { from: from, to: to, practitionerId: prac || null, background: true });
+      state.preparing = { from: from, to: to, jobId: j.jobId };
+      openListWith({ sessionFrom: from, sessionTo: to, practitionerId: prac || '' });
+      watchJob(j.jobId, null);
+    } catch (e) {
+      out.innerHTML = '<div class="inv-error" role="alert">' + esc(e.message) + '</div>';
+      btn.disabled = false; btn.textContent = 'Prepare selected period';
+    }
+  }
+
   async function runInvoicing(btn) {
     var from = document.getElementById('inv-run-from').value, to = document.getElementById('inv-run-to').value;
     var prac = document.getElementById('inv-run-prac').value;
@@ -1727,7 +1888,7 @@
       watchJob(j.jobId, { out: out, btn: btn, from: from, to: to });
     } catch (e) {
       out.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>';
-      btn.disabled = false; btn.textContent = 'Create drafts';
+      btn.disabled = false; btn.textContent = 'Prepare selected period';
     }
   }
 
@@ -1739,11 +1900,12 @@
         var stage = document.getElementById('inv-run-stage');
         if (stage) stage.textContent = j.stage + '…';
         if (j.state === 'RUNNING') { tries++; setTimeout(poll, tries < 10 ? 1000 : 2000); return; }
+        if (state.preparing && state.preparing.jobId === jobId) { state.preparing = null; var pn = document.getElementById('inv-prep-note'); if (pn) pn.remove(); }
         loadOverview();
         if (state.section === 'invoices' && !state.invoiceId) loadInvoiceList();
         if (state.invoiceId) refreshDetail();
         if (j.state === 'FAILED') {
-          if (ui && document.body.contains(ui.out)) { ui.out.innerHTML = '<div class="inv-error">' + esc(j.error) + '</div>'; ui.btn.disabled = false; ui.btn.textContent = 'Create drafts'; }
+          if (ui && document.body.contains(ui.out)) { ui.out.innerHTML = '<div class="inv-error">' + esc(j.error) + '</div>'; ui.btn.disabled = false; ui.btn.textContent = 'Prepare selected period'; }
           else toast('Drafts not finished', j.error);
           return;
         }
@@ -1762,7 +1924,7 @@
   function renderRunSummary(s, from, to, out) {
     if (s.beforeInvoicingStart) {
       out.innerHTML = '<div class="inv-note">Nothing to draft: ' + dmy(from) + ' – ' + dmy(to) + ' is before the invoicing start date (' + esc(dmy(s.invoicingStartsFrom)) + ').</div>';
-      var b0 = document.getElementById('inv-run-go'); if (b0) { b0.disabled = false; b0.textContent = 'Create drafts'; }
+      var b0 = document.getElementById('inv-run-go'); if (b0) { b0.disabled = false; b0.textContent = 'Prepare selected period'; }
       return;
     }
     var skipped = Object.keys(s.skipped || {}).reduce(function (a, k) { return a + s.skipped[k]; }, 0);
@@ -1780,9 +1942,9 @@
       '<div><b>' + (s.itemsNeedAttention || 0) + '</b><span>items need attention</span></div>' +
       (s.warnings ? '<div><b>' + s.warnings + '</b><span>to check (case noting, reports, travel)</span></div>' : '') +
       '<div><b>' + aud(s.total) + '</b><span>value of touched drafts</span></div></div>';
-    var btn = document.getElementById('inv-run-go'); if (btn) { btn.disabled = false; btn.textContent = 'Create drafts'; }
+    var btn = document.getElementById('inv-run-go'); if (btn) { btn.disabled = false; btn.textContent = 'Prepare selected period'; }
     var foot = document.getElementById('inv-modal-foot');
-    if (foot) foot.innerHTML = '<button class="btn" data-inv="close-modal">Close</button>' + (s.itemsNeedAttention ? '<button class="btn" data-inv="goto" data-sec="attention">Needs attention (' + s.itemsNeedAttention + ')</button>' : '') + '<button class="btn primary" data-inv="goto" data-sec="invoices" data-status="DRAFT,NEEDS_ATTENTION">Open drafts</button>';
+    if (foot) foot.innerHTML = '<button class="btn" data-inv="close-modal">Close</button>' + (s.itemsNeedAttention ? '<button class="btn" data-inv="goto" data-sec="attention">Needs attention (' + s.itemsNeedAttention + ')</button>' : '') + '<button class="btn" data-inv="goto-all">Open all invoices</button><button class="btn primary" data-inv="goto-period" data-from="' + esc(from) + '" data-to="' + esc(to) + '">Open this period</button>';
   }
 
   // ── Needs attention ──────────────────────────────────────────────────────
@@ -2658,6 +2820,19 @@
         case 'complete': openCompleteInvoicing(btn.dataset.from && btn.dataset.to ? { from: btn.dataset.from, to: btn.dataset.to } : null); break;
         case 'complete-last': openCompleteInvoicing({ autorun: true }); break;
         case 'run-go': await runInvoicing(btn); break;
+        case 'run-prepare': await preparePeriod(btn); break;
+        case 'dfilter': openDateFilter(btn); break;
+        case 'dfilter-preset': { var pr = periodRanges()[btn.dataset.range]; if (pr) setDateFilter(btn.dataset.key, pr[0], pr[1]); break; }
+        case 'dfilter-apply': {
+          var a1 = (document.getElementById('inv-dp-from') || {}).value || '', b1 = (document.getElementById('inv-dp-to') || {}).value || '';
+          if (a1 && b1 && a1 > b1) { var t1 = a1; a1 = b1; b1 = t1; }
+          setDateFilter(btn.dataset.key, a1, b1); break;
+        }
+        case 'dfilter-clear': setDateFilter(btn.dataset.key, '', ''); break;
+        case 'more-filters': state.moreFilters = !state.moreFilters; redrawFilterBar(); break;
+        case 'clear-filters': { var st = state.filters.status, so = state.filters.sort, di = state.filters.dir; state.filters = Object.assign(blankFilters(), { status: st, sort: so, dir: di }); redrawFilterBar(); loadInvoiceList(); break; }
+        case 'goto-all': openListWith({}); break;
+        case 'goto-period': openListWith({ sessionFrom: btn.dataset.from || '', sessionTo: btn.dataset.to || '' }); break;
         case 'start-change': openStartDialog(); break;
         case 'start-check': case 'start-confirm': await startCheck(btn, false); break;
         case 'start-clear': await startCheck(document.getElementById('inv-start-go') || btn, true); break;
@@ -3211,6 +3386,8 @@
     if (t) prefetchDetail(t.dataset.id);
   });
   document.addEventListener('click', function (e) {
+    // A date-filter picker closes on any click outside it.
+    if (document.querySelector('.inv-dpop') && !(e.target.closest && e.target.closest('.inv-dfilter'))) closeDateFilter();
     // Typing, ticking and choosing inside an unfolded attention card are not a click on the card.
     if (e.target.closest && e.target.closest('.inv-attn-expand') && !e.target.closest('button[data-inv]')) return;
     var t = e.target.closest && e.target.closest('[data-inv]');
@@ -3229,8 +3406,8 @@
       var bd = document.getElementById('inv-backdrop');
       rb.parentElement.querySelectorAll('button').forEach(function (b) { b.classList.toggle('on', b === rb); });
       var rng = bd.__ranges && bd.__ranges[rb.dataset.range];
-      if (rng) { document.getElementById('inv-run-from').value = rng[0]; document.getElementById('inv-run-to').value = rng[1]; }
-      else document.getElementById('inv-run-from').focus();
+      if (rng) { document.getElementById('inv-run-from').value = rng[0]; document.getElementById('inv-run-to').value = rng[1]; runWords(); }
+      else { var fi = document.getElementById('inv-run-from'); fi.focus(); try { if (fi.showPicker) fi.showPicker(); } catch (_) {} }
       return;
     }
     var sub = e.target.closest && e.target.closest('#inv-subnav button');
