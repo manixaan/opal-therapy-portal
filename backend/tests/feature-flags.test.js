@@ -59,7 +59,7 @@ describe('flag resolution matrix', () => {
     const f = freshFlags({ NODE_ENV: 'staging', ENABLE_OUTLOOK_WRITE: 'true' });
     expect(f.featureFlagState()).toEqual({
       outlookWrite: true, sploseWrite: false, automaticRemoteDelete: false,
-      sploseCalendarSync: false, sploseDraftSync: false, sploseAutoSync: false, whodasAssessment: false,
+      sploseCalendarSync: false, sploseDraftSync: false, sploseAutoSync: false, sploseActivities: false, whodasAssessment: false,
     });
   });
 
@@ -72,6 +72,20 @@ describe('flag resolution matrix', () => {
     expect(dev.isSploseAutoSyncEnabled()).toBe(true);
     const devOff = freshFlags({ NODE_ENV: 'development', ENABLE_SPLOSE_AUTO_SYNC: 'false' });
     expect(devOff.isSploseAutoSyncEnabled()).toBe(false);
+  });
+});
+
+describe('ENABLE_SPLOSE_SUPPORT_ACTIVITIES — records-only copies (fails closed everywhere)', () => {
+  test('unset means OFF in every environment, development included', () => {
+    for (const NODE_ENV of ['development', 'test', 'staging', 'production']) {
+      const f = freshFlags({ NODE_ENV, ENABLE_SPLOSE_SUPPORT_ACTIVITIES: '' });
+      expect(f.isSploseActivitiesEnabled()).toBe(false);
+    }
+  });
+  test('only the exact string "true", and only with the draft sync on', () => {
+    expect(freshFlags({ NODE_ENV: 'staging', ENABLE_SPLOSE_SUPPORT_ACTIVITIES: 'yes', ENABLE_SPLOSE_DRAFT_SYNC: 'true' }).isSploseActivitiesEnabled()).toBe(false);
+    expect(freshFlags({ NODE_ENV: 'staging', ENABLE_SPLOSE_SUPPORT_ACTIVITIES: 'true' }).isSploseActivitiesEnabled()).toBe(false);
+    expect(freshFlags({ NODE_ENV: 'staging', ENABLE_SPLOSE_SUPPORT_ACTIVITIES: 'true', ENABLE_SPLOSE_DRAFT_SYNC: 'true' }).isSploseActivitiesEnabled()).toBe(true);
   });
 });
 
@@ -146,6 +160,15 @@ describe('module-boundary write guards', () => {
       .rejects.toMatchObject({ code: 'FEATURE_DISABLED', flag: 'ENABLE_SPLOSE_WRITE' });
     await expect(splose.updateAppointment('id', {}))
       .rejects.toMatchObject({ code: 'FEATURE_DISABLED', flag: 'ENABLE_SPLOSE_WRITE' });
+    await expect(splose.createSupportActivity({ start: 'x' }))
+      .rejects.toMatchObject({ code: 'FEATURE_DISABLED', flag: 'ENABLE_SPLOSE_WRITE' });
+  });
+
+  test('a support activity also needs its own flag, even with Splose writes on', async () => {
+    freshFlags({ NODE_ENV: 'test', ENABLE_SPLOSE_WRITE: 'true', ENABLE_SPLOSE_DRAFT_SYNC: 'true', ENABLE_SPLOSE_SUPPORT_ACTIVITIES: 'false' });
+    const splose = require('../splose-api');
+    await expect(splose.createSupportActivity({ start: 'x' }))
+      .rejects.toMatchObject({ code: 'FEATURE_DISABLED', flag: 'ENABLE_SPLOSE_SUPPORT_ACTIVITIES' });
   });
 
   test('error message names the flag and never contains credentials', () => {

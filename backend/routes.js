@@ -2490,6 +2490,12 @@ async function createBookingCore(req, body) {
       console.warn('⚠️  Splose draft queue failed (non-fatal):', qErr.message);
     }
   }
+  // A requested report goes to Splose as a support activity (splose-activity-sync.js).
+  // Non-face-to-face work waits for its timer; travel and case noting never go.
+  if (localDbId && booking && booking.group === 'report') {
+    try { await require('./splose-activity-sync').queueReport(db, localDbId, req.session.userId); }
+    catch (qErr) { console.warn('⚠️  Splose activity queue failed (non-fatal):', qErr.message); }
+  }
 
   // 3. Mirror to the calendar owner's own Outlook, when connected. Never to
   //    another person's mailbox: a copy there would come back through that
@@ -2944,7 +2950,8 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
         && require('./sync-preferences').allowsLinked(delPrefs, 'portal_to_splose', { manual: true })) {
       try {
         const live = await db.pool.query(
-          `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','failed') LIMIT 1`, [dbId]);
+          `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','failed')
+             AND COALESCE(payload->>'target', '') <> 'activity' LIMIT 1`, [dbId]);
         if (sploseLinkedId || live.rows.length) {
           const qrow = await draftSync.enqueueChange(db, {
             userId: req.session.userId, createdBy: req.session.userId, eventId: dbId, action: 'cancel',
@@ -2955,6 +2962,9 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
         }
       } catch (qErr) { console.warn('⚠️  Splose draft queue (cancel) failed (non-fatal):', qErr.message); }
     }
+    // A report or non-face-to-face block's Splose support activities go with it.
+    try { await require('./splose-activity-sync').queueEventDeleted(db, dbId, req.session.userId); }
+    catch (qErr) { console.warn('⚠️  Splose activity queue (cancel) failed (non-fatal):', qErr.message); }
 
     // ── Best-effort Graph deletes (event + cascaded travel blocks) ──────────
     let deletedFromOutlook = false;

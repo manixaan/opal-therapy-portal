@@ -314,6 +314,21 @@ async function loadDayContext(q, orgId, opts, events, tz) {
   return all.filter(e => !own.has(e.id) && dayKeys.has(`${e.user_id}|${e.local_date}`));
 }
 
+/**
+ * Splose support-activity ids that are Opal's own copies of its reports and
+ * non-face-to-face blocks (splose-activity-sync.js — records only). Opal bills
+ * that work itself, so a copy is never a second line or a warning.
+ */
+async function opalActivityIds(q, orgId) {
+  const { rows } = await q.query(
+    `SELECT a.value->>'id' AS id
+       FROM events e
+       JOIN users u ON u.id = e.user_id
+       CROSS JOIN LATERAL jsonb_each(COALESCE(e.custom_metadata->'sploseActivities', '{}'::jsonb)) a
+      WHERE u.organisation_id = $1`, [orgId]);
+  return new Set(rows.filter(r => r.id).map(r => String(r.id)));
+}
+
 const NF2F_ACTIVITY = { 'case-noting': 'Case noting and documentation', 'case-management': 'Case management', 'resource-prep': 'Resource Preparation',
   emails: 'Emails', 'phone-calls': 'Phone calls' };
 
@@ -525,7 +540,12 @@ async function prepare(q, orgId, opts) {
   const activityParts = [];
   if (SPLOSE_ACTIVITIES_BILLED && splose.status === 'OK' && !eventScoped) {
     const pmap = await SB.practitionerMap(q, orgId);
+    // Opal's own reports and non-face-to-face blocks are copied to Splose as
+    // support activities, records only (splose-activity-sync.js). Opal bills
+    // that work itself, so its Splose copy is never a second line or a warning.
+    const ownCopies = await opalActivityIds(q, orgId);
     for (const x of SB.activitiesInRange(splose, { from: opts.from, to: opts.to, tz })) {
+      if (ownCopies.has(x.id)) { skip('opal_activity_copy'); continue; }
       if (opts.clientIds && opts.clientIds.length && !opts.clientIds.includes(x.clientId)) continue;
       const prac = x.practitionerSploseId ? pmap.get(x.practitionerSploseId) || null : null;
       if (opts.practitionerIds && opts.practitionerIds.length && !(prac && opts.practitionerIds.includes(prac.userId))) continue;
@@ -2256,4 +2276,4 @@ async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
 module.exports = {
   addressIsPlaceable,
   UPDATABLE_SQL, isUpdatable, lineChanged,
-  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, opalActivityIds, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

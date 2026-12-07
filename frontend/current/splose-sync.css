@@ -60,6 +60,8 @@
 .ssp-row { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: start; padding: 10px 12px; border-bottom: 1px solid var(--border, #eee9e1); }
 .ssp-row:last-child { border-bottom: 0; }
 .ssp-row.failed { background: color-mix(in srgb, var(--danger, #c2412e) 7%, var(--card, #fff)); box-shadow: inset 3px 0 0 var(--danger, #c2412e); }
+.ssp-row.byhand { background: color-mix(in srgb, var(--warning, #b7791f) 8%, var(--card, #fff)); box-shadow: inset 3px 0 0 var(--warning, #b7791f); }
+.ssp-row.byhand .ssp-err { color: var(--ink, #2b2622); }
 .ssp-check { padding-top: 2px; }
 .ssp-title { font-weight: 600; }
 .ssp-title .who { font-weight: 400; color: var(--ink-soft, #5c554d); }

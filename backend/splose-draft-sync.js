@@ -61,6 +61,8 @@ function summariseError(err) {
   if (!err) return 'Unknown error';
   if (err.code === 'FEATURE_DISABLED') return 'Splose writing is switched off in this environment';
   if (err.code === 'CANCELLATION_REASON_REQUIRED') return 'Choose a cancellation reason';
+  if (err.code === 'ACTIVITY_MANUAL') return String(err.message).slice(0, 200);
+  if (err.code === 'ACTIVITIES_DISABLED') return String(err.message).slice(0, 200);
   const status = err.response && err.response.status;
   if (status === 429) return 'Splose asked us to slow down (rate limit)';
   if (status === 401 || status === 403) return 'Splose rejected the practice API key';
@@ -190,11 +192,20 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload }
   const ign = await db.pool.query(
     `SELECT splose_sync_ignored_at FROM events WHERE id = $1`, [eventId]);
   if (ign && ign.rows && ign.rows[0] && ign.rows[0].splose_sync_ignored_at) return null;
-  const { rows } = await db.pool.query(
-    `SELECT id, action, payload FROM splose_sync_queue
-      WHERE event_id = $1 AND status IN ('pending', 'failed') LIMIT 1`,
-    [eventId]
-  );
+  // A support activity (splose-activity-sync.js) is its own row per client;
+  // an appointment change never merges into one, nor the other way round.
+  const isActivity = !!(payload && payload.target === 'activity');
+  const { rows } = isActivity
+    ? await db.pool.query(
+      `SELECT id, action, payload FROM splose_sync_queue
+        WHERE event_id = $1 AND status IN ('pending', 'failed')
+          AND payload->>'target' = 'activity' AND payload->>'patientId' = $2 LIMIT 1`,
+      [eventId, String(payload.patientId)])
+    : await db.pool.query(
+      `SELECT id, action, payload FROM splose_sync_queue
+        WHERE event_id = $1 AND status IN ('pending', 'failed')
+          AND COALESCE(payload->>'target', '') <> 'activity' LIMIT 1`,
+      [eventId]);
   const existing = rows[0] || null;
   const merged = coalesceChange(existing, { action, payload });
   if (merged === 'discard') {
@@ -283,6 +294,58 @@ function createPublisher(deps) {
     return live.length === 1 ? live[0].id : null;
   }
 
+  let _activityServices = null;
+  async function activityServiceFor(kind) {
+    if (_activityServices === null) _activityServices = await sploseApi.getServices();
+    return require('./splose-activity-sync').serviceForKind(kind, _activityServices);
+  }
+
+  /**
+   * A support activity (report, non-face-to-face) — a RECORD in Splose, never
+   * billed from there. Splose can only create one. Idempotent: an activity the
+   * event already holds for this client is adopted, and a retry first looks in
+   * Splose for the one an earlier, unanswered attempt may have made.
+   */
+  async function publishActivity(row) {
+    const A = require('./splose-activity-sync');
+    const p = row.payload || {};
+    const F = require('./feature-flags');
+    // Checked here as well as in splose-api.js, so no path (manual, auto-sync)
+    // and no client stand-in can send one with Splose writes off.
+    if (!F.isSploseWriteEnabled()) throw F.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose write-back');
+    if (!F.isSploseActivitiesEnabled()) {
+      const e = new Error('Splose support activities are switched off in this environment — discard this change');
+      e.code = 'ACTIVITIES_DISABLED'; throw e;
+    }
+    if (row.action !== 'create' || A.isByHand(row)) {
+      const e = new Error(A.byHandMessage(row.action)); e.code = 'ACTIVITY_MANUAL'; throw e;
+    }
+    if (!p.patientId) { const e = new Error('No Splose client on this activity'); e.code = 'PATIENT_MISSING'; throw e; }
+    const { rows: [ev] } = await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [row.event_id]);
+    const held = ev && ev.custom_metadata && ev.custom_metadata.sploseActivities
+      ? ev.custom_metadata.sploseActivities[String(p.patientId)] : null;
+    if (held && held.id) return { sploseId: String(held.id), activity: true, adopted: true };
+    const serviceId = p.serviceId || await activityServiceFor(p.bookingKind);
+    if (!serviceId) { const e = new Error('Choose a Splose support-activity service for this work'); e.code = 'SERVICE_MISSING'; throw e; }
+    const practitionerId = p.practitionerId || await practitionerFor(row.user_id);
+    if (!practitionerId) { const e = new Error('This therapist is not linked to a Splose practitioner'); e.code = 'PRACTITIONER_MISSING'; throw e; }
+    if (Number(row.attempts) > 0 && typeof sploseApi.getSupportActivities === 'function') {
+      const all = await sploseApi.getSupportActivities();
+      const same = (all || []).filter(a => a && !a.archived && !a.deletedAt
+        && String(a.patientId) === String(p.patientId) && String(a.practitionerId) === String(practitionerId)
+        && a.start && a.end && minutesApart(a.start, p.start) < 1 && minutesApart(a.end, p.end) < 1);
+      if (same.length === 1) return { sploseId: String(same[0].id), activity: true, adopted: true };
+    }
+    const locationId = p.locationId || await defaultLocationId();
+    if (!locationId) { const e = new Error('Choose a Splose location for this activity'); e.code = 'LOCATION_MISSING'; throw e; }
+    const caseId = p.caseId || await activeCaseFor(p.patientId);
+    const a = await sploseApi.createSupportActivity({
+      start: p.start, end: p.end, serviceId, locationId, practitionerId, patientId: p.patientId, caseId,
+      note: p.note || 'Record only — invoiced from the Opal portal',
+    });
+    return { sploseId: String(a.id), activity: true };
+  }
+
   async function activeCaseFor(patientId) {
     const all = await sploseApi.fetchAllCases();
     const mine = all.filter(c => String(c.patientId) === String(patientId) && !c.archived && !c.deletedAt);
@@ -298,6 +361,7 @@ function createPublisher(deps) {
     const p = row.payload || {};
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
+        if (p.target === 'activity') return await publishActivity(row);
         if (row.action === 'create') {
           if (!p.patientId)  { const e = new Error('No Splose client on this appointment'); e.code = 'PATIENT_MISSING'; throw e; }
           if (!p.serviceId)  { const e = new Error('Choose a Splose service for this appointment'); e.code = 'SERVICE_MISSING'; throw e; }
@@ -419,12 +483,22 @@ function createPublisher(deps) {
         }
         const event = { start_time: row.start_time, end_time: row.end_time, splose_id: row.splose_id };
         try {
-          const { sploseId } = await publishRow(row, event);
+          const { sploseId, activity } = await publishRow(row, event);
           await db.pool.query(
             `UPDATE splose_sync_queue SET status = 'done', splose_appointment_id = $2, error = NULL, published_at = NOW(), updated_at = NOW() WHERE id = $1`,
             [row.id, sploseId]
           );
-          if (row.action === 'create') {
+          if (activity) {
+            // An activity id is never events.splose_id (that means an appointment).
+            await db.pool.query(
+              `UPDATE events SET custom_metadata = jsonb_set(COALESCE(custom_metadata, '{}'::jsonb), '{sploseActivities}',
+                        COALESCE(custom_metadata->'sploseActivities', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb), true),
+                      last_synced_to_splose = NOW(), updated_at = NOW()
+                WHERE id = $1`,
+              [row.event_id, String(row.payload.patientId),
+               JSON.stringify({ id: sploseId, start: row.payload.start, end: row.payload.end })]
+            );
+          } else if (row.action === 'create') {
             await db.pool.query(
               `UPDATE events SET splose_id = $2, client_id = COALESCE(client_id, $3), last_synced_to_splose = NOW(), updated_at = NOW() WHERE id = $1`,
               [row.event_id, sploseId, row.payload.patientId ? String(row.payload.patientId) : null]
