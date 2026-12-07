@@ -129,6 +129,112 @@ async function preview(q, orgId, date, { tz = 'Australia/Perth' } = {}) {
 }
 
 /**
+ * Take work dated before `date` off the given unsent invoices (inside the
+ * caller's transaction): its lines are VOIDED (audited, with the reason), totals
+ * follow, a Ready invoice keeps its number (its final PDF is remade after
+ * commit), and an emptied invoice is deleted where a draft may be — otherwise
+ * it is listed to void after commit.
+ */
+async function takeOff(tx, { orgId, userId, date, tz, unsent }) {
+  const QF = require('./quick-fix');
+  const Gen = require('./invoice-generation');
+  const reason = `Before the invoicing start date (${date})`;
+  const removed = [], deleted = [], toVoid = [], stillReady = [];
+  for (const inv of unsent) {
+    const { rows: gone } = await tx.query(
+      `UPDATE invoice_lines l SET line_status = 'VOIDED', removed_reason = $3, removed_at = NOW(), updated_at = NOW()
+         FROM invoices i
+        WHERE i.id = l.invoice_id AND i.id = $1 AND ${UPDATABLE_SQL('i')}
+          AND l.line_status IN ('ACTIVE', 'REMOVED') AND ${LINE_DATE('l', '$4')} < $2::date
+      RETURNING l.id, l.component, l.amount, l.line_status`, [inv.id, date, reason, tz]);
+    for (const g of gone) {
+      await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: g.id,
+        invoiceId: inv.id, before: { component: g.component, amount: g.amount }, reason });
+    }
+    if (!gone.length) continue;
+    removed.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, lines: gone.length });
+    const { rows: [cur] } = await tx.query(
+      `SELECT i.status, (SELECT COUNT(*)::int FROM invoice_lines x WHERE x.invoice_id = i.id AND x.line_status = 'ACTIVE') AS active
+         FROM invoices i WHERE i.id = $1`, [inv.id]);
+    // Totals follow; a Ready invoice keeps its number and gets a new final PDF after commit (as a calendar change does).
+    if (cur.status === 'READY') await Gen.refreshDraft(tx, inv.id, {});
+    else await refreshTotals(tx, inv.id);
+    if (cur.active > 0) {
+      await tx.query(`UPDATE invoices SET period_start = GREATEST(period_start, $2::date), updated_at = NOW()
+                        WHERE id = $1 AND period_start IS NOT NULL AND period_end >= $2::date`, [inv.id, date]);
+      if (cur.status === 'READY') stillReady.push(inv.id);
+      continue;
+    }
+    // Nothing left on it: deleted where a draft may be, otherwise voided (after commit).
+    await tx.query('SAVEPOINT empty_invoice');
+    try {
+      await QF.deleteDraft(tx, { orgId, userId, invoiceId: inv.id });
+      await tx.query('RELEASE SAVEPOINT empty_invoice');
+      deleted.push({ id: inv.id, invoiceNumber: inv.invoiceNumber });
+    } catch (e) {
+      await tx.query('ROLLBACK TO SAVEPOINT empty_invoice');
+      if (!(e && e.status && e.status < 500)) throw e;
+      toVoid.push({ id: inv.id, invoiceNumber: inv.invoiceNumber });
+    }
+  }
+  return { removed, deleted, toVoid, stillReady };
+}
+
+/** After commit: void what could not be deleted, and remake Ready invoices' final PDFs. */
+async function afterTakeOff({ pool, orgId, userId, date, toVoid, stillReady }) {
+  const Life = require('./invoice-lifecycle');
+  const voided = [], notVoided = [];
+  for (const v of toVoid) {
+    try {
+      await Life.voidInvoice({ pool, orgId, userId, invoiceId: v.id, reason: `All of its work is before the invoicing start date (${date})` });
+      voided.push(v);
+    } catch (e) {
+      notVoided.push({ ...v, reason: e && e.status && e.status < 500 ? e.message : 'Could not be voided' });
+    }
+  }
+  for (const id of stillReady) {
+    try { await Life.ensureFinalPdf({ pool, orgId, userId, invoiceId: id, reason: 'Lines before the invoicing start date were taken off' }); }
+    catch (e) { console.error('invoicing start: final PDF not remade:', e && e.message); }
+  }
+  return { voided, notVoided };
+}
+
+/**
+ * Every run keeps the rule (G4-1): work that is NOW dated before the start date
+ * — a session moved on the calendar to a day before it — comes off unsent
+ * invoices, as moving the date later does. A run of the week it moved into
+ * does nothing (wholly before the start), and the week it left no longer
+ * holds its event, so without this the line stayed billed at its old date.
+ * Returns null when there is nothing to take off.
+ */
+async function sweepBeforeStart({ pool, orgId, userId, date }) {
+  if (!date) return null;
+  const { rows: [st] } = await pool.query(`SELECT COALESCE(timezone, 'Australia/Perth') AS tz FROM billing_settings WHERE organisation_id = $1`, [orgId]);
+  const tz = (st && st.tz) || 'Australia/Perth';
+  const { rows: [hit] } = await pool.query(
+    `SELECT 1 FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+      WHERE i.organisation_id = $1 AND ${UPDATABLE_SQL('i')} AND l.line_status IN ('ACTIVE', 'REMOVED')
+        AND ${LINE_DATE('l', '$3')} < $2::date LIMIT 1`, [orgId, date, tz]);
+  if (!hit) return null;
+  const tx = await pool.connect();
+  let t;
+  try {
+    await tx.query('BEGIN');
+    await tx.query(`SELECT pg_advisory_xact_lock(hashtext('opal-invoicing:' || $1::text))`, [orgId]);
+    const p = await preview(tx, orgId, date, { tz });
+    t = await takeOff(tx, { orgId, userId, date, tz, unsent: p.unsent });
+    await tx.query('COMMIT');
+  } catch (e) {
+    try { await tx.query('ROLLBACK'); } catch (_) { /* already ended */ }
+    throw e;
+  } finally {
+    tx.release();
+  }
+  const after = await afterTakeOff({ pool, orgId, userId, date, toVoid: t.toVoid, stillReady: t.stillReady });
+  return { removed: t.removed, deleted: t.deleted, ...after };
+}
+
+/**
  * Set (or clear) the start date. Owner-only at the route. Returns what was done.
  * Refuses (409 CONFIRM_REQUIRED, with the preview) a later date that would take
  * lines off unsent invoices unless `confirm` is true.
@@ -136,8 +242,6 @@ async function preview(q, orgId, date, { tz = 'Australia/Perth' } = {}) {
 async function setStart({ pool, orgId, userId, date: raw, confirm = false, tz = 'Australia/Perth' }) {
   const date = parseDate(raw);
   await Settings.ensureSettings(pool, orgId);
-  const QF = require('./quick-fix');
-  const Gen = require('./invoice-generation');
   const tx = await pool.connect();
   let out;
   try {
@@ -162,44 +266,8 @@ async function setStart({ pool, orgId, userId, date: raw, confirm = false, tz = 
     const removed = [], deleted = [], toVoid = [], stillReady = [];
     let issuesClosed = 0;
     if (later) {
-      const reason = `Before the invoicing start date (${date})`;
-      for (const inv of p.unsent) {
-        const { rows: gone } = await tx.query(
-          `UPDATE invoice_lines l SET line_status = 'VOIDED', removed_reason = $3, removed_at = NOW(), updated_at = NOW()
-             FROM invoices i
-            WHERE i.id = l.invoice_id AND i.id = $1 AND ${UPDATABLE_SQL('i')}
-              AND l.line_status IN ('ACTIVE', 'REMOVED') AND ${LINE_DATE('l', '$4')} < $2::date
-          RETURNING l.id, l.component, l.amount, l.line_status`, [inv.id, date, reason, tz]);
-        for (const g of gone) {
-          await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_removed', entityType: 'invoice_line', entityId: g.id,
-            invoiceId: inv.id, before: { component: g.component, amount: g.amount }, reason });
-        }
-        if (!gone.length) continue;
-        removed.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, lines: gone.length });
-        const { rows: [cur] } = await tx.query(
-          `SELECT i.status, (SELECT COUNT(*)::int FROM invoice_lines x WHERE x.invoice_id = i.id AND x.line_status = 'ACTIVE') AS active
-             FROM invoices i WHERE i.id = $1`, [inv.id]);
-        // Totals follow; a Ready invoice keeps its number and gets a new final PDF after commit (as a calendar change does).
-        if (cur.status === 'READY') await Gen.refreshDraft(tx, inv.id, {});
-        else await refreshTotals(tx, inv.id);
-        if (cur.active > 0) {
-          await tx.query(`UPDATE invoices SET period_start = GREATEST(period_start, $2::date), updated_at = NOW()
-                            WHERE id = $1 AND period_start IS NOT NULL AND period_end >= $2::date`, [inv.id, date]);
-          if (cur.status === 'READY') stillReady.push(inv.id);
-          continue;
-        }
-        // Nothing left on it: deleted where a draft may be, otherwise voided (after commit).
-        await tx.query('SAVEPOINT empty_invoice');
-        try {
-          await QF.deleteDraft(tx, { orgId, userId, invoiceId: inv.id });
-          await tx.query('RELEASE SAVEPOINT empty_invoice');
-          deleted.push({ id: inv.id, invoiceNumber: inv.invoiceNumber });
-        } catch (e) {
-          await tx.query('ROLLBACK TO SAVEPOINT empty_invoice');
-          if (!(e && e.status && e.status < 500)) throw e;
-          toVoid.push({ id: inv.id, invoiceNumber: inv.invoiceNumber });
-        }
-      }
+      const t = await takeOff(tx, { orgId, userId, date, tz, unsent: p.unsent });
+      removed.push(...t.removed); deleted.push(...t.deleted); toVoid.push(...t.toVoid); stillReady.push(...t.stillReady);
       // Needs attention: nothing about work before the start date stays open.
       const { rowCount } = await tx.query(
         `UPDATE billing_issues b SET status = 'RESOLVED', resolved_at = NOW(), resolved_by_user_id = $3,
@@ -223,23 +291,9 @@ async function setStart({ pool, orgId, userId, date: raw, confirm = false, tz = 
     tx.release();
   }
 
-  // After commit: void what could not be deleted, and remake Ready invoices' final PDFs.
-  const Life = require('./invoice-lifecycle');
-  const voided = [], notVoided = [];
-  for (const v of out._toVoid) {
-    try {
-      await Life.voidInvoice({ pool, orgId, userId, invoiceId: v.id, reason: `All of its work is before the invoicing start date (${date})` });
-      voided.push(v);
-    } catch (e) {
-      notVoided.push({ ...v, reason: e && e.status && e.status < 500 ? e.message : 'Could not be voided' });
-    }
-  }
-  for (const id of out._stillReady) {
-    try { await Life.ensureFinalPdf({ pool, orgId, userId, invoiceId: id, reason: 'Lines before the invoicing start date were taken off' }); }
-    catch (e) { console.error('invoicing start: final PDF not remade:', e && e.message); }
-  }
+  const { voided, notVoided } = await afterTakeOff({ pool, orgId, userId, date, toVoid: out._toVoid, stillReady: out._stillReady });
   delete out._toVoid; delete out._stillReady;
   return { ...out, voided, notVoided };
 }
 
-module.exports = { get, preview, setStart, parseDate, dayBefore };
+module.exports = { get, preview, setStart, sweepBeforeStart, parseDate, dayBefore };

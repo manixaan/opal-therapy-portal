@@ -1899,11 +1899,20 @@ async function runInvoicing(opts) {
   // "Invoicing starts from" (owner, 7 Dec 2026; billing/invoicing-start.js): every
   // path runs through here, so work dated before it is never drafted, re-priced
   // or flagged — the range starts on that day, and a range wholly before it does nothing.
-  const startsFrom = await require('./invoicing-start').get(q, orgId);
-  if (startsFrom && to < startsFrom) return beforeStartResult(startsFrom, from, to);
+  const Start = require('./invoicing-start');
+  const startsFrom = await Start.get(q, orgId);
+  // Work that is now dated before it (a session moved there on the calendar)
+  // comes off unsent invoices first — whichever range this run covers (G4-1).
+  const sweptBeforeStart = startsFrom ? await Start.sweepBeforeStart({ pool: q, orgId, userId: opts.userId, date: startsFrom }) : null;
+  if (startsFrom && to < startsFrom) {
+    const r = beforeStartResult(startsFrom, from, to);
+    if (sweptBeforeStart) r.summary.sweptBeforeStart = sweptBeforeStart;
+    return r;
+  }
   if (startsFrom && from < startsFrom) opts = { ...opts, from: startsFrom, requestedFrom: from };
   const plan = await prepare(q, orgId, opts);
   if (opts.requestedFrom) plan.summary.invoicingStartsFrom = startsFrom;
+  if (sweptBeforeStart) plan.summary.sweptBeforeStart = sweptBeforeStart;
   if (opts.preparePhase) await opts.preparePhase(q, plan);
   return inOrgTurn(orgId, () => saveRun(q, opts, plan));
 }

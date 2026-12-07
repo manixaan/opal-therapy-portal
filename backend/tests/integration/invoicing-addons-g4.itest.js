@@ -281,3 +281,39 @@ describe('1. invoicing starts from', () => {
     expect(s.invoicingStartsFrom).toBeUndefined();
   });
 });
+
+describe('master G4-1 — a drafted session moved to before the start date comes off the unsent invoice', () => {
+  const lineOf = async eventId => (await db.pool.query(
+    `SELECT line_status, removed_reason FROM invoice_lines WHERE calendar_event_id = $1 AND component = 'SESSION' ORDER BY updated_at DESC LIMIT 1`, [eventId])).rows[0];
+  test('by a run of the week it moved into (wholly before the start), and by the calendar re-price; audited; without a start date it follows the event', async () => {
+    const { org, agent, A, pr, evA7 } = await scene();
+    expect((await agent.put('/api/invoicing/invoicing-start').send({ date: day(7), confirm: true })).status).toBe(200);
+    await session_(pr, { clientId: 'ca', clientName: 'Ann A', date: day(8), start: '09:00' });   // keeps A's draft from emptying
+    await run(agent, day(7), day(13));
+    expect((await lineOf(evA7)).line_status).toBe('ACTIVE');
+    // Moved on the calendar to a day before the start date.
+    await db.pool.query(`UPDATE events SET start_time = start_time - interval '4 days', end_time = end_time - interval '4 days' WHERE id = $1`, [evA7]);
+    const r = await agent.post('/api/invoicing/runs').send({ from: day(0), to: day(6) });
+    expect([r.status, r.body.summary.beforeInvoicingStart]).toEqual([201, true]);
+    expect(r.body.summary.sweptBeforeStart.removed).toEqual([expect.objectContaining({ id: A.id, lines: expect.any(Number) })]);
+    expect(await lineOf(evA7)).toMatchObject({ line_status: 'VOIDED', removed_reason: `Before the invoicing start date (${day(7)})` });
+    const { rows: audit } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'invoice.line_removed' AND reason LIKE 'Before the invoicing start date%'`);
+    expect(audit.length).toBeGreaterThanOrEqual(1);
+    // The calendar re-price path: another session drafted after the start, then moved before it.
+    const ev = await session_(pr, { clientId: 'ca', clientName: 'Ann A', date: day(9), start: '10:00' });
+    await run(agent, day(7), day(13));
+    expect((await lineOf(ev)).line_status).toBe('ACTIVE');
+    await db.pool.query(`UPDATE events SET start_time = start_time - interval '7 days', end_time = end_time - interval '7 days' WHERE id = $1`, [ev]);
+    await RJ.repriceNow({ orgId: org.id, eventIds: [ev] });
+    expect((await lineOf(ev)).line_status).toBe('VOIDED');
+    // No start date: a moved session's line follows the event as before.
+    expect((await agent.put('/api/invoicing/invoicing-start').send({ date: null })).status).toBe(200);
+    const ev2 = await session_(pr, { clientId: 'ca', clientName: 'Ann A', date: day(10), start: '13:00' });
+    await run(agent, day(7), day(13));
+    await db.pool.query(`UPDATE events SET start_time = start_time - interval '1 day', end_time = end_time - interval '1 day' WHERE id = $1`, [ev2]);
+    await run(agent, day(7), day(13));
+    const { rows: [l2] } = await db.pool.query(
+      `SELECT line_status, to_char(service_date,'YYYY-MM-DD') AS d FROM invoice_lines WHERE calendar_event_id = $1 AND component = 'SESSION' AND line_status = 'ACTIVE'`, [ev2]);
+    expect(l2.d).toBe(day(9));
+  });
+});
