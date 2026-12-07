@@ -695,15 +695,65 @@ describe.each(ROUNDS)('round %i — edge input and open questions', (round) => {
     expect((await statusOf(pend.id)).status).toBe('revoked');
   });
 
-  test('DECISION TIMESHEETS-5 one day can total more than 24 hours across lines', async () => {
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const DAYN = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const dayLabel = (week, i) => { const [y, m, d] = plusDays(week, i).split('-').map(Number); return `${DAYN[i]} ${d} ${MON[m - 1]} ${y}`; };
+
+  test('DECISION TIMESHEETS-5 (owner decision 7 Dec) a save that takes a day over 24 h is refused 400, naming the day; exactly 24 h is fine', async () => {
     const s = await openWeek(hui.agent, WEEK);
     const a = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' })).body.lineId;
     const b = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Supervision' })).body.lineId;
-    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/0`).send({ hours: 20 }).expect(200);
-    const r = await hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/0`).send({ hours: 20 });
-    expect(r.status).toBe(200);
-    expect(r.body.timesheet.totals.days[0]).toBe(40);
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/2`).send({ hours: 20 }).expect(200);
+    const r = await hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/2`).send({ hours: 20 });
+    expect(r.status).toBe(400);
+    expect(r.body).toEqual({ code: 'day_over_24', error: `${dayLabel(WEEK, 2)} would total 40.00 h — a day cannot be more than 24 hours` });
+    // Nothing was written.
+    const { rows: [l] } = await db.pool.query(`SELECT hours::float8[] AS hours FROM timesheet_lines WHERE id = $1`, [b]);
+    expect(l.hours[2]).toBe(0);
+    expect((await hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/2`).send({ hours: 4.01 })).status).toBe(400);
+    const ok = await hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/2`).send({ hours: 4 });
+    expect(ok.status).toBe(200);
+    expect(ok.body.timesheet.totals.days[2]).toBe(24);
+    // Other days are unaffected by Wednesday being full.
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/3`).send({ hours: 24 }).expect(200);
     expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).status).toBe(200);
+  });
+
+  test('DECISION TIMESHEETS-5 a day the calendar filled past 24 h cannot be submitted (message names the day); lowering a cell is allowed and fixes it', async () => {
+    await block(hui.user, { date: plusDays(WEEK, 4), start: '00:00', minutes: 23 * 60, type: 'admin' });
+    const s = await openWeek(hui.agent, WEEK);
+    const a = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Supervision' })).body.lineId;
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/4`).send({ hours: 1 }).expect(200);
+    // The calendar grows the block: the day is now 25 h.
+    await db.pool.query(`UPDATE events SET end_time = start_time + interval '24 hours' WHERE user_id = $1`, [hui.user.id]);
+    const again = await openWeek(hui.agent, WEEK);
+    expect(again.totals.days[4]).toBe(25);
+    const r = await hui.agent.post(`/api/timesheets/${s.id}/submit`);
+    expect(r.status).toBe(400);
+    expect(r.body).toEqual({ code: 'day_over_24', error: `${dayLabel(WEEK, 4)} totals 25.00 h — a day cannot be more than 24 hours` });
+    expect((await statusOf(s.id)).status).toBe('draft');
+    // Lowering while still over is allowed (step by step); raising is not.
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/4`).send({ hours: 0.5 }).expect(200);
+    expect((await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/4`).send({ hours: 0.75 })).status).toBe(400);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).status).toBe(400);
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/4`).send({ hours: 0 }).expect(200);
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).body.timesheet.status).toBe('pending');
+  });
+
+  test('DECISION TIMESHEETS-5 amend: a rejected sheet whose day went over 24 h cannot be resubmitted until it is corrected', async () => {
+    const { id, lineId } = await submitted(WEEK, 2); // Admin 2 h on Monday
+    await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'Monday?' }).expect(200);
+    // Her calendar now holds 23 h of admin on Monday; reopening the rejected sheet refills it.
+    await block(hui.user, { date: WEEK, start: '00:00', minutes: 23 * 60, type: 'admin' });
+    const reopened = await openWeek(hui.agent, WEEK);
+    expect(reopened.totals.days[0]).toBe(25);
+    const r = await hui.agent.post(`/api/timesheets/${id}/submit`);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe(`${dayLabel(WEEK, 0)} totals 25.00 h — a day cannot be more than 24 hours`);
+    expect((await statusOf(id)).status).toBe('rejected');
+    await hui.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 1 }).expect(200);
+    expect((await hui.agent.post(`/api/timesheets/${id}/submit`)).body.timesheet.status).toBe('pending');
+    expect((await auditActions(id)).map(a => a.action)).toEqual(['timesheet.submitted', 'timesheet.rejected', 'timesheet.submitted']);
   });
 
   test('DECISION TIMESHEETS-6 the same activity can appear twice under one heading (manual duplicate of a line)', async () => {

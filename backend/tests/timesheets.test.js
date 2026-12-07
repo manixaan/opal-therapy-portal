@@ -63,6 +63,21 @@ describe('week', () => {
     expect(shaped.future).toBe(true);
     expect(TS.submitProblem(shaped, sunLate)).toMatchObject({ code: 'future_week' });
   });
+
+  test('TIMESHEETS-5 / -3: submitProblem names the first day over 24 h, then refuses an empty sheet; the front end says the same', () => {
+    const now = new Date('2026-12-07T04:00:00Z');
+    const line = (id, hours) => ({ id, client_id: null, activity: 'Admin', source: 'manual', hours, edited: [] });
+    const over = TS.shapeSheet({ id: 'x', user_id: 'u', week_start: WEEK, status: 'draft' },
+      [line('a', [0, 0, 20, 0, 0, 0, 25]), line('b', [0, 0, 4.01, 0, 0, 0, 0])], now);
+    const p = TS.submitProblem(over, now);
+    expect(p).toEqual({ status: 400, code: 'day_over_24', error: 'Wednesday 2 Dec 2026 totals 24.01 h — a day cannot be more than 24 hours' });
+    expect(FRONT.submitProblem(over)).toBe(p.error);
+    const full = TS.shapeSheet({ id: 'x', user_id: 'u', week_start: WEEK, status: 'draft' }, [line('a', [24, 24, 0, 0, 0, 0, 0])], now);
+    expect(TS.submitProblem(full, now)).toBeNull();
+    const empty = TS.shapeSheet({ id: 'x', user_id: 'u', week_start: WEEK, status: 'draft' }, [], now);
+    expect(TS.submitProblem(empty, now)).toMatchObject({ code: 'empty_timesheet' });
+    expect(FRONT.submitProblem(empty)).toBe(TS.submitProblem(empty, now).error);
+  });
 });
 
 describe('auto-fill (T1, T2)', () => {

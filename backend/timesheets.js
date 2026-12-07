@@ -46,6 +46,9 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PERTH_OFFSET_MS = 8 * 3600000; // Perth has no daylight saving
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+/** TIMESHEETS-5 (owner decision 7 Dec 2026): one day's total across all lines. */
+const MAX_DAY_HOURS = 24;
 
 /** The fixed activity list (owner decision 3 Dec 2026 — no free text). */
 const ACTIVITIES = Object.freeze([
@@ -130,6 +133,17 @@ function dateLabel(ymd) {
 /** The refusal for a week that has not started yet; `verb` is opened / changed / submitted. */
 function futureWeekError(weekStart, verb) {
   return { status: 400, code: 'future_week', error: `Only this week and past weeks can be ${verb} — the week of ${dateLabel(weekStart)} has not started yet` };
+}
+
+/** 'Monday 2 Nov 2026' — day i (0 = Monday) of the week starting `weekStart`. */
+function dayName(weekStart, i) {
+  return `${DAY_NAMES[i]} ${dateLabel(iso(Date.parse(String(weekStart).slice(0, 10) + 'T00:00:00Z') + i * DAY_MS))}`;
+}
+
+/** The refusal for a day over 24 h; `would` for a save that is refused, else what is stored. */
+function dayOverError(weekStart, i, total, { would = false } = {}) {
+  return { status: 400, code: 'day_over_24',
+    error: `${dayName(weekStart, i)} ${would ? 'would total' : 'totals'} ${r2(total).toFixed(2)} h — a day cannot be more than ${MAX_DAY_HOURS} hours` };
 }
 
 /** Perth local date (YYYY-MM-DD) of a UTC timestamp. */
@@ -447,6 +461,27 @@ async function setCell(q, sheet, lineId, day, raw) {
   return { ok: true };
 }
 
+/**
+ * TIMESHEETS-5 — would setting this cell push its day over 24 h? The caller
+ * holds the sheet's row lock, so no other edit to this sheet can interleave.
+ * A change that lowers (or keeps) the cell is always allowed, so a day already
+ * over 24 h — the calendar can fill one that full — can be brought down step by
+ * step. Returns the refusal, or null.
+ */
+async function dayCapProblem(q, sheet, lineId, day, raw) {
+  const d = Number(day);
+  const value = parseHours(raw);
+  if (!Number.isInteger(d) || d < 0 || d > 6 || value == null || !UUID_RE.test(String(lineId))) return null; // setCell refuses these
+  const { rows: [r] } = await q.query(
+    `SELECT COALESCE(SUM(l.hours[$2]) FILTER (WHERE l.id <> $3), 0)::float8 AS others,
+            MAX(l.hours[$2]) FILTER (WHERE l.id = $3)::float8 AS old
+       FROM timesheet_lines l WHERE l.timesheet_id = $1`, [sheet.id, d + 1, lineId]);
+  if (!r || r.old == null) return null; // not her line: setCell answers 404
+  const total = r2(r2(r.others) + value);
+  if (total > MAX_DAY_HOURS && value > r2(r.old)) return dayOverError(sheet.week_start, d, total, { would: true });
+  return null;
+}
+
 async function addLine(q, sheet, body) {
   if (!EDITABLE.has(sheet.status)) return { status: 409, error: 'This timesheet cannot be changed now' };
   const activity = body && body.activity;
@@ -483,12 +518,15 @@ async function deleteLine(q, sheet, lineId) {
  * PURE — why this shaped sheet may not be submitted, or null when it may.
  * Owner decisions 7 Dec 2026:
  *   TIMESHEETS-4  a week that has not started yet (Perth) cannot be submitted.
+ *   TIMESHEETS-5  no day may total more than 24 h (the first such day is named).
  *   TIMESHEETS-3  a sheet with 0.00 hours in total cannot be submitted.
  * Returns { status, code, error } in the routes' error shape.
  */
 function submitProblem(shapedSheet, now = new Date()) {
   if (shapedSheet && isFutureWeek(shapedSheet.weekStart, now)) return futureWeekError(shapedSheet.weekStart, 'submitted');
   const t = shapedSheet && shapedSheet.totals;
+  const over = t && Array.isArray(t.days) ? t.days.findIndex(h => r2(h) > MAX_DAY_HOURS) : -1;
+  if (over >= 0) return dayOverError(shapedSheet.weekStart, over, t.days[over]);
   if (!t || !(r2(t.week) > 0)) {
     return { status: 400, code: 'empty_timesheet', error: 'This timesheet has 0.00 hours — enter your hours before submitting' };
   }
@@ -525,9 +563,9 @@ async function transition(q, sheet, action, actorId, { comment } = {}) {
 }
 
 module.exports = {
-  ACTIVITIES, OVERHEAD_ACTIVITIES, STATUSES, EDITABLE, OPEN_STATUSES, TRANSITIONS, DAYS,
-  weekStartOf, currentWeekStart, isFutureWeek, futureWeekError, dateLabel, perthDate, parseHours, minutesToHours, activityOf, clientsOf,
+  ACTIVITIES, OVERHEAD_ACTIVITIES, STATUSES, EDITABLE, OPEN_STATUSES, TRANSITIONS, DAYS, MAX_DAY_HOURS,
+  weekStartOf, currentWeekStart, isFutureWeek, futureWeekError, dateLabel, dayName, dayOverError, perthDate, parseHours, minutesToHours, activityOf, clientsOf,
   buildAutoLines, shapeSheet, accessLevel,
   loadPerson, openWeek, refreshIfEditable, sheetById, shaped, listForUser, listForReview,
-  setCell, addLine, deleteLine, transition, submitProblem,
+  setCell, dayCapProblem, addLine, deleteLine, transition, submitProblem,
 };

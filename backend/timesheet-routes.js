@@ -172,8 +172,15 @@ function ownEdit(fn, { allowFuture = false, verb = 'changed' } = {}) {
   });
 }
 
-router.put('/api/timesheets/:id/lines/:lineId/days/:day', ownEdit((c, sheet, req) =>
-  TS.setCell(c, sheet, req.params.lineId, req.params.day, req.body && req.body.hours)));
+router.put('/api/timesheets/:id/lines/:lineId/days/:day', ownEdit(async (c, sheet, req) => {
+  const hours = req.body && req.body.hours;
+  // TIMESHEETS-5: a day's total across all lines is capped at 24 h (checked only on an editable sheet).
+  if (TS.EDITABLE.has(sheet.status)) {
+    const over = await TS.dayCapProblem(c, sheet, req.params.lineId, req.params.day, hours);
+    if (over) return over;
+  }
+  return TS.setCell(c, sheet, req.params.lineId, req.params.day, hours);
+}));
 
 router.post('/api/timesheets/:id/lines', ownEdit((c, sheet, req) => TS.addLine(c, sheet, req.body || {})));
 

@@ -51,6 +51,31 @@
     var p = String(ymd).slice(0, 10).split('-').map(Number);
     return p[2] + ' ' + MONTHS[p[1] - 1] + ' ' + p[0];
   }
+  var MAX_DAY_HOURS = 24;
+  var DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  /** 'Monday 2 Nov 2026 totals 26.00 h — …' — the same words the server uses. */
+  function dayOverMessage(sheet, i, total, would) {
+    var date = sheet.days && sheet.days[i] ? sheet.days[i].date : addDays(sheet.weekStart, i);
+    return DAY_NAMES[i] + ' ' + dateLabel(date) + (would ? ' would total ' : ' totals ') + fmt(total) + ' h — a day cannot be more than ' + MAX_DAY_HOURS + ' hours';
+  }
+  /**
+   * TIMESHEETS-5 — the refusal for setting line `lineId`, day `day` to `value`, or null.
+   * Lowering a cell is always allowed, so an over-full day can be brought down.
+   * `prevValue` is the saved value (the grid's copy may already hold what was typed).
+   */
+  function cellProblem(sheet, lineId, day, value, prevValue) {
+    var all = [];
+    (sheet.clients || []).forEach(function (c) { all = all.concat(c.lines); });
+    all = all.concat(sheet.overheads || []);
+    var old = 0, others = 0;
+    all.forEach(function (l) {
+      var h = Number(l.hours[day]) || 0;
+      if (String(l.id) === String(lineId)) old = h; else others += h;
+    });
+    var total = r2(r2(others) + value);
+    if (prevValue != null) old = Number(prevValue) || 0;
+    return total > MAX_DAY_HOURS && value > r2(old) ? dayOverMessage(sheet, day, total, true) : null;
+  }
   /** This week's Monday: the practice's (from the server) when known, else this browser's. */
   function thisWeek() { return state.currentWeekStart || mondayOf(); }
   function dmy(ymd) {
@@ -79,6 +104,7 @@
    * enforces them regardless.
    *   TIMESHEETS-4  a week that has not started yet. `currentWeek` is the
    *                 practice's (Perth) Monday from the server, not this browser's.
+   *   TIMESHEETS-5  a day totalling more than 24 h (the first one is named).
    *   TIMESHEETS-3  0.00 hours in total.
    */
   function submitProblem(sheet, currentWeek) {
@@ -86,13 +112,14 @@
       return 'Only this week and past weeks can be submitted — the week of ' + dateLabel(sheet.weekStart) + ' has not started yet';
     }
     var t = totals(sheet);
+    for (var i = 0; i < 7; i++) if (t.days[i] > MAX_DAY_HOURS) return dayOverMessage(sheet, i, t.days[i], false);
     if (!(t.week > 0)) return 'This timesheet has 0.00 hours — enter your hours before submitting';
     return null;
   }
 
   // Node (unit tests): the pure helpers only — no DOM here.
   if (typeof document === 'undefined') {
-    if (typeof module !== 'undefined' && module.exports) module.exports = { parseHours: parseHours, totals: totals, fmt: fmt, mondayOf: mondayOf, submitProblem: submitProblem, dateLabel: dateLabel };
+    if (typeof module !== 'undefined' && module.exports) module.exports = { parseHours: parseHours, totals: totals, fmt: fmt, mondayOf: mondayOf, submitProblem: submitProblem, dateLabel: dateLabel, cellProblem: cellProblem };
     return;
   }
 
@@ -274,6 +301,15 @@
     }
     inp.value = fmt(v);
     if (fmt(v) === prev) return;
+    // TIMESHEETS-5: a day's total is capped at 24 h — refused here before it reaches the server.
+    var over = cellProblem(state.sheet, inp.getAttribute('data-line'), Number(inp.getAttribute('data-day')), v, prev);
+    if (over) {
+      inp.value = prev; inp.classList.add('bad');
+      setTimeout(function () { inp.classList.remove('bad'); }, 1200);
+      toast(over + ' — the previous value was kept.', true);
+      recalcLocal();
+      return;
+    }
     recalcLocal();
     state.saving++;
     api('/api/timesheets/' + state.sheet.id + '/lines/' + inp.getAttribute('data-line') + '/days/' + inp.getAttribute('data-day'), { method: 'PUT', body: { hours: v } })

@@ -184,6 +184,42 @@ describe.each(ROUNDS)('round %i — contractor buttons', () => {
     expect(app.root().querySelector('[data-ts-why]').textContent).toBe(msg);
   });
 
+  test('DECISION TIMESHEETS-5 (7 Dec) a cell that takes its day over 24 h is refused before saving, naming the day; lowering an over-full day is sent', async () => {
+    const two = SHEET({ overheads: [
+      { ...SHEET().overheads[0], hours: [20, 0, 0, 0, 0, 0, 0], total: 20 },
+      { id: 'L2', activity: 'Supervision', source: 'manual', hours: [3, 0, 0, 0, 0, 0, 0], total: 3, edited: [false, false, false, false, false, false, false], deletable: true }],
+      totals: { days: [23, 0, 0, 0, 0, 0, 0], week: 23 } });
+    const app = boot({ role: 'therapist', routes: {
+      'GET /api/timesheets/me': [200, { access: 'full', activities: ['Admin'], overheadActivities: ['Admin'], timesheets: [] }],
+      'GET /api/timesheets/me/week': [200, { timesheet: two }],
+      'PUT /api/timesheets/S1/lines/L2/days/0': [200, { timesheet: two }],
+    } });
+    await flush();
+    await app.w.Timesheets.open(); await flush();
+    const inp = app.w.document.querySelector('input.ts-cell[data-line="L2"][data-day="0"]');
+    inp.value = '5'; inp.dispatchEvent(new app.w.Event('input', { bubbles: true })); await flush();
+    // While typing, Submit already explains the problem.
+    expect(app.root().querySelector('button[data-ts="submit"]').disabled).toBe(true);
+    expect(app.root().querySelector('[data-ts-why]').textContent).toBe('Monday 2 Nov 2026 totals 25.00 h — a day cannot be more than 24 hours');
+    inp.dispatchEvent(new app.w.Event('change', { bubbles: true })); await flush();
+    expect(app.calls.some(c => c.method === 'PUT')).toBe(false);
+    expect(inp.value).toBe('3.00');
+    expect(app.toasts.pop()).toEqual({ m: 'Monday 2 Nov 2026 would total 25.00 h — a day cannot be more than 24 hours — the previous value was kept.', err: true });
+    expect(app.root().querySelector('button[data-ts="submit"]').disabled).toBe(false);
+    // Exactly 24 h is allowed and saved.
+    inp.value = '4'; inp.dispatchEvent(new app.w.Event('change', { bubbles: true })); await flush();
+    expect(app.calls.filter(c => c.method === 'PUT')).toEqual([expect.objectContaining({ url: '/api/timesheets/S1/lines/L2/days/0', body: { hours: 4 } })]);
+  });
+
+  test('DECISION TIMESHEETS-5 pure rules: cellProblem lets an over-full day come down, submitProblem names the first day over 24 h', () => {
+    const FRONT = require('../../frontend/current/timesheets.js');
+    const over = SHEET({ overheads: [{ id: 'A', hours: [0, 0, 0, 0, 0, 20, 0] }, { id: 'B', hours: [0, 0, 0, 0, 0, 6, 0] }] });
+    expect(FRONT.submitProblem(over)).toBe('Saturday 7 Nov 2026 totals 26.00 h — a day cannot be more than 24 hours');
+    expect(FRONT.cellProblem(over, 'B', 5, 5, 6)).toBeNull();          // lowering: allowed
+    expect(FRONT.cellProblem(over, 'B', 5, 7, 6)).toBe('Saturday 7 Nov 2026 would total 27.00 h — a day cannot be more than 24 hours');
+    expect(FRONT.cellProblem(over, 'B', 4, 24, 0)).toBeNull();         // another day
+  });
+
   test('FIXED TIMESHEETS-1 full time (pending-only): the tab opens her rejected sheet, shows the reason and offers Resubmit', async () => {
     const app = boot({ role: 'therapist', routes: {
       'GET /api/timesheets/me': [200, { access: 'pending-only', activities: [], overheadActivities: [], timesheets: [
