@@ -119,7 +119,8 @@ async function waitJobs() {
   for (let i = 0; i < 300 && [...RJ._jobs.values()].some(j => j.state === 'RUNNING'); i++) await new Promise(r => setTimeout(r, 50));
 }
 
-beforeAll(async () => { await seedMmmDataset(); });
+// No Splose auto-sync timer may outlive the file (it would log after the pool ends).
+beforeAll(async () => { process.env.ENABLE_SPLOSE_AUTO_SYNC = 'false'; await seedMmmDataset(); });
 beforeEach(async () => { await waitJobs(); await truncateAll(); require('../../auth')._resetLoginRateLimit(); SB.setSploseSource(OFF); });
 afterAll(async () => {
   await waitJobs();

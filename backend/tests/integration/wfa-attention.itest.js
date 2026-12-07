@@ -115,7 +115,9 @@ const caseNote = (clientId, clientName) => ({ kind: 'case-noting', group: 'nf2f'
 const planManaged = (name, zone) => ({ participantName: name, ndisNumber: '431793102', managementType: 'PLAN_MANAGED', payerType: 'PLAN_MANAGER',
   payerName: 'MARS Plan Manager', payerEmail: 'mars@pm.test', serviceAddress: `${name} home, Zone MM${zone}` });
 
-async function profile(agent, clientId, body) { const r = await agent.put(`/api/invoicing/clients/${clientId}`).send(body); expect({ status: r.status, body: r.body, text: r.text && r.text.slice(0, 200) }).toMatchObject({ status: 200 }); return r.body; }
+// Early intervention by age (7 Dec 2026): fixtures are adults unless a test says otherwise.
+const ADULT_DOB = '1980-01-01';
+async function profile(agent, clientId, body) { const r = await agent.put(`/api/invoicing/clients/${clientId}`).send({ dateOfBirth: ADULT_DOB, ...body }); expect({ status: r.status, body: r.body, text: r.text && r.text.slice(0, 200) }).toMatchObject({ status: 200 }); return r.body; }
 async function run(agent, from, to) { const r = await agent.post('/api/invoicing/runs').send({ from, to }); expect({ status: r.status, body: r.body, text: r.text && r.text.slice(0, 200) }).toMatchObject({ status: 201 }); return r.body.summary; }
 async function openIssues(agent, type) { const r = await agent.get('/api/invoicing/issues'); expect({ status: r.status, body: r.body, text: r.text && r.text.slice(0, 200) }).toMatchObject({ status: 200 }); return r.body.issues.filter(i => (!type || i.issue_type === type) && i.status === 'OPEN'); }
 async function issueRow(id) { const { rows: [r] } = await db.pool.query(`SELECT status, resolution_note FROM billing_issues WHERE id = $1`, [id]); return r; }

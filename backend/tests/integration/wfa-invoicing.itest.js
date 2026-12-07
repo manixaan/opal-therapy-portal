@@ -134,8 +134,11 @@ async function event(user, { clientId, clientName, date, start = '09:00', minute
     [user.id, clientName, startIso, endIso, location ?? `${clientName} home, Perth WA 6000`, status, clientId, clientName, user.organisation_id]);
   return e.id;
 }
+// Early intervention by age (7 Dec 2026): a client with no date of birth is held, so the
+// fixtures are adults unless a test says otherwise.
+const ADULT_DOB = '1980-01-01';
 async function profile(agent, clientId, body) {
-  const res = await agent.put(`/api/invoicing/clients/${clientId}`).send(body);
+  const res = await agent.put(`/api/invoicing/clients/${clientId}`).send({ dateOfBirth: ADULT_DOB, ...body });
   expect(res.status).toBe(200);
   return res.body;
 }

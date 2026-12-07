@@ -66,6 +66,7 @@ const SRC = [
   'function sessionDrawerTitle(s) { return s.title || "Session"; }',
   'function sessionKindLabel(s) { return s.type; }',
   'function bdCanSwapType() { return true; }',
+  'function bdLoadEi() {}',
   'function isValidRoutingLocation(a) { return !!a && a.length > 10; }',
   'function sessionNeedsFullAddress() { return false; }',
   'function isFullLocation() { return true; }',

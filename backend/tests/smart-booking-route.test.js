@@ -1940,61 +1940,40 @@ describe('travel earlier, do the block there', () => {
     expect(env.win.isRelocatableBlock({ type: 'therapy', patient: 'X', booking: { kind: 'therapy', group: 'direct' } })).toBe(false);
   });
 
-  test('a report at home 1:30–2:30, client at 2:30: offered, held, and the report moves on Create', async () => {
+  // 7 Dec 2026 (owner: online = no travel, anywhere): reports and other desk
+  // work are stop-less blocks — never a stop on the day's route — so a client
+  // booking after one plans its drive from the last real stop (or home), the
+  // block never squeezes it, and "travel earlier, do the block there" has
+  // nothing to offer. These cases used to offer that relocation.
+  test('a report at home 1:30–2:30, client at 2:30: the report is not a stop — drive from home, nothing to relocate', async () => {
     const env = makeEnv(Object.assign({ routes }, HOME));
     day(env, REPORT);
     await chooseLocation(env, CV_ADDR);
-    expect(status(env).textContent).toMatch(/Not enough time to get here/);
-    const btn = status(env).querySelector('[data-route="relocate"]');
-    expect(btn).not.toBeNull();
-    expect(btn.textContent).toMatch(/Leave Home at 1:10\s?PM, do Progress Report — Evana Samuel at this client's location — keep 2:30\s?PM/i);
-    btn.click();
     await settled(env);
-    expect(start(env)).toBe('14:30');
-    expect(status(env).textContent).toMatch(/will be done at this client's location \(20 Example Rd, Canning Vale WA 6155\): leave Home at 1:10\s?PM \(20 min drive\)/i);
     expect(status(env).textContent).not.toMatch(/Not enough time/);
-    // Held: no Direct ⇄ Via home switch, and nothing to save for it on Create.
-    expect(status(env).querySelector('[data-route="direct"], [data-route="home"]')).toBeNull();
-    expect(env.ev('BOOKING_ROUTE.shownMode')).toBeNull();
-    // The drive before the report is previewed on the calendar.
-    expect(Array.from(env.win.document.querySelectorAll('#day-mon .travel-overlay.preview')).some((l) => /20 min/.test(l.textContent))).toBe(true);
-    // Create appointment: the report takes the client's address (portal + Outlook copy).
-    await env.ev('bspCommitRelocate()');
-    const patch = env.log.filter((c) => c.method === 'PATCH' && c.url === '/api/outlook/events/db-R/location').pop();
-    expect(patch.body.location).toBe(CV_ADDR);
-    expect(env.ev('SESSIONS.R.address')).toBe(CV_ADDR);
+    expect(status(env).querySelector('[data-route="relocate"]')).toBeNull();
     expect(env.ev('BOOKING_ROUTE.relocate')).toBeNull();
   });
 
-  test('"Keep it where it is" drops the hold; a client session before is never offered', async () => {
-    const env = makeEnv(Object.assign({ routes }, HOME));
-    day(env, REPORT);
-    await chooseLocation(env, CV_ADDR);
-    status(env).querySelector('[data-route="relocate"]').click();
-    await settled(env);
-    status(env).querySelector('[data-route="relocate-off"]').click();
-    await settled(env);
-    expect(env.ev('BOOKING_ROUTE.relocate')).toBeNull();
-
+  test('a client session before is a stop, and is never offered for relocation', async () => {
     const env2 = makeEnv(Object.assign({ routes }, HOME));
     day(env2, { type: 'therapy', patient: 'Other Client', booking: { kind: 'therapy', group: 'direct' } });
     await chooseLocation(env2, CV_ADDR);
     expect(status(env2).querySelector('[data-route="relocate"]')).toBeNull();
   });
 
-  test('no time before the block for the drive: it says so instead of offering', async () => {
+  test('a client before the report: the drive is planned from that client, the report in between is skipped', async () => {
     const env = makeEnv(Object.assign({ routes }, HOME));
     env.ev(`SESSIONS.C = { id: 'C', day: 'mon', type: 'therapy', startH: 12, startM: 30, endH: 13, endM: 20,
       address: ${JSON.stringify(HOME_ADDR)}, patient: 'Home Client', dbId: 'db-C' }`);
     day(env, REPORT);
     await chooseLocation(env, CV_ADDR);
     expect(status(env).querySelector('[data-route="relocate"]')).toBeNull();
-    expect(status(env).textContent).toMatch(/at the client's location is not possible either: 10 min free before it, the drive needs 20 min/);
+    expect(status(env).textContent).toMatch(/20 min drive from Home Client/);
+    expect(status(env).textContent).not.toMatch(/not possible either/);
   });
 
-  // Verifier 19 Nov: the drive must start where the therapist really is before
-  // the block — the last stop before it — not where the block is now.
-  test('coming from a client elsewhere: planned from THAT client, so a 45 min drive in a 40 min window is refused', async () => {
+  test('coming from a client elsewhere: planned from THAT client, never from the report', async () => {
     const JOONDALUP = '7 Far Rd, Joondalup WA 6027';
     const env = makeEnv(Object.assign({ routes: Object.assign({}, routes, { [JOONDALUP + '|' + CV_ADDR]: 45, [JOONDALUP + '|' + HOME_ADDR]: 40 }) }, HOME));
     env.ev(`SESSIONS.J = { id: 'J', day: 'mon', type: 'therapy', startH: 12, startM: 0, endH: 12, endM: 50,
@@ -2003,7 +1982,7 @@ describe('travel earlier, do the block there', () => {
     await chooseLocation(env, CV_ADDR);
     await settled(env);
     expect(status(env).querySelector('[data-route="relocate"]')).toBeNull();
-    expect(status(env).textContent).toMatch(/not possible either: 40 min free before it, the drive needs 45 min/);
+    expect(status(env).textContent).toMatch(/45 min drive from Joon Client/);
   });
 
   test('a report somewhere else with nothing before it: the drive starts from home, not from the report', async () => {
@@ -2012,8 +1991,9 @@ describe('travel earlier, do the block there', () => {
     day(env, Object.assign({}, REPORT, { address: OTHER }));
     await chooseLocation(env, CV_ADDR);
     await settled(env);
-    const btn = status(env).querySelector('[data-route="relocate"]');
-    expect(btn && btn.textContent).toMatch(/Leave Home at 1:10\s?PM/);   // home → client 20 min, not office → client 45
+    expect(status(env).textContent).not.toMatch(/45 min/);   // never planned from the report's office (45 min)
+    expect(status(env).textContent).not.toMatch(/Not enough time/);
+    expect(status(env).querySelector('[data-route="relocate"]')).toBeNull();
   });
 
   test('booking for another therapist: not offered', async () => {
