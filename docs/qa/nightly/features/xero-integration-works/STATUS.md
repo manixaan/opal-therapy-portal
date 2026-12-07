@@ -1,15 +1,15 @@
 # Xero Integration Works
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **tab-unproven** (re-confirmed 2026-12-06 by re-reading the guards and re-running the tests fresh against commit `9e4a09b` — unchanged from the 2026-12-05 audit)
-- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no** — every commit in the window touches invoicing/billing/calendar/nf2f/sync-settings UI polish, not this feature's located files (see "Commits in this window" below)
+- Evidence label: **tab-unproven** (re-confirmed 2026-12-07 by re-reading the guards and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05)
+- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no** — every commit in the window touches invoicing/billing/timesheets/calendar/owner-cal work, not this feature's located files (see "Commits in this window" below)
 - Created (any located code): **yes**
 
 ## Located
 
-- Financial Dashboard: `backend/finance-routes.js` — every route `[requireAuth, requireRole('owner')]` (file header states the frontend hide is cosmetic, the backend check is the real one). Frontend: FINANCE TAB, owner-only (`mockup_v3.html:4655`), `frontend/current/finance.js`.
+- Financial Dashboard: `backend/finance-routes.js` — every route `[requireAuth, requireRole('owner')]` (file header states the frontend hide is cosmetic, the backend check is the real one). Frontend: FINANCE TAB, owner-only nav button (`mockup_v3.html:4649`) and its `id="view-finance"` section banner (`mockup_v3.html:5912`), `frontend/current/finance.js`.
 - Payroll Automation: `backend/onboarding-payroll-routes.js` — every `/api/onboarding/journey/records/:id/payroll-setup*` route `requirePermission('onboarding.payroll')`; backing logic in `backend/xero-payroll-api.js`, `xero-payroll-sync.js`, `xero-payroll-mapping.js`, `xero-payroll-connection.js`, `xero-payroll-db.js`.
-- `backend/accounting-routes.js` — `[requireAuth, requireRole('owner')]` throughout; the OAuth callback route uses `requireAuth` alone but does its own inline `req.user?.role !== 'owner'` check (self-scoped by design, not a missing guard). This is the older, separate Accounting tab (`mockup_v3.html:5833`).
+- `backend/accounting-routes.js` — `[requireAuth, requireRole('owner')]` throughout; the OAuth callback route uses `requireAuth` alone but does its own inline `req.user?.role !== 'owner'` check (self-scoped by design, not a missing guard). This is the older, separate Accounting tab (`mockup_v3.html:5822`).
 
 ## Tests
 
@@ -23,7 +23,7 @@ Both recorded tasks (Financial Dashboard, Payroll Automation) are `todo` — tra
 
 ## Commits in this window touching it
 
-None. The 17 commits since the 2026-12-05 audit (`2d81cc7..9e4a09b`) are all invoicing/billing/calendar/nf2f/sync-settings work (an already-shipped subsystem, not one of the 13 tracker ideas) — none touch `finance-routes.js`, `accounting-routes.js`, `onboarding-payroll-routes.js` or the `xero-payroll-*` files.
+None. The 133 commits since the 2026-12-06 audit (`9e4a09b..df80f88`) are overwhelmingly invoicing/billing/timesheets/calendar/owner-cal work (an already-shipped subsystem, not one of the 13 tracker ideas) — none touch `finance-routes.js`, `accounting-routes.js`, `onboarding-payroll-routes.js` or the `xero-payroll-*` files.
 
 ## Reason
 

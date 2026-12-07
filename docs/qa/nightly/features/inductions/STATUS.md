@@ -1,8 +1,8 @@
 # Inductions
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **proven** (re-confirmed 2026-12-06 by re-reading the guards and re-running the tests fresh against commit `9e4a09b` — unchanged from the 2026-12-05 audit)
-- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no**
+- Evidence label: **proven** (re-confirmed 2026-12-07 by re-reading the guards and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05)
+- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no**
 - Created (any located code): **yes**
 
 ## Located
@@ -16,7 +16,7 @@
 ## Tests
 
 - Unit (7 files — assign-learning-guards, induction-assistant, induction-packs, induction-registry, learning-admin-routes, learning-content, learning-routes): **271/271 pass**.
-- Integration (`DB_NAME=therapy_scheduler_audit_f3`, 4 files — induction-assistant, learning-admin, learning, onboarding-induction): **68/68 pass**.
+- Integration (`DB_NAME=therapy_scheduler_audit`, 4 files — induction-assistant, learning-admin, learning, onboarding-induction): **68/68 pass**.
 - `node --check` on `learning-routes.js`, `induction-assistant-routes.js`: clean. No TODO/FIXME.
 
 ## Open tasks from the tracker
@@ -25,7 +25,7 @@ All three tasks (Induction Playground, Portal Inductions, Splose Inductions) are
 
 ## Commits in this window touching it
 
-None. The 17 commits since the 2026-12-05 audit are all invoicing/billing/calendar-UI work unrelated to this feature.
+None. The 133 commits since the 2026-12-06 audit (`9e4a09b..df80f88`) are overwhelmingly invoicing/billing/timesheets/calendar/owner-cal work unrelated to this feature.
 
 ## Reason
 

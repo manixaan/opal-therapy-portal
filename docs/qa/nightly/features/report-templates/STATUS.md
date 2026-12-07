@@ -1,8 +1,8 @@
 # Report Templates
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **tab-unproven** (re-confirmed 2026-12-06 by re-reading the guards and re-running the tests fresh against commit `9e4a09b` — unchanged from the 2026-12-05 audit)
-- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no**
+- Evidence label: **tab-unproven** (re-confirmed 2026-12-07 by re-reading the guards and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05)
+- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no**
 - Created (any located code): **yes**
 
 ## Located
@@ -14,8 +14,8 @@
 
 ## Tests
 
-- Unit (15 files — fca-docx-engine, fca-frontend-helpers, fca-preview-lifecycle, fca-preview-pages, fca-resolve-scalars, fca-wizard-behaviour, letter-docx-engine, letter-frontend-helpers, letter-template-map, templates-appendices, templates-clinical-maps, templates-export-boundary, templates-frontend-guards, templates-routes, templates-service-agreement-map): **625/626 pass** in the full batch; one flaky failure in `fca-wizard-behaviour.test.js` (a debounce-timing assertion) under heavy concurrent sandbox load, confirmed clean (58/58) on an isolated re-run — a sandbox-load flake, not a defect.
-- Integration (`DB_NAME=therapy_scheduler_audit`): `fca-reports.itest.js`, `progress-note-letters.itest.js`, `templates.itest.js` — **123/123 pass**, independently confirmed twice tonight (once via the research pass, once via a direct re-run against a separate isolated database). **Correction to the record**: the 2026-12-05 brief reported this same three-file combination as "204/204 pass" — that figure does not reproduce tonight and, since nothing in `2d81cc7..9e4a09b` touches any of these files, could not have changed either; 123 is treated as the correct count and 204 as a documentation error in that prior night's audit, not a regression.
+- Unit (15 files — fca-docx-engine, fca-frontend-helpers, fca-preview-lifecycle, fca-preview-pages, fca-resolve-scalars, fca-wizard-behaviour, letter-docx-engine, letter-frontend-helpers, letter-template-map, templates-appendices, templates-clinical-maps, templates-export-boundary, templates-frontend-guards, templates-routes, templates-service-agreement-map): **626/626 pass** tonight, run cleanly in one pass — no flake this time (`fca-wizard-behaviour.test.js`'s debounce-timing assertion, flaky under load on 2026-12-06, passed on the first run tonight).
+- Integration (`DB_NAME=therapy_scheduler_audit`): `fca-reports.itest.js`, `progress-note-letters.itest.js`, `templates.itest.js` — **123/123 pass**, consistent with the 2026-12-06 correction (123, not the 2026-12-05 brief's erroneous 204).
 - `node --check` on `fca-routes.js`, `letter-routes.js`, `templates-routes.js` and their support modules: all clean.
 
 ## Open tasks from the tracker
@@ -24,7 +24,7 @@
 
 ## Commits in this window touching it
 
-None. The 17 commits since the 2026-12-05 audit are all invoicing/billing/calendar-UI work unrelated to this feature.
+None. The 133 commits since the 2026-12-06 audit (`9e4a09b..df80f88`) are overwhelmingly invoicing/billing/timesheets/calendar/owner-cal work unrelated to this feature.
 
 ## Reason
 

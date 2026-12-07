@@ -1,8 +1,8 @@
 # Update Opal Docs Register
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **untouched** (re-confirmed 2026-12-06 — unchanged from the 2026-12-05 audit)
-- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no**
+- Evidence label: **untouched** (re-confirmed 2026-12-07 — unchanged since 2026-12-05)
+- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no**
 - Created (any located code): **no**
 
 ## Located
@@ -20,7 +20,7 @@
 
 ## Commits in this window touching it
 
-None. The 17 commits since the 2026-12-05 audit (`2d81cc7..9e4a09b`) are all invoicing/billing/calendar/nf2f/sync-settings work (an already-shipped subsystem, not one of the 13 tracker ideas) — none relate to this feature.
+None. The 133 commits since the 2026-12-06 audit (`9e4a09b..df80f88`) are overwhelmingly invoicing/billing/timesheets/calendar/owner-cal work (an already-shipped subsystem, not one of the 13 tracker ideas) — none relate to this feature.
 
 ## Reason
 

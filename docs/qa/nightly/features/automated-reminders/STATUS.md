@@ -1,8 +1,8 @@
 # Automated Reminders
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **needs-refinement** (re-confirmed 2026-12-06 by re-reading the guard and re-running the tests fresh against commit `9e4a09b` — unchanged from the 2026-12-05 audit)
-- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no**
+- Evidence label: **needs-refinement** (re-confirmed 2026-12-07 by re-reading the guard and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05)
+- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no**
 - Created (any located code): **yes** (Therapist Snapshot only)
 
 ## Located
@@ -13,8 +13,8 @@
 ## Tests
 
 - Unit: `tests/snapshot-hours.test.js` — **5/5 pass**. No tests exist for client reminders (no code to test).
-- Integration (`DB_NAME=therapy_scheduler_audit_f4`): `tests/integration/snapshot-billable-hours.itest.js`, `snapshot.itest.js` — **9/9 pass**.
-- `node --check snapshot-routes.js`: clean.
+- Integration (`DB_NAME=therapy_scheduler_audit`): `tests/integration/snapshot-billable-hours.itest.js`, `snapshot.itest.js` — **9/9 pass**.
+- `node --check snapshot-routes.js`: clean. No `minimis*` string anywhere in `mockup_v3.html` — the animation checklist item genuinely has no code yet.
 
 ## Open tasks from the tracker
 
@@ -22,7 +22,7 @@ Both tasks (Automated Client Appt Reminders, Therapist Snapshot) are `todo`. Sna
 
 ## Commits in this window touching it
 
-None. The 17 commits since the 2026-12-05 audit (`2d81cc7..9e4a09b`) are all invoicing/billing/calendar/nf2f/sync-settings work — none touch `snapshot-routes.js` or appointment-reminder code (which doesn't exist).
+None. The 133 commits since the 2026-12-06 audit (`9e4a09b..df80f88`) are overwhelmingly invoicing/billing/timesheets/calendar/owner-cal work — none touch `snapshot-routes.js` or appointment-reminder code (which still doesn't exist anywhere in `backend/`).
 
 ## Reason
 

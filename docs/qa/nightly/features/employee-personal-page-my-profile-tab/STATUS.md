@@ -1,8 +1,8 @@
 # Employee Personal Page (My Profile Tab)
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **built-untested** (re-confirmed 2026-12-06 by re-reading the guards and re-running the tests fresh against commit `9e4a09b` — unchanged from the 2026-12-05 audit)
-- Addressed this window (real window: `2d81cc7..9e4a09b`, 17 commits since the 2026-12-05 audit): **no**
+- Evidence label: **built-untested** (re-confirmed 2026-12-07 by re-reading the guards and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05)
+- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no**
 - Created (any located code): **yes**
 
 ## Located
@@ -14,9 +14,9 @@
 ## Tests
 
 - Unit: `credential-extraction.test.js`, `credential-surface-guards.test.js`, `splose-credentials.test.js`, `smart-route-backend.test.js`, `frontend-stage2-guards.test.js`, `frontend-stage3-guards.test.js`, `onboarding-security.test.js` — 7 suites, **434/434 pass**. No dedicated `profile-routes.js` unit test file exists.
-- Integration (`DB_NAME=therapy_scheduler_audit_f2`): `documents.itest.js`, `credential-scans.itest.js` — **25/25 pass**. These, plus `audit.itest.js` (run in earlier nights), exercise `/api/profile/documents` and `/api/profile/credentials`.
+- Integration (`DB_NAME=therapy_scheduler_audit`): `documents.itest.js`, `credential-scans.itest.js` — **25/25 pass**. These exercise `/api/profile/documents` and `/api/profile/credentials`.
 - **Gap, unchanged from prior nights**: no test anywhere exercises `/api/profile/leave` or `/api/profile/cpd` POST/approve/reject — only a permission-prefix unit test touches the URL string. The leave/CPD approval round-trip has zero automated coverage.
-- **New finding tonight (from the weekly full-suite run)**: `tests/integration/readonly-and-hardening.itest.js`'s "D-6/D-7: storage failure behaviour" case — specifically the D-7 half ("unwritable storage → 5xx and the metadata row is rolled back") — fails consistently in this sandbox, reproduced both in the full run and in an isolated re-run. Cause: the test simulates an unwritable storage directory with `fs.chmodSync(dir, 0o000)`, but the test process runs as `root` here, and root bypasses Linux DAC permission checks — so the write succeeds (201) instead of failing, and the assertion that expects >= 500 fails. This is a sandbox/environment artifact, not a `profile-routes.js` code defect — the application code under test was never actually exercised on the failure path. Whether this also silently never-tests in CI depends on whether the CI runner also runs as root; worth a human check (see the brief's "Do this first").
+- **Carried forward, not re-tested tonight** (only runs under the weekly full-suite, and today is not the Sunday deep-run night): `tests/integration/readonly-and-hardening.itest.js`'s D-6/D-7 "storage failure behaviour" case fails under this sandbox because the test process still runs as `root` (`whoami` re-confirmed tonight) and root bypasses the `chmod 0o000` permission denial the test relies on. Environment artifact, not a `profile-routes.js` defect — see the 2026-12-06 brief for the full analysis. Still an open question for whether CI's runner has the same gap.
 - `node --check profile-routes.js`: clean.
 
 ## Open tasks from the tracker
@@ -25,7 +25,7 @@ The single task "Review Portal Structure" is `todo`; its own notes (verbatim, se
 
 ## Commits in this window touching it
 
-None. The 17 commits since the 2026-12-05 audit are all invoicing/billing/calendar-UI work unrelated to this feature.
+None. The 133 commits since the 2026-12-06 audit (`9e4a09b..df80f88`) are overwhelmingly invoicing/billing/timesheets/calendar/owner-cal work unrelated to this feature.
 
 ## Reason
 
