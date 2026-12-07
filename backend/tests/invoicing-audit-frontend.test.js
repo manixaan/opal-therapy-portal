@@ -106,7 +106,8 @@ test('E9: Bulk send keeps its own label after a refusal; nothing ticked is said'
 // ── Round 3 (6 Dec 2026) ──
 test('B203: Dismiss is one request per press — the button is disabled while it is on its way', () => {
   const c = caseBlock('dismiss');
-  expect(c).toMatch(/if \(btn\.disabled\) break;\s*btn\.disabled = true;\s*try \{ await post\('\/issues\/' \+ id \+ '\/dismiss', \{\}\); \} catch \(de\) \{ btn\.disabled = false; throw de; \}/);
+  // fix12 G1-1 keeps the answer (dr) to say when a recipient item stays; still one request per press.
+  expect(c).toMatch(/if \(btn\.disabled\) break;\s*btn\.disabled = true;\s*var dr;\s*try \{ dr = await post\('\/issues\/' \+ id \+ '\/dismiss', \{\}\); \} catch \(de\) \{ btn\.disabled = false; throw de; \}/);
 });
 
 test('B202: a line held by an open item about its session says Held, with the item\'s words', () => {
