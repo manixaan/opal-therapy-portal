@@ -263,3 +263,91 @@ describe('Smart Booking: the picked client\'s early intervention indication', ()
     expect((await request(app).get('/api/early-intervention/clients/k')).status).toBe(401);
   });
 });
+
+describe('master — Swap type round trips and Splose records (G3-1, G3-2, G4-3)', () => {
+  const lines = async eventId => (await db.pool.query(
+    `SELECT component, item_code, description FROM invoice_lines WHERE calendar_event_id = $1 AND line_status = 'ACTIVE' ORDER BY component`, [eventId])).rows;
+
+  test('G3-1: face to face → Telehealth → back is face to face again (no _TH, travel back); a real Teams invite stays online', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const owner = await login(app, 'owner', org.id);
+    const ther = await login(app, 'therapist', org.id);
+    await withSchedule(ther.user, [day(0)]);
+    await profile(owner.agent, 'c1', planManaged('Cara Client', '1980-01-01'));
+    const id = await eventFor(ther.user, { clientId: 'c1', clientName: 'Cara Client', booking: { kind: 'therapy', group: 'direct', clientId: 'c1', clientName: 'Cara Client' } });
+    await run(owner.agent);
+    const before = await lines(id);
+    expect(before.find(l => l.component === 'SESSION').item_code).toBe('15_617_0128_1_3');
+    expect((await ther.agent.post(`/api/events/${id}/swap-type`).send({ kind: 'telehealth' })).status).toBe(200);
+    await run(owner.agent);
+    expect((await lines(id)).find(l => l.component === 'SESSION').item_code).toMatch(/_TH$/);
+    const back = await ther.agent.post(`/api/events/${id}/swap-type`).send({ kind: 'therapy' });
+    expect(back.status).toBe(200);
+    const { rows: [ev] } = await db.pool.query(`SELECT is_teams_meeting FROM events WHERE id = $1`, [id]);
+    expect(ev.is_teams_meeting).toBe(false);
+    await run(owner.agent);
+    expect(await lines(id)).toEqual(before);
+    const { rows: audit } = await db.pool.query(
+      `SELECT after_state FROM billing_audit_events WHERE action = 'event.type_swapped' AND entity_id = $1 ORDER BY created_at`, [id]);
+    expect(audit.map(a => a.after_state.online)).toEqual([true, false]);
+    // An Outlook Teams invite (join link) is online whatever its type.
+    await db.pool.query(`UPDATE events SET is_teams_meeting = TRUE, teams_join_link = 'https://teams.example/join' WHERE id = $1`, [id]);
+    expect((await ther.agent.post(`/api/events/${id}/swap-type`).send({ kind: 'assessment' })).status).toBe(200);
+    expect((await db.pool.query(`SELECT is_teams_meeting FROM events WHERE id = $1`, [id])).rows[0].is_teams_meeting).toBe(true);
+  });
+
+  test('G3-2: a client session swapped to Lunch / PD / Supervision swaps back to the same client', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const owner = await login(app, 'owner', org.id);
+    const ther = await login(app, 'therapist', org.id);
+    await withSchedule(ther.user, [day(0)]);
+    await profile(owner.agent, 'c1', planManaged('Cara Client', '1980-01-01'));
+    const id = await eventFor(ther.user, { clientId: 'c1', clientName: 'Cara Client', booking: { kind: 'therapy', group: 'direct', clientId: 'c1', clientName: 'Cara Client' } });
+    await run(owner.agent);
+    const before = await lines(id);
+    for (const away of ['lunch', 'pd', 'supervision']) {
+      expect((await ther.agent.post(`/api/events/${id}/swap-type`).send({ kind: away })).status).toBe(200);
+      await run(owner.agent);
+      expect(await lines(id)).toEqual([]);
+      const r = await ther.agent.post(`/api/events/${id}/swap-type`).send({ kind: 'therapy' });
+      expect([r.status, r.body.booking && r.body.booking.clientId]).toEqual([200, 'c1']);
+      await run(owner.agent);
+      expect(await lines(id)).toEqual(before);
+    }
+  });
+
+  test('G4-3: a report whose Splose support activity is published, swapped to a session, raises "change it in Splose by hand" — nothing sent or created', async () => {
+    const env = { a: process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES, d: process.env.ENABLE_SPLOSE_DRAFT_SYNC };
+    process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES = 'true'; process.env.ENABLE_SPLOSE_DRAFT_SYNC = 'true';
+    try {
+      const app = buildApp(); const org = await seedOrganisation();
+      const ther = await login(app, 'therapist', org.id);
+      const id = await eventFor(ther.user, { clientId: 'c1', clientName: 'Cara Client', eventType: 'report',
+        booking: { kind: 'fca', group: 'report', clientId: 'c1', clientName: 'Cara Client' } });
+      const { rows: [ev] } = await db.pool.query(`SELECT start_time, end_time FROM events WHERE id = $1`, [id]);
+      await db.pool.query(`UPDATE events SET custom_metadata = custom_metadata || jsonb_build_object('sploseActivities', $2::jsonb) WHERE id = $1`,
+        [id, JSON.stringify({ c1: { id: '7001', start: ev.start_time, end: ev.end_time } })]);
+      const r = await ther.agent.post(`/api/events/${id}/swap-type`).send({ kind: 'therapy' });
+      expect(r.status).toBe(200);
+      expect(r.body.sploseByHand).toBe(1);
+      const q = async () => (await db.pool.query(
+        `SELECT action, status, error, payload FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','failed')`, [id])).rows;
+      let rows = await q();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ action: 'cancel', status: 'failed', payload: expect.objectContaining({ target: 'activity', sploseActivityId: '7001' }) });
+      expect(rows[0].error).toMatch(/by hand/);
+      // A later move of the (now) session keeps the one by-hand item — never silence, never a second copy.
+      await require('../../splose-activity-sync').queueEventChanged(require('../../database'), id, ther.user.id);
+      rows = await q();
+      expect(rows.map(x => x.action)).toEqual(['cancel']);
+      // Swapping a report with nothing in Splose raises nothing.
+      const plain = await eventFor(ther.user, { clientId: 'c1', clientName: 'Cara Client', start: '13:00', eventType: 'report',
+        booking: { kind: 'at-report', group: 'report', clientId: 'c1', clientName: 'Cara Client' } });
+      const r2 = await ther.agent.post(`/api/events/${plain}/swap-type`).send({ kind: 'therapy' });
+      expect([r2.status, r2.body.sploseByHand]).toEqual([200, 0]);
+    } finally {
+      if (env.a === undefined) delete process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES; else process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES = env.a;
+      if (env.d === undefined) delete process.env.ENABLE_SPLOSE_DRAFT_SYNC; else process.env.ENABLE_SPLOSE_DRAFT_SYNC = env.d;
+    }
+  });
+});

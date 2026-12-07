@@ -73,7 +73,7 @@ async function loadEvent(req, dbId, q = db.pool) {
   if (!UUID_RE.test(String(dbId))) return null;
   const { rows: [ev] } = await q.query(
     `SELECT e.id, e.user_id, e.title, e.start_time, e.end_time, e.status, e.event_type, e.client_id, e.client_name,
-            e.custom_metadata, e.is_teams_meeting, u.organisation_id AS owner_org,
+            e.custom_metadata, e.is_teams_meeting, e.teams_join_link, u.organisation_id AS owner_org,
             to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth'))::date, 'YYYY-MM-DD') AS local_date
        FROM events e JOIN users u ON u.id = e.user_id
        LEFT JOIN billing_settings bs ON bs.organisation_id = u.organisation_id
@@ -98,7 +98,9 @@ function eventClients(ev) {
   };
   if (Array.isArray(b.clients)) for (const c of b.clients) if (c) add(c.clientId, c.clientName);
   add(b.clientId, b.clientName);
-  if (!b.group || b.group === 'direct') add(ev.client_id, ev.client_name);
+  // The client link stays on an event swapped to a client-less type (lunch, PD,
+  // supervision), so a swap back — or the panel's Undo — finds its client (G3-2).
+  if (!b.group || b.group === 'direct' || b.group === 'other') add(ev.client_id, ev.client_name);
   return out;
 }
 
@@ -224,12 +226,29 @@ router.post('/api/events/:dbId/swap-type', requireAuth, safe(async (req, res) =>
       booking: b, eventType: plan.eventType, telehealth: kind === 'telehealth',
       clientLink: linkClient ? { id: b.clientId, name: b.clientName || null } : null,
     });
+    // Away from telehealth the event is face to face again (G3-1): the online flag a
+    // telehealth booking set is cleared — unless the event is a real Teams meeting
+    // (an Outlook invite with a join link), which stays online whatever its type.
+    const clearedOnline = kind !== 'telehealth' && !!ev.is_teams_meeting && !ev.teams_join_link;
+    if (clearedOnline) await tx.query(`UPDATE events SET is_teams_meeting = FALSE, updated_at = NOW() WHERE id = $1`, [ev.id]);
     await recordAudit(tx, { orgId: ev.owner_org, actorUserId: req.session.userId, action: 'event.type_swapped',
       entityType: 'event', entityId: ev.id,
-      before: { kind: plan.before ? plan.before.kind || null : null, eventType: ev.event_type },
-      after: { kind: b.kind, eventType: plan.eventType }, reason: 'Calendar event panel — Swap type' });
-    return { status: 200, body: { ok: true, eventId: ev.id, booking: b, eventType: plan.eventType } };
+      before: { kind: plan.before ? plan.before.kind || null : null, eventType: ev.event_type, online: !!ev.is_teams_meeting },
+      after: { kind: b.kind, eventType: plan.eventType, online: kind === 'telehealth' || (!!ev.is_teams_meeting && !clearedOnline) },
+      reason: 'Calendar event panel — Swap type' });
+    return { status: 200, body: { ok: true, eventId: ev.id, booking: b, eventType: plan.eventType },
+      prevKind: plan.before ? plan.before.kind || null : null };
   });
+  if (out.status === 200) {
+    // A support activity Splose holds for the old type no longer matches (G4-3):
+    // it becomes a "change it in Splose by hand" item. Nothing is sent or created.
+    try {
+      out.body.sploseByHand = await require('./splose-activity-sync').queueEventRetyped(db, req.params.dbId, req.session.userId, out.prevKind);
+    } catch (e) {
+      console.error('Swap type: Splose activity check failed:', e.message);
+      out.body.sploseError = 'The type was changed, but its Splose support activity could not be checked. Open Sync → Splose to review it.';
+    }
+  }
   res.status(out.status).json(out.body);
 }));
 

@@ -15799,10 +15799,12 @@ async function performDeleteEvent(id, cascadeIds) {
    The booking leaf names it; the type label is the fallback. */
 function sessionKindLabel(s) {
   const k = s && s.booking && s.booking.kind;
-  const leaf = k && typeof BOOKING_LEAVES === 'object' ? BOOKING_LEAVES[k] : null;
-  // A report or non-face-to-face block booked as Early Intervention says so
-  // (a direct service's `-ei` leaf already names it).
-  if (leaf && leaf.label) return leaf.label + (s.booking.earlyIntervention && !/Early Intervention/.test(leaf.label) ? ' – Early Intervention Under 9' : '');
+  // Early intervention is no longer a type (owner, 7 Dec 2026): it is decided per
+  // client by age and shown on its own row. An older `-ei` booking reads as its
+  // plain type, never "– Early Intervention Under 9" beside a Standard decision (G3-10).
+  const baseKind = k && typeof BOOKING_LEAVES === 'object' && /-ei$/.test(k) && BOOKING_LEAVES[k.replace(/-ei$/, '')] ? k.replace(/-ei$/, '') : k;
+  const leaf = baseKind && typeof BOOKING_LEAVES === 'object' ? BOOKING_LEAVES[baseKind] : null;
+  if (leaf && leaf.label) return leaf.label;
   // Flights are booked by flights.js, not from the leaf catalogue; their
   // category is Travel, but a flight is not "Travel (billable)" (20 Nov 2026).
   if (k === 'flight') return 'Flight';
@@ -16025,7 +16027,15 @@ function openBlockDetail(id, opts) {
   // to or from it. One button flips it; the calendar redraws and the invoice re-prices.
   if ((s.patientId || s.clientId) && s.dbId && !s.cancelled && !(typeof isTravelBlock === 'function' && isTravelBlock(s))) {
     const _online = !!(s.travel && s.travel.online);
-    parts.push(`<button type="button" class="btn${_online ? ' primary' : ''}" aria-pressed="${_online}" title="${_online ? 'Online session — no travel to or from it. Click for face to face.' : 'Mark as an online session — no travel to or from it.'}" onclick="setSessionOnline('${id}', ${!_online})">${_online ? 'Online ✓' : 'Make online'}</button>`);
+    // Online by what it is — a Teams meeting, a telehealth booking, desk work
+    // (travel.js isOnlineSession) — not by the toggle: the toggle would change
+    // nothing, so the panel says so instead of offering it (G2-5).
+    const _byType = typeof isOnlineSession === 'function' && isOnlineSession(Object.assign({}, s, { travel: Object.assign({}, s.travel || {}, { online: false }) }));
+    if (_byType) {
+      parts.push(`<button type="button" class="btn primary bd-online-bytype" aria-pressed="true" aria-disabled="true" disabled title="Online by its type (Teams meeting, telehealth or desk work) — no travel to or from it. Swap type to make it face to face.">Online ✓</button>`);
+    } else {
+      parts.push(`<button type="button" class="btn${_online ? ' primary' : ''}" aria-pressed="${_online}" title="${_online ? 'Online session — no travel to or from it. Click for face to face.' : 'Mark as an online session — no travel to or from it.'}" onclick="setSessionOnline('${id}', ${!_online})">${_online ? 'Online ✓' : 'Make online'}</button>`);
+    }
   }
   // Reschedule = the time editor above (U-02): only where that editor exists.
   if (_movableTime) {
@@ -16166,6 +16176,9 @@ async function bdSwapGo(id) {
     if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
     s.booking = j.booking;
     showToast('Type changed', `${oldLabel} is now ${BOOKING_LEAVES[kind].label} — the same appointment; its invoice follows.`);
+    // Its Splose support activity no longer matches (G4-3): say where to fix it.
+    if (j.sploseError) showToast('Check Splose', j.sploseError, 'warn');
+    else if (j.sploseByHand) showToast('Change in Splose by hand', 'Splose still has a support activity for the old type. Remove it in Splose, then press Done in Splose under Sync → Splose.', 'warn');
     if (window.OpalUndo && oldKind && BD_SWAP_KINDS.indexOf(oldKind) >= 0) {
       OpalUndo.register({ group: 'calendar', label: 'Swap type — ' + oldLabel, undo: async () => {
         const u = await fetch(`/api/events/${encodeURIComponent(s.dbId)}/swap-type`, {
@@ -16204,21 +16217,30 @@ async function bdLoadEi(id) {
   box.innerHTML = j.clients.map(c => {
     const on = c.effective === true;
     const why = c.override !== null ? 'set here (overrides the age rule: ' + RULE[c.rule] + ')' : RULE[c.rule];
-    return `<div class="bd-ei-client" data-client="${escapeHtml(c.clientId)}" data-rule="${c.rule}" data-orig="${on ? 1 : 0}" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;">
+    // Not decided (no date of birth): the tick starts in between, so either answer
+    // — Early intervention or Standard — is a change to confirm (G3-7).
+    const orig = c.effective === null ? 'none' : on ? '1' : '0';
+    return `<div class="bd-ei-client" data-client="${escapeHtml(c.clientId)}" data-rule="${c.rule}" data-orig="${orig}" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;">
       <label style="display:inline-flex;gap:6px;align-items:center;font-size:12.5px;cursor:pointer;">
         <input type="checkbox" ${on ? 'checked' : ''} onchange="bdEiChanged('${id}', this)" aria-label="Early intervention for ${escapeHtml(c.clientName || 'client')}">
-        ${j.clients.length > 1 ? escapeHtml(c.clientName || 'Client') + ' · ' : ''}${on ? 'Early intervention' : (c.effective === null ? 'Not decided' : 'Standard')}
+        <span class="bd-ei-word">${j.clients.length > 1 ? escapeHtml(c.clientName || 'Client') + ' · ' : ''}${on ? 'Early intervention' : (c.effective === null ? 'Not decided' : 'Standard')}</span>
       </label>
       <span style="font-size:11.5px;color:var(--ink-soft);">${escapeHtml(why)}</span>
-      <button type="button" class="btn btn-xs primary bd-ei-confirm" hidden onclick="bdEiConfirm('${id}', this)">Confirm the change</button>
+      <button type="button" class="btn btn-xs primary bd-ei-confirm" style="display:none" onclick="bdEiConfirm('${id}', this)">Confirm the change</button>
     </div>`;
   }).join('');
+  box.querySelectorAll('.bd-ei-client[data-orig="none"] input[type="checkbox"]').forEach(cb => { cb.indeterminate = true; });
   rowEl.hidden = false;
 }
+// "Confirm the change" shows only when the tick differs from what is saved. The
+// .btn class sets a display, so the [hidden] attribute could not hide it (G3-5).
 function bdEiChanged(id, cb) {
   const wrap = cb.closest('.bd-ei-client'); if (!wrap) return;
   const btn = wrap.querySelector('.bd-ei-confirm');
-  if (btn) btn.hidden = (cb.checked ? '1' : '0') === wrap.dataset.orig;
+  const changed = wrap.dataset.orig === 'none' ? true : (cb.checked ? '1' : '0') !== wrap.dataset.orig;
+  if (btn) btn.style.display = changed ? '' : 'none';
+  const word = wrap.querySelector('.bd-ei-word');
+  if (word && wrap.dataset.orig === 'none') word.textContent = word.textContent.replace(/(Not decided|Early intervention|Standard)$/, cb.checked ? 'Early intervention' : 'Standard');
 }
 async function bdEiConfirm(id, btn) {
   const s = SESSIONS[id], wrap = btn.closest('.bd-ei-client');
@@ -24664,6 +24686,11 @@ function bspSelectDay(day) {
   document.querySelectorAll('.bsp-day-chip').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.day === day);
   });
+  // The early intervention tag is the age rule on the booking's day: a new day asks again (G3-6).
+  const picked = document.querySelector('#patient-list .patient-card.selected');
+  if (picked && typeof BOOKING_STATE === 'object' && BOOKING_STATE.selectedPatient && typeof bookingEiIndicate === 'function') {
+    bookingEiIndicate(BOOKING_STATE.selectedPatient, picked);
+  }
   _bspUpdateLivePreview();
   _bspDirty = true;
 }

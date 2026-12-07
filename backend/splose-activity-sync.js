@@ -256,19 +256,52 @@ async function queueNf2f(db, eventId, actorId, deps = defaultDeps()) {
   })), actorId);
 }
 
+/** Patient ids this event holds in Splose (published) or has queued as an activity. */
+async function heldPatients(db, ev) {
+  const { rows } = await db.pool.query(
+    `SELECT DISTINCT payload->>'patientId' AS pid FROM splose_sync_queue
+      WHERE event_id = $1 AND status IN ('pending', 'failed') AND payload->>'target' = 'activity'`, [ev.id]);
+  return [...new Set([...Object.keys(published(ev)), ...rows.map(r => r.pid).filter(Boolean)])];
+}
+
+/**
+ * The event is no longer the kind of work its Splose activities record (Swap
+ * type in place — G4-3): every activity it holds or has queued is cancelled —
+ * a published one becomes a "change it in Splose by hand" item, a queued one
+ * is dropped. Nothing new is created from a swap (it is a local edit).
+ * `prevKind` is the booking kind before the swap.
+ */
+async function queueEventRetyped(db, eventId, actorId, prevKind, deps = defaultDeps()) {
+  const ev = await loadEvent(db, eventId);
+  if (!ev || ev.is_deleted) return 0;
+  const kind = (bookingOf(ev) || {}).kind || null;
+  if (kind === prevKind) return 0;
+  if (!deps.flags.isSploseActivitiesEnabled()) return 0;
+  const pids = await heldPatients(db, ev);
+  if (!pids.length) return 0;
+  return reconcile(db, deps, ev, pids.map(pid => ({ patientId: pid, start: ev.start_time, end: null })), actorId);
+}
+
 /** The event moved or changed: re-derive what Splose should hold. */
 async function queueEventChanged(db, eventId, actorId, deps = defaultDeps()) {
   const ev = await loadEvent(db, eventId);
   const g = activityGroup(ev);
   if (g === 'report') return queueReport(db, eventId, actorId, deps);
   if (g === 'nf2f') return queueNf2f(db, eventId, actorId, deps);
-  return 0;
+  // No longer a support activity (swapped to another type) but Splose still
+  // holds one for it: Splose has to be told by hand (G4-3), never silence.
+  if (!ev || ev.is_deleted || !deps.flags.isSploseActivitiesEnabled()) return 0;
+  const pids = await heldPatients(db, ev);
+  if (!pids.length) return 0;
+  return reconcile(db, deps, ev, pids.map(pid => ({ patientId: pid, start: ev.start_time, end: null })), actorId);
 }
 
 /** The event was deleted: every activity it holds or has queued is cancelled. */
 async function queueEventDeleted(db, eventId, actorId, deps = defaultDeps()) {
   const ev = await loadEvent(db, eventId);
-  if (!ev || !activityGroup(ev)) return 0;
+  // Its current type may no longer be one (swapped since it was published, G4-3):
+  // what it holds in Splose decides.
+  if (!ev || (!activityGroup(ev) && !Object.keys(published(ev)).length)) return 0;
   if (!deps.flags.isSploseActivitiesEnabled()) return 0;
   const prefs = await deps.syncPrefs.effectiveOrNull(db, ev.user_id);
   if (!deps.syncPrefs.allowsLinked(prefs, 'portal_to_splose', { manual: true })) return 0;
@@ -282,5 +315,5 @@ async function queueEventDeleted(db, eventId, actorId, deps = defaultDeps()) {
 module.exports = {
   REPORT_KINDS, NF2F_ACTIVITY_KINDS, SERVICE_HINT,
   activityGroup, serviceForKind, nf2fParts, isByHand, byHandMessage, markDoneByHand,
-  queueReport, queueNf2f, queueEventChanged, queueEventDeleted,
+  queueReport, queueNf2f, queueEventChanged, queueEventDeleted, queueEventRetyped,
 };

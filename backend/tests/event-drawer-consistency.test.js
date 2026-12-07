@@ -62,7 +62,8 @@ describe('one title for tile and drawer', () => {
     ['direct service', { title: 'Client Appointment — Jo Bloggs', type: 'therapy', categories: ['Client Appointments'], clientName: 'Jo Bloggs', ...B('telehealth', 'direct', { clientName: 'Jo Bloggs' }) },
       'Client Appointment — Jo Bloggs', 'Telehealth Therapy Session'],
     ['EI direct service', { title: 'Client Appointment — Jo Bloggs', type: 'therapy', clientName: 'Jo Bloggs', ...B('therapy-ei', 'direct') },
-      'Client Appointment — Jo Bloggs', 'Therapy Session – Early Intervention Under 9'],
+      // Early intervention is decided by age, per client, not a type (owner, 7 Dec 2026; G3-10).
+      'Client Appointment — Jo Bloggs', 'Therapy Session'],
     ['report', { title: 'Progress Report — Ann Lee', type: 'report', categories: ['Report Writing'], ...B('progress-report', 'report', { clientName: 'Ann Lee' }) },
       'Progress Report — Ann Lee', 'Progress Report'],
     ['case management, type report', { title: 'Case Management — Ann Lee', type: 'report', ...B('case-management', 'nf2f', { clients: [{ clientName: 'Ann Lee' }] }) },
@@ -100,7 +101,9 @@ describe('one title for tile and drawer', () => {
   test('every Smart Booking leaf is named by its own label', () => {
     const leaves = new Function(declSrc(/var BOOKING_LEAVES = \{[\s\S]*?\n\};/) + '\nreturn BOOKING_LEAVES;')();
     for (const [kind, leaf] of Object.entries(leaves)) {
-      expect(F.sessionKindLabel({ type: 'admin', categories: ['Admin'], booking: { kind } })).toBe(leaf.label);
+      // An older `-ei` booking reads as its plain type (G3-10).
+      const plain = /-ei$/.test(kind) && leaves[kind.replace(/-ei$/, '')] ? leaves[kind.replace(/-ei$/, '')] : leaf;
+      expect(F.sessionKindLabel({ type: 'admin', categories: ['Admin'], booking: { kind } })).toBe(plain.label);
     }
   });
 
