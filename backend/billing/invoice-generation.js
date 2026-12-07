@@ -1213,7 +1213,9 @@ class DraftBook {
     } else {
       const number = await Settings.allocateInvoiceNumber(this.tx, this.orgId);
       const issue = S.todayInTz(this.ctx.tz, this.ctx.now);
-      const terms = profile && profile.payment_terms_days != null ? Number(profile.payment_terms_days) : this.ctx.settings.paymentTermsDays;
+      // Due 7 days after issue, always (owner, 7 Dec 2026): payment terms no longer move it.
+      // Sending it re-issues it that day (invoice-lifecycle stampSendDates).
+      const terms = 7;
       const { rows: [inv] } = await this.tx.query(
         `INSERT INTO invoices (organisation_id, invoice_number, run_id, trip_id, client_id, billing_profile_id, payer_key,
             issue_date, due_date, period_start, period_end, status, tax_treatment, created_by_user_id)

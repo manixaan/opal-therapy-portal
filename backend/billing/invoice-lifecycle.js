@@ -36,6 +36,12 @@ const { UPDATABLE_SQL } = require('./invoice-generation');
 
 const EDITABLE_STATUSES = ['DRAFT', 'NEEDS_ATTENTION'];
 const FINAL_STATUSES = ['READY', 'SENT', 'PART_PAID', 'PAID'];
+/**
+ * An invoice is due 7 days after it is issued, always — whatever the client's
+ * or payer's payment terms say — and it is issued the day it is first sent
+ * (owner, 7 Dec 2026). Drafts show the same: due = issue + 7.
+ */
+const DUE_DAYS = 7;
 
 function err(status, message, code) { return Object.assign(new Error(message), { status, code }); }
 const ymd = v => (v == null ? null : (typeof v === 'string' ? v.slice(0, 10) : new Date(v).toISOString().slice(0, 10)));
@@ -538,23 +544,26 @@ async function updateDraftHeaderTx(tx, { orgId, userId, invoiceId, patch, profil
     const before = {}; const after = {};
     const set = (col, v) => { params.push(v); sets.push(`${col} = $${params.length}`); before[col] = inv[col]; after[col] = v; };
     if ('notes' in patch) set('notes', patch.notes ? String(patch.notes).slice(0, 2000) : null);
-    // Real days only, and never due before issued (audit A4/A9): a clear refusal, nothing saved.
-    if ('dueDate' in patch) {
-      if (!patch.dueDate) throw err(400, 'Enter a due date — an invoice always has one', 'DATE_REQUIRED');
-      if (!S.isYmd(patch.dueDate)) throw err(400, 'Enter a real due date', 'BAD_DATE');
-      set('due_date', patch.dueDate);
-    }
+    // Real days only (audit A4/A9): a clear refusal, nothing saved. The due date is
+    // never typed: it is always 7 days after the issue date (owner, 7 Dec 2026).
     if ('issueDate' in patch) {
       if (!patch.issueDate) throw err(400, 'Enter an issue date — an invoice always has one', 'DATE_REQUIRED');
       if (!S.isYmd(patch.issueDate)) throw err(400, 'Enter a real issue date', 'BAD_DATE');
-      set('issue_date', patch.issueDate);
+    }
+    if ('dueDate' in patch) {
+      if (!patch.dueDate) throw err(400, 'Enter a due date — an invoice always has one', 'DATE_REQUIRED');
+      if (!S.isYmd(patch.dueDate)) throw err(400, 'Enter a real due date', 'BAD_DATE');
     }
     if ('dueDate' in patch || 'issueDate' in patch) {
       // The saved dates as text (a DATE read through a JS Date can shift a day outside UTC).
       const { rows: [cur] } = await tx.query(`SELECT to_char(issue_date,'YYYY-MM-DD') AS i, to_char(due_date,'YYYY-MM-DD') AS d FROM invoices WHERE id = $1`, [invoiceId]);
       const issue = 'issueDate' in patch ? patch.issueDate : cur.i;
-      const due = 'dueDate' in patch ? patch.dueDate : cur.d;
-      if (issue && due && due < issue) throw err(400, `The due date cannot be before the issue date (${S.displayDate(issue)})`, 'DUE_BEFORE_ISSUE');
+      const due = S.addDays(issue, DUE_DAYS);
+      if ('dueDate' in patch && patch.dueDate !== due) {
+        throw err(400, `An invoice is always due 7 days after its issue date (${S.displayDate(due)}) — change the issue date instead`, 'DUE_FIXED');
+      }
+      if ('issueDate' in patch) set('issue_date', issue);
+      if (cur.d !== due) set('due_date', due);
     }
     const recipientKeys = ['payerName', 'payerEmail', 'payerReference', 'payerAddress', 'payerType'];
     let reason = null;
@@ -749,7 +758,7 @@ async function finaliseStep(step, fn) {
  * Rendered outside the lock, stored under it only if nothing moved meanwhile.
  * Returns the stored document, or null when there is nothing to make.
  */
-async function ensureFinalPdf({ pool = defaultPool, orgId, userId, invoiceId }) {
+async function ensureFinalPdf({ pool = defaultPool, orgId, userId, invoiceId, reason = 'The calendar updated this finalised, unsent invoice' }) {
   const { rows: [pre] } = await pool.query(
     `SELECT i.status, i.total, EXISTS (SELECT 1 FROM invoice_documents d WHERE d.invoice_id = i.id AND d.is_final) AS has_final
        FROM invoices i WHERE i.id = $1 AND i.organisation_id = $2`, [invoiceId, orgId]);
@@ -764,9 +773,44 @@ async function ensureFinalPdf({ pool = defaultPool, orgId, userId, invoiceId }) 
     if (has) return null;
     const doc = await storeDocument(tx, orgId, userId, inv, bytes, true);
     await recordAudit(tx, { orgId, actorUserId: userId || null, action: 'invoice.final_pdf_remade', entityType: 'invoice', entityId: invoiceId, invoiceId,
-      after: { total: inv.total, documentSha256: doc.sha256, version: doc.version }, reason: 'The calendar updated this finalised, unsent invoice' });
+      after: { total: inv.total, documentSha256: doc.sha256, version: doc.version }, reason });
     return doc;
   });
+}
+
+/**
+ * The first send of a finalised invoice — email, SMS or Mark sent — issues it
+ * that day (practice timezone) and makes it due 7 days later (owner, 7 Dec
+ * 2026). Done BEFORE its Xero copy is made, so Xero carries the same dates,
+ * and its final PDF is retired so it is made again with them. Only an invoice
+ * that has not gone out and that Xero does not (and may not) hold: a resend,
+ * or a copy Xero already has with its dates, keeps them. Audited.
+ * Returns { changed, issueDate, dueDate } (changed false: nothing to do).
+ */
+async function stampSendDatesTx(tx, { orgId, userId, invoiceId, via }) {
+  const { rows: [inv] } = await tx.query(
+    `SELECT i.id, i.status, to_char(i.issue_date,'YYYY-MM-DD') AS issue, to_char(i.due_date,'YYYY-MM-DD') AS due,
+            ${UPDATABLE_SQL('i')} AS unsent, COALESCE(bs.timezone, 'Australia/Perth') AS tz
+       FROM invoices i LEFT JOIN billing_settings bs ON bs.organisation_id = i.organisation_id
+      WHERE i.id = $1 AND i.organisation_id = $2 FOR UPDATE OF i`, [invoiceId, orgId]);
+  if (!inv || inv.status !== 'READY' || !inv.unsent) return { changed: false };
+  const issue = S.todayInTz(inv.tz);
+  const due = S.addDays(issue, DUE_DAYS);
+  if (inv.issue === issue && inv.due === due) return { changed: false, issueDate: issue, dueDate: due };
+  await tx.query(`UPDATE invoices SET issue_date = $2::date, due_date = $3::date, updated_at = NOW() WHERE id = $1`, [invoiceId, issue, due]);
+  // The final PDF shows the old dates: kept as history, made again (ensureFinalPdf).
+  await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
+  await recordAudit(tx, { orgId, actorUserId: userId || null, action: 'invoice.send_dates_set', entityType: 'invoice', entityId: invoiceId, invoiceId,
+    before: { issueDate: inv.issue, dueDate: inv.due }, after: { issueDate: issue, dueDate: due, via: via || 'manual' },
+    reason: 'Issued the day it is first sent; due 7 days later' });
+  return { changed: true, issueDate: issue, dueDate: due };
+}
+
+/** The same in its own transaction, then the final PDF made again with the new dates. */
+async function stampSendDates({ pool = defaultPool, orgId, userId, invoiceId, via }) {
+  const out = await withTx(pool, tx => stampSendDatesTx(tx, { orgId, userId, invoiceId, via }));
+  if (out.changed) await ensureFinalPdf({ pool, orgId, userId, invoiceId, reason: 'Issued the day it was sent: made again with its issue and due dates' });
+  return out;
 }
 
 /** Labels of the open BLOCKING items that hold an unsent invoice (the same three sets as NEEDS_ATTENTION_SQL). */
@@ -859,21 +903,27 @@ async function recordPayment({ pool = defaultPool, orgId, userId, invoiceId, inp
 }
 
 async function markSent({ pool = defaultPool, orgId, userId, invoiceId, sentTo, via }) {
-  return withTx(pool, async tx => {
+  const out = await withTx(pool, async tx => {
     const inv = await lockInvoice(tx, orgId, invoiceId);
     if (!['READY', 'SENT', 'PART_PAID', 'PAID'].includes(inv.status)) throw err(409, 'Finalise the invoice before sending it', 'NOT_FINAL');
     const status = inv.status === 'READY' ? 'SENT' : inv.status;
     const firstVia = String(via || 'manual').startsWith('email') ? 'email' : (via === 'sms' ? 'sms' : 'manual');
     // Marked sent by hand: held like email, SMS and the Xero copy (audit B303). An email or SMS that has
     // already gone out is recorded whatever happened since its claim.
-    if (firstVia === 'manual' && inv.status === 'READY') await assertNotHeld(tx, inv);
+    let stamped = { changed: false };
+    if (firstVia === 'manual' && inv.status === 'READY') {
+      await assertNotHeld(tx, inv);
+      stamped = await stampSendDatesTx(tx, { orgId, userId, invoiceId, via: 'manual' });
+    }
     await tx.query(`UPDATE invoices SET sent_status = 'SENT', sent_at = COALESCE(CASE WHEN sent_status = 'SENT' THEN sent_at END, NOW()), sent_to = $2, status = $3,
                            sent_via = COALESCE(sent_via, $4), updated_at = NOW() WHERE id = $1`,
       [invoiceId, sentTo ? String(sentTo).slice(0, 255) : null, status, firstVia]);
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.sent', entityType: 'invoice', entityId: invoiceId, invoiceId,
       before: { status: inv.status, sentStatus: inv.sent_status }, after: { status, sentStatus: 'SENT', via: via || 'manual', sentTo: sentTo || null } });
-    return { status };
+    return { status, stamped: stamped.changed };
   });
+  if (out.stamped) await ensureFinalPdf({ pool, orgId, userId, invoiceId, reason: 'Issued the day it was sent: made again with its issue and due dates' });
+  return { status: out.status };
 }
 
 /**
@@ -938,6 +988,7 @@ async function emailInvoice({ pool = defaultPool, orgId, userId, invoiceId, to, 
   if (!recipient || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipient)) throw err(400, 'No valid recipient email address', 'NO_EMAIL');
   if (typeof email.isEmailConfigured === 'function' && !email.isEmailConfigured()) return { sent: false, reason: 'EMAIL_NOT_CONFIGURED' };
   await assertNotHeld(pool, pre);   // before Xero is given a copy
+  await stampSendDates({ pool, orgId, userId, invoiceId, via: 'email' });   // before Xero is given a copy
   if (hooks.beforeEmail) await hooks.beforeEmail({ pool, orgId, userId, invoiceId });
   const inv = await claimSend({ pool, orgId, invoiceId, resend, batchId });
   let result;
@@ -1004,6 +1055,7 @@ async function sendBatch({ pool = defaultPool, orgId, userId, ids, mailer, pause
       if (!inv.payer_email) { results.push({ ...base, outcome: 'skipped', code: 'NO_EMAIL', message: 'No email address for the payer' }); continue; }
       try {
         if (EDITABLE_STATUSES.includes(inv.status)) await finalise({ pool, orgId, userId, invoiceId: id });
+        await stampSendDates({ pool, orgId, userId, invoiceId: id, via: 'email' });   // before the Xero copy
         if (hooks.beforeEmail) await hooks.beforeEmail({ pool, orgId, userId, invoiceId: id });
         const r = await emailInvoice({ pool, orgId, userId, invoiceId: id, mailer: email, batchId });
         if (!r.sent) results.push({ ...base, outcome: 'failed', code: r.reason, message: 'Email is not set up' });
@@ -1143,5 +1195,5 @@ module.exports = {
   voidAndReissue, ensureFinalPdf, NUMBER_ORDER, HELD_SQL, assertNotHeld, blockingItems,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, updateDraftHeaderTx, profileSnapshot, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
-  voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided,
+  voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided, stampSendDates, stampSendDatesTx, DUE_DAYS,
 };

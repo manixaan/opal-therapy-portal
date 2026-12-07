@@ -1113,7 +1113,8 @@
         : '<b>Invoice to</b>' + (inv.payer_name ? esc(inv.payer_name) : '<span style="color:#c2412e">Recipient not set</span>') + (inv.payer_reference ? '<br>Ref: ' + esc(inv.payer_reference) : '') + (inv.payer_email ? '<br>' + esc(inv.payer_email) : '') + '</div>') +
       '<div><b>From</b>' + esc(biz.name || 'Opal Therapy') + '<b>ABN</b>' + (biz.abn ? esc(biz.abn) : '<span style="color:#c2412e">Not set — Billing settings</span>') + '<b>Provider</b>' + esc(inv.practitioner_names || '—') + '</div>' +
       '<div><b>Invoice #</b>' + esc(inv.invoice_number) + '<b>Issue date</b>' + (editing ? '<input type="date" class="inv-ce-date" data-hdr="issueDate" value="' + esc(inv.issue_date || '') + '">' : dmy(inv.issue_date)) +
-      '<b>Due date</b>' + (editing ? '<input type="date" class="inv-ce-date" data-hdr="dueDate" value="' + esc(inv.due_date || '') + '">' : dmy(inv.due_date)) + '</div></div>' +
+      // Due 7 days after issue, always (owner, 7 Dec 2026): never typed; sending it issues it that day.
+      '<b>Due date</b>' + dmy(inv.due_date) + (editing ? ' <span class="inv-dim">(7 days after issue)</span>' : '') + '</div></div>' +
       '<table><thead><tr><th>Item code</th><th>Description</th><th class="num">Unit price</th><th class="num">Quantity</th><th class="num">GST</th><th class="num">Amount AUD</th><th></th></tr></thead><tbody id="inv-line-body">' + (lineRows || '<tr><td colspan="7" class="inv-empty">No lines.</td></tr>') + '</tbody></table>' +
       (editing ? '<div style="margin-top:8px"><button class="mini" type="button" data-inv="add-line-inline">+ Add line</button> <span id="inv-save-state" class="inv-dim" aria-live="polite"></span></div>' : '') +
       '<div class="totals"><div><span>Subtotal</span><span>' + money(inv.subtotal) + '</span></div><div><span>' + (inv.tax_treatment === 'GST_10_EXCLUSIVE' ? 'GST 10%' : 'GST (GST-free)') + '</span><span>' + money(inv.gst_total) + '</span></div>' +
@@ -1743,7 +1744,6 @@
         '<label>Invoice to (plan manager / payer)<input name="payerName" value="' + esc(p.payer_name || '') + '">' + (p.payer_source_detail ? '<span class="inv-dim">From ' + esc(p.payer_source_detail) + '</span>' : '') + '</label>' +
         '<label>Payer email<input type="email" name="payerEmail" value="' + esc(p.payer_email || '') + '"></label>' +
         '<label>Payer reference<input name="payerReference" value="' + esc(p.payer_reference || '') + '"></label>' +
-        '<label>Payment terms (days, blank = default)<input type="number" min="0" max="365" name="paymentTermsDays" value="' + esc(p.payment_terms_days == null ? '' : p.payment_terms_days) + '"></label>' +
         '<label class="wide">Client service address (used for MMM)<input name="serviceAddress" value="' + esc(p.service_address || '') + '"></label>' +
         '<label class="wide">Payer billing address<textarea name="payerAddress">' + esc(p.payer_address || '') + '</textarea></label>' +
         '<label class="wide">Participant billing address<textarea name="participantBillingAddress">' + esc(p.participant_billing_address || '') + '</textarea></label>' +
@@ -1981,7 +1981,7 @@
       '<label>Invoice prefix<input name="invoicePrefix" value="' + esc(s.invoicePrefix) + '"></label>' +
       '<label>Next invoice number<input type="number" min="1" name="nextInvoiceNumber" value="' + esc(s.nextInvoiceNumber) + '"></label>' +
       '<label>Number padding (digits)<input type="number" min="0" max="10" name="invoiceNumberPadding" value="' + esc(s.invoiceNumberPadding) + '"></label>' +
-      '<label>Default payment terms (days)<input type="number" min="0" max="365" name="paymentTermsDays" value="' + esc(s.paymentTermsDays) + '"></label>' +
+      '<label>Payment terms<span class="inv-dim">Every invoice is due 7 days after it is sent.</span></label>' +
       '<label>Business name<input name="businessName" value="' + esc(s.businessName || '') + '" placeholder="' + esc(o.name || 'Opal Therapy') + '"></label>' +
       '<label>ABN<input name="abn" value="' + esc(s.abn || '') + '" placeholder="11 digits"></label>' +
       '<label>Business email<input name="businessEmail" value="' + esc(s.businessEmail || '') + '" placeholder="' + esc(o.businessEmail || '') + '"></label>' +
@@ -2702,7 +2702,7 @@
         }
         case 'edit-header': {
           var iv = state.detail.invoice;
-          modal('Edit draft ' + iv.invoice_number, '<form class="inv-form" id="inv-hdr-form"><label>Issue date<input type="date" name="issueDate" value="' + esc(iv.issue_date) + '"></label><label>Due date<input type="date" name="dueDate" value="' + esc(iv.due_date || '') + '"></label>' +
+          modal('Edit draft ' + iv.invoice_number, '<form class="inv-form" id="inv-hdr-form"><label>Issue date<input type="date" name="issueDate" value="' + esc(iv.issue_date) + '"></label><label>Due date<span class="inv-dim">7 days after the issue date. Sending the invoice issues it that day.</span></label>' +
             '<label class="wide">Notes (printed)<textarea name="notes">' + esc(iv.notes || '') + '</textarea></label>' +
             '<label>Invoice to<input name="payerName" value="' + esc(iv.payer_name || '') + '"></label><label>Payer email<input name="payerEmail" value="' + esc(iv.payer_email || '') + '"></label><label>Payer reference<input name="payerReference" value="' + esc(iv.payer_reference || '') + '"></label>' +
             '<label class="wide">Reason (required if the recipient changes)<input name="reason"></label></form><div class="inv-note">A recipient corrected here applies to this draft only; correct the client\'s billing profile so future invoices follow.</div><div id="inv-hdr-msg"></div>',
@@ -2711,7 +2711,6 @@
         }
         case 'save-header': {
           var hf = document.getElementById('inv-hdr-form'), cur = state.detail.invoice, b = { issueDate: hf.elements.issueDate.value, notes: hf.elements.notes.value };
-          if (hf.elements.dueDate.value) b.dueDate = hf.elements.dueDate.value;
           ['payerName', 'payerEmail', 'payerReference'].forEach(function (k) {
             var col = { payerName: 'payer_name', payerEmail: 'payer_email', payerReference: 'payer_reference' }[k];
             if ((hf.elements[k].value || '') !== (cur[col] || '')) b[k] = hf.elements[k].value;

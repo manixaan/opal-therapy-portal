@@ -158,6 +158,8 @@ async function sendSms({ pool, orgId, userId, invoiceId, to, text, hooks = {} })
     if (pre.sent_status === 'SENT' || pre.sms_status === 'SENT') throw err(409, 'This invoice has already been sent', 'ALREADY_SENT');
     await Life().assertNotHeld(pool, { id: invoiceId, status: pre.status });
   }
+  // Issued the day it is first sent, due 7 days later — before Xero is given its copy (owner, 7 Dec 2026).
+  await Life().stampSendDates({ pool, orgId, userId, invoiceId, via: 'sms' });
   // Every sent invoice is copied to Xero once, whichever way it goes out (audit D8):
   // the same hook as email, before anything is sent; Xero refusing stops the SMS.
   if (hooks.beforeEmail) await hooks.beforeEmail({ pool, orgId, userId, invoiceId });

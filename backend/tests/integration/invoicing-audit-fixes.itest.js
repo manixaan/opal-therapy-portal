@@ -752,7 +752,7 @@ describe('A4/A9/E8 — impossible values are refused clearly, never a 500', () =
       r = await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ dueDate: '2026-13-45' });
       expect(r.status).toBe(400); expect(r.body.code).toBe('BAD_DATE');
       r = await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ dueDate: '1999-01-01' });
-      expect(r.status).toBe(400); expect(r.body.code).toBe('DUE_BEFORE_ISSUE');
+      expect(r.status).toBe(400); expect(r.body.code).toBe('DUE_FIXED');   // due is always issue + 7 (owner, 7 Dec 2026)
       r = await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ dueDate: '' });
       expect(r.status).toBe(400); expect(r.body.code).toBe('DATE_REQUIRED');
       expect((await agent.post('/api/invoicing/runs').send({ from: '2026-02-30', to: '2026-03-02' })).status).toBe(400);
