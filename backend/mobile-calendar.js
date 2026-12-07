@@ -58,6 +58,8 @@ function canMoveEvent(ev, userId, now = new Date()) {
 /** A physical stop on the travel route (the portal's isPhysicalStop). */
 function isPhysicalStop(ev, virtualRe) {
   if (isCancelled(ev) || isAllDay(ev) || isTravelMirror(ev) || ev.event_type === 'travel') return false;
+  // Online work and non-face-to-face blocks are never stops (owner, 6 Dec 2026).
+  if (dayRoute.isStopless(ev)) return false;
   const addr = dayRoute.eventAddress(ev);
   return !!addr && !(virtualRe && virtualRe.test(addr));
 }

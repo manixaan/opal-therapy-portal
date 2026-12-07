@@ -29,6 +29,23 @@
  */
 
 const { canonAddr } = require('./route-facts');
+const { isOnline } = require('./session-billing');
+
+/**
+ * A block that is never a stop on the day's route (owner, 6 Dec 2026 —
+ * "online = no travel, anywhere"): online work (marked Online, a Teams
+ * meeting, a telehealth booking) and non-face-to-face work or reports booked
+ * in the portal (case noting, case management, resource preparation, emails,
+ * phone calls, FCA…). The calendar's twin is travel.js isOnlineSession.
+ * Desk work done "at home" is a detour home, handled by buildDayLegs' deskHome.
+ */
+const STOPLESS_GROUPS = new Set(['nf2f', 'report']);
+function isStopless(ev) {
+  if (!ev) return false;
+  if (isOnline(ev)) return true;
+  const bk = ev.custom_metadata && ev.custom_metadata.booking;
+  return !!(bk && STOPLESS_GROUPS.has(bk.group));
+}
 
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const TRAVEL_HOME_MIN_STAY = 30; // mirrors travel.js
@@ -265,4 +282,4 @@ function buildDayLegs({ user, date, sessions, minutesFor, clientToClient = false
   return { legs: legs.filter(l => !notDriven(l)), notDriven: legs.filter(notDriven).map(l => l.id), detours, base, baseUnset: !base && !explicitStart };
 }
 
-module.exports = { TRAVEL_HOME_MIN_STAY, weekKeyForDate, dayKeyForDate, dayBase, resolveSpec, eventAddress, candidatePairs, viaPlace, reviewBetween, buildDayLegs };
+module.exports = { TRAVEL_HOME_MIN_STAY, isStopless, weekKeyForDate, dayKeyForDate, dayBase, resolveSpec, eventAddress, candidatePairs, viaPlace, reviewBetween, buildDayLegs };

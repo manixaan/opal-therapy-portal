@@ -211,7 +211,7 @@
      store and computeDayTravelSegments(), the calendar leg overlays and the
      travel details panel. Deferred and loaded ahead of profile.js and
      reports.js, both of which reach into it. -->
-<script src="/travel.js?v=84" defer></script>
+<script src="/travel.js?v=85" defer></script>
 <!-- Traffic alerts: a re-priced drive that now runs into a client session —
      point at it, offer Make room, Acknowledge or Ignore (today and tomorrow). -->
 <script src="/travel-alerts.js?v=1" defer></script>
@@ -16002,11 +16002,11 @@ function openBlockDetail(id, opts) {
   if (s.patientId && !s.cancelled) {
     parts.push(`<button class="btn" onclick="closeBlockDetail(); quickBook('${s.patientId}')">＋ Book follow-up</button>`);
   }
-  // Online session (29 Nov 2026): travel can still be drawn (a café for a video
-  // call) but is never billed. One button flips it; the invoice run reads it.
+  // Online session (owner, 6 Dec 2026): not a stop — no travel drawn or billed
+  // to or from it. One button flips it; the calendar redraws and the invoice re-prices.
   if ((s.patientId || s.clientId) && s.dbId && !s.cancelled && !(typeof isTravelBlock === 'function' && isTravelBlock(s))) {
     const _online = !!(s.travel && s.travel.online);
-    parts.push(`<button type="button" class="btn${_online ? ' primary' : ''}" aria-pressed="${_online}" title="${_online ? 'Online session — travel is not billed. Click for face to face.' : 'Mark as an online session — travel is not billed.'}" onclick="setSessionOnline('${id}', ${!_online})">${_online ? 'Online ✓' : 'Make online'}</button>`);
+    parts.push(`<button type="button" class="btn${_online ? ' primary' : ''}" aria-pressed="${_online}" title="${_online ? 'Online session — no travel to or from it. Click for face to face.' : 'Mark as an online session — no travel to or from it.'}" onclick="setSessionOnline('${id}', ${!_online})">${_online ? 'Online ✓' : 'Make online'}</button>`);
   }
   // Reschedule = the time editor above (U-02): only where that editor exists.
   if (_movableTime) {
@@ -16216,6 +16216,19 @@ function __bdLocationRows(rows, s, id) {
   // A Teams/Zoom meeting: say so — never an address card with Maps (20 Nov 2026).
   if (addr && isVirtualLocation(addr)) {
     rows.push(row('Location', `${escapeHtml(addr)} <span style="color:var(--ink-soft);">· online</span>`));
+    return;
+  }
+  // Online (owner, 6 Dec 2026): not a stop — no travel to or from it. The
+  // address is kept on the event but greyed and unused; Face to face uses it again.
+  if (typeof isOnlineSession === 'function' && isOnlineSession(s)
+      && !(typeof isDeskWork === 'function' && isDeskWork(s) && typeof deskWorkPlan === 'function' && deskWorkPlan(s).mode === 'home')) {
+    rows.push(`<div class="row bd-loc-online" style="flex-direction:column;align-items:flex-start;gap:4px;">
+      <div class="k">Location</div>
+      <div style="width:100%;background:var(--panel-2,#f3f0ea);border:1.5px dashed var(--border,#e9e3d9);border-radius:8px;padding:8px 11px;color:var(--ink-soft);opacity:.85;" aria-disabled="true">
+        <div style="font-size:12.5px;font-weight:500;">Online session — you stay where you are</div>
+        ${addr ? `<div style="font-size:12px;margin-top:3px;">${escapeHtml(addr)} <span style="font-size:11px;">(kept, not used for travel)</span></div>` : ''}
+      </div>
+    </div>`);
     return;
   }
   const locObj = s.locationObj || (addr ? { formattedAddress: addr, isMissing: false, source: 'unknown' } : { isMissing: true, source: 'unknown' });
@@ -20609,6 +20622,8 @@ function groupEventsByDay(events) {
           travel: (event.custom_metadata && event.custom_metadata.travel) || null,
           // Booked in the portal: its type and client (booking-rules.js).
           booking: (event.custom_metadata && event.custom_metadata.booking) || null,
+          // A Teams meeting is online: never a stop on the day's route (travel.js isOnlineSession).
+          isTeams: event.is_teams_meeting === true,
           // Side-panel notes, stored on the event (19 Nov 2026; server-cleaned HTML).
           notesHtml: (event.custom_metadata && event.custom_metadata.notes && event.custom_metadata.notes.html) || '',
           // The event's client (Splose sync or a portal booking) — shown in
@@ -20955,6 +20970,7 @@ function mergeEventsIntoDayData(eventsByDay, onlyDays) {
             endTimeIso: session.endTimeIso,
             travel: session.travel || null,
             booking: session.booking || null,
+            isTeams: session.isTeams === true,
             notesHtml: session.notesHtml || '',
             clientName: session.clientName || null,
             clientId: session.clientId || null,

@@ -670,7 +670,10 @@ describe('desk work: where you are unless "at home" is chosen (28 Oct 2026; 19 N
     const c2 = load();
     add(c2, { at: '09:00', to: '10:00', s: { address: OSBORNE, patient: 'A' } });
     const d = add(c2, { at: '11:00', to: '12:00', s: Object.assign({}, RP, { address: JOONDALUP }) });
-    expect(c2.sessionLocation(d).source).toBe('session.address');                        // its own place wins
+    // Superseded 6 Dec 2026 (owner: online = no travel, anywhere): a booked
+    // non-face-to-face block or report is never a stop, even with an address.
+    expect(c2.sessionLocation(d).source).toBe('online');
+    expect(c2.isPhysicalStop(d)).toBe(false);
   });
 
   test('saving where it happens PATCHes travel.desk only; failure restores it', async () => {

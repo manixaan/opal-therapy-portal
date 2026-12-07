@@ -547,7 +547,41 @@ function isPlaceAddress(addr) {
   if (!a || NON_PLACE_ADDRESS.test(a) || /^https?:\/\//i.test(a)) return false;
   return true;
 }
+/* ---------- Online = no travel, anywhere (owner, 6 Dec 2026) ----------
+   Anything online is a stop-less block: no legs to or from it, and the day's
+   route runs straight from the in-person stop before to the one after (or
+   home) — on the calendar and in the invoice's travel alike (the server's
+   twin: backend/billing/session-billing.js isOnline + day-route.js
+   isStopless). Recognised by itself, not only by the Make online toggle:
+     • marked Online (travel.online), a Teams meeting, a telehealth booking;
+     • non-face-to-face work and reports booked in the portal (case noting,
+       case management, resource preparation, emails, phone calls, FCA…).
+   The address stays on the event, unused. Desk work the therapist chose to do
+   "at home" still goes home (deskWorkPlan) — a drive they chose to make. */
+const STOPLESS_BOOKING_GROUPS = new Set(['nf2f', 'report']);
+function isOnlineSession(s) {
+  if (!s) return false;
+  if (s.travel && s.travel.online === true) return true;
+  if (s.isTeams === true || s.type === 'teams_meeting') return true;
+  const k = s.booking && s.booking.kind;
+  if (k && /^telehealth/.test(String(k))) return true;
+  return !!(s.booking && STOPLESS_BOOKING_GROUPS.has(s.booking.group));
+}
+window.isOnlineSession = isOnlineSession;
 function sploseLocationForSession(s) {
+  // 0) Online / stop-less: the therapist stays where they are (desk work chosen
+  //    "at home" excepted — step 4 below).
+  if (isOnlineSession(s) && !(isDeskWork(s) && deskWorkPlan(s).mode === 'home')) {
+    return { source: 'online', address: null, suburb: null, label: 'Online — you stay where you are', region: 'remote', kind: 'remote' };
+  }
+  if (isOnlineSession(s)) {
+    const b = deskWorkPlan(s).base;
+    return {
+      source: 'desk-home', address: b.addr || null, suburb: b.suburb || null,
+      label: b.label || 'Home', region: b.region || (b.suburb ? suburbRegion(b.suburb) : 'central'),
+      kind: 'desk'
+    };
+  }
   // 1) The event's own address: the therapist is there.
   if (s.address && isPlaceAddress(s.address)) {
     const sub = s.suburb ? stripSuburb(s.suburb) : addrSuburb(s.address);
@@ -623,8 +657,9 @@ function refreshSessionPlace(s) {
 
 function sessionLocation(s) {
   // Desk work is not cached: where it happens follows the day (its base, and
-  // whether there is time to get there from the stop before).
-  if (isDeskWork(s) && !(s.address && isPlaceAddress(s.address))) return sploseLocationForSession(s);
+  // whether there is time to get there from the stop before). Nor is an
+  // online block: Make online / Face to face flips it without a reload.
+  if ((isDeskWork(s) && !(s.address && isPlaceAddress(s.address))) || isOnlineSession(s)) { delete s.__loc; return sploseLocationForSession(s); }
   // Cached per session so overlays don't re-compute each scroll.
   if (!s.__loc) s.__loc = sploseLocationForSession(s);
   return s.__loc;
@@ -2459,8 +2494,10 @@ function betweenTravelPlan(curr, next, base) {
   Object.assign(out, { mode: 'home', home: Object.assign({}, base, { baseId: base.baseId || null }), toBase, fromBase });
   return out;
 }
-/* Online session (29 Nov 2026): travel stays on the calendar, but invoicing
-   never bills it. on: true = online, false = face to face. */
+/* Online session (owner, 6 Dec 2026 — supersedes 29 Nov "travel stays on the
+   calendar"): an online session is not a stop, so its legs go at once and the
+   day's route runs past it; the saved change re-prices the invoice (the
+   server's dirty-event queue). on: true = online, false = face to face. */
 async function setSessionOnline(sessionId, on) {
   const s = window.SESSIONS && window.SESSIONS[sessionId];
   if (!s || !s.dbId) { showToast('Not saved', 'This block has no saved appointment behind it yet.', 'warn'); return false; }
@@ -2468,6 +2505,8 @@ async function setSessionOnline(sessionId, on) {
   const next = Object.assign({}, prev);
   if (on) next.online = true; else delete next.online;
   s.travel = next;
+  delete s.__loc;
+  if (typeof refreshDayOverlays === 'function') refreshDayOverlays(s.day);   // legs redrawn now
   try {
     const r = await fetch('/api/events/' + encodeURIComponent(s.dbId) + '/travel', {
       method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' },
@@ -2475,11 +2514,13 @@ async function setSessionOnline(sessionId, on) {
     });
     if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).error) || ('HTTP ' + r.status));
     registerTravelUndo(s, prev, on ? 'Make online' : 'Face to face');
-    showToast(on ? 'Online session' : 'Face to face', on ? 'Travel for this session will not be billed.' : 'Travel for this session can be billed.');
+    showToast(on ? 'Online session' : 'Face to face', on ? 'No travel to or from it — you stay where you are.' : 'Travel to and from it is back on the day.');
     if (typeof openBlockDetail === 'function') openBlockDetail(sessionId);
     return true;
   } catch (e) {
     s.travel = prev;
+    delete s.__loc;
+    if (typeof refreshDayOverlays === 'function') refreshDayOverlays(s.day);
     showToast('Could not change the session', e.message, 'warn');
     return false;
   }

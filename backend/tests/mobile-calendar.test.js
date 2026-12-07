@@ -187,3 +187,18 @@ describe('buildTravelLegs', () => {
     expect(perthDate('2027-03-01T17:00:00.000Z')).toBe('2027-03-02');
   });
 });
+
+describe('online blocks are never stops on the phone either (owner, 6 Dec 2026)', () => {
+  const { isPhysicalStop } = require('../mobile-calendar');
+  test('marked Online, a Teams meeting, a telehealth booking, an online MDT, NF2F and report blocks — even with an address', () => {
+    expect(isPhysicalStop(ev(), VIRTUAL_RE)).toBe(true);
+    expect(isPhysicalStop(ev({ custom_metadata: { travel: { online: true } } }), VIRTUAL_RE)).toBe(false);
+    expect(isPhysicalStop(ev({ is_teams_meeting: true }), VIRTUAL_RE)).toBe(false);
+    expect(isPhysicalStop(ev({ custom_metadata: { booking: { kind: 'telehealth', group: 'direct' } } }), VIRTUAL_RE)).toBe(false);
+    expect(isPhysicalStop(ev({ custom_metadata: { booking: { kind: 'mdt', group: 'direct' }, travel: { online: true } } }), VIRTUAL_RE)).toBe(false);
+    expect(isPhysicalStop(ev({ custom_metadata: { booking: { kind: 'case-noting', group: 'nf2f' } } }), VIRTUAL_RE)).toBe(false);
+    expect(isPhysicalStop(ev({ custom_metadata: { booking: { kind: 'fca', group: 'report' } } }), VIRTUAL_RE)).toBe(false);
+    // An in-person MDT is still a stop.
+    expect(isPhysicalStop(ev({ custom_metadata: { booking: { kind: 'mdt', group: 'direct' } } }), VIRTUAL_RE)).toBe(true);
+  });
+});

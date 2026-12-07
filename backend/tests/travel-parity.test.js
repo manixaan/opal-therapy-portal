@@ -101,6 +101,8 @@ function toBrowserSession(f) {
   if (f.allDay) s.allDay = true;
   if (f.title) s.title = f.title;
   if (f.travel) s.travel = JSON.parse(JSON.stringify(f.travel));
+  if (f.teams) s.isTeams = true;
+  if (f.booking) s.booking = JSON.parse(JSON.stringify(f.booking));
   return s;
 }
 
@@ -129,11 +131,15 @@ function serverUser(baseId) {
 }
 const iso = (t) => new Date(`${DATE}T${t}:00+08:00`).toISOString();
 /* What invoice-generation hands buildDayLegs: billable, in-person client sessions. */
+const SB = require('../billing/session-billing');
 function billingSessions(events) {
   return events
     .filter((f) => f.client && !f.telehealth && !f.allDay && f.address && (f.type || 'therapy') === 'therapy')
     .map((f) => ({ id: f.id, user_id: 'u1', client_id: 'c-' + f.id, event_type: 'therapy', start_time: iso(f.at), end_time: iso(f.to),
-      location: f.address, custom_metadata: f.travel ? { travel: JSON.parse(JSON.stringify(f.travel)) } : {} }))
+      location: f.address, is_teams_meeting: !!f.teams,
+      custom_metadata: Object.assign({}, f.travel ? { travel: JSON.parse(JSON.stringify(f.travel)) } : {}, f.booking ? { booking: f.booking } : {}) }))
+    // invoice-generation step 4: an online session (evaluateEvent's online) is not a stop.
+    .filter((ev) => !SB.isOnline(ev))
     .sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
 }
 function serverLegs(day) {
@@ -164,6 +170,24 @@ const PARITY = [
     { events: [A({ id: 'a', at: '09:00', to: '10:00', address: HOME.addr }), A({ id: 'b', at: '11:00', to: '12:00', address: OSBORNE })] }],
   ['a telehealth session between two visits is not a stop',
     { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 't', at: '10:15', to: '10:45', telehealth: true }),
+      A({ id: 'b', at: '11:30', to: '12:30', address: JOONDALUP })] }],
+  // Online = no travel, anywhere (owner, 6 Dec 2026): an address on an online block is kept but unused.
+  ['a session marked Online that keeps a real address is not a stop',
+    { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'o', at: '10:15', to: '10:45', address: SCHOOL, travel: { online: true } }),
+      A({ id: 'b', at: '11:30', to: '12:30', address: JOONDALUP })] }],
+  ['a Teams session with a real address is not a stop',
+    { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'tm', at: '10:15', to: '10:45', address: SCHOOL, teams: true }),
+      A({ id: 'b', at: '11:30', to: '12:30', address: JOONDALUP })] }],
+  ['an online MDT (marked Online) with a real address is not a stop',
+    { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'm', at: '10:15', to: '10:45', address: SCHOOL, booking: { kind: 'mdt', group: 'direct' }, travel: { online: true } }),
+      A({ id: 'b', at: '11:30', to: '12:30', address: JOONDALUP })] }],
+  ['a telehealth booking that keeps the client\'s address is not a stop',
+    { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'th', at: '10:15', to: '10:45', address: SCHOOL, booking: { kind: 'telehealth', group: 'direct' } }),
+      A({ id: 'b', at: '11:30', to: '12:30', address: JOONDALUP })] }],
+  ['case noting / phone calls with an address are not stops',
+    { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }),
+      { id: 'cn', at: '10:00', to: '10:30', type: 'admin', title: 'Case Noting', address: SCHOOL, booking: { kind: 'case-noting', group: 'nf2f' } },
+      { id: 'pc', at: '10:30', to: '11:00', type: 'admin', title: 'Phone Calls', address: CAFE, booking: { kind: 'phone-calls', group: 'nf2f' } },
       A({ id: 'b', at: '11:30', to: '12:30', address: JOONDALUP })] }],
   ['an address-less admin block between two visits is not a stop',
     { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), { id: 'x', at: '10:00', to: '10:30', type: 'admin', title: 'Emails' },
@@ -236,6 +260,39 @@ describe('browser and billing build the same legs for the same day (T-04)', () =
   test('the trip-home stay rule constant is the same number on both sides', () => {
     const c = loadBrowser('home-1');
     expect(vm.runInContext('TRAVEL_HOME_MIN_STAY', c)).toBe(DR.TRAVEL_HOME_MIN_STAY);
+  });
+
+  test('online blocks: the route runs straight past them, on both sides (owner, 6 Dec 2026)', () => {
+    const named = n => PARITY.find(([name]) => name === n)[1];
+    const straight = [`OUTBOUND >a ${canonAddr(HOME.addr)} -> ${canonAddr(OSBORNE)} 25`,
+      `BETWEEN a>b ${canonAddr(OSBORNE)} -> ${canonAddr(JOONDALUP)} 30`, `RETURN b> ${canonAddr(JOONDALUP)} -> ${canonAddr(HOME.addr)} 40`];
+    for (const n of ['a session marked Online that keeps a real address is not a stop', 'a Teams session with a real address is not a stop',
+      'an online MDT (marked Online) with a real address is not a stop', 'a telehealth booking that keeps the client\'s address is not a stop',
+      'case noting / phone calls with an address are not stops']) {
+      expect(browserLegs(named(n))).toEqual(straight);
+      expect(serverLegs(named(n))).toEqual(straight);
+    }
+  });
+
+  test('Make online redraws the legs at once and Face to face brings them back', async () => {
+    const c = loadBrowser('home-1');
+    const day = named0();
+    for (const f of day.events) c.SESSIONS[f.id] = toBrowserSession(f);
+    let redraws = 0;
+    c.refreshDayOverlays = () => { redraws++; };
+    const stops = () => c.computeDayTravelSegments('mon').filter(x => x.kind !== 'gap' && x.travelMin > 0)
+      .map(x => `${x.fromSessionId || ''}>${x.toSessionId || ''}`);
+    expect(stops()).toEqual(['>a', 'a>o', 'o>b', 'b>']);
+    expect(await c.setSessionOnline('o', true)).toBe(true);
+    expect(redraws).toBeGreaterThan(0);
+    expect(stops()).toEqual(['>a', 'a>b', 'b>']);
+    expect(c.fetch).toHaveBeenCalledWith('/api/events/db-o/travel', expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ online: true }) }));
+    expect(await c.setSessionOnline('o', false)).toBe(true);
+    expect(stops()).toEqual(['>a', 'a>o', 'o>b', 'b>']);
+    function named0() {
+      return { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'o', at: '10:15', to: '10:45', address: SCHOOL }),
+        A({ id: 'b', at: '11:30', to: '12:30', address: JOONDALUP })] };
+    }
   });
 
   test('a sanity check: the comparison does see a different leg', () => {
