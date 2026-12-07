@@ -307,6 +307,9 @@ describe('A2/E1/B3/B4/B8/E4 — an open BLOCKING item holds its draft everywhere
       expect(em.status).toBe(409);
       expect(em.body.code).toBe('NEEDS_ATTENTION');
       expect(MAIL.sent).toHaveLength(0);
+      // B303 — Mark sent by hand is held the same way.
+      const ms = await agent.post(`/api/invoicing/invoices/${inv.c1.id}/mark-sent`).send({});
+      expect([ms.status, ms.body.code]).toEqual([409, 'NEEDS_ATTENTION']);
       const issues = (await agent.get('/api/invoicing/issues')).body;
       expect((issues.issues || issues).find(x => x.issue_type === 'EVENT_NO_LOCATION').invoice_number).toBe(inv.c1.invoice_number);
       // Fixed: the item closes and the invoice is sendable again.
@@ -625,6 +628,63 @@ describe('D1–D8 — Xero copies: frozen once Xero may hold one, honest voids, 
     }
   });
 
+  test('D301 — a held copy Xero made a cent different is recognised as this invoice\'s own: never renumbered or copied twice; Void voids it (3 times)', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const X = fakeXero();
+      X.roundOff = 0.01; X.loseResponse = true;
+      const { agent, inv } = await finalised();
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).status).toBe(502);   // made in Xero, answer lost
+      for (let k = 0; k < 2; k++) {
+        const r = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+        expect(r.status).toBe(409);
+        expect(r.body.code).toBe('XERO_TOTAL_MISMATCH');
+      }
+      expect((await detail(agent, inv.id)).invoice.invoice_number).toBe(inv.invoice_number);
+      expect(live(X)).toHaveLength(1);
+      X.roundOff = 0;
+      const v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Total' });
+      expect(v.status).toBe(200);
+      expect(live(X)).toHaveLength(0);
+    }
+  });
+
+  test('D302 — a held copy made under a number Splose later moved: sending again and Void both find it (3 times)', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      const X = fakeXero();
+      X.loseResponse = true;
+      const { agent, inv } = await finalised();
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).status).toBe(502);   // INV-n made in Xero, answer lost
+      const moved = inv.invoice_number + '9';
+      await db.pool.query(`UPDATE invoices SET invoice_number = $2 WHERE id = $1`, [inv.id, moved]);   // as the Splose watch does
+      if (t === 0) {
+        const r = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+        expect(r.status).toBe(409);
+        expect(r.body.error).toContain(inv.invoice_number);
+        expect(X.posts).toHaveLength(1);
+      }
+      const v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Moved' });
+      expect(v.status).toBe(200);
+      expect(live(X)).toHaveLength(0);
+    }
+  });
+
+  test('D305 — the Void refusal names "send again" only for an invoice that has not gone out', async () => {
+    await truncateAll(); require('../../auth')._resetLoginRateLimit();
+    const X = fakeXero();
+    const { agent, inv } = await finalised();
+    X.client.createInvoice = async () => { const e = new Error('timeout'); e.isAxiosError = true; throw e; };
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).status).toBe(502);
+    foreign(X, inv.invoice_number, 'XI-foreign-305');
+    await db.pool.query(`UPDATE invoices SET sent_status = 'SENT', email_send_count = 1 WHERE id = $1`, [inv.id]);
+    const v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong payer' });
+    if (v.status !== 409) throw new Error(JSON.stringify(v.body));
+    expect(v.status).toBe(409);
+    expect(v.body.error).not.toMatch(/Send this invoice again/);
+    expect(v.body.error).toMatch(/credit note/);
+  });
+
   test('D103 — a mismatched copy Xero still holds: sending again says to void it, and Void finishes it (3 times)', async () => {
     for (let t = 0; t < 3; t++) {
       await truncateAll(); require('../../auth')._resetLoginRateLimit();
@@ -856,6 +916,25 @@ describe('B1/B6/A12 — Needs attention fixes only close on a real answer; wordi
     }
   });
 
+  test('B302 — a junk location for a client outside MM1 is held as "cannot be found on the map", never asked for a zone (3 times)', async () => {
+    const { agent, e1 } = await setup();
+    await db.pool.query(`UPDATE billing_profiles SET mmm_zone = 4, mmm_confidence = 'CONFIRMED' WHERE client_id = 'c1' AND organisation_id = $1`, [CUR_ORG]);
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    for (const junk of ['qwerty zxcvb nowhere', 'foo bar baz', 'zzzz yyyy xxxx']) {
+      await db.pool.query(`UPDATE events SET location = $2 WHERE id = $1`, [e1, junk]);
+      await run(agent, day(0), day(4));
+      const it = await openItem('EVENT_NO_LOCATION');
+      expect(it.status).toBe('OPEN');
+      const { rows: zq } = await db.pool.query(`SELECT 1 FROM billing_issues WHERE issue_type LIKE 'SESSION_MMM_%' AND status = 'OPEN'`);
+      expect(zq).toHaveLength(0);
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).body.code).toBe('NEEDS_ATTENTION');
+      expect((await agent.post(`/api/invoicing/issues/${it.id}/quick-fix`).send({ address: 'A home, Perth WA 6000' })).status).toBe(200);
+      await run(agent, day(0), day(4));
+    }
+    const { rows: z } = await db.pool.query(`SELECT 1 FROM billing_address_zones`);
+    expect(z).toHaveLength(0);
+  });
+
   test('A12 — the item a change to a sent invoice raises names Void, never "Void and reissue"; revert refusals too', async () => {
     const { agent, e1 } = await setup();
     await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
@@ -1004,6 +1083,32 @@ describe('C101–C103 — a session moved across days or weeks keeps exactly one
       expect(w.description.startsWith(`${displayDate(day(at))},`)).toBe(true);
       // Travel follows the same day (never billed for a day with no session).
       for (const tl of (await lines(e1)).filter(l => l.component.startsWith('TRAVEL'))) expect(tl.sd).toBe(day(at));
+    }
+  });
+
+  test('C301 — an edited line whose session is briefly not billable comes back edited, not re-made (3 times each way)', async () => {
+    const { agent, org } = await setup();
+    const { e1 } = await sharedDay(agent, org);
+    await run(agent, day(0), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    const [line] = (await lines(e1)).filter(l => l.component === 'SESSION');
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '0.6', reason: 'Short session' })).status).toBe(200);
+    const active = async () => (await lines(e1)).filter(l => l.component === 'SESSION');
+    for (let t = 0; t < 3; t++) {
+      // Into the future (not billable yet) and back.
+      await move(e1, 60);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      expect(await active()).toEqual([]);
+      await move(e1, -60);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      expect((await active()).map(l => [l.id, l.quantity, l.is_overridden])).toEqual([[line.id, '0.6000', true]]);
+      // Not billable, then cleared.
+      await db.pool.query(`INSERT INTO calendar_event_billing (event_id, organisation_id, attendance, reason) VALUES ($1,$2,'NOT_BILLABLE','Unwell')`, [e1, org.id]);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      expect(await active()).toEqual([]);
+      await db.pool.query(`DELETE FROM calendar_event_billing WHERE event_id = $1`, [e1]);
+      await RJ.repriceNow({ orgId: org.id, eventIds: [e1] });
+      expect((await active()).map(l => [l.id, l.quantity, l.is_overridden])).toEqual([[line.id, '0.6000', true]]);
     }
   });
 });

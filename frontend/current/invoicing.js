@@ -1324,6 +1324,7 @@
       }
     }
     btn.disabled = true;
+    state.listQuietUntil = Date.now() + 800;
     try {
       var out;
       switch (i.issue_type) {
@@ -1366,6 +1367,7 @@
       closeModal();
       if (q.host) { collapseAttn(); }
       if (i.event_id && split.active()) split.open(i.event_id, String(i.service_date || '').slice(0, 10) || null);   // the calendar shows the fix
+      state.listQuietUntil = Date.now() + 800;
       toast('Fixed', out && out.otherSessions ? out.otherSessions + ' more of the client\'s sessions took the address too' : out && out.job ? 'The client\'s drafts are being updated in the background' : (out && out.stillMissing && out.stillMissing.length ? 'Something else is still missing for this client' : 'Saved for next time too'));
       if (out && out.job) watchJob(out.job.jobId, null);
       loadOverview();
@@ -1445,6 +1447,7 @@
 
   /** Drop a fixed/dismissed item's row in place; the empty message only when none are left. */
   function removeIssueRow(issueId) {
+    state.listQuietUntil = Date.now() + 800;   // the rows below move up (audit B301)
     var b = document.querySelector('#view-invoicing [data-inv="dismiss"][data-id="' + String(issueId).replace(/"/g, '') + '"]');
     var row = b && (b.closest('.inv-attn-row') || b.closest('tr')); if (!row) return;
     var day = row.closest('.inv-attn-day'), body = row.parentNode;
@@ -3002,6 +3005,8 @@
     } catch (e) {
       fail(e.message || 'Something went wrong');
       if (btn.disabled) { btn.disabled = false; }
+      // Renumbered on the way to Xero: the page shows the new number at once (audit D303).
+      if (e.code === 'XERO_NUMBER_RENUMBERED' && state.invoiceId) { if (busy && state.busyInvoice === busy) state.busyInvoice = null; closeModal(); refreshDetail(); }
     } finally {
       if (busy && state.busyInvoice === busy) {
         state.busyInvoice = null;
@@ -3022,6 +3027,9 @@
     if (t && (t.closest('#view-invoicing') || t.closest('#inv-backdrop') || t.closest('#inv-cal-billing'))) {
       if (t.tagName === 'TR' && e.target.closest('button, a, select, input')) return;
       e.preventDefault();
+      // The list moves under the pointer when a fix is saved or a row leaves: the second click of a
+      // double-click (or one straight after) never lands on another row's Dismiss (audit B301).
+      if (t.dataset.inv === 'dismiss' && (e.detail > 1 || Date.now() < (state.listQuietUntil || 0))) return;
       act(t);
       return;
     }

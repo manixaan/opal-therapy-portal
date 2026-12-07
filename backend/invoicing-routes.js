@@ -714,6 +714,10 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
       `SELECT e.id, e.location, e.manual_location FROM events e JOIN users u ON u.id = e.user_id WHERE e.id = $1 AND u.organisation_id = $2`, [it.event_id, o]);
     if (!ev) return res.status(404).json({ error: 'Session not found' });
     const address = DR.eventAddress(ev);
+    // A zone is never remembered for text that names no place (audit B302): enter the address instead.
+    if (address && !(await Gen.addressIsPlaceable(address))) {
+      return res.status(400).json({ error: `"${String(address).slice(0, 80)}" cannot be found on the map. Enter the session's address on the calendar instead.`, code: 'ADDRESS_NOT_PLACEABLE' });
+    }
     await Life.withTx(pool, async tx => {
       // The answer is where the address is, not a rate exception: remembered for the
       // address and still capped at the client's own zone. Only a session with no

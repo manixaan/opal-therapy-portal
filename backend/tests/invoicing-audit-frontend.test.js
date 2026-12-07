@@ -120,3 +120,14 @@ test('A101: the void toast names the weeks not on a draft; the item\'s Fix opens
   const o = fn('function openCompleteInvoicing(opts)');
   expect(o).toContain("document.getElementById('inv-run-from').value = opts.from;");
 });
+
+test('B301: a double-click on Save never dismisses another row — Dismiss ignores the second click and clicks while the list moves', () => {
+  expect(JS).toContain("if (t.dataset.inv === 'dismiss' && (e.detail > 1 || Date.now() < (state.listQuietUntil || 0))) return;");
+  const save = JS.slice(JS.indexOf('async function saveQuickFix(btn)'), JS.indexOf('function removeIssueRow'));
+  expect(save).toContain('state.listQuietUntil = Date.now() + 800;');
+  expect(JS).toMatch(/function removeIssueRow\(issueId\) \{\s*state\.listQuietUntil = Date\.now\(\) \+ 800;/);
+});
+
+test('D303: a renumber on the way to Xero redraws the invoice page with its new number', () => {
+  expect(JS).toContain("if (e.code === 'XERO_NUMBER_RENUMBERED' && state.invoiceId) {");
+});

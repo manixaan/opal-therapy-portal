@@ -264,12 +264,19 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
         `INSERT INTO xero_invoice_links (invoice_id, organisation_id, xero_tenant_id, invoice_number, idempotency_key, state, attempts)
          VALUES ($1, $2, $3, $4, $5, 'PENDING', 1)`, [invoiceId, orgId, tenantId, inv.invoice_number, base]);
     } else {
-      await tx.query(`UPDATE xero_invoice_links SET state = 'PENDING', attempts = $2, updated_at = NOW() WHERE invoice_id = $1`, [invoiceId, attempt]);
+      // The number this attempt copies under (a Splose renumber may have moved it since the last attempt, audit D302).
+      // The number an earlier held attempt may have used is kept in prior_numbers via the audit; Void looks both up.
+      await tx.query(`UPDATE xero_invoice_links SET state = 'PENDING', attempts = $2, invoice_number = $3, updated_at = NOW() WHERE invoice_id = $1`, [invoiceId, attempt, inv.invoice_number]);
+      if (link.invoice_number !== inv.invoice_number && linkHeld(link)) {
+        await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.xero_link_number_moved', entityType: 'invoice', entityId: invoiceId, invoiceId,
+          before: { invoiceNumber: link.invoice_number }, after: { invoiceNumber: inv.invoice_number }, reason: 'Renumbered since an earlier attempt that may be in Xero' });
+      }
     }
     const { rows: lines } = await tx.query(
       `SELECT item_code, description, quantity, unit_price, amount, duration_minutes FROM invoice_lines
         WHERE invoice_id = $1 AND line_status = 'ACTIVE' ORDER BY sort_order, created_at`, [invoiceId]);
-    return { inv, lines, key: `${base}-a${attempt}`, knownXeroId: link ? link.xero_invoice_id : null, wasHeld: linkHeld(link) };
+    return { inv, lines, key: `${base}-a${attempt}`, knownXeroId: link ? link.xero_invoice_id : null, wasHeld: linkHeld(link),
+      heldNumber: link && linkHeld(link) && link.invoice_number !== inv.invoice_number ? link.invoice_number : null };
   }).catch(e => {
     if (e && e.code === '23505') throw err(409, 'Another Opal invoice is already linked to this Xero invoice number. Nothing was copied; check the invoice numbering.', 'XERO_NUMBER_CLASH');
     throw e;
@@ -297,8 +304,29 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
     if (own && M.toCents(own.Total) !== totalCents) {
       throw err(409, `Xero holds this invoice's copy (${inv.invoice_number}) at ${own.Total}, but the invoice is ${inv.total}. Void it (Void here, or in Xero), then send again.`, 'XERO_TOTAL_MISMATCH');
     }
+    // A held attempt made under an earlier number (renumbered since, audit D302): a copy there with this
+    // contact is this invoice's — it must be voided before a copy is made under the new number.
+    if (claim.wasHeld && !claim.knownXeroId && claim.heldNumber) {
+      const old = (await xc().findInvoiceByNumber(orgId, claim.heldNumber)).filter(x => !['VOIDED', 'DELETED'].includes(x.Status)
+        && x.Contact && x.Contact.ContactID === contactId);
+      if (old.length === 1) {
+        await markLink(pool, invoiceId, { xero_invoice_id: old[0].InvoiceID, xero_contact_id: contactId, xero_status: old[0].Status, invoice_number: claim.heldNumber }, 'PENDING');
+        throw err(409, `Xero holds this invoice's earlier copy under its old number ${claim.heldNumber}. Void it (Void here, or in Xero), then send again.`, 'XERO_TOTAL_MISMATCH');
+      }
+      if (old.length > 1) throw err(409, `Xero has more than one invoice ${claim.heldNumber} for this contact; check Xero first.`, 'XERO_NUMBER_CLASH');
+    }
     if (existing.length) {
       const same = existing.find(x => x.Contact && x.Contact.ContactID === contactId && M.toCents(x.Total) === totalCents);
+      // A held copy with no Xero id, and Xero has this number for THIS contact at another total: that is this
+      // invoice's own copy (a lost answer, Xero rounding a cent differently). Never renumber and copy again —
+      // remember it and refuse as a total mismatch, so Void voids that copy (audit D301).
+      const ownOther = !same && claim.wasHeld && !claim.knownXeroId
+        ? existing.filter(x => x.Contact && x.Contact.ContactID === contactId) : [];
+      if (ownOther.length === 1) {
+        await markLink(pool, invoiceId, { xero_invoice_id: ownOther[0].InvoiceID, xero_contact_id: contactId, xero_status: ownOther[0].Status }, 'PENDING');
+        throw err(409, `Xero holds this invoice's copy (${inv.invoice_number}) at ${ownOther[0].Total}, but the invoice is ${inv.total}. Void it (Void here, or in Xero), then send again.`, 'XERO_TOTAL_MISMATCH');
+      }
+      if (ownOther.length > 1) throw err(409, `Xero has more than one invoice ${inv.invoice_number} for this contact; check Xero first.`, 'XERO_NUMBER_CLASH');
       // A held copy (an earlier create may have reached Xero) whose number Xero
       // has only for someone else's invoice, and no Xero id: this invoice's copy
       // is not in Xero (Xero keeps sales invoice numbers unique, and the one with
@@ -424,17 +452,30 @@ async function beforeVoid({ pool, orgId, userId, invoiceId }) {
       // invoice with this number that IS this invoice — its contact and total —
       // is voided. Splose shares the number sequence, so the same number in
       // Xero can be someone else's invoice (audit D101): refuse, never guess.
-      const { rows: [inv] } = await pool.query(`SELECT total, payer_key FROM invoices WHERE id = $1`, [invoiceId]);
+      const { rows: [inv] } = await pool.query(`SELECT total, payer_key, invoice_number FROM invoices WHERE id = $1`, [invoiceId]);
       const { rows: [pc] } = await pool.query(
         `SELECT xero_contact_id FROM xero_payer_contacts WHERE organisation_id = $1 AND xero_tenant_id = $2 AND payer_key = $3`,
         [orgId, link.xero_tenant_id, inv.payer_key]);
       const contactId = link.xero_contact_id || (pc && pc.xero_contact_id) || null;
-      const found = (await xc().findInvoiceByNumber(orgId, link.invoice_number)).filter(x => !['VOIDED', 'DELETED'].includes(x.Status));
-      const mine = found.filter(x => M.toCents(x.Total) === M.toCents(inv.total)
-        && (!contactId || (x.Contact && x.Contact.ContactID === contactId)));
-      if (mine.length > 1) throw err(409, `Xero has more than one invoice ${link.invoice_number} that could be this one; void the right one in Xero first, then void it here.`, 'XERO_NUMBER_CLASH');
+      // The copy may sit under the link's number or, renumbered since, the invoice's own (audit D302).
+      const numbers = [...new Set([link.invoice_number, inv.invoice_number].filter(Boolean))];
+      const found = [];
+      for (const n of numbers) found.push(...(await xc().findInvoiceByNumber(orgId, n)).filter(x => !['VOIDED', 'DELETED'].includes(x.Status)));
+      // With the contact known, a copy under this number for this contact is this invoice's, whatever its
+      // total (Xero may round a cent differently, audit D301); one for another contact never is.
+      const mine = contactId ? found.filter(x => x.Contact && x.Contact.ContactID === contactId)
+        : found.filter(x => M.toCents(x.Total) === M.toCents(inv.total));
+      const label = numbers.join(' / ');
+      if (mine.length > 1) throw err(409, `Xero has more than one invoice ${label} that could be this one; void the right one in Xero first, then void it here.`, 'XERO_NUMBER_CLASH');
       if (!mine.length && found.length) {
-        throw err(409, `Xero has invoice ${link.invoice_number} for a different contact or amount — it is not this invoice's copy, so nothing was voided. Send this invoice again: as it has not gone to anyone, it takes the next free number and is then no longer held, so it can be voided here.`, 'XERO_NUMBER_CLASH');
+        const { rows: [st] } = await pool.query(
+          `SELECT status, sent_status, email_send_count, sms_status, amount_paid FROM invoices WHERE id = $1`, [invoiceId]);
+        const unsent = st && st.status === 'READY' && (st.sent_status === 'NOT_SENT' || (st.sent_status === 'FAILED' && !(Number(st.email_send_count) > 0)))
+          && !['SENT', 'SENDING'].includes(st.sms_status || 'NOT_SENT') && M.toCents(st.amount_paid || 0) === 0;
+        // The way out named only where it applies (audit D305).
+        throw err(409, `Xero has invoice ${label} for a different contact or amount — it is not this invoice's copy, so nothing was voided. `
+          + (unsent ? 'Send this invoice again: as it has not gone to anyone, it takes the next free number and is then no longer held, so it can be voided here.'
+            : 'This invoice has already gone out, so its number cannot change and Opal will not guess which Xero invoice is its copy. Cancel it with a credit note in Xero instead.'), 'XERO_NUMBER_CLASH');
       }
       target = mine[0] || null;
     }

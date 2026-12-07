@@ -590,10 +590,11 @@ async function prepare(q, orgId, opts) {
       // when "wherever" is a place. Text typed on the calendar that names no place
       // (neither a WA suburb or postcode nor anything the map finds) cannot be
       // routed either: it is held like a session with no location, never billed
-      // at MM1 with travel to the old address (audit B101). Clients outside MM1
-      // are asked for the zone instead (SESSION_MMM_UNRESOLVED), as before.
+      // at MM1 with travel to the old address (audit B101). The same for clients
+      // outside MM1: a zone question about text that names no place would bill
+      // the unplaceable address and keep travel to the old one (audit B302).
       // A preview never calls the geocoder, so it does not judge this.
-      if (!dry && raw && raw.mmm == null && !res.telehealth && zone.mmm === 1 && ev.mmm_set_zone == null
+      if (!dry && raw && raw.mmm == null && !res.telehealth && ev.mmm_set_zone == null
           && !(await addressIsPlaceable(DR.eventAddress(ev)))) {
         const address = DR.eventAddress(ev);
         entry.blocked = true;
@@ -1158,7 +1159,24 @@ async function loadClaims(tx, eventIds) {
             to_char(l.service_date, 'YYYY-MM-DD') AS service_ymd
        FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
       WHERE l.calendar_event_id = ANY($1::uuid[]) AND l.line_status IN ('ACTIVE','REMOVED')`, [eventIds]);
-  return new Map(rows.map(r => [claimKey(r.calendar_event_id, r.component, r.client_id), r]));
+  const map = new Map(rows.map(r => [claimKey(r.calendar_event_id, r.component, r.client_id), r]));
+  // An owner-edited line that left a draft because its session was briefly not
+  // billable (moved into the future, Not billable, cancelled without charge) is
+  // brought back with the edit when the session bills again, never re-made
+  // unedited (audit C301). Only on an invoice that still follows the calendar.
+  const { rows: parked } = await tx.query(
+    `SELECT DISTINCT ON (l.calendar_event_id, l.component, l.client_id)
+            l.*, i.status AS invoice_status, i.invoice_number, ${UPDATABLE_SQL('i')} AS invoice_updatable,
+            to_char(l.service_date, 'YYYY-MM-DD') AS service_ymd
+       FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+      WHERE l.calendar_event_id = ANY($1::uuid[]) AND l.line_status = 'VOIDED' AND l.is_overridden
+        AND l.removed_reason = 'Source calendar event is no longer billable' AND ${UPDATABLE_SQL('i')}
+      ORDER BY l.calendar_event_id, l.component, l.client_id, l.removed_at DESC NULLS LAST`, [eventIds]);
+  for (const r of parked) {
+    const k = claimKey(r.calendar_event_id, r.component, r.client_id);
+    if (!map.has(k)) map.set(k, r);
+  }
+  return map;
 }
 
 class DraftBook {
@@ -1650,6 +1668,15 @@ async function saveRun(q, opts, plan) {
             continue;
           }
           if (claim.line_status === 'REMOVED') { summary.excludedByOwner++; continue; }
+          if (claim.line_status === 'VOIDED') {   // an edited line parked while its session was not billable (audit C301)
+            await tx.query(`UPDATE invoice_lines SET line_status = 'ACTIVE', removed_reason = NULL, removed_at = NULL, updated_at = NOW() WHERE id = $1`, [claim.id]);
+            claim.line_status = 'ACTIVE';
+            if (line.component === 'SESSION') sessionInvoiceId = claim.invoice_id;
+            book.touch(claim.invoice_id);
+            await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.line_restored', entityType: 'invoice_line', entityId: claim.id,
+              invoiceId: claim.invoice_id, after: { component: claim.component, quantity: claim.quantity, amount: claim.amount },
+              reason: 'The session bills again; the edited line comes back as edited' });
+          }
           if (claim.is_overridden) { await holdEditedLine(tx, book, claim, line, extra); continue; }   // held as edited
           if (await writeClaimLine(tx, book, claim, line, extra)) summary.linesUpdated++;
         } else {

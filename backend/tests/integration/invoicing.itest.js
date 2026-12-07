@@ -649,7 +649,9 @@ describe('normal invoicing', () => {
     await event(pr, { clientId: 'ok', clientName: 'Fine', date: day(1), location: 'NOWHERE street, Perth WA 6000' });
     await run(agent, day(0), day(1));
     const types = (await agent.get('/api/invoicing/issues')).body.issues.map(i => i.issue_type);
-    expect(types).toContain('SESSION_MMM_UNRESOLVED');
+    // Text that names no place is held as "cannot be found on the map", whatever the client's zone (audit B302).
+    expect(types).toContain('EVENT_NO_LOCATION');
+    expect(types).not.toContain('SESSION_MMM_UNRESOLVED');
     expect(types).not.toContain('TRAVEL_ROUTE_FAILED');   // retired (3 Dec 2026): travel is held quietly
     const list = await invoices(agent);
     expect(list.map(i => i.client_id)).toEqual(['ok']);

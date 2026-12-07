@@ -864,6 +864,9 @@ async function markSent({ pool = defaultPool, orgId, userId, invoiceId, sentTo, 
     if (!['READY', 'SENT', 'PART_PAID', 'PAID'].includes(inv.status)) throw err(409, 'Finalise the invoice before sending it', 'NOT_FINAL');
     const status = inv.status === 'READY' ? 'SENT' : inv.status;
     const firstVia = String(via || 'manual').startsWith('email') ? 'email' : (via === 'sms' ? 'sms' : 'manual');
+    // Marked sent by hand: held like email, SMS and the Xero copy (audit B303). An email or SMS that has
+    // already gone out is recorded whatever happened since its claim.
+    if (firstVia === 'manual' && inv.status === 'READY') await assertNotHeld(tx, inv);
     await tx.query(`UPDATE invoices SET sent_status = 'SENT', sent_at = COALESCE(CASE WHEN sent_status = 'SENT' THEN sent_at END, NOW()), sent_to = $2, status = $3,
                            sent_via = COALESCE(sent_via, $4), updated_at = NOW() WHERE id = $1`,
       [invoiceId, sentTo ? String(sentTo).slice(0, 255) : null, status, firstVia]);
