@@ -384,6 +384,18 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
  * is made when it is next viewed or sent (lifecycle.ensureFinalPdf).
  */
 async function renumberNotInXero(pool, { orgId, userId, invoiceId, number, clash }) {
+  // The new number must be free in Splose too, checked as Finalise checks it
+  // (audit D304): Splose read fresh, its highest number remembered so the next
+  // number allocated is above it; Splose connected but unreadable → nothing is
+  // renumbered and the owner is told (the number cannot be shown to be unique).
+  const settings = await Settings.ensureSettings(pool, orgId);
+  if (settings.sploseInvoiceCheck !== false) {
+    const SB = require('./splose-billing-source');
+    const chk = await SB.checkNumber(pool, orgId, number, settings.invoicePrefix);
+    if (chk.status === 'UNAVAILABLE') {
+      throw err(409, `Xero already uses invoice number ${number} for another invoice, so this invoice needs a new number — but Splose could not be read to confirm a new number is not used there. Nothing was changed; try again shortly.`, 'SPLOSE_UNAVAILABLE');
+    }
+  }
   const out = await withTx(pool, async tx => {
     const { rows: [inv] } = await tx.query(
       `SELECT id, invoice_number, status, sent_status, email_send_count, sms_status, amount_paid FROM invoices
@@ -431,6 +443,15 @@ async function beforeVoid({ pool, orgId, userId, invoiceId }) {
     await markLink(pool, invoiceId, { state: 'VOIDED' });
     await recordAudit(pool, { orgId, actorUserId: userId, action: 'invoice.xero_voided', entityType: 'invoice', entityId: invoiceId, invoiceId,
       after: { xeroInvoiceId: null, neverInXero: true } });
+    return { voided: true, xeroTouched: false };
+  }
+  // A failed copy Opal itself voided in Xero (the total-mismatch auto-void: Xero
+  // status VOIDED, no longer possibly live) has nothing left to void there either,
+  // with copying to Xero on or off (audit D306). Its Xero id is kept on the link.
+  if (!linkHeld(link) && link.xero_status === 'VOIDED') {
+    await markLink(pool, invoiceId, { state: 'VOIDED' });
+    await recordAudit(pool, { orgId, actorUserId: userId, action: 'invoice.xero_voided', entityType: 'invoice', entityId: invoiceId, invoiceId,
+      after: { xeroInvoiceId: link.xero_invoice_id, alreadyVoidedInXero: true } });
     return { voided: true, xeroTouched: false };
   }
   if (!isEnabled()) throw err(409, 'This invoice is linked to Xero, and copying to Xero is switched off — void it in Xero first, or switch it back on', 'XERO_PUSH_DISABLED');

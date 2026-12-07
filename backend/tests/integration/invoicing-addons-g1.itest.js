@@ -490,3 +490,64 @@ describe('A302 — Finalise meeting a deadlock is retried, then refused clearly'
   });
 });
 
+describe('D304/D306 — Xero renumber checks Splose; Void with Xero off for a copy Opal voided in Xero', () => {
+  const Settings = require('../../billing/billing-settings');
+  function foreign(X, number, id) {
+    X.invoices.push({ InvoiceID: id, InvoiceNumber: number, Type: 'ACCREC', Status: 'AUTHORISED', Contact: { ContactID: 'c-other' }, Total: '999.00', AmountPaid: 0, _tenant: X.tenant });
+  }
+  afterEach(() => SB.setSploseSource({ isConfigured: () => false }));
+
+  async function heldWithForeignNumber() {
+    process.env.ENABLE_XERO_WRITE = 'true'; process.env.ENABLE_XERO_INVOICE_PUSH = 'true';
+    const X = fakeXero();
+    const d = await oneDraft();
+    const realCreate = X.client.createInvoice;
+    X.client.createInvoice = async () => { const e = new Error('timeout'); e.isAxiosError = true; throw e; };
+    expect((await d.agent.post(`/api/invoicing/invoices/${d.inv.id}/xero`)).status).toBe(502);
+    X.client.createInvoice = realCreate;
+    foreign(X, d.inv.invoice_number, 'XI-foreign');
+    return { ...d, X };
+  }
+
+  test('D304 — the new number skips numbers Splose has used; Splose unreadable → nothing renumbered, said clearly', async () => {
+    const { agent, org, inv } = await heldWithForeignNumber();
+    const st = await Settings.ensureSettings(db.pool, org.id);
+    const { rows: [bs] } = await db.pool.query(`SELECT next_invoice_number, invoice_number_padding FROM billing_settings WHERE organisation_id = $1`, [org.id]);
+    const next = Number(bs.next_invoice_number);
+    const sploseNumbers = [0, 1, 2].map(k => Settings.formatInvoiceNumber(st.invoicePrefix, next + k, Number(bs.invoice_number_padding)));
+    // Unreadable first: refused, the number stays.
+    SB.setSploseSource({ isConfigured: () => true, getInvoices: async () => { throw new Error('Splose down'); } });
+    const u = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+    expect([u.status, u.body.code]).toEqual([409, 'SPLOSE_UNAVAILABLE']);
+    expect((await detail(agent, inv.id)).invoice.invoice_number).toBe(inv.invoice_number);
+    // Readable: the new number is past every number Splose has issued.
+    SB.setSploseSource({ isConfigured: () => true, getInvoices: async () => sploseNumbers.map((n, i) => ({ id: i + 1, invoiceNumber: n })) });
+    const p = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
+    expect(p.body.code).toBe('XERO_NUMBER_RENUMBERED');
+    const now = (await detail(agent, inv.id)).invoice.invoice_number;
+    expect(now).toBe(Settings.formatInvoiceNumber(st.invoicePrefix, next + 3, Number(bs.invoice_number_padding)));
+    expect(sploseNumbers).not.toContain(now);
+  });
+
+  test('D306 — Xero off: Void of a failed copy Opal already voided in Xero goes through without Xero (3 times)', async () => {
+    for (let t = 0; t < 3; t++) {
+      await truncateAll(); require('../../auth')._resetLoginRateLimit();
+      process.env.ENABLE_XERO_WRITE = 'true'; process.env.ENABLE_XERO_INVOICE_PUSH = 'true';
+      const X = fakeXero();
+      X.roundOff = 0.01;   // Xero makes it a cent different → Opal voids its copy at once
+      const { agent, inv } = await oneDraft();
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).body.code).toBe('XERO_TOTAL_MISMATCH');
+      const { rows: [l] } = await db.pool.query(`SELECT state, may_be_in_xero, xero_status, xero_invoice_id FROM xero_invoice_links WHERE invoice_id = $1`, [inv.id]);
+      expect(l).toMatchObject({ state: 'FAILED', may_be_in_xero: false, xero_status: 'VOIDED' });
+      expect(l.xero_invoice_id).toBeTruthy();
+      process.env.ENABLE_XERO_INVOICE_PUSH = 'false';
+      const v = await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Start again' });
+      expect(v.status).toBe(200);
+      expect(X.voids).toHaveLength(1);   // only Opal's own earlier auto-void
+      const { rows: [after] } = await db.pool.query(`SELECT state FROM xero_invoice_links WHERE invoice_id = $1`, [inv.id]);
+      expect(after.state).toBe('VOIDED');
+      expect((await auditsOf(inv.id, 'invoice.xero_voided')).map(a => a.after_state.alreadyVoidedInXero)).toEqual([true]);
+    }
+  });
+});
+
