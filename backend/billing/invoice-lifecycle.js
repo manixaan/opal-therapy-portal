@@ -93,12 +93,20 @@ const EVENT_OPEN = `b.status = 'OPEN' AND b.invoice_id IS NULL AND b.organisatio
 // session it bills that lost its location is as unbillable on a finalised,
 // unsent invoice as on a draft (audit E102).
 const EVENT_OPEN_APPLIES = UPDATABLE_SQL('i');
+// A client's missing date of birth leaves the item code undecided (early
+// intervention by age, owner 7 Dec 2026): it holds every invoice of theirs that
+// still follows the calendar — a finalised, unsent one too, never only drafts
+// (G3-8: a date cleared after Finalise let a BLOCKING item sit beside a Ready
+// invoice that could be sent). Drafts are already counted by CLIENT_OPEN.
+const CLIENT_CODE_OPEN = `${CLIENT_OPEN} AND b.issue_type = 'CLIENT_DOB_MISSING'`;
+const CLIENT_CODE_APPLIES = `(${UPDATABLE_SQL('i')} AND NOT (${CLIENT_OPEN_APPLIES}))`;
 /** Open items on invoice i (own, its client's unattached ones, its lines' events'), optionally only BLOCKING. */
 const openItemsSql = (blockingOnly) => {
   const sev = blockingOnly ? ` AND b.severity = 'BLOCKING'` : '';
   return `((SELECT COUNT(*)::int FROM billing_issues b WHERE ${OWN_OPEN}${sev})
     + CASE WHEN ${CLIENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${CLIENT_OPEN}${sev}) ELSE 0 END
-    + CASE WHEN ${EVENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${EVENT_OPEN}${sev}) ELSE 0 END)`;
+    + CASE WHEN ${EVENT_OPEN_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${EVENT_OPEN}${sev}) ELSE 0 END
+    + CASE WHEN ${CLIENT_CODE_APPLIES} THEN (SELECT COUNT(*)::int FROM billing_issues b WHERE ${CLIENT_CODE_OPEN}${sev}) ELSE 0 END)`;
 };
 /**
  * "Needs attention" is exactly what the pill says (audit B104): an invoice
@@ -267,7 +275,7 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
             ${ISSUE_EVENT_COLUMNS}
        FROM billing_issues b ${ISSUE_EVENT_JOIN}
       WHERE b.status = 'OPEN' AND (b.invoice_id = $1 OR (b.organisation_id = $2 AND b.client_id = $3
-            AND (b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
+            AND (b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING','CLIENT_DOB_MISSING')
                  -- on an open draft, every item for the client not yet tied to an invoice
                  OR ($4::boolean AND b.invoice_id IS NULL)))
             -- on an invoice that follows the calendar, every unattached item about an event one of its lines bills
@@ -857,6 +865,7 @@ async function blockingItems(q, inv) {
   const { rows } = await q.query(
     `SELECT DISTINCT b.issue_type FROM invoices i JOIN billing_issues b
          ON (${OWN_OPEN}) OR (${CLIENT_OPEN_APPLIES} AND ${CLIENT_OPEN}) OR (${EVENT_OPEN_APPLIES} AND ${EVENT_OPEN})
+            OR (${CLIENT_CODE_APPLIES} AND ${CLIENT_CODE_OPEN})
       WHERE i.id = $1 AND b.severity = 'BLOCKING' AND ${UPDATABLE_SQL('i')} ORDER BY 1`, [inv.id]);
   const T = require('./billing-issues').ISSUE_TYPES;
   return rows.map(r => (T[r.issue_type] || {}).label || r.issue_type);

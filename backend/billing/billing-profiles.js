@@ -180,7 +180,13 @@ async function upsertProfile(q, orgId, clientId, userId, values) {
     sets.push('latitude = NULL', 'longitude = NULL', 'mmm_checked_at = NULL');
   }
   // A date of birth saved here is the owner's (splose-billing-source.js#fillProfile marks its own fill).
-  if ('dateOfBirth' in values) sets.push(values.dateOfBirth == null ? 'date_of_birth_source = NULL' : "date_of_birth_source = 'OWNER'");
+  // Only a changed date is the owner's: saving the form with the same date keeps
+  // where it came from ("From Splose.") (G3-9).
+  if ('dateOfBirth' in values) {
+    const was = before && before.date_of_birth ? EI.ymdOf(before.date_of_birth) : null;
+    const now = values.dateOfBirth == null || values.dateOfBirth === '' ? null : EI.ymdOf(values.dateOfBirth);
+    if (was !== now) sets.push(now == null ? 'date_of_birth_source = NULL' : "date_of_birth_source = 'OWNER'");
+  }
   params.push(userId || null);
   sets.push(`updated_by_user_id = $${params.length}`, 'updated_at = NOW()');
   const { rows: [after] } = await q.query(

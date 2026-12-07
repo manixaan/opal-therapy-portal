@@ -884,8 +884,18 @@ async function repriceClientDrafts(o, userId, clientId) {
   const { rows: [p] } = await pool.query(
     `SELECT to_char(MIN(period_start),'YYYY-MM-DD') AS f, to_char(MAX(period_end),'YYYY-MM-DD') AS t FROM invoices
       WHERE organisation_id = $1 AND client_id = $2 AND status IN ('DRAFT','NEEDS_ATTENTION','READY')`, [o, clientId]);
-  if (!p || !p.f || !p.t) return null;
-  return RJ.startRun({ pool, orgId: o, userId, from: p.f, to: p.t, clientIds: [clientId] });
+  if (p && p.f && p.t) return RJ.startRun({ pool, orgId: o, userId, from: p.f, to: p.t, clientIds: [clientId] });
+  // No open invoice, but an open "date of birth missing" item (e.g. the date was
+  // cleared after the invoice went out): the periods that raised it are run again,
+  // so the item is judged on the date now entered and a sent invoice's code
+  // change is flagged — never left open until some later run (G3-8).
+  const { rows: [r] } = await pool.query(
+    `SELECT to_char(MIN(COALESCE(b.service_date, ir.period_start)),'YYYY-MM-DD') AS f,
+            to_char(MAX(COALESCE(b.service_date, ir.period_end)),'YYYY-MM-DD') AS t
+       FROM billing_issues b LEFT JOIN invoice_runs ir ON ir.id = b.run_id
+      WHERE b.organisation_id = $1 AND b.client_id = $2 AND b.status = 'OPEN' AND b.issue_type = 'CLIENT_DOB_MISSING'`, [o, clientId]);
+  if (!r || !r.f || !r.t) return null;
+  return RJ.startRun({ pool, orgId: o, userId, from: r.f, to: r.t, clientIds: [clientId] });
 }
 
 /** Did a profile save change what an invoice carries for its recipient (payer, NDIS number, plan type, name)? */

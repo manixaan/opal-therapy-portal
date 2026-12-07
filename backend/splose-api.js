@@ -611,6 +611,18 @@ async function getPatients() {
 }
 
 /**
+ * A Splose patient's date of birth. Splose names its patient fields in lower
+ * case (`firstname`, `lastname`, `birthdate` — the portal's own patient views
+ * read p.birthdate); the camel-case spellings are kept for safety. Without
+ * `birthdate` no date was ever read, so every client would have been held for
+ * a missing date of birth (master review, G3 static risk).
+ */
+function patientDateOfBirth(p) {
+  if (!p) return null;
+  return p.birthdate || p.dateOfBirth || p.birthDate || p.dob || null;
+}
+
+/**
  * The recorded identifying details of every active patient, for the
  * de-identifier's known-value matcher ONLY (backend/assist/known-values.js).
  * Deliberately separate from getPatients(): that list travels to the browser;
@@ -621,7 +633,7 @@ async function getPatientIdentifiers() {
   const items = await fetchAllPages('/patients');
   return items.filter((p) => !p.archived && !p.deletedAt).map((p) => ({
     id: p.id,
-    dateOfBirth: p.dateOfBirth || p.birthDate || p.dob || null,
+    dateOfBirth: patientDateOfBirth(p),
     phones: [p.mobilePhone, p.homePhone, p.workPhone, p.phone, p.phoneNumber].filter(Boolean),
     ndisNumber: p.ndisNumber || null,
     medicareNumber: p.medicareNumber || p.medicare || null,
@@ -648,7 +660,7 @@ async function getPatientBillingDetails() {
       formattedAddress: addr.formattedAddress || null,
       // Early intervention is decided by age on the session date (owner, 7 Dec 2026).
       // Server-only like the rest of this list; never sent to the browser or logged.
-      dateOfBirth: p.dateOfBirth || p.birthDate || p.dob || null,
+      dateOfBirth: patientDateOfBirth(p),
     };
   });
 }
@@ -724,6 +736,7 @@ async function getSupportItems() {
 module.exports = {
   getPatientIdentifiers,
   getPatientBillingDetails,
+  patientDateOfBirth,
   setApiKey,
   getApiKey,
   isConfigured,

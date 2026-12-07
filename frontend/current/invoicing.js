@@ -955,6 +955,20 @@
     return '<div class="calc"><div class="kv">' + rows.join('') + '</div>' + legs + ovr + '</div>';
   }
 
+  /* Which rule chose the line's item code (early intervention by age, owner 7 Dec
+     2026), shown under every line that carries it — session, non-face-to-face,
+     report and travel lines alike (G3-3: calcHtml alone is not reached by them). */
+  function eiBasisNote(l) {
+    var c = l.calculation || {};
+    var eb = c.earlyInterventionBasis;
+    if (!eb) return '';
+    var code = c.earlyIntervention ? 'Early intervention code' : 'Standard code';
+    var why = eb.source === 'override' ? 'set on the calendar event (overrides the age rule)'
+      : eb.source === 'age' ? 'aged ' + esc(eb.age) + ' on the session date'
+      : 'date of birth not recorded — provisional, held until it is entered';
+    return '<div class="inv-dim inv-ei-basis" style="color:#7a868a">' + code + ' — ' + why + '</div>';
+  }
+
   /* Travel breakdown (owner, 4 Dec 2026): how a provider-travel line's minutes
      were worked out from the whole day, step by step, in plain words — so an
      odd travel allocation can be traced. Read from the line's own calculation;
@@ -1189,7 +1203,7 @@
       var qty = qtyText(l.quantity);   // 2 dp; the minutes beneath are what a time line is priced from
       var travel = isTravelLine(l);   // only travel lines carry a breakdown
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
-        '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') +
+        '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '' : eiBasisNote(l)) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') +
           // Held by an open item about its session (audit B202): the price is from before, not the calendar now.
           (!removed && l.held_by_issue ? '<div class="inv-held" role="note"><b>Held</b> — not billable until fixed: ' + esc(l.held_by_issue.message || '') + '</div>' : '') +
           (travel ? '<div><button type="button" class="inv-link inv-tb-btn" data-inv="calc" data-line="' + esc(l.id) + '" aria-expanded="false" aria-controls="calc-' + esc(l.id) + '">Travel breakdown</button></div>' : '') + '</td>' +
@@ -1203,7 +1217,11 @@
       '<div class="inv-detail-head"><h2>' + esc(inv.invoice_number) + ' ' + pill(inv.display_status) + '</h2><div class="inv-actions">' + actions.join('') + '</div></div>' + xeroStrip(inv) + banners +
       '<div class="inv-detail-full"><div class="inv-paper"><div class="band"></div><div class="pad">' +
       '<div class="top"><div><h2>Tax Invoice</h2>' + (editable ? '<div class="draft-mark">DRAFT</div>' : '') + '</div><img src="' + API + '/logo" alt="Opal Therapy"></div>' +
-      '<div class="parties"><div><b>Client</b>' + esc(inv.client_name || '—') + '<br>NDIS Number: ' + esc(inv.ndis_number || 'not recorded') +
+      // The client's billing profile (date of birth, payer, address) from every invoice:
+      // the Clients sub-tab is hidden since 29 Nov (G3-4).
+      '<div class="parties"><div><b>Client</b>' + esc(inv.client_name || '—') +
+      (inv.client_id && !inv.trip_id && !editing ? ' <button type="button" class="inv-link inv-open-client" data-inv="open-client" data-client="' + esc(inv.client_id) + '" title="Date of birth, payer, NDIS number and address">Billing profile</button>' : '') +
+      '<br>NDIS Number: ' + esc(inv.ndis_number || 'not recorded') +
       (editing
         ? '<b>Invoice to</b>' + hdrEd('payerName', inv.payer_name, 'Who pays (e.g. plan manager)') + '<br>' + hdrEd('payerEmail', inv.payer_email, 'Recipient email') + '<br>Ref: ' + hdrEd('payerReference', inv.payer_reference, 'Reference') + '</div>'
         : '<b>Invoice to</b>' + (inv.payer_name ? esc(inv.payer_name) : '<span style="color:#c2412e">Recipient not set</span>') + (inv.payer_reference ? '<br>Ref: ' + esc(inv.payer_reference) : '') + (inv.payer_email ? '<br>' + esc(inv.payer_email) : '') + '</div>') +

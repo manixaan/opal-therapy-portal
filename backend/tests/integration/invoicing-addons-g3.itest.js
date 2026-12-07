@@ -294,3 +294,45 @@ describe('1. early intervention decided by age on the session date, per client',
     expect((await request(app).put('/api/invoicing/clients/x').send({ dateOfBirth: '2020-01-01' })).status).toBe(401);
   });
 });
+
+describe('master — date of birth follow-ups (G3-8, G3-9)', () => {
+  test('G3-8: a date of birth cleared after Finalise holds the Ready invoice (no send); entered again with nothing open, the item closes at once', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'a1', planManaged('Ada Adult', '1985-07-20'));
+    await session_(pr, { clientId: 'a1', clientName: 'Ada Adult', date: day(0) });
+    await run(agent, day(0), day(4));
+    const inv = await invoiceFor(agent, 'a1');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    const cleared = await profile(agent, 'a1', { dateOfBirth: null });
+    expect(cleared.job).toBeTruthy();
+    await waitJobs();
+    expect(await openIssues(agent, 'CLIENT_DOB_MISSING')).toHaveLength(1);
+    const d = (await agent.get(`/api/invoicing/invoices/${inv.id}`)).body;
+    expect(d.invoice.status).toBe('READY');
+    expect(d.invoice.display_status).toBe('NEEDS_ATTENTION');
+    expect(d.issues.map(i => i.issue_type)).toContain('CLIENT_DOB_MISSING');
+    const sent = await agent.post(`/api/invoicing/invoices/${inv.id}/mark-sent`).send({});
+    expect([sent.status, sent.body.code]).toEqual([409, 'NEEDS_ATTENTION']);
+    // Sent anyway (here: by SQL, as the tester did before the fix), then the date is entered: nothing open to
+    // re-price, but the item's own period runs again and closes it.
+    await db.pool.query(`UPDATE invoices SET status = 'SENT', sent_status = 'SENT', sent_at = NOW() WHERE id = $1`, [inv.id]);
+    const set = await profile(agent, 'a1', { dateOfBirth: '1985-07-20' });
+    expect(set.job).toBeTruthy();
+    await waitJobs();
+    expect(await openIssues(agent, 'CLIENT_DOB_MISSING')).toHaveLength(0);
+  });
+
+  test('G3-9: saving the profile with the same date of birth keeps where it came from', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await profile(agent, 's1', planManaged('Sam Splose'));
+    await db.pool.query(`UPDATE billing_profiles SET date_of_birth = '2018-05-06', date_of_birth_source = 'SPLOSE' WHERE client_id = 's1'`);
+    await profile(agent, 's1', { dateOfBirth: '2018-05-06', billingNotes: 'Call first' });
+    const src = async () => (await db.pool.query(`SELECT date_of_birth_source AS s FROM billing_profiles WHERE client_id = 's1'`)).rows[0].s;
+    expect(await src()).toBe('SPLOSE');
+    await profile(agent, 's1', { dateOfBirth: '2018-05-07' });
+    expect(await src()).toBe('OWNER');
+  });
+});

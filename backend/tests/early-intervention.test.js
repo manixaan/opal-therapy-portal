@@ -65,3 +65,14 @@ describe('billing profile date of birth', () => {
     expect(BP.fieldsFromSplosePatient({ dateOfBirth: 'unknown' }, { participant_name: 'x' }).dateOfBirth).toBeUndefined();
   });
 });
+
+describe('master — the date of birth Splose really sends', () => {
+  test('Splose\'s lower-case `birthdate` is read (as the portal\'s own patient views read it)', () => {
+    const { patientDateOfBirth } = require('../splose-api');
+    expect(patientDateOfBirth({ firstname: 'Ava', lastname: 'Young', birthdate: '2019-03-04' })).toBe('2019-03-04');
+    expect(patientDateOfBirth({ dateOfBirth: '1980-01-01' })).toBe('1980-01-01');
+    expect(patientDateOfBirth({ birthDate: '1981-02-02' })).toBe('1981-02-02');
+    expect(patientDateOfBirth({ firstname: 'No', lastname: 'Date' })).toBeNull();
+    expect(patientDateOfBirth(null)).toBeNull();
+  });
+});
