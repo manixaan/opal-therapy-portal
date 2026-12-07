@@ -314,6 +314,21 @@ async function loadDayContext(q, orgId, opts, events, tz) {
   return all.filter(e => !own.has(e.id) && dayKeys.has(`${e.user_id}|${e.local_date}`));
 }
 
+/**
+ * Splose support-activity ids that are Opal's own copies of its reports and
+ * non-face-to-face blocks (splose-activity-sync.js — records only). Opal bills
+ * that work itself, so a copy is never a second line or a warning.
+ */
+async function opalActivityIds(q, orgId) {
+  const { rows } = await q.query(
+    `SELECT a.value->>'id' AS id
+       FROM events e
+       JOIN users u ON u.id = e.user_id
+       CROSS JOIN LATERAL jsonb_each(COALESCE(e.custom_metadata->'sploseActivities', '{}'::jsonb)) a
+      WHERE u.organisation_id = $1`, [orgId]);
+  return new Set(rows.filter(r => r.id).map(r => String(r.id)));
+}
+
 const NF2F_ACTIVITY = { 'case-noting': 'Case noting and documentation', 'case-management': 'Case management', 'resource-prep': 'Resource Preparation',
   emails: 'Emails', 'phone-calls': 'Phone calls' };
 
@@ -525,7 +540,12 @@ async function prepare(q, orgId, opts) {
   const activityParts = [];
   if (SPLOSE_ACTIVITIES_BILLED && splose.status === 'OK' && !eventScoped) {
     const pmap = await SB.practitionerMap(q, orgId);
+    // Opal's own reports and non-face-to-face blocks are copied to Splose as
+    // support activities, records only (splose-activity-sync.js). Opal bills
+    // that work itself, so its Splose copy is never a second line or a warning.
+    const ownCopies = await opalActivityIds(q, orgId);
     for (const x of SB.activitiesInRange(splose, { from: opts.from, to: opts.to, tz })) {
+      if (ownCopies.has(x.id)) { skip('opal_activity_copy'); continue; }
       if (opts.clientIds && opts.clientIds.length && !opts.clientIds.includes(x.clientId)) continue;
       const prac = x.practitionerSploseId ? pmap.get(x.practitionerSploseId) || null : null;
       if (opts.practitionerIds && opts.practitionerIds.length && !(prac && opts.practitionerIds.includes(prac.userId))) continue;
@@ -1789,9 +1809,26 @@ async function runInvoicing(opts) {
   const q = opts.pool || defaultPool;
   const { orgId, from, to } = opts;
   if (!validRange(from, to)) throw Object.assign(new Error('from/to must be YYYY-MM-DD with from <= to'), { status: 400 });
+  // "Invoicing starts from" (owner, 7 Dec 2026; billing/invoicing-start.js): every
+  // path runs through here, so work dated before it is never drafted, re-priced
+  // or flagged — the range starts on that day, and a range wholly before it does nothing.
+  const startsFrom = await require('./invoicing-start').get(q, orgId);
+  if (startsFrom && to < startsFrom) return beforeStartResult(startsFrom, from, to);
+  if (startsFrom && from < startsFrom) opts = { ...opts, from: startsFrom, requestedFrom: from };
   const plan = await prepare(q, orgId, opts);
+  if (opts.requestedFrom) plan.summary.invoicingStartsFrom = startsFrom;
   if (opts.preparePhase) await opts.preparePhase(q, plan);
   return inOrgTurn(orgId, () => saveRun(q, opts, plan));
+}
+
+/** A run whose whole range is before the invoicing start date: nothing read, nothing written. */
+function beforeStartResult(startsFrom, from, to) {
+  return { runId: null, beforeInvoicingStart: true,
+    summary: { eventsExamined: 0, skipped: {}, sessionsIncluded: 0, nf2fIncluded: 0, travelAllocations: 0,
+      alreadyInvoiced: 0, excludedByOwner: 0, invoicesCreated: 0, invoicesUpdated: 0,
+      itemsNeedAttention: 0, linesAdded: 0, linesUpdated: 0, totalCents: 0,
+      sploseActivitiesIncluded: 0, invoicedInSplose: 0, splose: null, invoiceIds: [],
+      invoicingStartsFrom: startsFrom, beforeInvoicingStart: true, requested: { from, to } } };
 }
 
 async function saveRun(q, opts, plan) {
@@ -2256,4 +2293,4 @@ async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
 module.exports = {
   addressIsPlaceable,
   UPDATABLE_SQL, isUpdatable, lineChanged,
-  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, opalActivityIds, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

@@ -78,7 +78,8 @@ async function eventsCoveredBy(pool, orgId, sploseInvoices) {
     const { rows } = await pool.query(
       `SELECT DISTINCT l.calendar_event_id::text AS id FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
         WHERE i.organisation_id = $1 AND l.client_id = $2 AND l.line_status = 'ACTIVE' AND l.calendar_event_id IS NOT NULL
-          AND l.service_date BETWEEN $3::date - $4::int AND $3::date AND ${UPDATABLE_SQL('i')}`,
+          AND l.service_date BETWEEN $3::date - $4::int AND $3::date AND ${UPDATABLE_SQL('i')}
+          AND l.service_date >= COALESCE((SELECT invoicing_starts_from FROM billing_settings WHERE organisation_id = $1), '-infinity'::date)`,
       [orgId, String(inv.patientId), day, LOOKBACK_DAYS]);
     rows.forEach(r => ids.add(r.id));
   }

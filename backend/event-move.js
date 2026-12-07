@@ -29,6 +29,7 @@ function defaultDeps() {
     db: require('./database'),
     outlookApi: require('./outlook-oauth'),
     draftSync: require('./splose-draft-sync'),
+    activitySync: require('./splose-activity-sync'),
     flags: require('./feature-flags'),
     syncPrefs: require('./sync-preferences'),
     getValidAccessToken: (user) => require('./routes').getValidAccessToken(user),
@@ -71,7 +72,8 @@ async function queueSplose(deps, { dbId, actorId, prefs, title }) {
   try {
     const link = await deps.db.pool.query(
       `SELECT e.splose_id, e.start_time, e.end_time, e.user_id,
-              (SELECT COUNT(*) FROM splose_sync_queue q WHERE q.event_id = e.id AND q.status IN ('pending','failed')) AS live
+              (SELECT COUNT(*) FROM splose_sync_queue q WHERE q.event_id = e.id AND q.status IN ('pending','failed')
+                AND COALESCE(q.payload->>'target', '') <> 'activity') AS live
          FROM events e WHERE e.id = $1`, [dbId]);
     const l = link.rows[0];
     if (!l || !(l.splose_id || Number(l.live) > 0)) return 'not_linked';
@@ -153,6 +155,12 @@ async function moveEvent(p, deps = defaultDeps()) {
   const splose = (startTime || endTime)
     ? await queueSplose(deps, { dbId, actorId, prefs, title })
     : 'off';
+  // A report or non-face-to-face block's Splose support activity follows the
+  // move (splose-activity-sync.js). Non-fatal, like the appointment queue.
+  if ((startTime || endTime) && deps.activitySync) {
+    try { await deps.activitySync.queueEventChanged(deps.db, dbId, actorId); }
+    catch (e) { console.warn('⚠️  Splose activity queue (move) failed (non-fatal):', e.message); }
+  }
 
   // Never in Outlook yet (its create failed or was held): an edit is the
   // moment to try again. The sweep does the create — it alone checks for an

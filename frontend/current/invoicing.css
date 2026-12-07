@@ -445,3 +445,10 @@ body.inv-split #view-calendar { animation: invFadeIn var(--inv-t-slow) ease-out;
 /* A line held by an open Needs attention item about its session (audit B202, 6 Dec 2026). */
 .inv-held { margin-top: 4px; font-size: 12px; color: var(--warn-ink, #8a4b00); background: #fff4e0; border-radius: 6px; padding: 3px 6px; }
 html:where([data-theme="dark"]) .inv-held { color: #ffd59a; background: rgba(255, 170, 60, 0.14); }
+
+/* Invoicing starts from (owner, 7 Dec 2026): a line under the header, and the change dialog. */
+.inv-start { margin: -6px 0 10px; font-size: 12.5px; }
+.inv-start .inv-link { font-size: 12.5px; }
+.inv-start-sent { font-size: 12.5px; margin-bottom: 12px; }
+.inv-start-sent ul { margin: 6px 0 0; padding-left: 18px; }
+.inv-start-sent li { margin: 2px 0; overflow-wrap: anywhere; }

@@ -150,6 +150,10 @@
       S.services = (r.ok ? (r.json.data || []) : [])
         .filter(function (s) { return !s.archived && (!s.for || /appointment/i.test(String(s.for))); })
         .map(function (s) { return { id: s.id, name: s.title || s.name || ('Service ' + s.id) }; });
+      // Reports and non-face-to-face work go to Splose as support activities.
+      S.activityServices = (r.ok ? (r.json.data || []) : [])
+        .filter(function (s) { return !s.archived && /support\s*activit/i.test(String(s.for || '')); })
+        .map(function (s) { return { id: s.id, name: s.title || s.name || ('Service ' + s.id) }; });
     }));
     if (!S.reasons) jobs.push(fetchJson('/api/splose/cancellation-reasons').then(function (r) { S.reasons = r.ok ? (r.json.data || []) : []; }));
     return Promise.all(jobs);
@@ -169,8 +173,21 @@
   var SERVICE_HINT = {
     initial: /initial/i, therapy: /^therapy session/i, assessment: /^assessment session/i, mdt: /mdt/i,
   };
+  // Booking kind → its Splose support-activity service (backend splose-activity-sync.js agrees).
+  var ACTIVITY_HINT = {
+    'fca': /\bfca\b|functional capacity/i, 'at-report': /assistive tech|\bat\b/i,
+    'progress-report': /progress report/i, 'support-letter': /support letter/i,
+    'case-management': /case management/i, 'resource-prep': /resource/i,
+    'emails': /non[- ]?face|\bnf2f\b/i, 'phone-calls': /non[- ]?face|\bnf2f\b/i,
+  };
+  function isActivity(change) { return !!(change && change.payload && change.payload.target === 'activity'); }
   function defaultServiceId(change) {
     if (change.payload.serviceId) return change.payload.serviceId;
+    if (isActivity(change)) {
+      var ah = ACTIVITY_HINT[change.payload.bookingKind];
+      var hits = ah && S.activityServices ? S.activityServices.filter(function (s) { return ah.test(s.name || ''); }) : [];
+      return hits.length === 1 ? hits[0].id : null;
+    }
     var hint = SERVICE_HINT[change.payload.sessionType];
     if (!hint || !S.services) return null;
     var hit = S.services.find(function (s) { return hint.test(s.name || ''); });
@@ -354,7 +371,7 @@
     if (p) p.hidden = true;
   }
 
-  var ACTION_LABEL = { create: 'New appointment', update: 'Moved', cancel: 'Cancelled' };
+  var ACTION_LABEL = { byhand: 'Change in Splose by hand', create: 'New appointment', update: 'Moved', cancel: 'Cancelled' };
   var WRITE_OFF_REASON = 'Splose writing is switched off in this environment';
 
   // ── Match, link or ignore (080) ───────────────────────────────────────────
@@ -581,26 +598,32 @@
       return;
     }
 
-    var groups = { cancel: [], update: [], create: [] };
-    rows.forEach(function (r) { (groups[r.action] || groups.create).push(r); });
+    var groups = { byhand: [], cancel: [], update: [], create: [] };
+    rows.forEach(function (r) { (r.byHand ? groups.byhand : (groups[r.action] || groups.create)).push(r); });
     html += '<p class="ssp-intro">Tick what should go to Splose now. Cancellations are sent first so their slots are free, then moves, then new appointments.</p>';
-    ['cancel', 'update', 'create'].forEach(function (act) {
+    ['byhand', 'cancel', 'update', 'create'].forEach(function (act) {
       var list = groups[act];
       if (!list.length) return;
       html += '<h3 class="ssp-group">' + esc(ACTION_LABEL[act]) + ' <span class="n">' + list.length + '</span></h3>';
+      if (act === 'byhand') html += '<p class="ssp-intro">These support activities are already in Splose, and Splose cannot move or remove one for us. Change each one in Splose yourself, then press Done in Splose. Nothing here is sent.</p>';
       if (act === 'create') html += renderCreateSummary(list);
       html += '<ul class="ssp-list">';
       list.forEach(function (c) {
-        var when = fmtPerth(c.start) + (c.end ? ' – ' + fmtTimeOnly(c.end) : '');
+        // An activity shows its own times (a non-face-to-face block's timed minutes).
+        var cs = isActivity(c) && c.payload.start ? c.payload.start : c.start;
+        var ce = isActivity(c) && c.payload.end ? c.payload.end : c.end;
+        var when = fmtPerth(cs) + (ce ? ' – ' + fmtTimeOnly(ce) : '') + (isActivity(c) ? ' · support activity' : '');
         var who = c.clientName ? esc(c.clientName) : (c.payload.patientId ? 'Client #' + esc(c.payload.patientId) : '');
         var create = c.action === 'create';
-        html += '<li class="ssp-row ' + (c.status === 'failed' ? 'failed' : '') + '" data-id="' + esc(c.id) + '">' +
-          '<label class="ssp-check"><input type="checkbox"' + (isPicked(c) ? ' checked' : '') + ' data-pick="' + esc(c.id) + '" aria-label="Select ' + esc(c.title || 'appointment') + '"></label>' +
+        html += '<li class="ssp-row ' + (c.byHand ? 'byhand' : c.status === 'failed' ? 'failed' : '') + '" data-id="' + esc(c.id) + '">' +
+          (c.byHand ? '<span class="ssp-check"></span>'
+            : '<label class="ssp-check"><input type="checkbox"' + (isPicked(c) ? ' checked' : '') + ' data-pick="' + esc(c.id) + '" aria-label="Select ' + esc(c.title || 'appointment') + '"></label>') +
           '<div class="ssp-main"><div class="ssp-title">' + esc(c.title || 'Appointment') + (who ? ' <span class="who">' + who + '</span>' : '') + '</div>' +
           '<div class="ssp-when">' + esc(when) + '</div>' +
           (c.status === 'failed' ? '<div class="ssp-err">' + esc(c.error || 'Failed last time') + '</div>' : '') +
-          (create ? renderMatch(c) : '') +
+          (create && !isActivity(c) ? renderMatch(c) : '') +
           renderRowControls(c) +
+          (c.byHand ? '<div class="ssp-actions"><button type="button" class="btn small" data-byhand="' + esc(c.id) + '">Done in Splose</button></div>' : '') +
           (create ? '<div class="ssp-actions">' +
             '<button type="button" class="btn small" data-send="' + esc(c.id) + '"' + (S.writeEnabled ? '' : ' disabled title="' + esc(WRITE_OFF_REASON) + '"') + '>Send to Splose</button>' +
             '<button type="button" class="btn small" data-ignore="' + esc(c.id) + '">Ignore permanently</button>' +
@@ -625,6 +648,9 @@
     });
     body.querySelectorAll('[data-discard]').forEach(function (b) {
       b.addEventListener('click', function () { discardChange(b.getAttribute('data-discard')); });
+    });
+    body.querySelectorAll('[data-byhand]').forEach(function (b) {
+      b.addEventListener('click', function () { doneByHand(b.getAttribute('data-byhand'), b); });
     });
     body.querySelectorAll('[data-link]').forEach(function (b) {
       b.addEventListener('click', function () { linkOne(b.getAttribute('data-link'), b.getAttribute('data-appt'), b); });
@@ -699,7 +725,7 @@
 
   function renderRowControls(c) {
     if (c.action === 'create') {
-      var svc = S.services || [];
+      var svc = (isActivity(c) ? S.activityServices : S.services) || [];
       var chosen = defaultServiceId(c);
       var html = '<div class="ssp-field"><label>Service <select data-service="' + esc(c.id) + '">' +
         '<option value="">Choose a service…</option>' +
@@ -708,6 +734,7 @@
       if (!c.payload.caseId) html += '<div class="ssp-field" hidden><label>Case <select data-case="' + esc(c.id) + '"></select></label></div>';
       return html;
     }
+    if (isActivity(c)) return '';   // Splose's API cannot move or remove an activity: the row's error says what to do
     if (c.action === 'cancel') {
       var rs = S.reasons || [];
       var def = c.payload.reasonId || (rs.find(function (r) { return /^other$/i.test(r.reason); }) || {}).id;
@@ -716,6 +743,17 @@
         '</select></label><span class="ssp-hint">The reason drives short-notice charging in Splose.</span></div>';
     }
     return '';
+  }
+
+  // A support activity changed in Splose by hand (its API cannot move or
+  // remove one): record it, no Splose call.
+  function doneByHand(id, btn) {
+    if (btn) btn.disabled = true;
+    return fetchJson('/api/splose-sync/pending/' + encodeURIComponent(id) + '/done-by-hand', { method: 'POST' }).then(function (r) {
+      if (!r.ok) { if (btn) btn.disabled = false; toast(r.json.error || 'Could not record that', true); return; }
+      toast('Recorded — changed in Splose by hand');
+      return refreshPending();
+    });
   }
 
   function discardChange(id) {
@@ -750,6 +788,8 @@
     body.querySelectorAll('input[data-pick]:checked').forEach(function (i) { ids.push(i.getAttribute('data-pick')); });
     if (opts.all) ids = S.pending.map(function (c) { return c.id; });
     if (opts.ids) ids = opts.ids.slice();
+    // A by-hand support-activity item is never sent (Splose's API cannot do it).
+    ids = ids.filter(function (id) { var c = S.pending.find(function (x) { return x.id === id; }); return !(c && c.byHand); });
     if (!ids.length) { toast('Nothing ticked'); return Promise.resolve(); }
     var overrides = collectOverrides(body, ids);
     // A new appointment cannot go without a service.

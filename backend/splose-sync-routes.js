@@ -5,6 +5,8 @@
  *
  *   GET    /api/splose-sync/pending             this user's queued changes
  *   DELETE /api/splose-sync/pending/:id         discard one queued change
+ *   POST   /api/splose-sync/pending/:id/done-by-hand  a support activity changed in Splose by
+ *                                               hand (its API cannot move/remove one); no write
  *   POST   /api/splose-sync/publish             start publishing { queueIds?, overrides? }
  *   GET    /api/splose-sync/status              running? last result? counts
  *   GET    /api/splose-sync/alerts              open "changed inside Splose" alerts
@@ -131,6 +133,7 @@ function rowView(r) {
   const p = r.payload || {};
   return {
     id: r.id, eventId: r.event_id, action: r.action, status: r.status, error: r.error || null,
+    byHand: require('./splose-activity-sync').isByHand(r),
     attempts: r.attempts, createdAt: r.created_at, updatedAt: r.updated_at,
     sploseAppointmentId: r.splose_appointment_id || r.splose_id || null,
     title: r.event_title, start: p.start || r.start_time, end: p.end || r.end_time,
@@ -139,6 +142,9 @@ function rowView(r) {
       patientId: p.patientId || null, serviceId: p.serviceId || null, locationId: p.locationId || null,
       caseId: p.caseId || null, practitionerId: p.practitionerId || null, reasonId: p.reasonId || null,
       note: p.note || '', sessionType: p.sessionType || null,
+      // A support activity (splose-activity-sync.js): its own times, kind and target.
+      ...(p.target === 'activity' ? { target: 'activity', group: p.group || null, bookingKind: p.bookingKind || null,
+        start: p.start || null, end: p.end || null, sploseActivityId: p.sploseActivityId || null } : {}),
     },
   };
 }
@@ -158,6 +164,16 @@ router.delete('/api/splose-sync/pending/:id', safe(async (req, res) => {
   );
   if (!r.rows.length) return res.status(404).json({ error: 'No such pending change' });
   res.json({ ok: true, discarded: r.rows[0].id });
+}));
+
+// A published support activity was moved or removed in the portal; Splose's
+// API cannot follow, so the user changed it in Splose by hand. Records that —
+// no Splose call, so it works with ENABLE_SPLOSE_WRITE off.
+router.post('/api/splose-sync/pending/:id/done-by-hand', safe(async (req, res) => {
+  const userId = targetUserId(req);
+  const done = await require('./splose-activity-sync').markDoneByHand(db, req.params.id, userId);
+  if (!done) return res.status(404).json({ error: 'No such change to fix in Splose by hand', code: 'not_found' });
+  res.json({ ok: true, done: done.id });
 }));
 
 router.post('/api/splose-sync/publish', safe(async (req, res) => {
@@ -375,10 +391,13 @@ function runningRefusal(userId) {
   return publisher().status(userId) ? refusal(409, 'sync_running', 'A sync is running — wait for it to finish') : null;
 }
 
+function isActivityRow(r) { return !!(r && r.payload && r.payload.target === 'activity'); }
+
 router.get('/api/splose-sync/matches', safe(async (req, res) => {
   const userId = targetUserId(req);
   if (!sploseConnected()) return res.status(503).json({ error: 'Splose is not connected', code: 'splose_not_connected' });
-  const rows = await draftSync.listPending(db, userId);
+  // A support activity is never an appointment, so it has no match to link.
+  const rows = (await draftSync.listPending(db, userId)).filter(r => !isActivityRow(r));
   let result;
   try {
     result = await sploseMatch.computeMatches({ db, sploseApi, userId, rows });
@@ -396,6 +415,7 @@ router.post('/api/splose-sync/pending/:id/link', safe(async (req, res) => {
   if (busy) return res.status(busy.status).json(busy);
   const row = await loadLiveCreate(req.params.id, userId);
   if (!row) return res.status(404).json({ error: 'No such pending change', code: 'not_found' });
+  if (isActivityRow(row)) return res.status(409).json({ error: 'A support activity cannot be linked to a Splose appointment', code: 'activity_not_linkable' });
   if (!sploseConnected()) return res.status(503).json({ error: 'Splose is not connected', code: 'splose_not_connected' });
   let appt = null;
   try {
@@ -417,7 +437,7 @@ router.post('/api/splose-sync/link-matches', safe(async (req, res) => {
   const busy = runningRefusal(userId);
   if (busy) return res.status(busy.status).json(busy);
   if (!sploseConnected()) return res.status(503).json({ error: 'Splose is not connected', code: 'splose_not_connected' });
-  const rows = (await draftSync.listPending(db, userId)).filter(r => !only || only.has(String(r.id)));
+  const rows = (await draftSync.listPending(db, userId)).filter(r => (!only || only.has(String(r.id))) && !isActivityRow(r));
   let result;
   try {
     // A fresh read: a bulk link must not trust a list cached before a change in Splose.

@@ -668,6 +668,13 @@ async function fetchAllCases(opts = {}) {
 // ─── Support activities ───────────────────────────────────────────────────────
 
 async function createSupportActivity(data) {
+  const flags = require('./feature-flags');
+  if (!flags.isSploseWriteEnabled()) {
+    throw flags.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose write-back');
+  }
+  if (!flags.isSploseActivitiesEnabled()) {
+    throw flags.featureDisabledError('ENABLE_SPLOSE_SUPPORT_ACTIVITIES', 'Splose support activities');
+  }
   const c = client();
   const response = await c.post('/support-activities', {
     start: data.start,

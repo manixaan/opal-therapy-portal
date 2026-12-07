@@ -18,7 +18,7 @@
 const express = require('express');
 const router = express.Router();
 const { pool } = require('./database');
-const { requireAuth, requirePermission } = require('./permissions');
+const { requireAuth, requirePermission, requireRole } = require('./permissions');
 const log = require('./logger').createLogger('invoicing');
 const { contentDisposition } = require('./content-disposition');
 
@@ -37,6 +37,7 @@ const SB = require('./billing/splose-billing-source');
 const PD = require('./billing/payer-directory');
 const XP = require('./billing/xero-invoice-push');
 const RJ = require('./billing/run-jobs');
+const Start = require('./billing/invoicing-start');
 const QF = require('./billing/quick-fix');
 const ClientAddr = require('./client-addresses');
 const { recordAudit, listAudit } = require('./billing/billing-audit');
@@ -143,7 +144,8 @@ router.get('/api/invoicing/overview', safe(async (req, res) => {
   { const d = new Date().toISOString().slice(0, 10); SB.loadForRun({ from: d, to: d }).catch(() => {}); }
   res.json({ counts, runs: runs.rows, practitioners, timezone: t, job: RJ.latestJob(orgId(req)),
     autoDrafts: { enabled: st.autoDraftsEnabled !== false, lastAt: st.autoDraftsLastAt, lastPeriod: st.autoDraftsLastPeriod, lastError: st.autoDraftsLastError },
-    live: RJ.liveStatusFor(orgId(req)) });
+    live: RJ.liveStatusFor(orgId(req)),
+    invoicingStart: { date: await Start.get(pool, orgId(req)), canChange: req.user.role === 'owner' } });
 }));
 
 // Calendar → invoicing, at once (migration 105): which invoices the calendar
@@ -1025,6 +1027,31 @@ router.put('/api/invoicing/settings', safe(async (req, res) => {
     return after;
   });
   res.json({ settings: out });
+}));
+
+// ── Invoicing starts from (owner, 7 Dec 2026; migration 121) ─────────────
+// Work before this day is never drafted, re-priced or flagged. Anyone with
+// manage_billing sees it and what a change would do; only the owner changes it.
+
+router.get('/api/invoicing/invoicing-start', safe(async (req, res) => {
+  res.json({ date: await Start.get(pool, orgId(req)), canChange: req.user.role === 'owner' });
+}));
+
+router.post('/api/invoicing/invoicing-start/preview', safe(async (req, res) => {
+  const date = Start.parseDate((req.body || {}).date);
+  res.json(await Start.preview(pool, orgId(req), date, { tz: await tz(req) }));
+}));
+
+router.put('/api/invoicing/invoicing-start', requireRole('owner'), safe(async (req, res) => {
+  const b = req.body || {};
+  if (!('date' in b)) return res.status(400).json({ error: 'Send a date, or null for no start date' });
+  try {
+    res.json(await Start.setStart({ pool, orgId: orgId(req), userId: req.user.id, date: b.date, confirm: b.confirm === true, tz: await tz(req) }));
+  } catch (e) {
+    // A later date that takes lines off unsent invoices asks first: the counts come back with the refusal.
+    if (e && e.code === 'CONFIRM_REQUIRED') return res.status(409).json({ error: e.message, code: e.code, preview: e.preview });
+    throw e;
+  }
 }));
 
 router.get('/api/invoicing/rate-cards', safe(async (req, res) => {

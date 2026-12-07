@@ -45,10 +45,13 @@ async function weeksNotRedrafted(q, invoiceId) {
        FROM invoice_lines l
        JOIN events e ON e.id = l.calendar_event_id AND COALESCE(e.is_deleted, FALSE) = FALSE
       WHERE l.invoice_id = $1 AND l.line_status = 'VOIDED' AND l.component IN ('SESSION','NF2F')
+        -- Work before the invoicing start date is never re-drafted, so never missing (migration 121).
+        AND NOT EXISTS (SELECT 1 FROM billing_settings bs WHERE bs.organisation_id = $2
+                         AND bs.invoicing_starts_from IS NOT NULL AND l.service_date < bs.invoicing_starts_from)
         AND NOT EXISTS (SELECT 1 FROM invoice_lines o JOIN invoices oi ON oi.id = o.invoice_id
                          WHERE o.calendar_event_id = l.calendar_event_id AND o.component = l.component
                            AND (l.component <> 'NF2F' OR o.client_id IS NOT DISTINCT FROM l.client_id)
-                           AND o.line_status IN ('ACTIVE','REMOVED') AND oi.status <> 'VOID')`, [invoiceId]);
+                           AND o.line_status IN ('ACTIVE','REMOVED') AND oi.status <> 'VOID')`, [invoiceId, inv.organisation_id]);
   const weeks = [...new Set(rows.map(r => mondayOf(r.sd)))].sort();
   return { inv, weeks };
 }

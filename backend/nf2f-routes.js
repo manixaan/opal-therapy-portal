@@ -92,6 +92,13 @@ async function flagDrafts(q, eventId, what) {
   await q.query(`SELECT billing_flag_event_change_for($1, $2)`, [eventId, what]).catch(() => {});
 }
 
+/* The block's timed minutes go to Splose as support activities, one per client
+   (splose-activity-sync.js; never for case noting). Never blocks the timer. */
+async function queueSplose(eventId, actorId) {
+  try { await require('./splose-activity-sync').queueNf2f(db, eventId, actorId); }
+  catch (e) { console.warn('⚠️  Splose activity queue (nf2f) failed (non-fatal):', e.message); }
+}
+
 router.get('/api/events/:dbId/nf2f', requireAuth, safe(async (req, res) => {
   const ev = await loadBlock(req, req.params.dbId);
   if (!ev) return res.status(404).json({ error: 'Event not found' });
@@ -138,6 +145,7 @@ router.post('/api/events/:dbId/nf2f/stop', requireAuth, safe(async (req, res) =>
   const ev = await loadBlock(req, req.params.dbId);
   if (!ev) return res.status(404).json({ error: 'Event not found' });
   const row = await stopRow(db.pool, await timerRow(db.pool, ev.id));
+  await queueSplose(ev.id, req.session.userId);
   res.json(view(ev, row));
 }));
 
@@ -157,6 +165,7 @@ router.put('/api/events/:dbId/nf2f/allocation', requireAuth, safe(async (req, re
      ON CONFLICT (event_id) DO UPDATE SET allocation = EXCLUDED.allocation, non_billable_percent = EXCLUDED.non_billable_percent, updated_at = NOW()`,
     [ev.id, ev.organisation_id || ev.owner_org || null, ev.user_id, T.blockSeconds(ev), JSON.stringify(v.allocation), v.nonBillablePercent]);
   await flagDrafts(db.pool, ev.id, 'billing allocation changed');
+  await queueSplose(ev.id, req.session.userId);
   res.json(view(ev, await timerRow(db.pool, ev.id)));
 }));
 
@@ -289,6 +298,7 @@ router.post('/api/events/:dbId/nf2f/resolve', requireAuth, safe(async (req, res)
   if (v.resolution === 'DID_NOT_HAPPEN') await notifyOwnersNotDone(db.pool, ev, req.session.userId, v.note);
   else if (existing && existing.resolution === 'DID_NOT_HAPPEN') await notifyOwnersNotDone(db.pool, ev, req.session.userId, `changed from "not done" to billed (${v.resolution === 'FULL_BLOCK' ? 'full block' : 'minutes per client'})`);
   await flagDrafts(db.pool, ev.id, v.resolution === 'DID_NOT_HAPPEN' ? 'block marked as not done' : 'block time entered');
+  await queueSplose(ev.id, req.session.userId);
   res.json(view(ev, row));
 }));
 

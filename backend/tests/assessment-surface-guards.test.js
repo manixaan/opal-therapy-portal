@@ -788,7 +788,9 @@ describe('changed assets are cache-busted', () => {
       // 8: chips written only on change (no observer loop); the move toast names the Outlook status.
       // 9 (js) / 2 (css): match, link or ignore — each queued new appointment shows
       // whether Splose already holds it, with Link / Send / Ignore and bulk actions.
-      ['splose-sync.js', 18], ['splose-sync.css', 8],
+      // 19 (js) / 9 (css): support activities (records only) in the review, and
+      // "Change in Splose by hand" items with Done in Splose (7 Dec 2026).
+      ['splose-sync.js', 19], ['splose-sync.css', 9],
       // 1: session-cancel.js is new — Cancel (greyed, kept, charged by choice) vs
       // Delete (booked by mistake), Reinstate on the two-finger menu (29 Nov 2026).
       ['session-cancel.js', 2],
@@ -810,7 +812,8 @@ describe('changed assets are cache-busted', () => {
       // 1: Invoicing — calendar-driven NDIS invoices, travel and rural trip billing.
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
-      ['invoicing.js', 80], ['invoicing.css', 31], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      // 81 (js) / 32 (css): "Invoicing starts from" line under the header and its dialog (7 Dec 2026).
+      ['invoicing.js', 81], ['invoicing.css', 32], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 1], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],
