@@ -404,3 +404,50 @@ describe('C303 — a description-only edit is kept when the calendar re-prices t
   });
 });
 
+describe('A301 — the voided-work item recomputes when the partial re-draft is deleted or voided', () => {
+  async function threeWeeks() {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const dates = [day(-13), day(-6), day(1)];
+    const pr = await practitioner(org.id, 'Ann Weeks', 'Base Rd, Canning Vale', dates);
+    await profile(agent, 'c1', planManaged('Oscar One', 1));
+    for (const d of dates) await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: d, start: '09:00', location: 'A home, Perth WA 6000' });
+    await run(agent, day(-14), day(4));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    return { agent, org, pr, inv, mondays: [day(-14), day(-7), day(0)] };
+  }
+  const item = async (orgId) => (await db.pool.query(
+    `SELECT id, status, message FROM billing_issues WHERE organisation_id = $1 AND issue_type = 'VOIDED_WORK_NOT_REDRAFTED' ORDER BY created_at DESC, last_seen_at DESC LIMIT 1`, [orgId])).rows[0];
+  const weekWord = d => `week of ${S.displayDate(d).replace(/ \d{4}$/, '')}`;
+
+  test('deleted: the item names every week again; voided: the same; all weeks back closes it', async () => {
+    const { agent, org, pr, inv, mondays } = await threeWeeks();
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong plan manager' })).status).toBe(200);
+    // The live re-price drafts one week…
+    await run(agent, day(0), day(6), pr.id);
+    let it = await item(org.id);
+    expect(it.message).not.toContain(weekWord(mondays[2]));
+    const partial = (await invoices(agent)).find(i => i.client_id === 'c1' && i.status !== 'VOID');
+    // …and that partial draft is deleted: the item names that week again.
+    expect((await agent.delete(`/api/invoicing/invoices/${partial.id}`)).status).toBe(200);
+    it = await item(org.id);
+    expect(it.status).toBe('OPEN');
+    for (const m of mondays) expect(it.message).toContain(weekWord(m));
+    // Every week back on a draft closes it; voiding that draft brings it back with every week.
+    await run(agent, day(-14), day(4));
+    expect((await item(org.id)).status).toBe('RESOLVED');
+    const full = (await invoices(agent)).find(i => i.client_id === 'c1' && i.status !== 'VOID');
+    expect((await agent.post(`/api/invoicing/invoices/${full.id}/finalise`)).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${full.id}/void`).send({ reason: 'Wrong again' })).status).toBe(200);
+    const { rows: open } = await db.pool.query(
+      `SELECT invoice_id, message FROM billing_issues WHERE organisation_id = $1 AND issue_type = 'VOIDED_WORK_NOT_REDRAFTED' AND status = 'OPEN'`, [org.id]);
+    const first = open.find(r => r.invoice_id === inv.id);
+    expect(first).toBeTruthy();
+    for (const m of mondays) expect(first.message).toContain(weekWord(m));
+  });
+});
+

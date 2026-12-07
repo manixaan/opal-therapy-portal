@@ -1108,7 +1108,10 @@ async function voidInvoice({ pool = defaultPool, orgId, userId, invoiceId, reaso
       before: { status: inv.status, total: inv.total }, after: { status: 'VOID' }, reason: why });
     // Its work is not re-drafted here (one-click Restore stays possible): say which
     // weeks are not on a draft yet, here and in Needs attention (owner, audit A101).
-    const left = (await require('./voided-redraft').sync(tx, orgId, { invoiceIds: [invoiceId], userId })).get(invoiceId) || null;
+    // A voided invoice whose work had been re-drafted onto this one: its item names those weeks again (audit A301).
+    const VR = require('./voided-redraft');
+    const others = (await VR.voidedSharingWork(tx, orgId, invoiceId)).filter(id => id !== invoiceId);
+    const left = (await VR.sync(tx, orgId, { invoiceIds: [invoiceId, ...others], userId })).get(invoiceId) || null;
     return { status: 'VOID', invoice: inv, notOnDraft: left };
   });
 }

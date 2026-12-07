@@ -99,4 +99,22 @@ async function sync(q, orgId, { invoiceIds = null, userId = null } = {}) {
   return out;
 }
 
-module.exports = { TYPE, sync, weeksNotRedrafted, mondayOf };
+/**
+ * The voided invoices whose work is (or was) on this invoice — the partial
+ * re-draft of a multi-week void. When that invoice is deleted or voided their
+ * work is off a draft again, so their item must say so again, with every week
+ * it now misses (audit A301). Call BEFORE a delete (the lines go with it).
+ */
+async function voidedSharingWork(q, orgId, invoiceId) {
+  const { rows } = await q.query(
+    `SELECT DISTINCT v.id
+       FROM invoice_lines x
+       JOIN invoice_lines l ON l.calendar_event_id = x.calendar_event_id AND l.component = x.component
+                           AND (x.component <> 'NF2F' OR l.client_id IS NOT DISTINCT FROM x.client_id)
+                           AND l.line_status = 'VOIDED' AND l.invoice_id <> x.invoice_id
+       JOIN invoices v ON v.id = l.invoice_id AND v.status = 'VOID' AND v.organisation_id = $2 AND v.trip_id IS NULL
+      WHERE x.invoice_id = $1 AND x.calendar_event_id IS NOT NULL AND x.component IN ('SESSION','NF2F')`, [invoiceId, orgId]);
+  return rows.map(r => r.id);
+}
+
+module.exports = { TYPE, sync, weeksNotRedrafted, mondayOf, voidedSharingWork };

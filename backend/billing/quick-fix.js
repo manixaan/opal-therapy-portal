@@ -133,7 +133,11 @@ async function deleteDraft(tx, { orgId, userId, invoiceId }) {
     `DELETE FROM billing_event_decisions d USING invoice_lines l
       WHERE l.invoice_id = $1 AND d.organisation_id = $2 AND d.decision = 'BILL'
         AND d.event_id::text = l.calculation->>'travelBlock'`, [invoiceId, orgId]);
+  // A voided invoice whose work was re-drafted onto this draft: that work is off a draft again (audit A301).
+  const VR = require('./voided-redraft');
+  const voided = await VR.voidedSharingWork(tx, orgId, invoiceId);
   await tx.query(`DELETE FROM invoices WHERE id = $1`, [invoiceId]);
+  if (voided.length) await VR.sync(tx, orgId, { invoiceIds: voided, userId });
   return { ok: true, invoiceNumber: inv.invoice_number };
 }
 
