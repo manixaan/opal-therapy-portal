@@ -1,4 +1,4 @@
--- 115 — an invoice is due 7 days after it is issued, always (owner, 7 Dec 2026).
+-- 118 — an invoice is due 7 days after it is issued, always (owner, 7 Dec 2026).
 --
 -- New drafts are made due = issue + 7, and the first send (email, SMS, Mark
 -- sent) re-issues the invoice that day with due = issue + 7, whatever the

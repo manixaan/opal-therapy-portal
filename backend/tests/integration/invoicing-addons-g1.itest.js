@@ -308,7 +308,7 @@ describe('1 — issue date = send date, due = issue + 7, always', () => {
 
 describe('1 — migration 115: unsent invoices made due issue + 7; sent ones untouched; re-runnable', () => {
   test('a draft and an unsent final invoice move; a sent one does not; audited once', async () => {
-    const sql = require('fs').readFileSync(require('path').join(__dirname, '../../migrations/115_invoice_due_issue_plus_7.sql'), 'utf8');
+    const sql = require('fs').readFileSync(require('path').join(__dirname, '../../migrations/118_invoice_due_issue_plus_7.sql'), 'utf8');
     const a = await oneDraft({ finalise: false });
     const { agent, org } = a;
     const pr2 = await practitioner(org.id, 'G1 Q', 'Base, Perth WA 6000', [day(1), day(2)]);
