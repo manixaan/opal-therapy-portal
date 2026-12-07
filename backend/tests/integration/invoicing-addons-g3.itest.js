@@ -336,3 +336,21 @@ describe('master — date of birth follow-ups (G3-8, G3-9)', () => {
     expect(await src()).toBe('OWNER');
   });
 });
+
+describe('master — a dismissed date-of-birth item never leaves a provisional draft finalisable', () => {
+  test('Dismiss of CLIENT_DOB_MISSING while the date is still missing: the item stays open and Finalise refuses', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);
+    await profile(agent, 'u1', planManaged('Una Unknown'));
+    await session_(pr, { clientId: 'u1', clientName: 'Una Unknown', date: day(0) });
+    await run(agent, day(0), day(4));
+    const [it] = await openIssues(agent, 'CLIENT_DOB_MISSING');
+    const d = await agent.post(`/api/invoicing/issues/${it.id}/dismiss`).send({ reason: 'later' });
+    expect(d.status).toBe(200);
+    expect(d.body).toMatchObject({ reraised: true });
+    expect(await openIssues(agent, 'CLIENT_DOB_MISSING')).toHaveLength(1);
+    const inv = await invoiceFor(agent, 'u1');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
+  });
+});

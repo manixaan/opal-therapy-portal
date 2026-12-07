@@ -598,6 +598,16 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
       const { rows: [again] } = await tx.query(`SELECT status FROM billing_issues WHERE id = $1`, [it.id]);
       it.reraised = !!again && again.status === 'OPEN';
     }
+    // A missing date of birth leaves the item code undecided: while it is still
+    // missing the item stays open (same row) — a Dismiss never makes a provisional
+    // draft finalisable (master review; early intervention by age, 7 Dec 2026).
+    if (it.issue_type === 'CLIENT_DOB_MISSING' && it.client_id) {
+      const p = await BP.getProfile(tx, orgId(req), it.client_id);
+      if (!(p && p.date_of_birth)) {
+        await tx.query(`UPDATE billing_issues SET status = 'OPEN', resolved_at = NULL, resolved_by_user_id = NULL, resolution_note = NULL WHERE id = $1`, [it.id]);
+        it.reraised = true;
+      }
+    }
     return it;
   });
   if (!r) {
