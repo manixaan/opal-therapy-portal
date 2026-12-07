@@ -329,7 +329,10 @@ describe('non-face-to-face blocks', () => {
     expect((await issueRow(u.id)).status).toBe('RESOLVED');
     const { rows: [l] } = await db.pool.query(`SELECT quantity, mmm_zone FROM invoice_lines WHERE calendar_event_id = $1 AND component = 'NF2F' AND line_status = 'ACTIVE'`, [b]);
     expect(Number(l.quantity)).toBeCloseTo(1, 4);
-    expect(Number(l.mmm_zone)).toBe(7);   // case noting: the client's own zone (3 Dec 2026)
+    // Every activity is the lower of the therapist's day work location and the client's zone
+    // (owner, 6 Dec 2026 — replaces "case noting at the client's own zone"): working from
+    // the Perth base, an MM7 client's case noting is MM1.
+    expect(Number(l.mmm_zone)).toBe(1);
   });
 
   test('an untimed block is flagged on the client\'s open draft in the list and on the invoice, with its calendar source (3 Dec 2026)', async () => {
