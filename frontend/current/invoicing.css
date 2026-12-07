@@ -290,8 +290,17 @@ body.inv-split .session.inv-split-pick { outline: 3px solid var(--accent); outli
 #inv-section tr.inv-line-pick > td { background: var(--accent-soft); }
 /* Right-click → Open details: the side panel opens on the left, over the calendar;
    its backdrop leaves the invoice usable. */
-body.inv-split .detail-drawer { right: auto; left: 0; max-width: 58vw; transform: translateX(-102%); }
+body.inv-split .detail-drawer { right: auto; left: 0; width: min(var(--sheet-w, 440px), 58vw); max-width: 58vw; transform: translateX(-102%); }
 body.inv-split .detail-drawer.show { transform: none; }
+/* The whole panel shows within the split, never a sideways scroll (owner, 7 Dec 2026):
+   a long unbroken value (a Teams link as the location, a long title or address)
+   wraps inside its row instead of widening the panel's grid column past the panel. */
+body.inv-split .detail-drawer .row > *,
+body.inv-split .detail-drawer :is(.detail-header > div, .detail-body) { min-width: 0; }
+body.inv-split .detail-drawer :is(.row, .detail-title, .detail-subtitle) { overflow-wrap: anywhere; }
+body.inv-split .detail-drawer .bd-scroll { overflow-x: hidden; }
+/* The same on the invoice side: a long unbroken value in a line (a held line naming a link) wraps. */
+body.inv-split #view-invoicing td { overflow-wrap: anywhere; }
 body.inv-split .detail-backdrop { right: 42vw; }
 /* Drag on the calendar to book beside the invoice: the booking sheet opens on the left. */
 body.inv-split #booking-side-panel { max-width: 58vw; }
