@@ -5303,7 +5303,7 @@ window.opIcon = function (name, size) {
         <button class="view-tab" data-view="day"   onclick="window.__viewManuallySet=true;setCalendarMode('day')"    data-help="cal-view-day"    title="Day view — see a single day in detail">Day</button>
         <button class="view-tab active" data-view="week" onclick="window.__viewManuallySet=true;setCalendarMode('week')"   data-help="cal-view-week"   title="Week view — see your full week at a glance">Week</button>
         <button class="view-tab" data-view="month" onclick="window.__viewManuallySet=true;setCalendarMode('month')"  data-help="cal-view-month"  title="Month view — scroll through the whole month">Month</button>
-        <button class="view-tab" data-view="master" id="master-view-tab" onclick="window.__viewManuallySet=true;setCalendarMode('master')" data-help="cal-view-master" title="Master Scheduler — compare all therapist schedules (Admin/Owner only)" style="display:none;">Scheduler</button>
+        <button class="view-tab" data-view="master" id="master-view-tab" onclick="window.__viewManuallySet=true;setCalendarMode('master')" data-help="cal-view-master" title="Master Scheduler — compare all therapist schedules (Owner/Admin; view-only for Read-only)" style="display:none;">Scheduler</button>
       </div>
 
       <div class="toolbar-divider"></div>
@@ -20402,7 +20402,8 @@ function renderCalVis() {
       c.label + '</label>';
   }).join('');
   const u = window.APP_USER;
-  if (u && (u.role === 'owner' || u.role === 'admin')) {
+  // owner/admin, and read_only view-only (OWNERCAL-8)
+  if (u && ['owner', 'admin', 'read_only'].includes(u.role)) {
     html += '<button type="button" class="cal-vis-link" onclick="window.__viewManuallySet=true;setCalendarMode(\'master\')">All therapists (Master view)</button>';
   }
   list.innerHTML = html;
@@ -22568,9 +22569,11 @@ function initMasterCalendarAccess() {
   const u = window.APP_USER;
   if (!u) return;
 
-  // Master calendar view-tab: only Admin / Owner
+  // Master Scheduler view-tab: owner, admin and (view-only) read_only —
+  // the server's VIEW_ALL_CALENDAR_ROLES (owner decision OWNERCAL-8). Gated on
+  // role, not canViewMasterCalendar, which stays owner/admin for booking.
   const tab = document.getElementById('master-view-tab');
-  if (tab && (u.role === 'owner' || u.role === 'admin')) {
+  if (tab && ['owner', 'admin', 'read_only'].includes(u.role)) {
     tab.style.display = '';
   }
 
@@ -22580,7 +22583,7 @@ function initMasterCalendarAccess() {
   // Apply settings page visibility
   if (typeof applySettingsRoleVisibility === 'function') applySettingsRoleVisibility();
 
-  // Sidebar calendar list shows the Master link for owner/admin only
+  // Sidebar calendar list shows the Master link for owner/admin/read_only
   if (typeof renderCalVis === 'function') renderCalVis();
 }
 
