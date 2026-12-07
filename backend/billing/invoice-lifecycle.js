@@ -1219,14 +1219,18 @@ async function restoreVoided({ pool = defaultPool, orgId, userId, invoiceId, rea
     await tx.query(
       `UPDATE invoices SET status = 'DRAFT', invoice_number = $2, voided_at = NULL, voided_by_user_id = NULL, void_reason = NULL,
               finalised_at = NULL, finalised_by_user_id = NULL, sent_status = 'NOT_SENT', email_last_error = NULL,
-              sms_status = 'NOT_SENT', sms_last_error = NULL, updated_at = NOW() WHERE id = $1`, [invoiceId, number]);
+              sms_status = 'NOT_SENT', sms_last_error = NULL,
+              -- A draft is due 7 days after its issue date, always (owner, 7 Dec 2026) — an
+              -- invoice voided under the old payment terms comes back on the rule (G1-3).
+              due_date = issue_date + $3::int,
+              updated_at = NOW() WHERE id = $1`, [invoiceId, number, DUE_DAYS]);
     // An old final PDF stays as history; finalising again stores a new one.
     await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
     const t = await refreshTotals(tx, invoiceId);
     await require('./voided-redraft').sync(tx, orgId, { invoiceIds: [invoiceId], userId });   // its "not on a draft yet" item closes
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.restored', entityType: 'invoice', entityId: invoiceId, invoiceId,
-      before: { status: 'VOID', invoiceNumber: inv.invoice_number, voidReason: inv.void_reason, xeroLink: xl ? { state: xl.state, xeroInvoiceId: xl.xero_invoice_id || null } : null },
-      after: { status: 'DRAFT', invoiceNumber: number }, reason: reason ? String(reason).slice(0, 500) : 'Restored from Voided' });
+      before: { status: 'VOID', invoiceNumber: inv.invoice_number, voidReason: inv.void_reason, dueDate: ymdOf(inv.due_date), xeroLink: xl ? { state: xl.state, xeroInvoiceId: xl.xero_invoice_id || null } : null },
+      after: { status: 'DRAFT', invoiceNumber: number, dueDate: S.addDays(ymdOf(inv.issue_date), DUE_DAYS) }, reason: reason ? String(reason).slice(0, 500) : 'Restored from Voided' });
     return { status: 'DRAFT', invoiceNumber: number, total: M.fromCents(t.totalCents) };
   });
 }

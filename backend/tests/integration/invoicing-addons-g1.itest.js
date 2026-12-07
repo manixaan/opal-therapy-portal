@@ -668,3 +668,21 @@ describe('E301 — a dismissed recipient item comes back on the next update; the
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
   });
 });
+
+describe('master G1-3 — a restored draft is due 7 days after its issue date', () => {
+  test('an invoice voided under the old payment terms comes back as a draft due issue + 7, audited', async () => {
+    const { agent, inv } = await oneDraft();
+    // Voided before migration 115 (which skips VOID rows): its due date is still issue + 30.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Wrong plan manager' })).status).toBe(200);
+    await db.pool.query(`UPDATE invoices SET due_date = issue_date + 30 WHERE id = $1`, [inv.id]);
+    const before = await dates(inv.id);
+    expect(before.due).toBe(S.addDays(before.issue, 30));
+    const r = await agent.post(`/api/invoicing/invoices/${inv.id}/restore`).send({});
+    expect(r.status).toBe(200);
+    const after = await dates(inv.id);
+    expect(after).toEqual({ issue: before.issue, due: S.addDays(before.issue, 7) });
+    const [a] = await auditsOf(inv.id, 'invoice.restored');
+    expect(a.before_state.dueDate).toBe(before.due);
+    expect(a.after_state.dueDate).toBe(after.due);
+  });
+});
