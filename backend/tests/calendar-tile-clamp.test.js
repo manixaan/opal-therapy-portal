@@ -38,6 +38,30 @@ describe('tiles are clamped at the end of the day', () => {
   });
 });
 
+describe('a re-layout never gives an all-day chip a time-axis size (7 Dec 2026)', () => {
+  const run = (SESSIONS) => new Function('SESSIONS', 'tToY', 'sessionTileHeight', 'durMin', 'sessionStartMin', 'window', 'document',
+    fnSrc('repositionAllSessionTiles') + '; repositionAllSessionTiles();')(
+    SESSIONS, tToY, h, (s) => (s.endH * 60 + (s.endM || 0)) - (s.startH * 60 + (s.startM || 0)), (s) => s.startH * 60 + (s.startM || 0),
+    {}, { querySelectorAll: () => [] });
+  const el = (inCol) => ({ style: {}, closest: (sel) => (sel === '.cal-col' && inCol ? {} : null) });
+  test('an all-day chip keeps no top/height; a timed tile is placed', () => {
+    const chip = el(false), tile = el(true);
+    run({
+      AD: { allDay: true, element: chip, startH: 8, startM: 0, endH: 23, endM: 59 },
+      T1: { element: tile, startH: 9, startM: 0, endH: 10, endM: 0 },
+    });
+    expect(chip.style.top).toBeUndefined();
+    expect(chip.style.height).toBeUndefined();
+    expect(tile.style.top).toBe(tToY(9) + 'px');
+    expect(tile.style.height).toBe(h(60, 9 * 60) + 'px');
+  });
+  test('a tile outside the day columns (all-day row) is left alone even unflagged', () => {
+    const stray = el(false);
+    run({ X: { element: stray, startH: 8, endH: 20 } });
+    expect(stray.style.top).toBeUndefined();
+  });
+});
+
 describe('the part after midnight is drawn on the next day (C-06)', () => {
   const src = fnSrc('drawMidnightContinuations');
   test('the continuation is the same event: not in SESSIONS, opens its drawer, never drags or resizes', () => {

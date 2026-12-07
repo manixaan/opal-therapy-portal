@@ -14679,6 +14679,12 @@ function addSession(col, opts) {
 function repositionAllSessionTiles() {
   Object.keys(SESSIONS).forEach(function (id) {
     var s = SESSIONS[id];
+    // All-day chips live in the all-day row, not on the time axis: a pixel
+    // top/height here stretched an "Out of office" chip to a full day's height
+    // and pushed the whole week out of view whenever saved settings landed
+    // after the first draw (7 Dec 2026). Same guard as setCalendarHourPx.
+    if (s && s.allDay) return;
+    if (s && s.element && s.element.closest && !s.element.closest('.cal-col')) return;
     if (s && s.element && typeof s.startH === 'number') {
       s.element.style.top = tToY(s.startH, s.startM || 0) + 'px';
       if (typeof s.endH === 'number') {
