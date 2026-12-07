@@ -510,7 +510,9 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
         // "before" values may be from an older calendar (a session moved since —
         // fix12 G1-2). It is re-priced from the calendar straight after this
         // Undo; until then the draft is stale, so Finalise refuses it.
-        if (!overridden && !overrides.length && line.calendar_event_id) {
+        // A remaining description-only edit (C303) still follows the calendar for
+        // quantity and price, so it is re-priced too (master review of fix12 G1-2).
+        if (!overridden && line.calendar_event_id) {
           await tx.query(`UPDATE invoices SET is_stale = TRUE, stale_reason = $2, updated_at = NOW() WHERE id = $1`,
             [invoiceId, 'An undone edit is being re-priced from the calendar']);
           const { rows: [e] } = await tx.query(

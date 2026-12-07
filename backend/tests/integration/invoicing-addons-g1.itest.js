@@ -686,3 +686,31 @@ describe('master G1-3 — a restored draft is due 7 days after its issue date', 
     expect(a.after_state.dueDate).toBe(after.due);
   });
 });
+
+describe('master review of fix12 G1-2 — Undo leaving an earlier description-only edit re-prices from the calendar too', () => {
+  test('two wording edits, the session moves, Undo of the second: the first wording stays and quantity/amount are the calendar\'s', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958', xeroSalesAccountCode: '200' });
+    const pr = await practitioner(org.id, 'G1 P', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'x1', planManaged('Xero Client', 1, 'Alpha PM'));
+    const ev = await event(pr, { clientId: 'x1', clientName: 'Xero Client', date: day(0), start: '09:00', minutes: 60, location: 'Base, Perth WA 6000' });
+    await run(agent, day(0), day(6));
+    const [inv] = await invoices(agent);
+    const line = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ description: 'First wording' })).status).toBe(200);
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ description: 'Second wording' })).status).toBe(200);
+    await db.pool.query(`UPDATE events SET start_time = start_time + interval '1 day', end_time = end_time + interval '1 day 15 minutes' WHERE id = $1`, [ev]);
+    await run(agent, day(0), day(6), pr.id);
+    const moved = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect(Number(moved.quantity)).toBe(1.25);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/undo`).send({})).status).toBe(200);
+    const l = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect(l.description).toBe('First wording');
+    expect(Number(l.quantity)).toBe(1.25);
+    expect(l.amount).toBe(moved.amount);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+  });
+});
