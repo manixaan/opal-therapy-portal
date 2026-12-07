@@ -3121,9 +3121,10 @@
       }
     }
     var cal = document.getElementById('view-calendar');
+    // On the Calendar only what needs the owner is said (owner, 7 Dec 2026): a draft
+    // quietly following the calendar is routine, so no "Invoice updated" toast —
+    // the red "no longer matches the calendar" warnings stay.
     if (cal && cal.classList.contains('active') && typeof window.showToast === 'function') {
-      if (invs.length) window.showToast('Invoice' + (invs.length === 1 ? '' : 's') + ' updated',
-        invs.map(function (i) { return i.invoice_number + ' · ' + money(i.total); }).join(' · '));
       flagged.forEach(function (f) {
         window.showToast((f.invoice_number ? f.invoice_number + ' ' : 'An invoice ') + 'no longer matches the calendar',
           f.issue_type === 'INVOICED_LINE_DIFFERS' ? 'It is finalised, so it was not changed — review it in Invoicing.' : 'A hand-edited line was kept — review it in Invoicing.', 'warn');
