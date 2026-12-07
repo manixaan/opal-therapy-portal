@@ -113,7 +113,7 @@ describe('OWNERCAL-7 Master Scheduler opens another therapist\'s event', () => {
   test('the scheduler passes fromScheduler and a throw is a toast, not silence', () => {
     expect(SCHED_JS).toContain("global.openBlockDetail(id, { fromScheduler: true })");
     expect(SCHED_JS).toMatch(/catch \(err\) \{ if \(typeof global\.showToast === 'function'\) global\.showToast\('Could not open this appointment'/);
-    expect(HTML).toContain('<script src="/scheduler.js?v=p11" defer></script>');
+    expect(HTML).toContain('<script src="/scheduler.js?v=p12" defer></script>');
   });
 
   test.each([1, 2, 3])('owner/admin: loaded by id, panel names the calendar, actions target the event not this grid (run %i)', async () => {

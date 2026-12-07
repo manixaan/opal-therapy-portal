@@ -379,10 +379,14 @@ describe('DECISION OWNERCAL-8 read_only gets view-only master calendar, availabi
         ['DELETE /api/outlook/events/:id', () => w.ro.agent.delete(`/api/outlook/events/${w.evHui.id}`)],
         ['PATCH /api/events/:id/notes', () => w.ro.agent.patch(`/api/events/${w.evHui.id}/notes`).send({ notes: 'x' })],
         ['POST /api/events/:id/cancel', () => w.ro.agent.post(`/api/events/${w.evHui.id}/cancel`).send({})],
-        ['POST /api/scheduler/common-availability', () => w.ro.agent.post('/api/scheduler/common-availability').send({ date: w.s.ymd, therapistIds: [w.hui.tp.id, w.ann.tp.id] })],
         ['POST /api/scheduler/find-availability', () => w.ro.agent.post('/api/scheduler/find-availability').send({ date: w.s.ymd })],
         ['POST /api/scheduler/candidates', () => w.ro.agent.post('/api/scheduler/candidates').send({ date: w.s.ymd })],
       ];
+      // common-availability is a pure read (POST only to carry the id list), so
+      // read_only may use it — own practice only (OWNERCAL-D2-1, 7 Dec 2026).
+      const common = await w.ro.agent.post('/api/scheduler/common-availability').send({ date: w.s.ymd, therapistIds: [w.hui.tp.id, w.ann.tp.id] });
+      expect(common.status).toBe(200);
+      expect(Array.isArray(common.body.slots)).toBe(true);
       const { rows: [evBefore] } = await db.pool.query(`SELECT * FROM events WHERE id = $1`, [w.evHui.id]);
       for (const [name, c] of writes) {
         const r = await c();
@@ -1254,5 +1258,89 @@ describe('OWNERCAL-D1 decisions retest (OWNERCAL-7 / OWNERCAL-8)', () => {
     const sidebar = html.slice(li - 400, li);
     expect({ tabShownForReadOnly: /read_only/.test(fn), sidebarLinkForReadOnly: /read_only/.test(sidebar) })
       .toEqual({ tabShownForReadOnly: true, sidebarLinkForReadOnly: true });
+  });
+});
+
+// ═══ DECISIONS RETEST round 2 (auditor, 7 Dec 2026) — uncommitted probes ═══
+// "[BUG OWNERCAL-D2-n]" pins a defect found in this round; expected to FAIL until fixed.
+describe('OWNERCAL-D2 decisions retest round 2 (OWNERCAL-7 / OWNERCAL-8)', () => {
+  test('D2-a happy path x3: owner/admin/read_only load the same event concurrently while the owner edits it; read_only stays view-only', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      const rs = await Promise.all([
+        w.owner.agent.get(`/api/calendar/events/${id}`),
+        w.admin.agent.get(`/api/calendar/events/${id}`),
+        w.ro.agent.get(`/api/calendar/events/${id}`),
+        w.owner.agent.patch(`/api/outlook/events/${id}`).send({ title: 'Client Appointment — Hers Only (moved)' }),
+        w.ro.agent.get(`/api/calendar/events/${id}`),
+      ]);
+      expect(rs.map(r => r.status)).toEqual([200, 200, 200, 200, 200]);
+      expect([rs[0].body.canEdit, rs[1].body.canEdit, rs[2].body.canEdit, rs[4].body.canEdit]).toEqual([true, true, false, false]);
+      const after = await w.ro.agent.get(`/api/calendar/events/${id}`);
+      expect(after.body.event.title).toBe('Client Appointment — Hers Only (moved)');
+      // read_only on a cancelled event: still viewable, view-only, status shown.
+      expect((await w.owner.agent.post(`/api/events/${id}/cancel`).send({ note: 'x' })).status).toBe(200);
+      const c = await w.ro.agent.get(`/api/calendar/events/${id}`);
+      expect(c.status).toBe(200);
+      expect(c.body.event.status).toBe('cancelled');
+      expect(c.body.canEdit).toBe(false);
+      // read_only cannot reinstate / cancel / note / repeat it.
+      expect((await w.ro.agent.post(`/api/events/${id}/reinstate`).send({})).status).toBe(403);
+      expect((await w.ro.agent.patch(`/api/events/${id}/notes`).send({ notes: '<p>x</p>' })).status).toBe(403);
+    }
+  });
+
+  test('D2-b another practice: read_only B never sees practice A in summary / availability / map points / one event', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const roB = await person(w.app, 'read_only', w.B.id, { name: 'Read Only B' });
+      const q = range(w.s);
+      for (const [u, qq] of [['/api/calendar/therapists-summary', q], ['/api/calendar/availability', q], ['/api/scheduler/availability', { date: w.s.ymd }], ['/api/scheduler/map-points', { date: w.s.ymd }]]) {
+        const r = await roB.agent.get(u).query(qq);
+        expect({ u, s: r.status }).toEqual({ u, s: 200 });
+        expect(JSON.stringify(r.body)).not.toMatch(/Hui Hui|Ann Therapist|Hers Only|Not Hers/);
+      }
+      const m = await roB.agent.get('/api/calendar/master').query({ ...q, therapistIds: `${w.hui.tp.id},${w.ann.tp.id}` });
+      expect(m.status).toBe(200);
+      expect(m.body.events).toEqual([]);
+      expect((await roB.agent.get(`/api/calendar/events/${w.evHui.id}`)).status).toBe(404);
+    }
+  });
+
+  test('D2-c deactivated read_only loses the view (session refused on the next GET)', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      expect((await w.ro.agent.get('/api/calendar/master').query(range(w.s))).status).toBe(200);
+      await db.pool.query(`UPDATE users SET is_active = FALSE WHERE id = $1`, [w.ro.user.id]);
+      const r = await w.ro.agent.get('/api/calendar/master').query(range(w.s));
+      expect([401, 403]).toContain(r.status);
+      expect([401, 403]).toContain((await w.ro.agent.get(`/api/calendar/events/${w.evHui.id}`)).status);
+    }
+  });
+
+  test('D2-d double submission from the panel: the same PATCH twice lands once on her calendar, two audited edits, no owner copy', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      const s9 = slot(9);
+      const rs = await Promise.all([1, 2].map(() => w.admin.agent.patch(`/api/outlook/events/${id}`).send({ startTime: s9.start, endTime: s9.end })));
+      expect(rs.map(r => r.status)).toEqual([200, 200]);
+      const { rows } = await db.pool.query(`SELECT user_id, start_time FROM events WHERE (is_deleted IS NULL OR is_deleted = FALSE) AND user_id IN ($1,$2,$3)`, [w.hui.user.id, w.admin.user.id, w.owner.user.id]);
+      expect(rows.length).toBe(1);
+      expect(String(rows[0].user_id)).toBe(String(w.hui.user.id));
+      expect(new Date(rows[0].start_time).toISOString()).toBe(s9.start);
+    }
+  });
+
+  test('[FIXED OWNERCAL-D2-1] the Scheduler offers read_only no booking / proposal actions (+ Appointment, Schedule, Recommend, drag-create) and shows common-availability failures', () => {
+    const js = fs.readFileSync(path.join(__dirname, '../../../frontend/current/scheduler.js'), 'utf8');
+    expect(js).toMatch(/function isReadOnly\(\) \{\s*return !!\(global\.APP_USER && global\.APP_USER\.role === 'read_only'\);/);
+    expect(js).toMatch(/\(isReadOnly\(\) \? '' :\s*'<button type="button" class="sch-toggle'[^\n]*data-act="recs"/);
+    expect(js).toMatch(/isReadOnly\(\) \? '' : '<button type="button" class="sch-add-btn sm-sched-btn" data-act="schedule">/);
+    expect(js).toMatch(/function openBooking\(tid\) \{\s*if \(isReadOnly\(\)\) return;/);
+    expect(js).toMatch(/else if \(onEmpty && !isReadOnly\(\)\) \{\s*SCHED\.drag = \{ kind: 'create'/);
+    expect(js).toMatch(/c\.error = true/);
+    expect(js).toMatch(/Could not check common free time/);
   });
 });

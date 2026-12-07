@@ -425,7 +425,7 @@
     inspector: null,          // null | 'therapist' | 'map' | 'recs'
     inspectorId: null,        // therapist id when inspector === 'therapist'
     avail: { key: null, byId: {}, meta: null, loading: false },
-    common: { minDur: 30, key: null, slots: null, loading: false, gen: 0, timer: null },
+    common: { minDur: 30, key: null, slots: null, loading: false, error: false, gen: 0, timer: null },
     recs: { key: null, result: null, loading: false, error: false, gen: 0, timer: null },
     map: {
       footprints: (function () { try { return localStorage.getItem('sch_footprints') !== '0'; } catch (e) { return true; } })(),
@@ -606,11 +606,16 @@
         var f = c;
         if (gen !== f.gen) return;
         c.loading = false;
+        c.error = false;
         c.key = key;
         c.slots = j.slots || [];
         render();
       })
-      .catch(function () { if (gen === c.gen) { c.loading = false; } });
+      .catch(function () {
+        if (gen !== c.gen) return;
+        c.loading = false; c.error = true; c.slots = null; c.key = null;
+        renderSummaryOnly();
+      });
   }
 
   function recsKey() {
@@ -793,8 +798,9 @@
         '<option value="full"' + (SCHED.zoom === 'full' ? ' selected' : '') + '>Full day</option>' +
       '</select>' +
       '<button type="button" class="sch-toggle' + (SCHED.inspector === 'map' ? ' on' : '') + '" data-act="map">Map</button>' +
-      '<button type="button" class="sch-toggle' + (SCHED.inspector === 'recs' ? ' on' : '') + '" data-act="recs"' + (p ? '' : ' disabled title="Pick a time first"') + '>Recommend</button>' +
-      '<button type="button" class="sch-add-btn" data-act="add">+ Appointment</button>';
+      (isReadOnly() ? '' :
+        '<button type="button" class="sch-toggle' + (SCHED.inspector === 'recs' ? ' on' : '') + '" data-act="recs"' + (p ? '' : ' disabled title="Pick a time first"') + '>Recommend</button>' +
+        '<button type="button" class="sch-add-btn" data-act="add">+ Appointment</button>');
 
     bar.addEventListener('click', function (e) {
       var b = e.target.closest('[data-act]');
@@ -804,7 +810,7 @@
       else if (act === 'next') nav(1);
       else if (act === 'today') nav('today');
       else if (act === 'map') { SCHED.inspector === 'map' ? closeInspector() : openInspector('map'); }
-      else if (act === 'recs') { SCHED.inspector === 'recs' ? closeInspector() : openInspector('recs'); }
+      else if (act === 'recs' && !isReadOnly()) { SCHED.inspector === 'recs' ? closeInspector() : openInspector('recs'); }
       else if (act === 'add') { openBooking(SCHED.targetId); }
     });
     bar.addEventListener('change', function (e) {
@@ -853,14 +859,16 @@
       if (SCHED.targetId) {
         var t = SCHED.therapists.find(function (x) { return x.id === SCHED.targetId; });
         if (t) parts.push('<span class="sm-target">' + esc(t.displayName) + '</span>' +
-          '<button type="button" class="sch-add-btn sm-sched-btn" data-act="schedule">Schedule</button>');
+          (isReadOnly() ? '' : '<button type="button" class="sch-add-btn sm-sched-btn" data-act="schedule">Schedule</button>'));
       }
       parts.push('<button type="button" class="sm-clear" data-act="clear">Clear slot</button>');
     } else {
       parts.push('Click a clear moment in any row to propose a time &mdash; or set Start above.');
     }
     var slots = SCHED.common.slots;
-    if (slots && checked.length >= 2) {
+    if (SCHED.common.error && checked.length >= 2) {
+      parts.push('<span class="sm-cf-note">Could not check common free time &mdash; try again.</span>');
+    } else if (slots && checked.length >= 2) {
       if (slots.length) {
         parts.push('<span class="sm-cf-note">Common free: ' + slots.slice(0, 3).map(function (s) {
           return fmtTime12(s.startMin) + '&ndash;' + fmtTime12(s.endMin);
@@ -894,7 +902,15 @@
   // Hand the chosen therapist to the booking panel (shown read-only there —
   // the panel has no picker). Selecting first and then opening lost it: a
   // fresh panel starts on your own calendar.
+  // read_only sees the Scheduler view-only (owner decision OWNERCAL-8, 7 Dec
+  // 2026): no booking, no Recommend, no drag-create. The server refuses their
+  // writes anyway; this keeps the page from offering buttons that end in 403.
+  function isReadOnly() {
+    return !!(global.APP_USER && global.APP_USER.role === 'read_only');
+  }
+
   function openBooking(tid) {
+    if (isReadOnly()) return;
     if (typeof global.openBookingPanel === 'function') global.openBookingPanel(tid ? { forTherapistId: tid } : {});
   }
 
@@ -1139,7 +1155,7 @@
         SCHED.drag = { kind: 'resize', startX: e.clientX, origin: SCHED.proposed.startMin, dur: SCHED.proposed.durationMin, moved: false, win: win };
       } else if (band && SCHED.proposed) {
         SCHED.drag = { kind: 'move', startX: e.clientX, origin: SCHED.proposed.startMin, dur: SCHED.proposed.durationMin, moved: false, win: win };
-      } else if (onEmpty) {
+      } else if (onEmpty && !isReadOnly()) {
         SCHED.drag = { kind: 'create', startX: e.clientX, anchorMin: snap15(atMin), tid: track.dataset.tid, moved: false, win: win };
       } else { return; }
       try { track.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
