@@ -34,11 +34,11 @@ const EDITABLE = {
 function validateProfilePatch(patch) {
   const errors = [];
   const values = {};
-  for (const [k, raw] of Object.entries(patch || {})) {
+  for (const [k, raw0] of Object.entries(patch || {})) {
     if (!(k in EDITABLE)) continue;
-    // Text is trimmed and blank text is no value: a payer called "   " is no payer [ATTENTION-4].
-    const t = typeof raw === 'string' ? raw.trim() : raw;
-    const v = t === '' ? null : t;
+    // Spaces alone are no answer (audit B1): '   ' is stored as nothing, never as a name or an address.
+    const raw = typeof raw0 === 'string' ? raw0.trim() : raw0;
+    const v = raw === '' ? null : raw;
     switch (k) {
       case 'ndisNumber':
         if (v != null && !/^\d{9}$/.test(String(v).replace(/\s+/g, ''))) errors.push('NDIS number must be 9 digits');
@@ -51,7 +51,7 @@ function validateProfilePatch(patch) {
         if (v != null && !PAYER_TYPES.includes(v)) errors.push('payerType is invalid'); else values[k] = v;
         break;
       case 'payerEmail':
-        if (v != null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v))) errors.push('payerEmail is invalid'); else values[k] = v;
+        if (v != null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v))) errors.push('Enter a valid email address'); else values[k] = v;
         break;
       case 'planStart': case 'planEnd':
         if (v != null && !/^\d{4}-\d{2}-\d{2}$/.test(String(v))) errors.push(`${k} must be YYYY-MM-DD`); else values[k] = v;

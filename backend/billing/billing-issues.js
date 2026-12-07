@@ -17,6 +17,7 @@ const ISSUE_TYPES = Object.freeze({
   MMM_REVIEW:                { severity: 'BLOCKING', label: 'MMM needs confirmation' },
   SESSION_MMM_UNRESOLVED:    { severity: 'BLOCKING', label: 'Session MMM zone unknown' },
   SESSION_MMM_REVIEW:        { severity: 'BLOCKING', label: 'Session MMM zone needs confirmation' },
+  SESSION_MMM_ASSUMED:       { severity: 'WARNING',  label: "Session billed at the client's own zone — address not in the MMM data" },
   NF2F_TIMER_RUNNING:        { severity: 'WARNING',  label: 'Non-face-to-face timer still running' },
   NF2F_UNTIMED:              { severity: 'BLOCKING', label: 'Non-face-to-face block has no time entered' },
   BLOCK_AWAITING_REVIEW:     { severity: 'WARNING',  label: 'Calendar block not checked yet' },
@@ -43,6 +44,8 @@ const ISSUE_TYPES = Object.freeze({
   // Splose as a billing source (billing/splose-billing-source.js, migration 082)
   SPLOSE_UNAVAILABLE:        { severity: 'WARNING',  label: 'Splose could not be checked' },
   SPLOSE_DOUBLE_BILLED:      { severity: 'BLOCKING', label: 'Invoiced in both Splose and Opal' },
+  // A voided invoice's work not re-drafted yet (owner, 6 Dec 2026 — audit A101; billing/voided-redraft.js)
+  VOIDED_WORK_NOT_REDRAFTED: { severity: 'WARNING',  label: 'Voided invoice’s work not on a draft yet' },
 });
 
 /**
@@ -275,7 +278,7 @@ async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId
   const { rowCount } = await q.query(
     `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(),
             resolution_note = 'Not raised again by run ' || COALESCE($3::text, '')
-      WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type NOT IN ('SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED')
+      WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type NOT IN ('SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'VOIDED_WORK_NOT_REDRAFTED')
         AND NOT (dedupe_key = ANY($2::text[])) AND ${where}${only}${prac}`, params);
   return rowCount + resolvedHeld;
 }

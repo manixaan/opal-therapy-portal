@@ -46,7 +46,12 @@ async function seedMmmDataset() {
   }
 }
 setMapsProvider({
-  async geocode(address) { const m = /Zone MM(\d)/.exec(address); return m ? { ...zonePoint(Number(m[1])), precise: true, provider: 'test' } : null; },
+  async geocode(address) {
+    const m = /Zone MM(\d)/.exec(address);
+    if (m) return { ...zonePoint(Number(m[1])), precise: true, provider: 'test' };
+    // A real place the maps find but the MMM table does not know (a rural track): placeable, zone unknown.
+    return /Unknown Track/.test(address) ? { lat: -26.5, lng: 118.5, precise: true, provider: 'test' } : null;
+  },
   async route() { return { minutes: 10, km: 8, provider: 'test_routes' }; },
 });
 

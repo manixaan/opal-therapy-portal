@@ -93,7 +93,7 @@ router.post('/api/mmm-zone/lookup', requireAuth, async (req, res) => {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const S = require('./billing/session-billing');   // S.isYmd: a real calendar day
 
 function orgId(req) { return req.user && req.user.organisation_id ? req.user.organisation_id : null; }
 
@@ -212,7 +212,7 @@ router.post('/api/invoicing/sync-now', safe(async (req, res) => {
 
 router.post('/api/invoicing/runs', safe(async (req, res) => {
   const { from, to, practitionerId } = req.body || {};
-  if (!DATE_RE.test(from || '') || !DATE_RE.test(to || '') || from > to) return res.status(400).json({ error: 'Choose a valid date range' });
+  if (!S.isYmd(from) || !S.isYmd(to) || from > to) return res.status(400).json({ error: 'Choose a valid date range' });
   const days = (Date.parse(to) - Date.parse(from)) / 86400000;
   if (days > 93) return res.status(400).json({ error: 'An invoicing run covers at most three months' });
   let practitionerIds = null;
@@ -254,8 +254,10 @@ router.get('/api/invoicing/invoices', safe(async (req, res) => {
   const f = { ...req.query };
   if (f.practitionerId && !UUID_RE.test(f.practitionerId)) delete f.practitionerId;
   if (f.tripId && !UUID_RE.test(f.tripId)) delete f.tripId;
-  if (f.from && !DATE_RE.test(f.from)) delete f.from;
-  if (f.to && !DATE_RE.test(f.to)) delete f.to;
+  // A date filter that is not a real day is refused, never dropped silently or sent to the database (audit E8).
+  if ((f.from && !S.isYmd(f.from)) || (f.to && !S.isYmd(f.to))) return res.status(400).json({ error: 'Choose a valid date' });
+  if (f.limit != null && !(/^\d+$/.test(String(f.limit)) && Number(f.limit) >= 1)) return res.status(400).json({ error: 'limit must be a whole number of at least 1' });
+  if (f.offset != null && !/^\d+$/.test(String(f.offset))) return res.status(400).json({ error: 'offset must be a whole number' });
   if (f.mmm && !/^[1-7]$/.test(String(f.mmm))) delete f.mmm;
   res.json(await Life.listInvoices(pool, orgId(req), f, { tz: await tz(req) }));
 }));
@@ -273,16 +275,26 @@ router.get('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res)
 router.patch('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res) => {
   const body = { ...(req.body || {}) };
   const remember = body.remember === true; delete body.remember;
-  const out = await Life.updateDraftHeader({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, patch: body });
-  // "remember": the page saved the same recipient on the client first; apply it to
-  // this client's open drafts so the invoice leaves Needs attention straight away.
-  if (remember && ['payerName', 'payerEmail', 'payerReference', 'payerType'].some(k => k in body)) {
-    const { rows: [inv] } = await pool.query(`SELECT client_id FROM invoices WHERE id = $1 AND organisation_id = $2`, [req.params.id, orgId(req)]);
-    if (inv && inv.client_id) {
-      const applied = await Life.withTx(pool, tx => QF.applyProfileToDrafts(tx, { orgId: orgId(req), userId: req.user.id, clientId: inv.client_id }));
-      return res.json({ ...out, applied });
-    }
+  const RECIPIENT = ['payerName', 'payerEmail', 'payerReference', 'payerType'];
+  if (!(remember && RECIPIENT.some(k => k in body))) {
+    return res.json(await Life.updateDraftHeader({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, patch: body }));
   }
+  // "remember" (audit A3): the recipient is saved on the client AND on this invoice in
+  // one transaction, recorded as ONE step — so one Undo puts both back, and the next
+  // run cannot bring an undone edit back from the profile. The client's other open
+  // drafts follow the profile.
+  const out = await Life.withTx(pool, async tx => {
+    const { rows: [inv] } = await tx.query(`SELECT client_id FROM invoices WHERE id = $1 AND organisation_id = $2`, [req.params.id, orgId(req)]);
+    if (!inv) throw Object.assign(new Error('Invoice not found'), { status: 404 });
+    if (!inv.client_id) return Life.updateDraftHeaderTx(tx, { orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, patch: body });
+    const profileBody = Object.fromEntries(RECIPIENT.filter(k => k in body).map(k => [k, body[k]]));
+    const before = await BP.getProfile(tx, orgId(req), inv.client_id);
+    await saveClientProfile(tx, req, inv.client_id, profileBody, null);
+    const r = await Life.updateDraftHeaderTx(tx, { orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, patch: body,
+      profileBefore: Life.profileSnapshot(before) });
+    const applied = await QF.applyProfileToDrafts(tx, { orgId: orgId(req), userId: req.user.id, clientId: inv.client_id });
+    return { ...r, applied };
+  });
   res.json(out);
 }));
 
@@ -321,7 +333,7 @@ async function voidInXeroFirst(req) {
 router.post('/api/invoicing/invoices/:id/void', uuidParam('id'), safe(async (req, res) => {
   await voidInXeroFirst(req);
   const r = await Life.voidInvoice({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason });
-  res.json({ status: r.status });
+  res.json({ status: r.status, notOnDraft: r.notOnDraft });
 }));
 
 // Restore a voided invoice as a draft (owner, 3 Dec 2026). Audited.
@@ -365,7 +377,7 @@ router.get('/api/invoicing/invoices/:id/email-draft', uuidParam('id'), safe(asyn
 
 router.post('/api/invoicing/invoices/:id/sms', uuidParam('id'), safe(async (req, res) => {
   const b = req.body || {};
-  res.json(await Delivery.sendSms({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, to: b.to, text: typeof b.text === 'string' ? b.text : null }));
+  res.json(await Delivery.sendSms({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, to: b.to, text: typeof b.text === 'string' ? b.text : null, hooks: sendHooks() }));
 }));
 
 router.post('/api/invoicing/invoices/:id/mark-paid', uuidParam('id'), safe(async (req, res) => {
@@ -581,7 +593,14 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
       entityId: it.id, invoiceId: it.invoice_id, after: { issueType: it.issue_type }, reason });
     return it;
   });
-  if (!r) return res.status(404).json({ error: 'Attention item not found' });
+  if (!r) {
+    // Already closed (a second press of Dismiss, or fixed meanwhile): say what it is now,
+    // not "not found" — the item is no longer open either way (audit B203).
+    const { rows: [now] } = await pool.query(
+      `SELECT status FROM billing_issues WHERE id = $1 AND organisation_id = $2`, [req.params.id, orgId(req)]);
+    if (!now) return res.status(404).json({ error: 'Attention item not found' });
+    return res.json({ ok: true, already: now.status });
+  }
   res.json({ ok: true });
 }));
 
@@ -617,6 +636,10 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   if (writesFromForm && it.status !== 'OPEN') return res.status(409).json(ALREADY_FIXED);
   if (QF.RECIPIENT_ISSUES.includes(it.issue_type)) {
     if (!it.client_id) return res.status(409).json({ error: 'This item has no client' });
+    // Only a real answer fixes it (audit B1): the client must now have what this item asks for.
+    const p = await BP.getProfile(pool, o, it.client_id);
+    if (it.issue_type === 'CLIENT_MISSING_PAYER' && !BP.resolvePayer(p)) return res.status(400).json({ error: 'Enter the payer’s name', code: 'STILL_MISSING' });
+    if (it.issue_type === 'NDIS_NUMBER_MISSING' && BP.ndisNumberRequired(p) && !(p && p.ndis_number)) return res.status(400).json({ error: 'Enter the NDIS number', code: 'STILL_MISSING' });
     return res.json(await Life.withTx(pool, tx => QF.applyProfileToDrafts(tx, { orgId: o, userId: u, clientId: it.client_id })));
   }
   if (it.issue_type === 'CASE_NOTE_MISSING') {
@@ -661,6 +684,11 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   if (it.issue_type === 'EVENT_NO_LOCATION') {
     const address = String(body.address || '').trim().slice(0, 500);
     if (address.length < 5) return res.status(400).json({ error: 'Enter the session address' });
+    // An address nobody can place is refused, never billed as if it were somewhere (audit B6):
+    // it must name a WA suburb or postcode, or the maps lookup must find it.
+    if (!(await addressIsPlaceable(address))) {
+      return res.status(400).json({ error: 'That address could not be found. Enter the street, suburb and postcode (e.g. 12 Smith St, Perth WA 6000).', code: 'ADDRESS_NOT_FOUND' });
+    }
     const out = await Life.withTx(pool, async tx => {
       const { rows: [cur] } = await tx.query(
         `SELECT e.id, e.location, e.manual_location FROM events e JOIN users u ON u.id = e.user_id
@@ -668,8 +696,15 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
       if (!cur) return null;
       // The session got its address meanwhile (on the calendar, or a double-submit): keep it [ATTENTION-1].
       if (DR.eventAddress(cur)) return { conflict: true };
+      // A location typed on the calendar is kept as its manual override
+      // (manual_location), which billing reads first: the answer replaces that
+      // too, or the run would keep reading the old text and raise the item again
+      // (audit B201). Its old pin was for the old text, so it goes.
       const { rows: [ev] } = await tx.query(
-        `UPDATE events e SET location = $3 FROM users u
+        `UPDATE events e SET location = $3::text,
+                manual_location = CASE WHEN e.manual_location IS NULL OR e.manual_location::text IN ('', 'null', '""', '{}') THEN e.manual_location
+                                       ELSE jsonb_build_object('address', $3::text, 'lat', NULL, 'lng', NULL) END
+           FROM users u
           WHERE u.id = e.user_id AND e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE
           RETURNING e.id::text AS id, e.client_id`, [it.event_id, o, address]);
       if (!ev) return null;
@@ -727,13 +762,17 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     return res.json({ ok: true, ...out });
   }
   // A session's zone: set it, and remember it for the address (migration 097).
-  if (it.issue_type === 'SESSION_MMM_UNRESOLVED' || it.issue_type === 'SESSION_MMM_REVIEW') {
+  if (it.issue_type === 'SESSION_MMM_UNRESOLVED' || it.issue_type === 'SESSION_MMM_REVIEW' || it.issue_type === 'SESSION_MMM_ASSUMED') {
     const zone = SessionMmm.validZone(body.zone);
     if (zone == null) return res.status(400).json({ error: 'Choose the zone (MM1–MM7)' });
     const { rows: [ev] } = await pool.query(
       `SELECT e.id, e.location, e.manual_location FROM events e JOIN users u ON u.id = e.user_id WHERE e.id = $1 AND u.organisation_id = $2`, [it.event_id, o]);
     if (!ev) return res.status(404).json({ error: 'Session not found' });
     const address = DR.eventAddress(ev);
+    // A zone is never remembered for text that names no place (audit B302): enter the address instead.
+    if (address && !(await Gen.addressIsPlaceable(address))) {
+      return res.status(400).json({ error: `"${String(address).slice(0, 80)}" cannot be found on the map. Enter the session's address on the calendar instead.`, code: 'ADDRESS_NOT_PLACEABLE' });
+    }
     await Life.withTx(pool, async tx => {
       // The answer is where the address is, not a rate exception: remembered for the
       // address and still capped at the client's own zone. Only a session with no
@@ -750,6 +789,10 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     });
     return res.status(202).json({ job: RJ.startRun({ pool, orgId: o, userId: u, from: it.sd, to: it.sd,
       practitionerIds: it.practitioner_user_id ? [it.practitioner_user_id] : null }) });
+  }
+  if (it.issue_type === 'CLIENT_ADDRESS_MISSING') {
+    const p = it.client_id ? await BP.getProfile(pool, o, it.client_id) : null;
+    if (!(p && p.service_address && String(p.service_address).trim())) return res.status(400).json({ error: 'Enter the address', code: 'STILL_MISSING' });
   }
   if (['CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW'].includes(it.issue_type)) {
     // The period of the run that raised it (a client whose sessions were all held has no draft yet).
@@ -769,6 +812,9 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   }
   return res.status(400).json({ error: 'This item has no quick fix; use its own button.' });
 }));
+
+/** A WA suburb or postcode in it, or the maps provider can place it — the run's own test (audit B101). */
+const addressIsPlaceable = address => require('./billing/invoice-generation').addressIsPlaceable(address);
 
 router.post('/api/invoicing/issues/:id/reprocess', uuidParam('id'), safe(async (req, res) => {
   const { rows: [it] } = await pool.query(
@@ -826,9 +872,38 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
     Object.assign(body, { payerType: chosen.payer_type, payerName: chosen.name, payerEmail: chosen.email,
       payerAddress: chosen.address, payerReference: chosen.reference });
   }
+  const { out, applied } = await Life.withTx(pool, async tx => {
+    const before = await BP.getProfile(tx, orgId(req), clientId);
+    const after = await saveClientProfile(tx, req, clientId, body, chosen);
+    // A changed recipient or NDIS number reaches the client's open drafts in the
+    // same step, as the quick fix and the invoice's own edit do: a draft
+    // finalised right after never carries what the profile no longer says (audit E101).
+    const applied = recipientChanged(before, after)
+      ? await QF.applyProfileToDrafts(tx, { orgId: orgId(req), userId: req.user.id, clientId }) : null;
+    return { out: after, applied };
+  });
+  // Classify now (may geocode) so the owner sees the zone immediately.
+  const classified = await MMM.ensureClassified(pool, out);
+  res.json({ profile: classified, effectiveMmm: MMM.effectiveMmm(classified), draftsUpdated: applied ? applied.draftsUpdated : 0 });
+}));
+
+/** Did a profile save change what an invoice carries for its recipient (payer, NDIS number, plan type, name)? */
+function recipientChanged(before, after) {
+  if (!before) return true;
+  const cols = ['ndis_number', 'management_type', 'participant_name'];
+  if (cols.some(c => String(before[c] ?? '') !== String(after[c] ?? ''))) return true;
+  return JSON.stringify(BP.resolvePayer(before) || null) !== JSON.stringify(BP.resolvePayer(after) || null);
+}
+
+/**
+ * Save a client's billing profile (validated, the payer remembered in the
+ * directory, audited, the address given to sessions with none). Throws 400
+ * with a readable message on a bad value. Returns the saved profile.
+ */
+async function saveClientProfile(tx, req, clientId, body, chosen) {
   const { errors, values } = BP.validateProfilePatch(body);
-  if (errors.length) return res.status(400).json({ error: errors.join('; ') });
-  const out = await Life.withTx(pool, async tx => {
+  if (errors.length) throw Object.assign(new Error(errors.join('; ')), { status: 400, code: 'INVALID' });
+  {
     let r = await BP.upsertProfile(tx, orgId(req), clientId, req.user.id, values);
     // Remember the payer: link the profile to its directory entry, adding a new
     // payer to the directory the first time it is entered.
@@ -863,11 +938,8 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
       }
     }
     return r.after;
-  });
-  // Classify now (may geocode) so the owner sees the zone immediately.
-  const classified = await MMM.ensureClassified(pool, out);
-  res.json({ profile: classified, effectiveMmm: MMM.effectiveMmm(classified) });
-}));
+  }
+}
 
 router.post('/api/invoicing/clients/:clientId/mmm/refresh', safe(async (req, res) => {
   const p = await BP.getProfile(pool, orgId(req), String(req.params.clientId));

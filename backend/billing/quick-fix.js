@@ -36,7 +36,7 @@ async function refreshTotals(tx, invoiceId) {
  * Copy the client's saved profile (payer, NDIS number) onto every open draft of
  * theirs, and close the recipient items it answers. Returns what changed.
  */
-async function applyProfileToDrafts(tx, { orgId, userId, clientId }) {
+async function applyProfileToDrafts(tx, { orgId, userId, clientId, exceptInvoiceId = null }) {
   const p = await BP.getProfile(tx, orgId, clientId);
   if (!p) throw err(404, 'Client billing profile not found');
   const payer = BP.resolvePayer(p);
@@ -47,6 +47,7 @@ async function applyProfileToDrafts(tx, { orgId, userId, clientId }) {
     `SELECT * FROM invoices WHERE organisation_id = $1 AND client_id = $2 AND status = ANY($3::text[]) FOR UPDATE`,
     [orgId, clientId, EDITABLE]);
   for (const inv of drafts) {
+    if (exceptInvoiceId && inv.id === exceptInvoiceId) continue;   // the caller sets that one itself
     // Another BLOCKING item on this draft keeps it in Needs attention.
     const { rows: [other] } = await tx.query(
       `SELECT 1 FROM billing_issues WHERE organisation_id = $1 AND status = 'OPEN' AND severity = 'BLOCKING'
@@ -60,17 +61,33 @@ async function applyProfileToDrafts(tx, { orgId, userId, clientId }) {
       [inv.id, p.ndis_number || null, p.management_type || null, payer ? payer.type : null, payer ? payer.name : null,
         payer ? payer.email : null, payer ? payer.reference : null, payer ? payer.address : null, BP.payerKey(payer),
         p.participant_name || null, status]);
-    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.recipient_corrected', entityType: 'invoice', entityId: inv.id,
+    // Not an undoable hand edit of this invoice (audit A3): it follows the client's profile,
+    // and undoing the edit that changed the profile puts it back.
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.recipient_from_profile', entityType: 'invoice', entityId: inv.id,
       invoiceId: inv.id, before: { payer_name: inv.payer_name, payer_email: inv.payer_email, ndis_number: inv.ndis_number, status: inv.status },
       after: { payer_name: payer ? payer.name : null, payer_email: payer ? payer.email : null, ndis_number: p.ndis_number || null, status },
       reason: 'Quick fix from the client billing profile' });
+  }
+  // What is still missing holds the drafts, so it is said too: the item is raised
+  // (or kept) and tied to the client's draft — the same item a run raises — never
+  // a held draft with nothing to explain it (audit E201: a profile save that
+  // clears the NDIS number or payer).
+  const open = drafts.filter(d => !d.trip_id).sort((a, b) => new Date(a.created_at) - new Date(b.created_at))[0] || drafts[0];
+  if (missing.length && open) {
+    const Issues = require('./billing-issues');
+    const { issueMessage } = require('./invoice-generation');
+    const c = new Issues.IssueCollector();
+    for (const type of missing) {
+      c.raise(type, { clientId, invoiceId: open.id, message: issueMessage(type, null, p), fixTarget: { kind: 'client', clientId } });
+    }
+    for (const it of c.list()) await Issues.upsertIssue(tx, orgId, null, it);
   }
   const fixed = RECIPIENT_ISSUES.filter(t => !missing.includes(t));
   const { rowCount: resolved } = await tx.query(
     `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = 'Quick fix'
       WHERE organisation_id = $1 AND client_id = $2 AND status = 'OPEN' AND issue_type = ANY($4::text[])`,
     [orgId, clientId, userId || null, fixed]);
-  return { draftsUpdated: drafts.length, issuesResolved: resolved, stillMissing: missing };
+  return { draftsUpdated: drafts.length, issuesResolved: resolved, stillMissing: missing, heldBy: open && missing.length ? open.id : null };
 }
 
 /** Case-noting minutes for a session that has none: a line after the session, priced like it. */
@@ -103,6 +120,12 @@ async function deleteDraft(tx, { orgId, userId, invoiceId }) {
   if (!EDITABLE.includes(inv.status) || inv.finalised_at) throw err(409, 'Only a draft can be deleted. Void a finalised invoice instead.', 'INVOICE_LOCKED');
   const { rows: [x] } = await tx.query(`SELECT 1 FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
   if (x) throw err(409, 'This invoice is linked to Xero; void it instead.', 'INVOICE_LOCKED');
+  // A number that has ever gone to a payer (emailed, texted or marked sent — then
+  // voided and restored, or reverted) is never hard-deleted with its sent PDF (audit A11).
+  const { rows: [sent] } = await tx.query(
+    `SELECT 1 FROM invoices i WHERE i.id = $1 AND (i.sent_at IS NOT NULL OR i.sms_sent_at IS NOT NULL OR COALESCE(i.email_send_count, 0) > 0
+        OR EXISTS (SELECT 1 FROM billing_audit_events a WHERE a.invoice_id = i.id AND a.action = 'invoice.sent'))`, [invoiceId]);
+  if (sent) throw err(409, `${inv.invoice_number} has already been sent to a payer, so it cannot be deleted. Void it instead.`, 'ALREADY_SENT');
   await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.draft_deleted', entityType: 'invoice', entityId: invoiceId, invoiceId,
     before: { invoice_number: inv.invoice_number, client_id: inv.client_id, total: inv.total, status: inv.status }, reason: 'Draft deleted' });
   // A travel block billed onto this draft goes back to being asked about.

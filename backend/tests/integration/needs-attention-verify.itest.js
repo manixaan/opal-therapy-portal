@@ -126,7 +126,7 @@ afterAll(async () => {
 });
 
 describe('Dismiss', () => {
-  test('guarded: a therapist gets 403, another organisation 404; an owner dismisses once (second time 404), audited', async () => {
+  test('guarded: a therapist gets 403, another organisation 404; an owner dismisses once (a second press is a quiet success, audit B203), audited', async () => {
     const app = buildApp(); const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
     const ther = await login(app, 'therapist', org.id);
@@ -141,7 +141,7 @@ describe('Dismiss', () => {
     const o = await login(app, 'owner', other.id);
     expect((await dismiss(o.agent, cn.id)).status).toBe(404);
     expect((await dismiss(agent, cn.id)).status).toBe(200);
-    expect((await dismiss(agent, cn.id)).status).toBe(404);
+    { const again = await dismiss(agent, cn.id); expect([again.status, again.body.already]).toEqual([200, 'DISMISSED']); }
     expect((await issueRow(cn.id)).status).toBe('DISMISSED');
     const { rows } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'issue.dismissed' AND entity_id = $1`, [cn.id]);
     expect(rows).toHaveLength(1);

@@ -14,7 +14,11 @@
     invoiceId: null, tripId: null, tripTab: 'overview', settings: null,
     // Send selected: every sendable row starts ticked; untick the ones to look into.
     unticked: {}, listRows: [],
+    // The list is paged (audit E2): page 0 again whenever a filter or the sort changes.
+    listPage: 0, listKey: '',
   };
+  var LIST_PAGE = 200;
+  var listSeq = 0;   // only the newest list request may draw (audit E3)
 
   // ── Helpers ──────────────────────────────────────────────────────────────
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -267,12 +271,16 @@
   async function loadOverviewNow() {
     try {
       var o = await get('/overview');
+      var prevOpen = state.overview && state.overview.counts ? state.overview.counts.open_issues : null;
       state.overview = o;
+      // The open-item count moved while a card is open: it may be that card's item (audit B102).
+      if (prevOpen != null && o.counts && o.counts.open_issues !== prevOpen && state.section === 'attention' && attnBusy()) closeIfFixedElsewhere();
       state.practitioners = o.practitioners || [];
       var c = o.counts || {};
       var cards = [
         ['Drafts', c.draft, 'DRAFT', aud(c.draft_value) + ' in drafts'],
-        ['Needs attention', (c.needs_attention || 0), 'NEEDS_ATTENTION', (c.open_issues || 0) + ' open items', (c.needs_attention || c.open_issues) ? 'warn' : ''],
+        // open_issues is every item the Needs attention list shows; blocking_issues those that hold an invoice (audit B8).
+        ['Needs attention', (c.needs_attention || 0), 'NEEDS_ATTENTION', (c.open_issues || 0) + ' open item' + (c.open_issues === 1 ? '' : 's') + (c.blocking_issues ? ' · ' + c.blocking_issues + ' blocking' : ''), (c.needs_attention || c.open_issues) ? 'warn' : ''],
         ['Ready / sent', (c.ready || 0) + (c.sent || 0), 'READY,SENT', ''],
         ['Outstanding', aud(c.outstanding), 'READY,SENT,PART_PAID,OVERDUE', ''],
         ['Overdue', c.overdue || 0, 'OVERDUE', '', c.overdue ? 'warn' : ''],
@@ -307,9 +315,22 @@
     var bits = [];
     if (live.lastOk === false) bits.push('<span class="inv-save-bad">Automatic update failed ' + ago(live.lastAt) + '</span>');
     else if (c.stale) bits.push('Updating ' + c.stale + ' draft' + (c.stale === 1 ? '' : 's') + '…');
-    else bits.push('✓ Up to date' + (live.lastAt ? ' · checked ' + ago(live.lastAt) : ''));
+    else {
+      // Checked = the later of the background updater and a Sync now this page finished (audit E103).
+      var checked = live.lastAt || null;
+      if (state.syncDoneAt && (!checked || new Date(state.syncDoneAt) > new Date(checked))) checked = state.syncDoneAt;
+      bits.push('✓ Up to date' + (checked ? ' · checked ' + ago(checked) : ''));
+    }
     if (a.lastError) bits.push('<span class="inv-save-bad">' + esc(a.lastError) + '</span>');
     el.innerHTML = bits.join(' · ');
+  }
+  /* After a sync ends, however it ends: fresh numbers and the view on screen. */
+  function syncCaughtUp() {
+    for (var k in detailCache) delete detailCache[k];
+    renderSyncLine(state.overview || {});
+    loadOverview().then(function () { renderSyncLine(state.overview || {}); }).catch(function () {});
+    if (state.section === 'attention') go('attention');
+    else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
   }
   async function syncNow(btn) {
     if (state.syncJob) return;
@@ -325,13 +346,21 @@
           state.syncStage = j.stage || '';
           if (j.state === 'RUNNING') { renderSyncLine(state.overview || {}); setTimeout(poll, 1500); return; }
           state.syncJob = null; btn.disabled = false; btn.textContent = 'Sync now';
-          if (j.state === 'FAILED') toast('Sync did not finish', j.error);
+          if (j.state !== 'FAILED') state.syncDoneAt = new Date().toISOString();
+          if (j.state === 'FAILED') fail('Sync did not finish', j.error);
           else { var s = (j.result && j.result.summary) || {}; toast('In sync', (s.invoicesCreated || 0) + ' new, ' + (s.invoicesUpdated || 0) + ' updated' + (s.itemsNeedAttention ? ' · ' + s.itemsNeedAttention + ' need attention' : '')); }
-          for (var k in detailCache) delete detailCache[k];
-          loadOverview();
-          if (state.section === 'attention') go('attention');
-          else if (!state.invoiceId) loadInvoiceList(); else refreshDetail();
-        }).catch(function () { setTimeout(poll, Math.min(15000, 3000 * tries)); });
+          syncCaughtUp();
+        }).catch(function (e) {
+          // The server no longer tracks the job (it restarted: jobs live in memory) or the
+          // sign-in ended: stop at once and say so — never a "Syncing…" that cannot end (audit E5).
+          if (e && (e.status === 404 || e.status === 401 || e.status === 403)) {
+            state.syncJob = null; btn.disabled = false; btn.textContent = 'Sync now';
+            fail('Sync stopped being tracked', e.status === 404 ? (e.message || 'That run is no longer tracked.') + ' Press Sync now again if the drafts look out of date.' : e.message);
+            syncCaughtUp();
+            return;
+          }
+          setTimeout(poll, Math.min(15000, 3000 * tries));
+        });
       })();
     } catch (e) { btn.disabled = false; btn.textContent = 'Sync now'; fail('Could not sync', e.message); }
   }
@@ -398,19 +427,21 @@
     if (f.mmm) q.push('mmm=' + f.mmm);
     if (f.trip) q.push('trip=true');
     q.push('sort=' + f.sort, 'dir=' + f.dir);
+    q.push('limit=' + LIST_PAGE, 'offset=' + (state.listPage * LIST_PAGE));
     return '?' + q.join('&');
   }
 
   /* Can this row go out with "Send selected"? A draft or final invoice that
      is not sent yet, has a payer email and needs no attention. */
   function sendable(i) {
-    return (i.status === 'DRAFT' || i.status === 'READY') && i.sent_status !== 'SENT' && i.sent_status !== 'SENDING' && !!i.payer_email && !i.is_stale;
+    return (i.status === 'DRAFT' || i.status === 'READY') && i.sent_status !== 'SENT' && i.sent_status !== 'SENDING' && !!i.payer_email && !i.is_stale
+      && !(Number(i.blocking_issues) > 0);   // held by a blocking item: the server refuses it too (audit E1)
   }
   function whyNotSendable(i) {
     if (i.sent_status === 'SENT') return 'Already sent';
     if (i.sent_status === 'SENDING') return 'Being sent';
-    if (i.status === 'NEEDS_ATTENTION') return 'Needs attention first';
-    if (i.is_stale) return 'Source changed — regenerate first';
+    if (i.status === 'NEEDS_ATTENTION' || Number(i.blocking_issues) > 0) return 'Needs attention first';
+    if (i.is_stale) return 'Source changed — Update from calendar first';
     if (!i.payer_email) return 'No payer email';
     return 'Not sendable (' + String(i.status || '').toLowerCase().replace('_', ' ') + ')';
   }
@@ -447,7 +478,8 @@
     var body = rows.length ? '<p>Finalised invoices not sent yet. Each ticked one is emailed once, with its PDF and view link, to:</p>' +
       '<div class="inv-table-wrap" style="max-height:320px"><table class="inv-table"><thead><tr><th></th><th>Invoice #</th><th>Client</th><th>To</th><th class="num">Amount</th></tr></thead><tbody>' +
       rows.map(function (i) {
-        return '<tr><td><input type="checkbox" data-bulk="' + esc(i.id) + '"' + (i.payer_email ? ' checked' : ' disabled') + ' aria-label="Send ' + esc(i.invoice_number) + '"></td><td>' + esc(i.invoice_number) + '</td><td>' + esc(i.client_name || '—') + '</td><td>' + (i.payer_email ? esc(i.payer_email) : '<span class="inv-dim">No email address</span>') + (i.email_last_error ? '<div class="inv-dim">Last try: ' + esc(i.email_last_error) + '</div>' : '') + '</td><td class="num">' + money(i.total) + '</td></tr>';
+        var held = i.held === true;   // the server skips it too (audit E102)
+        return '<tr><td><input type="checkbox" data-bulk="' + esc(i.id) + '"' + (i.payer_email && !held ? ' checked' : ' disabled') + ' aria-label="Send ' + esc(i.invoice_number) + '"></td><td>' + esc(i.invoice_number) + '</td><td>' + esc(i.client_name || '—') + '</td><td>' + (held ? '<span class="inv-dim">Needs attention first</span>' : i.payer_email ? esc(i.payer_email) : '<span class="inv-dim">No email address</span>') + (i.email_last_error ? '<div class="inv-dim">Last try: ' + esc(i.email_last_error) + '</div>' : '') + '</td><td class="num">' + money(i.total) + '</td></tr>';
       }).join('') + '</tbody></table></div><div id="inv-send-result"></div>'
       : '<p class="inv-note">Every finalised invoice has been sent.</p>';
     modal('Bulk send', body, '<button class="btn" data-inv="close-modal">' + (rows.length ? 'Cancel' : 'Close') + '</button>' + (rows.length ? '<button class="btn primary" data-inv="bulk-go">Send ticked</button>' : ''), { wide: true });
@@ -457,7 +489,7 @@
     var bd = document.getElementById('inv-backdrop');
     var ids = (bd && bd.__ids) || [];
     var out = document.getElementById('inv-send-result');
-    var idleLabel = btn.textContent;
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
     btn.disabled = true; btn.textContent = 'Sending ' + ids.length + '…';
     var cancel = bd.querySelector('[data-inv="close-modal"]');
     if (cancel) cancel.disabled = true;
@@ -480,10 +512,10 @@
       // No answer (timeout / gateway): the server may still be sending. Say so plainly and show the
       // list as it is now; a second press sends nothing twice (BATCH_RUNNING / already sent are refused).
       var noAnswer = e.status === 0 || e.status === 502 || e.status === 503 || e.status === 504;
-      out.innerHTML = '<div class="inv-error">' + esc(noAnswer
+      out.innerHTML = '<div class="inv-error" role="alert">' + esc(noAnswer
         ? 'The page stopped waiting for an answer, but the server may still be sending. Close this and check each invoice\'s Sent column in a minute before sending again — nothing is ever emailed twice.'
         : e.message) + '</div>';
-      btn.disabled = false; btn.textContent = idleLabel;
+      btn.disabled = false; btn.textContent = btn.dataset.label || 'Finalise & send';   // Bulk send keeps "Send ticked" (audit E9)
       if (cancel) cancel.disabled = false;
       if (noAnswer) { loadOverview(); loadInvoiceList(); }
     }
@@ -496,9 +528,19 @@
   async function loadInvoiceList() {
     var el = document.getElementById('inv-list');
     if (!el) return;
+    var key = JSON.stringify(state.filters);
+    if (key !== state.listKey) { state.listKey = key; state.listPage = 0; }
+    // A slower answer to an older filter must never replace a newer one: the rows,
+    // the send bar and "Finalise & send selected" always match the filter on screen.
+    var seq = ++listSeq;
     try {
       var r = await get('/invoices' + listQuery());
+      if (seq !== listSeq) return;
+      el = document.getElementById('inv-list');
+      if (!el) return;
+      if (!r.invoices.length && state.listPage > 0) { state.listPage = 0; return loadInvoiceList(); }   // the page emptied: back to the first
       if (!r.invoices.length) {
+        state.listRows = [];
         var items = (state.overview && state.overview.counts && state.overview.counts.open_issues) || 0;
         el.innerHTML = /NEEDS_ATTENTION/.test(state.filters.status || '') && items
           ? '<div class="inv-panel inv-empty">No invoice is held up right now. The ' + items + ' open item' + (items === 1 ? ' is' : 's are') + ' not on an invoice yet (a session or block that could not be billed). <button class="btn btn-xs primary" data-inv="goto" data-sec="attention">Open Needs attention</button></div>'
@@ -527,9 +569,20 @@
             (i.sent_status === 'SENT' ? '<span class="inv-pill SENT">Sent</span>'
             : i.sent_status === 'FAILED' ? '<span class="inv-pill NEEDS_ATTENTION" title="' + esc(i.email_last_error || '') + '">Send failed</span>'
             : '<span class="inv-dim">Not sent</span>') + '</td></tr>';
-      }).join('') + '</tbody></table></div><div class="inv-send-bar" id="inv-send-bar" hidden></div><div class="inv-dim" style="margin-top:6px">' + r.total + ' invoice' + (r.total === 1 ? '' : 's') + '</div>';
+      }).join('') + '</tbody></table></div><div class="inv-send-bar" id="inv-send-bar" hidden></div>' + listFooter(r);
       renderSendBar();
-    } catch (e) { denied(el, e); }
+    } catch (e) { if (seq === listSeq) denied(el, e); }
+  }
+
+  /* "Showing 201–262 of 262 invoices" with Previous / Next when there is more than one page (audit E2). */
+  function listFooter(r) {
+    var from = state.listPage * LIST_PAGE + 1, to = state.listPage * LIST_PAGE + r.invoices.length;
+    var more = r.total > LIST_PAGE;
+    return '<div class="inv-dim inv-list-foot" style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+      (more ? 'Showing ' + from + '–' + to + ' of ' + r.total + ' invoices' : r.total + ' invoice' + (r.total === 1 ? '' : 's')) +
+      (more ? ' <button type="button" class="btn btn-xs" data-inv="list-page" data-dir="-1"' + (state.listPage === 0 ? ' disabled' : '') + '>← Previous</button>' +
+        '<button type="button" class="btn btn-xs" data-inv="list-page" data-dir="1"' + (to >= r.total ? ' disabled' : '') + '>Next →</button>' +
+        (selectedRows().length ? '<span>Send selected acts on this page only.</span>' : '') : '') + '</div>';
   }
 
   document.addEventListener('change', function (e) {
@@ -663,23 +716,38 @@
         var k = el.dataset.hdr, col = { payerName: 'payer_name', payerEmail: 'payer_email', payerReference: 'payer_reference', notes: 'notes', issueDate: 'issue_date', dueDate: 'due_date' }[k];
         if ((text || '') === (inv[col] || '')) return;
         var b = {}; b[k] = text;
-        if ((k === 'issueDate' || k === 'dueDate') && !text) return;
+        // A cleared date is refused in words and the saved date comes back (audit A9).
+        if ((k === 'issueDate' || k === 'dueDate') && !text) { saveState('Enter ' + (k === 'dueDate' ? 'a due' : 'an issue') + ' date — an invoice always has one', true); restoreField(el); return; }
         saveState('Saving…');
         if (k.indexOf('payer') === 0) {
           b.reason = EDIT_REASON; if (!inv.payer_type) b.payerType = 'PLAN_MANAGER';
-          // Remember the recipient on the client first; the invoice then takes it
-          // and leaves Needs attention when nothing else is missing.
-          if (inv.client_id) {
-            var pb = {}; pb[k] = text || null; if (!inv.payer_type) pb.payerType = 'PLAN_MANAGER';
-            await put('/clients/' + encodeURIComponent(inv.client_id), pb);
-            b.remember = true;
-          }
+          // Remembered on the client in the same request (audit A3): the server saves the
+          // client and this invoice together as one step, so one Undo puts both back.
+          if (inv.client_id) b.remember = true;
         }
         await patch('/invoices/' + inv.id, b);
       } else return;
       saveState('Saved');
       softRefresh();
-    } catch (e) { saveState(e.message, true); }
+    } catch (e) {
+      // Refused: say why in red, and show what is saved — never the refused text (audit A4/A8).
+      saveState(e.message, true);
+      restoreField(el);
+    }
+  }
+  /* Put a field back to the value the server holds. */
+  function restoreField(el) {
+    var inv = state.detail && state.detail.invoice;
+    if (!inv || !el) return;
+    if (el.dataset.line) {
+      var l = lineById(el.dataset.line); if (!l) return;
+      var f = el.dataset.field;
+      el.textContent = f === 'description' ? (l.description || '') : f === 'quantity' ? qtyText(l.quantity) : Number(l.unit_price).toFixed(2);
+    } else if (el.dataset.hdr) {
+      var col = { payerName: 'payer_name', payerEmail: 'payer_email', payerReference: 'payer_reference', notes: 'notes', issueDate: 'issue_date', dueDate: 'due_date' }[el.dataset.hdr];
+      var v = inv[col] == null ? '' : String(inv[col]);
+      if (el.tagName === 'INPUT') el.value = v; else el.textContent = v;
+    }
   }
   // Re-draw the invoice (totals, amounts) only once the person has stopped
   // typing in it, so moving from one field to the next never loses the cursor.
@@ -695,15 +763,19 @@
   async function saveNewLine(row) {
     var inv = state.detail && state.detail.invoice;
     var val = function (n) { var c = row.querySelector('[data-new="' + n + '"]'); return !c ? '' : (c.tagName === 'SELECT' ? c.value : c.textContent.replace(/ /g, ' ').trim()); };
-    var desc = val('description'), price = parseNum(val('unitPrice')), qty = parseNum(val('quantity') || '1');
-    if (!desc || !Number.isFinite(price)) return; // not finished yet
+    var desc = val('description'), priceText = val('unitPrice'), price = parseNum(priceText), qty = parseNum(val('quantity') || '1');
+    if (!desc || !priceText) return; // not finished yet
+    // Typed but not a number: say so, and mark the row unsaved (audit A6) — never a row that only looks saved.
+    if (!Number.isFinite(price)) { row.classList.add('inv-unsaved'); row.title = 'Not saved'; saveState('Enter the price as a number — this line is not saved', true); return; }
+    if (!Number.isFinite(qty)) { row.classList.add('inv-unsaved'); row.title = 'Not saved'; saveState('Enter the quantity as a number — this line is not saved', true); return; }
     if (!(qty > 0) || price < 0) { saveState('Quantity must be above zero and price not negative', true); return; }
     row.dataset.saving = '1';
     try {
       saveState('Saving…');
       await post('/invoices/' + inv.id + '/lines', { description: desc, itemCode: val('itemCode') || null, unitPrice: String(price), quantity: String(qty), reason: EDIT_REASON });
+      row.classList.remove('inv-unsaved'); row.title = '';
       saveState('Saved'); softRefresh();
-    } catch (e) { row.dataset.saving = ''; saveState(e.message, true); }
+    } catch (e) { row.dataset.saving = ''; row.classList.add('inv-unsaved'); row.title = 'Not saved'; saveState(e.message + ' — this line is not saved', true); }
   }
   function addInlineRow() {
     var tb = document.getElementById('inv-line-body');
@@ -964,7 +1036,10 @@
       if (d.undo) actions.push('<button class="btn inv-undo" data-inv="undo" data-id="' + esc(inv.id) + '" title="' + esc(d.undo.label) + '" aria-label="' + esc(d.undo.label) + '">' + UNDO_ICON + 'Undo</button>');
       // The server never finalises a Needs attention invoice: say so on the button
       // instead of offering a click that is always refused (6 Dec 2026).
-      if (!editing && inv.status === 'NEEDS_ATTENTION') actions.push('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Fix the items below first, then finalise">Finalise</button><span class="inv-sent-note">Fix the items below first</span>');
+      // A draft held by a blocking item (its own, its client's or its sessions') and a
+      // stale draft are refused by the server too: never offer a click that always fails (audit A2/A10/B3).
+      if (!editing && (inv.status === 'NEEDS_ATTENTION' || Number(inv.blocking_issues) > 0)) actions.push('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Fix the items below first, then finalise">Finalise</button><span class="inv-sent-note">Fix the items below first</span>');
+      else if (!editing && inv.is_stale) actions.push('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Press Update from calendar first, then finalise">Finalise</button><span class="inv-sent-note">Update from calendar first</span>');
       else if (!editing) actions.push('<button class="btn primary" data-inv="finalise" data-id="' + esc(inv.id) + '">Finalise</button>');
     }
     actions.push('<a class="btn" href="' + API + '/invoices/' + encodeURIComponent(inv.id) + '/pdf?disposition=inline" target="_blank" rel="noopener">Preview PDF</a>');
@@ -972,15 +1047,20 @@
     if (finalised) {
       // Lifecycle (migration 098): Revert while nothing has left Opal; Email / SMS exactly once; manual paid / cancel.
       var wasSent = inv.sent_status === 'SENT' || inv.sms_status === 'SENT';
-      var inXero = inv.xero_state === 'PUSHED' || inv.xero_state === 'PENDING';
+      // xero_held: pushed, in flight, or a failed copy that may have reached Xero (audit D1) — never reverted.
+      var inXero = !!inv.xero_held || inv.xero_state === 'PUSHED' || inv.xero_state === 'PENDING';
       if (inv.status === 'READY' && !wasSent && inv.sent_status !== 'SENDING' && inv.sms_status !== 'SENDING' && !inXero) {
         actions.push('<button class="btn" data-inv="revert" data-id="' + esc(inv.id) + '" title="Back to draft so it can be edited (only before it is sent)">Revert</button>');
       }
       var sentNote = wasSent ? 'Already sent ' + (inv.sent_via === 'sms' ? 'by SMS' : inv.sent_via === 'manual' ? '(marked sent)' : 'by email') + ' · ' + dt(inv.sms_status === 'SENT' && inv.sent_via === 'sms' ? inv.sms_sent_at : inv.sent_at) + (inv.sent_to ? ' · ' + inv.sent_to : '') : '';
-      var dis = wasSent ? ' disabled aria-disabled="true" title="' + esc(sentNote) + '"' : '';
+      // A finalised, unsent invoice held by a blocking item is not sent until it is fixed (audit E102).
+      var heldFinal = !wasSent && inv.status === 'READY' && inv.display_status === 'NEEDS_ATTENTION';
+      var dis = wasSent ? ' disabled aria-disabled="true" title="' + esc(sentNote) + '"'
+        : heldFinal ? ' disabled aria-disabled="true" title="Fix the items below first, then send"' : '';
       actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '>' + MAIL_ICON + '' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');
       actions.push('<button class="btn inv-outline" data-inv="sms-open" data-id="' + esc(inv.id) + '"' + dis + '>' + SMS_ICON + '' + (wasSent ? 'Already sent' : 'Send SMS') + '</button>');
       if (wasSent) actions.push('<span class="inv-sent-note">' + esc(sentNote) + '</span>');
+      else if (heldFinal) actions.push('<span class="inv-sent-note">Fix the items below first</span>');
       if (inv.status === 'SENT' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="mark-paid" data-id="' + esc(inv.id) + '">Mark as paid</button>');
       if (inv.status === 'PAID' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="cancel-payment" data-id="' + esc(inv.id) + '">Cancel payment</button>');
       if (inv.payment_override) actions.push('<span class="inv-sent-note" title="' + esc(inv.payment_override_reason || '') + '">Manual: ' + (inv.payment_override === 'PAID' ? 'marked paid' : 'payment cancelled') + ' — Xero takes over when it reports a new payment</span>');
@@ -991,13 +1071,15 @@
       // otherwise the simple button set stands).
       if (finalised && inv.source_changed_after_finalise) actions.push('<button class="btn primary" data-inv="reissue" data-id="' + esc(inv.id) + '" title="Void this invoice and draft a new one from the calendar as it is now">Void &amp; reissue</button>');
     }
-    if (editable && !inv.finalised_at) actions.push('<button class="btn danger" data-inv="delete-draft" data-id="' + esc(inv.id) + '">Delete</button>');
+    // Never offered for a number that has gone to a payer (the server refuses it too — audit A11).
+    var everSent = !!(inv.sent_at || inv.sms_sent_at || Number(inv.email_send_count) > 0);
+    if (editable && !inv.finalised_at && !everSent) actions.push('<button class="btn danger" data-inv="delete-draft" data-id="' + esc(inv.id) + '">Delete</button>');
     if (inv.status === 'VOID') actions.push('<button class="btn primary" data-inv="restore" data-id="' + esc(inv.id) + '">Restore</button>');
 
     var banners = '';
     if (inv.is_stale) banners += '<div class="inv-warn">⚠ ' + esc(inv.stale_reason || 'A source calendar event changed.') + ' <button class="btn btn-xs" data-inv="refresh-draft" data-id="' + esc(inv.id) + '">Update from calendar</button> (runs in the background)</div>';
     if (editing) banners += '<div class="inv-note inv-edit-hint">Editing: click any text on the invoice and type. Changes save when you click away. <b>✕</b> removes a line; <b>+ Add line</b> adds one.</div>';
-    if (inv.source_changed_after_finalise) banners += '<div class="inv-error">Source event changed after invoice finalisation. This invoice has not been altered — use <strong>Void &amp; reissue</strong> to correct it, or dismiss the attention item if no correction is needed.</div>';
+    if (inv.source_changed_after_finalise) banners += '<div class="inv-error">A source calendar event changed after this invoice went out. It has not been altered. To correct it, <strong>Void</strong> it (its work goes back on a draft to correct and send); or dismiss the attention item if no correction is needed.</div>';
     if (inv.status === 'VOID') banners += '<div class="inv-note">Voided ' + dt(inv.voided_at) + (inv.voided_by_name ? ' by ' + esc(inv.voided_by_name) : '') + ': ' + esc(inv.void_reason || '') + (inv.reissued_as_id ? ' · Reissued as <button class="inv-link" data-inv="open" data-id="' + esc(inv.reissued_as_id) + '">' + esc(inv.reissued_as_number) + '</button>' : '') + '</div>';
     if (inv.reissue_of_number) banners += '<div class="inv-note">Reissue of ' + esc(inv.reissue_of_number) + '.</div>';
     (d.issues || []).forEach(function (i) { banners += '<div class="' + (i.severity === 'BLOCKING' ? 'inv-warn' : 'inv-note') + '">' + esc(i.message) + ' ' + fixButton(i) + issueSource(i) + '</div>'; });
@@ -1024,6 +1106,8 @@
       var travel = isTravelLine(l);   // only travel lines carry a breakdown
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
         '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') +
+          // Held by an open item about its session (audit B202): the price is from before, not the calendar now.
+          (!removed && l.held_by_issue ? '<div class="inv-held" role="note"><b>Held</b> — not billable until fixed: ' + esc(l.held_by_issue.message || '') + '</div>' : '') +
           (travel ? '<div><button type="button" class="inv-link inv-tb-btn" data-inv="calc" data-line="' + esc(l.id) + '" aria-expanded="false" aria-controls="calc-' + esc(l.id) + '">Travel breakdown</button></div>' : '') + '</td>' +
         '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + minutesNote(l) + '</td>' +
         '<td class="num">' + Math.round(Number(l.gst_rate) * 100) + '%</td><td class="num"><b>' + money(l.amount) + '</b></td>' +
@@ -1046,7 +1130,7 @@
       (editing ? '<div style="margin-top:8px"><button class="mini" type="button" data-inv="add-line-inline">+ Add line</button> <span id="inv-save-state" class="inv-dim" aria-live="polite"></span></div>' : '') +
       '<div class="totals"><div><span>Subtotal</span><span>' + money(inv.subtotal) + '</span></div><div><span>' + (inv.tax_treatment === 'GST_10_EXCLUSIVE' ? 'GST 10%' : 'GST (GST-free)') + '</span><span>' + money(inv.gst_total) + '</span></div>' +
       '<div class="strong"><span>Total AUD</span><span>' + money(inv.total) + '</span></div>' +
-      (Number(inv.amount_paid) > 0 ? '<div><span>Paid (from Xero)</span><span>' + money(inv.amount_paid) + '</span></div><div class="strong"><span>Balance due</span><span>' + money(inv.outstanding) + '</span></div>' : '') + '</div>' +
+      (Number(inv.amount_paid) > 0 ? '<div><span>' + (inv.xero_state === 'PUSHED' && !inv.payment_override ? 'Paid (from Xero)' : 'Paid') + '</span><span>' + money(inv.amount_paid) + '</span></div><div class="strong"><span>Balance due</span><span>' + money(inv.outstanding) + '</span></div>' : '') + '</div>' +
       (editing ? '<p style="font-size:12.5px;margin-top:14px"><b>Notes</b><br>' + hdrEd('notes', inv.notes, 'Notes printed on the invoice') + '</p>'
         : (inv.notes ? '<p style="font-size:12.5px;margin-top:14px"><b>Notes</b><br>' + esc(inv.notes) + '</p>' : '')) +
       (biz.paymentDetails ? '<div class="inv-paydetails">' + esc(biz.paymentDetails).replace(/\n/g, '<br>') + '</div>' : '') +
@@ -1094,7 +1178,9 @@
     var bits = [];
     if (inv.sent_status === 'SENT') bits.push('Sent ' + dt(inv.sent_at) + (inv.sent_to ? ' to ' + esc(inv.sent_to) : ''));
     else if (inv.sent_status === 'FAILED') bits.push('<span class="inv-save-bad">Not sent: ' + esc(inv.email_last_error || 'email failed') + '</span>');
-    if (inv.xero_state === 'PUSHED') bits.push('In Xero as ' + esc(inv.invoice_number) + (inv.xero_status ? ' (' + esc(String(inv.xero_status).toLowerCase()) + ')' : '') + ' — paid status follows Xero');
+    if (inv.xero_state === 'PUSHED') bits.push('In Xero as ' + esc(inv.invoice_number) + (inv.xero_status ? ' (' + esc(String(inv.xero_status).toLowerCase()) + ')' : '') + ' — paid status follows Xero' + (inv.xero_error ? ' · <span class="inv-save-bad">' + esc(inv.xero_error) + '</span>' : ''));
+    else if (inv.xero_state === 'FAILED' && inv.xero_held && inv.xero_copy_known) bits.push('<span class="inv-save-bad">Xero holds a copy that does not match: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; void that copy (Void here, or in Xero), then send again.</span>');
+    else if (inv.xero_state === 'FAILED' && inv.xero_held) bits.push('<span class="inv-save-bad">May already be in Xero: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; Email invoice again to finish the copy (Opal takes over the copy Xero holds), or Void it.</span>');
     else if (inv.xero_state === 'FAILED') bits.push('<span class="inv-save-bad">Not in Xero: ' + esc(inv.xero_error || 'copy failed') + '</span>');
     else if (['READY', 'SENT', 'PART_PAID', 'PAID'].indexOf(inv.status) >= 0) bits.push('Not in Xero yet');
     return bits.length ? '<div class="inv-xero-strip">' + bits.join(' · ') + '</div>' : '';
@@ -1106,7 +1192,7 @@
   // payer directory), so later invoices — and other clients with the same payer —
   // already have them; block answers are remembered per calendar block.
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
-    'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
+    'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'SESSION_MMM_ASSUMED', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
     'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'TRAVEL_ROUTE_FAILED'];
   state.issueCache = state.issueCache || {};
   function zoneSelect(only) {
@@ -1182,7 +1268,7 @@
         title = 'Which MMM zone' + (who ? ' is ' + who + ' in' : '') + '?';
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Zone' + zoneSelect() + '</label></form>';
         foot = qfButtons([['save', 'Save']]); break;
-      case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW':
+      case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW': case 'SESSION_MMM_ASSUMED':
         title = 'MMM zone for ' + (t.address || 'this session');
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Zone' + zoneSelect(t.zones) + '</label></form><div class="inv-dim">Remembered for this address.</div>';
         foot = qfButtons([['save', 'Save']]); break;
@@ -1246,14 +1332,21 @@
     var i = q.issue, t = i.fix_target || {}, ans = btn.dataset.answer;
     var msg = document.getElementById('inv-qf-msg');
     var f = document.getElementById('inv-qf-form');
+    // A message from an earlier try never describes this one (audit B103).
+    if (msg) msg.innerHTML = '';
     if (ans === 'save' && f && !f.reportValidity()) return;
     var v = function (n) { return f && f.elements[n] ? f.elements[n].value.trim() : ''; };
-    // HTML "required" accepts spaces; spaces alone are no answer [ATTENTION-6].
+    // The browser's "required" accepts spaces: a field of spaces is refused here in red, nothing is sent (audit B1).
     if (ans === 'save' && f) {
-      var blank = Array.prototype.find.call(f.elements, function (el) { return el.required && typeof el.value === 'string' && !el.value.trim(); });
-      if (blank) { if (msg) msg.innerHTML = '<div class="inv-error">Fill in ' + esc((blank.closest('label') || {}).textContent || 'the required field') + '</div>'; blank.focus(); return; }
+      var blank = Array.prototype.find.call(f.querySelectorAll('[required]'), function (x) { return !String(x.value || '').trim(); });
+      if (blank) {
+        var lab = blank.closest('label');
+        if (msg) msg.innerHTML = '<div class="inv-error" role="alert">Enter ' + esc(((lab && lab.firstChild && lab.firstChild.textContent) || 'this').trim().toLowerCase()) + '</div>';
+        blank.focus(); return;
+      }
     }
     btn.disabled = true;
+    state.listQuietUntil = Date.now() + 800;
     try {
       var out;
       switch (i.issue_type) {
@@ -1272,7 +1365,7 @@
         case 'MMM_UNRESOLVED': case 'MMM_REVIEW':
           await put('/clients/' + encodeURIComponent(i.client_id) + '/mmm-override', { zone: v('zone'), reason: 'Quick fix' });
           out = await post('/issues/' + i.id + '/quick-fix'); break;
-        case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW':
+        case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW': case 'SESSION_MMM_ASSUMED':
           out = await post('/issues/' + i.id + '/quick-fix', { zone: v('zone') }); break;
         case 'EVENT_NO_LOCATION': case 'TRAVEL_ROUTE_FAILED':
           out = await post('/issues/' + i.id + '/quick-fix', { address: v('address'),
@@ -1302,6 +1395,7 @@
       closeModal();
       if (q.host) { collapseAttn(); }
       if (i.event_id && split.active()) split.open(i.event_id, String(i.service_date || '').slice(0, 10) || null);   // the calendar shows the fix
+      state.listQuietUntil = Date.now() + 800;
       toast('Fixed', out && out.otherSessions ? out.otherSessions + ' more of the client\'s sessions took the address too' : out && out.job ? 'The client\'s drafts are being updated in the background' : (out && out.stillMissing && out.stillMissing.length ? 'Something else is still missing for this client' : 'Saved for next time too'));
       if (out && out.job) watchJob(out.job.jobId, null);
       loadOverview();
@@ -1310,13 +1404,45 @@
         var y = window.scrollY, del0 = section();
         invalidateDetail(state.invoiceId);
         if (del0) renderInvoiceDetail(del0, state.invoiceId, { quiet: true, fresh: true }).then(function () { window.scrollTo(0, y); }).catch(function () {});
-      } else if (state.section === 'attention') removeIssueRow(i.id);
-    } catch (e) { btn.disabled = false; if (msg) msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+      } else if (state.section === 'attention') { removeIssueRow(i.id); flushAttention(); }
+    } catch (e) { btn.disabled = false; if (msg) msg.innerHTML = '<div class="inv-error" role="alert">' + esc(e.message) + '</div>'; }
   }
 
   /* Needs attention cards expand in place (owner, 6 Dec 2026): a click opens the
      calendar beside the list AND unfolds the card with what is needed to fix it.
      One card open at a time. */
+  /* A card being worked on (open, or its quick fix showing) is never redrawn under the
+     person: the list is redrawn when they close or save it (audit B2). */
+  function attnBusy() {
+    return !!(document.querySelector('#view-invoicing .inv-attn-card.expanded') || (state.qf && document.getElementById('inv-qf-form')));
+  }
+  function refreshAttention() {
+    if (state.section !== 'attention' || state.invoiceId) return;
+    if (attnBusy()) { state.attnStale = true; closeIfFixedElsewhere(); return; }
+    state.attnStale = false;
+    var el = section(); if (el) renderAttention(el).catch(function () {});
+  }
+  /* The card being worked on was fixed somewhere else — the NF2F answer dialog,
+     the calendar beside the list, another person: it is no longer open on the
+     server, so it closes and the list catches up with the badge (audit B102).
+     A card whose item is still open is left alone (audit B2). */
+  var fixedCheck = null;
+  function closeIfFixedElsewhere() {
+    var card = document.querySelector('#view-invoicing .inv-attn-card.expanded');
+    var id = card ? card.getAttribute('data-id') : (state.qf && state.qf.issue ? String(state.qf.issue.id) : null);
+    if (!id || fixedCheck) return;
+    fixedCheck = get('/issues').then(function (r) {
+      if (state.section !== 'attention' || state.invoiceId) return;
+      if ((r.issues || []).some(function (x) { return String(x.id) === String(id); })) return;
+      if (state.qf && !state.qf.host && document.getElementById('inv-qf-form')) closeModal();
+      collapseAttn();
+      state.qf = null;
+      state.attnStale = false;
+      var el = section(); if (el) renderAttention(el).catch(function () {});
+      toast('Fixed', 'That item was resolved — the list is up to date');
+    }).catch(function () { /* the next update checks again */ }).finally(function () { fixedCheck = null; });
+  }
+  function flushAttention() { if (state.attnStale) refreshAttention(); }
   function collapseAttn() {
     document.querySelectorAll('#view-invoicing .inv-attn-card.expanded').forEach(function (c) {
       c.classList.remove('expanded'); c.setAttribute('aria-expanded', 'false');
@@ -1338,7 +1464,10 @@
     }
     // No form for this one: say where it is fixed, with its button.
     var fix = fixButton(it) || '';
-    var how = it.event_id ? 'Fix it on the calendar beside this list: right-click the highlighted event → Open details.' : '';
+    // An item about an invoice that has gone out is fixed on the invoice, not the calendar (audit B7).
+    var aboutSent = ['INVOICED_LINE_DIFFERS', 'SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'SPLOSE_DOUBLE_BILLED'].indexOf(it.issue_type) >= 0;
+    var how = aboutSent ? 'The invoice has gone out and was not changed. Open it to check; to correct it, Void it (its work goes back on a draft to correct and send). If nothing needs correcting, Dismiss this.'
+      : it.event_id ? 'Fix it on the calendar beside this list: right-click the highlighted event → Open details.' : '';
     host.innerHTML = '<div class="inv-attn-fixfoot">' + (fix ? fix.replace('>Fix</button>', '>Open the fix</button>') : '') +
       '<button class="btn" data-inv="attn-collapse">Close</button></div>' + (how ? '<div class="inv-dim">' + esc(how) + '</div>' : '');
     growIn(host);
@@ -1346,6 +1475,7 @@
 
   /** Drop a fixed/dismissed item's row in place; the empty message only when none are left. */
   function removeIssueRow(issueId) {
+    state.listQuietUntil = Date.now() + 800;   // the rows below move up (audit B301)
     var b = document.querySelector('#view-invoicing [data-inv="dismiss"][data-id="' + String(issueId).replace(/"/g, '') + '"]');
     var row = b && (b.closest('.inv-attn-row') || b.closest('tr')); if (!row) return;
     var day = row.closest('.inv-attn-day'), body = row.parentNode;
@@ -1397,6 +1527,8 @@
     if (t.kind === 'block_review') return b('data-inv="block-review"');
     if (t.kind === 'travel_day') return b('data-inv="adjust-travel" data-date="' + esc(t.date || '') + '" data-prac="' + esc(t.practitionerId || '') + '"');
     if (t.kind === 'event' || t.kind === 'work_location') return b('data-inv="to-calendar" data-date="' + esc(t.date || '') + '"');
+    // A voided invoice's work not on a draft yet (audit A101): Complete invoicing over the voided period.
+    if (t.kind === 'complete_run') return b('data-inv="complete" data-from="' + esc(t.from || '') + '" data-to="' + esc(t.to || '') + '"');
     return '';
   }
 
@@ -1422,7 +1554,8 @@
     var bd = modal('Complete invoicing', body, '<button class="btn" data-inv="close-modal">Close</button><button class="btn" data-inv="goto" data-sec="invoices" data-status="DRAFT,NEEDS_ATTENTION" id="inv-run-open">Open invoices</button><button class="btn primary" id="inv-run-go" data-inv="run-go">Create drafts</button>');
     // What the background already did, how many drafts wait, and a run still going.
     get('/overview').then(function (ov) {
-      var c = ov.counts || {}, pend = (Number(c.draft) || 0) + (Number(c.needs_attention || c.needsAttention) || 0);
+      // The Draft + Needs-attention list this button opens (audit E4: the two counts overlap, never add them).
+      var c = ov.counts || {}, pend = Number(c.open_drafts) || 0;
       var ob = document.getElementById('inv-run-open'); if (ob && pend) ob.textContent = 'Open invoices (' + pend + ' pending)';
       var a = ov.autoDrafts || {}, box = document.getElementById('inv-run-auto');
       if (box && a.enabled && a.lastAt && a.lastPeriod) {
@@ -1437,6 +1570,12 @@
       }
     }).catch(function () {});
     bd.__ranges = ranges;
+    // Opened for a given period (a voided invoice's, audit A101): Custom, with those dates.
+    if (opts && opts.from && opts.to) {
+      document.getElementById('inv-run-from').value = opts.from;
+      document.getElementById('inv-run-to').value = opts.to;
+      bd.querySelectorAll('[data-range]').forEach(function (b) { b.classList.toggle('on', b.dataset.range === 'custom'); });
+    }
     // One press on Monday: "Invoice last week" opens this and starts the run
     // for the previous Mon–Fri across all practitioners straight away.
     if (opts && opts.autorun) {
@@ -1481,6 +1620,8 @@
           else toast('Drafts not finished', j.error);
           return;
         }
+        // Items the job raised or closed (e.g. an address that now needs a zone) show at once (audit B5).
+        refreshAttention();
         var s = (j.result && j.result.summary) || {};
         if (ui && document.body.contains(ui.out)) renderRunSummary(s, ui.from, ui.to, ui.out);
         else toast('Drafts ready', (s.invoicesCreated || 0) + ' new, ' + (s.invoicesUpdated || 0) + ' updated' + (s.itemsNeedAttention ? ' · ' + s.itemsNeedAttention + ' need attention' : ''));
@@ -1651,7 +1792,10 @@
     var msg = document.getElementById('inv-client-msg');
     try {
       var r = await put('/clients/' + encodeURIComponent(clientId), body);
-      msg.innerHTML = '<div class="inv-ok">Saved. Effective MMM: ' + (r.effectiveMmm ? 'MM' + r.effectiveMmm : 'unresolved') + '. Use Reprocess on the attention item (or run invoicing again) to apply it.</div>';
+      var dn = Number(r.draftsUpdated) || 0;
+      msg.innerHTML = '<div class="inv-ok">Saved. Effective MMM: ' + (r.effectiveMmm ? 'MM' + r.effectiveMmm : 'unresolved') + '.'
+        + (dn ? ' ' + dn + ' open draft' + (dn === 1 ? '' : 's') + ' now carr' + (dn === 1 ? 'ies' : 'y') + ' the new payer and NDIS details.' : '')
+        + ' A changed address or zone is priced on the next Sync now.</div>';
       loadOverview();
     } catch (e) { msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
   }
@@ -1904,6 +2048,8 @@
     if (r.newSploseInvoices) bits.push(r.newSploseInvoices + ' new Splose invoice' + (r.newSploseInvoices === 1 ? '' : 's'));
     if (r.sessionsRechecked) bits.push(r.sessionsRechecked + ' session' + (r.sessionsRechecked === 1 ? '' : 's') + ' rechecked');
     if (r.renumbered && r.renumbered.length) bits.push('renumbered ' + r.renumbered.map(function (x) { return x.from + ' → ' + x.to; }).join(', '));
+    // A Splose invoice whose work could not be re-checked is said, and retried at the next look (audit D6).
+    if (r.failed) bits.push('could not re-check ' + r.failed + ' Splose invoice' + (r.failed === 1 ? '' : 's') + ' (' + (r.failedInvoices || []).join(', ') + ') — tried again at the next look');
     return bits.join(' · ') + '.';
   }
   function rateCardHtml(c) {
@@ -2363,15 +2509,15 @@
 
   // Actions that change the open invoice: live updates hold off until they finish.
   var CHANGES_INVOICE = ['finalise', 'revert', 'void', 'restore', 'reissue', 'email-go', 'email', 'sms-go', 'mark-paid', 'cancel-payment',
-    'mark-sent', 'undo', 'xero-push', 'save-payment', 'delete-draft', 'refresh-draft'];
+    'mark-sent', 'undo', 'xero-push', 'save-payment', 'delete-draft', 'refresh-draft', 'remove-line', 'restore-line'];
   async function act(btn) {
     var a = btn.dataset.inv, id = btn.dataset.id;
     var busy = CHANGES_INVOICE.indexOf(a) >= 0 && state.invoiceId ? state.invoiceId : null;
     if (busy) state.busyInvoice = busy;
     try {
       switch (a) {
-        case 'close-modal': closeModal(); break;
-        case 'complete': openCompleteInvoicing(); break;
+        case 'close-modal': closeModal(); flushAttention(); break;
+        case 'complete': openCompleteInvoicing(btn.dataset.from && btn.dataset.to ? { from: btn.dataset.from, to: btn.dataset.to } : null); break;
         case 'complete-last': openCompleteInvoicing({ autorun: true }); break;
         case 'run-go': await runInvoicing(btn); break;
         case 'sync-now': await syncNow(btn); break;
@@ -2380,6 +2526,12 @@
         case 'sort': {
           var k = btn.dataset.sort; var f = state.filters;
           f.dir = f.sort === k && f.dir === 'desc' ? 'asc' : 'desc'; f.sort = k; loadInvoiceList(); break;
+        }
+        case 'list-page': {
+          state.listPage = Math.max(0, state.listPage + Number(btn.dataset.dir || 0));
+          await loadInvoiceList();
+          var top = document.getElementById('inv-list'); if (top && top.scrollIntoView) top.scrollIntoView({ block: 'start' });
+          break;
         }
         case 'goto':
           closeModal();
@@ -2431,7 +2583,7 @@
         }
         case 'qf-answer': await saveQuickFix(btn); break;
         case 'finalise': {
-          if (!(await confirmIt('Finalise this invoice? Its amounts and PDF are locked afterwards; changes need void & reissue.'))) return;
+          if (!(await confirmIt('Finalise this invoice? Its amounts and PDF are locked once it is sent; until then Revert brings it back to a draft.'))) return;
           // Finalising checks the number against Splose (a fresh read of its whole
           // invoice list) and makes the final PDF, which can take a while: show it
           // working, and hold the button so it is pressed once (6 Dec 2026).
@@ -2450,7 +2602,10 @@
         case 'void': {
           var why = await ask('Reason for voiding this invoice (recorded in the audit trail):');
           if (!why) return;
-          await post('/invoices/' + id + '/void', { reason: why }); invalidateDetail(id); toast('Invoice voided', 'Moved to Voided — restore it from there if needed'); state.invoiceId = null; loadOverview(); go('invoices'); break;
+          var vr = await post('/invoices/' + id + '/void', { reason: why }); invalidateDetail(id);
+          // Its work is not re-drafted on Void (owner, audit A101): say which weeks wait, and where to draft them.
+          toast('Invoice voided', vr && vr.notOnDraft ? vr.notOnDraft.message : 'Moved to Voided — restore it from there if needed', vr && vr.notOnDraft ? 'warn' : undefined);
+          state.invoiceId = null; loadOverview(); go('invoices'); break;
         }
         case 'restore': {
           if (!(await confirmIt('Restore this invoice? It comes back as a draft to check and finalise again.'))) return;
@@ -2478,7 +2633,12 @@
           btn.disabled = true;
           try {
             var xp = await post('/xero/sync-payments', {});
-            toast('Payments updated from Xero', xp.updated + ' of ' + xp.checked + ' invoice' + (xp.checked === 1 ? '' : 's') + ' changed' + (xp.voidedInXero ? ' · ' + xp.voidedInXero + ' voided in Xero only — check them' : ''));
+            var xpSub = xp.updated + ' of ' + xp.checked + ' invoice' + (xp.checked === 1 ? '' : 's') + ' changed'
+              + (xp.voidedInXero ? ' · ' + xp.voidedInXero + ' voided in Xero only — check them' : '')
+              + (xp.notFound ? ' · ' + xp.notFound + ' not found in the connected Xero organisation — their payments no longer follow Xero; check them' : '');
+            // Anything to check reads as a warning, not a plain success (audit D102).
+            if (xp.notFound || xp.voidedInXero) fail('Payments updated from Xero — some need checking', xpSub);
+            else toast('Payments updated from Xero', xpSub);
             loadOverview(); if (state.section === 'invoices' && !state.invoiceId) loadInvoiceList();
           } finally { btn.disabled = false; }
           break;
@@ -2548,13 +2708,17 @@
           var why = await ask(paidMode ? 'Mark as paid — reason (recorded in the audit trail):' : 'Cancel payment — reason (recorded in the audit trail):', { value: '' });
           if (!why) return;
           await post('/invoices/' + id + '/' + a, { reason: why });
-          toast(paidMode ? 'Marked as paid' : 'Payment cancelled', 'Awaiting payment'); refreshDetail(); break;
+          toast(paidMode ? 'Marked as paid' : 'Payment cancelled', paidMode ? 'Recorded by hand — the invoice is Paid' : 'No payment is recorded on it now'); refreshDetail(); break;
         }
         case 'bulk-send': await openBulkSend(); break;
         case 'bulk-go': {
           var bdx = document.getElementById('inv-backdrop');
           bdx.__ids = Array.prototype.slice.call(bdx.querySelectorAll('input[data-bulk]:checked')).map(function (c) { return c.dataset.bulk; });
-          if (!bdx.__ids.length) return;
+          if (!bdx.__ids.length) {
+            var sr = document.getElementById('inv-send-result');
+            if (sr) sr.innerHTML = '<div class="inv-error" role="alert">Tick at least one invoice to send.</div>';
+            return;
+          }
           await sendSelected(btn); break;
         }
         case 'email': {
@@ -2628,8 +2792,12 @@
           break;
         }
         case 'remove-line': case 'restore-line': {
+          // Pressed once: a second click (a double-click) while it saves is ignored, never a "Line is not active" error (audit A7).
+          if (btn.disabled) return;
           if (state.editMode) {
-            await post('/invoices/' + state.invoiceId + '/lines/' + btn.dataset.line + '/' + (a === 'remove-line' ? 'remove' : 'restore'), { reason: a === 'remove-line' ? 'Removed on the invoice' : 'Restored on the invoice' });
+            btn.disabled = true;
+            try { await post('/invoices/' + state.invoiceId + '/lines/' + btn.dataset.line + '/' + (a === 'remove-line' ? 'remove' : 'restore'), { reason: a === 'remove-line' ? 'Removed on the invoice' : 'Restored on the invoice' }); }
+            catch (le) { btn.disabled = false; throw le; }
             refreshDetail(); break;
           }
           var reason = await ask(a === 'remove-line' ? 'Why remove this charge? (kept in the audit trail; re-running will not add it back)' : 'Why restore this charge?');
@@ -2689,10 +2857,16 @@
           var di = state.issueCache[id] || {};
           if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING'].indexOf(di.issue_type) >= 0) {
             if (!(await confirmIt('This hides the item for now, but it comes back on the next update until the client’s details are filled in. Dismiss it?'))) break;
+          } else if (['INVOICED_LINE_DIFFERS', 'SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'SPLOSE_DOUBLE_BILLED'].indexOf(di.issue_type) >= 0) {
+            if (!(await confirmIt('The invoice has already gone out and stays exactly as it is. Dismiss this item (nothing is billed or changed)?'))) break;
           } else if (di.severity === 'BLOCKING') {
             if (!(await confirmIt('Dismissing this means what it holds back will NOT be billed, and you will not be asked again. To bill it, open the item and fix it instead. Dismiss anyway?'))) break;
           }
-          await post('/issues/' + id + '/dismiss', {}); loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
+          // One dismissal per press: a second click while it is on its way does nothing (audit B203).
+          if (btn.disabled) break;
+          btn.disabled = true;
+          try { await post('/issues/' + id + '/dismiss', {}); } catch (de) { btn.disabled = false; throw de; }
+          loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
         case 'manual-route': {
           modal('Enter route manually', '<div class="inv-note">Google could not route this leg. Enter the drive time and distance you verified; it is stored for future runs and audited.</div><div class="inv-kv"><div class="k">From</div><div>' + esc(btn.dataset.o) + '</div><div class="k">To</div><div>' + esc(btn.dataset.d) + '</div></div>' +
@@ -2757,7 +2931,7 @@
           await expandAttn(btn, it);
           break;
         }
-        case 'attn-collapse': collapseAttn(); break;
+        case 'attn-collapse': collapseAttn(); flushAttention(); break;
         case 'attn-panel': break;
         case 'attn-goto': {
           // The invoice an item is about, opened in place (owner, 4 Dec 2026): beside
@@ -2839,7 +3013,8 @@
             var wr = await post('/splose-watch/run');
             if (wr && wr.skipped) toast('Splose not checked', wr.skipped === 'off' ? 'Check Splose invoicing is off' : wr.skipped === 'not_connected' ? 'Splose is not connected' : 'Splose could not be read just now');
             else {
-              toast('Splose checked', (wr.renumbered && wr.renumbered.length ? wr.renumbered.length + ' renumbered · ' : '') + (wr.sessionsRechecked || 0) + ' sessions rechecked');
+              if (wr.failed) fail('Splose checked, but ' + wr.failed + ' Splose invoice' + (wr.failed === 1 ? '' : 's') + ' could not be re-checked', 'Tried again at the next look');
+              else toast('Splose checked', (wr.renumbered && wr.renumbered.length ? wr.renumbered.length + ' renumbered · ' : '') + (wr.sessionsRechecked || 0) + ' sessions rechecked');
               if (wl) wl.firstChild.textContent = sploseWatchLine({ sploseInvoiceCheck: true, sploseWatchLastAt: wr.at, sploseWatchLastResult: wr }) + ' ';
             }
           } finally { btn.disabled = false; }
@@ -2877,6 +3052,8 @@
     } catch (e) {
       fail(e.message || 'Something went wrong');
       if (btn.disabled) { btn.disabled = false; }
+      // Renumbered on the way to Xero: the page shows the new number at once (audit D303).
+      if (e.code === 'XERO_NUMBER_RENUMBERED' && state.invoiceId) { if (busy && state.busyInvoice === busy) state.busyInvoice = null; closeModal(); refreshDetail(); }
     } finally {
       if (busy && state.busyInvoice === busy) {
         state.busyInvoice = null;
@@ -2897,6 +3074,9 @@
     if (t && (t.closest('#view-invoicing') || t.closest('#inv-backdrop') || t.closest('#inv-cal-billing'))) {
       if (t.tagName === 'TR' && e.target.closest('button, a, select, input')) return;
       e.preventDefault();
+      // The list moves under the pointer when a fix is saved or a row leaves: the second click of a
+      // double-click (or one straight after) never lands on another row's Dismiss (audit B301).
+      if (t.dataset.inv === 'dismiss' && (e.detail > 1 || Date.now() < (state.listQuietUntil || 0))) return;
       act(t);
       return;
     }
@@ -2984,7 +3164,7 @@
       } else {
         // Quietly: the rows on screen stay until the new ones arrive (no loading rows per update).
         if (el && state.section === 'invoices') loadInvoiceList().catch(function () {});
-        else if (el && state.section === 'attention') renderAttention(el).catch(function () {});
+        else if (el && state.section === 'attention') refreshAttention();
         overviewSoon();
       }
     }

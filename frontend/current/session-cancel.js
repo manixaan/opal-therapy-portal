@@ -88,7 +88,7 @@
             ? '<label style="display:flex;gap:8px;align-items:flex-start;"><input type="checkbox" id="sc-charge"' + (short ? ' checked' : '') + '>' +
                 '<span>Charge as a short-notice cancellation<br><span style="font-size:12px;color:var(--muted);">Session time at the normal rate, on the next invoice. Talk to your supervisor before charging.</span></span></label>' +
               '<label style="display:flex;gap:8px;align-items:flex-start;"><input type="checkbox" id="sc-travel">' +
-                '<span>Travel had already started<br><span style="font-size:12px;color:var(--muted);">Recorded on the cancellation. Travel is not added automatically: add it on the invoice if it is charged.</span></span></label>'
+                '<span>Travel had already started<br><span style="font-size:12px;color:var(--muted);">Recorded on the cancellation. A charged cancellation bills its Provider Travel as usual.</span></span></label>'
             : '') +
           '<label style="display:grid;gap:4px;">Note (optional)<textarea id="sc-note" rows="2" maxlength="500" placeholder="e.g. Family unwell, rang at 8 am"></textarea></label>' +
         '</div>' +

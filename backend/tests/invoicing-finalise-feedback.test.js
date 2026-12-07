@@ -16,7 +16,9 @@ const CSS = fs.readFileSync(path.join(FRONTEND, 'invoicing.css'), 'utf8');
 const SHELL = fs.readFileSync(path.join(FRONTEND, 'mockup_v3.html'), 'utf8');
 
 test('Needs attention: Finalise is disabled with the reason; a draft keeps a live Finalise', () => {
-  expect(JS).toMatch(/inv\.status === 'NEEDS_ATTENTION'\) actions\.push\('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Fix the items below first, then finalise">Finalise<\/button><span class="inv-sent-note">Fix the items below first<\/span>'\)/);
+  // A draft held by a blocking item is treated the same (audit A2/B3), and a stale draft says to update first (A10).
+  expect(JS).toMatch(/inv\.status === 'NEEDS_ATTENTION' \|\| Number\(inv\.blocking_issues\) > 0\)\) actions\.push\('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Fix the items below first, then finalise">Finalise<\/button><span class="inv-sent-note">Fix the items below first<\/span>'\)/);
+  expect(JS).toMatch(/else if \(!editing && inv\.is_stale\) actions\.push\('<button class="btn primary" data-inv="finalise" disabled aria-disabled="true" title="Press Update from calendar first, then finalise">/);
   expect(JS).toMatch(/else if \(!editing\) actions\.push\('<button class="btn primary" data-inv="finalise" data-id="/);
   expect(CSS).toMatch(/\.btn\.primary\[disabled\] \{[^}]*cursor: not-allowed;/);
 });

@@ -649,8 +649,10 @@ describe('normal invoicing', () => {
     await event(pr, { clientId: 'ok', clientName: 'Fine', date: day(1), location: 'NOWHERE street, Perth WA 6000' });
     await run(agent, day(0), day(1));
     const types = (await agent.get('/api/invoicing/issues')).body.issues.map(i => i.issue_type);
-    expect(types).toContain('SESSION_MMM_UNRESOLVED');
-    // An unroutable session address asks for the address again (owner, 6 Dec 2026) [ATTENTION-5].
+    // Text that names no place is held as "cannot be found on the map", whatever the client's zone (audit B302).
+    expect(types).toContain('EVENT_NO_LOCATION');
+    expect(types).not.toContain('SESSION_MMM_UNRESOLVED');
+    // An address that looks real but cannot be routed asks for the address again (owner, 6 Dec 2026) [ATTENTION-5].
     const routeItems = (await agent.get('/api/invoicing/issues')).body.issues.filter(i => i.issue_type === 'TRAVEL_ROUTE_FAILED');
     expect(routeItems.map(i => i.client_id)).toEqual(['ok']);
     const list = await invoices(agent);
@@ -868,6 +870,8 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
     expect((await queued()).map(r => r.event_id)).toEqual([eU]);
     // Re-runnable.
     await db.pool.query(require('fs').readFileSync(require('path').join(__dirname, '../../migrations/109_invoicing_follow_calendar_until_sent.sql'), 'utf8'));
+    // 109 redefines trigger functions that migration 114 replaced: put the current ones back so later tests see today's schema.
+    await db.pool.query(require('fs').readFileSync(require('path').join(__dirname, '../../migrations/114_invoicing_wording_and_xero_hold.sql'), 'utf8'));
   });
 
   test('a fix made outside the events table (a case-noting timer, attendance) queues its event too (migration 106)', async () => {
