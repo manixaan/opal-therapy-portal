@@ -72,3 +72,58 @@ describe('live drafts follow the calendar', () => {
     expect(runs).toHaveLength(1);
   });
 });
+
+describe('calendar → invoice wake-ups (audit C302)', () => {
+  afterEach(() => { jest.useRealTimers(); });
+
+  test('nextDirtyWakeMs: a change still settling gets its own wake-up when it settles; none waiting → null', async () => {
+    const now = new Date('2026-12-07T01:00:10.000Z');
+    const q = jest.fn();
+    q.mockResolvedValueOnce({ rows: [{ next: new Date('2026-12-07T01:00:09.500Z') }] });
+    expect(await RJ.nextDirtyWakeMs({ pool: { query: q }, now })).toBe(1500 - 500 + 250);
+    expect(q.mock.calls[0][0]).toMatch(/changed_at > \$1/);
+    q.mockResolvedValueOnce({ rows: [{ next: null }] });
+    expect(await RJ.nextDirtyWakeMs({ pool: { query: q }, now })).toBeNull();
+    // A database clock well ahead never schedules past the fallback.
+    q.mockResolvedValueOnce({ rows: [{ next: new Date('2026-12-07T01:05:00.000Z') }] });
+    expect(await RJ.nextDirtyWakeMs({ pool: { query: q }, now })).toBe(20000);
+  });
+
+  test('a change that arrives while a wake-up is already pending is re-priced within ~2 s, not after the 20 s fallback', async () => {
+    jest.useFakeTimers();
+    const listeners = {};
+    const listener = { on: (ev, fn) => { listeners[ev] = fn; }, query: jest.fn().mockResolvedValue({}), release: jest.fn() };
+    const worker = { query: jest.fn().mockResolvedValue({ rows: [{ ok: true }] }), release: jest.fn() };
+    let connects = 0;
+    // Queue state: one change made 1 s after the first notify — still settling when the first tick runs.
+    let pending = [];
+    const pool = {
+      connect: async () => (connects++ === 0 ? listener : worker),
+      query: async (sql, params) => {
+        const settled = params[0];
+        const left = pending.filter(t => t > settled);
+        return { rows: [{ next: left.length ? new Date(Math.min(...left)) : null }] };
+      },
+    };
+    const ticks = [];
+    const tick = async () => { ticks.push(Date.now()); const settled = Date.now() - 1500; pending = pending.filter(t => t > settled); };
+    const t0 = Date.now();
+    RJ.startCalendarSync({ pool, tick, fallbackMs: 60000 });
+    await Promise.resolve(); await Promise.resolve();
+    // The start-up tick, then quiet.
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(ticks).toHaveLength(1);
+    // A change and its notify; a second change 1 s later (its notify finds the timer already set).
+    pending.push(Date.now()); listeners.notification({ channel: 'invoicing_dirty' });
+    await jest.advanceTimersByTimeAsync(1000);
+    pending.push(Date.now()); listeners.notification({ channel: 'invoicing_dirty' });
+    await jest.advanceTimersByTimeAsync(800);     // first wake-up: only the first change has settled
+    expect(ticks).toHaveLength(2);
+    expect(pending).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1500);    // the second change settles → its own wake-up
+    expect(ticks).toHaveLength(3);
+    expect(pending).toHaveLength(0);
+    expect(ticks[2] - t0).toBeLessThan(6000);
+    jest.clearAllTimers();
+  });
+});

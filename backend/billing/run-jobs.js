@@ -471,45 +471,82 @@ async function repriceNow({ pool = defaultPool, orgId, eventIds, run = Gen.runIn
 }
 
 /**
+ * How long until the earliest queued change that has not settled yet does
+ * settle (ms, plus a small margin), or null when none is waiting (audit C302).
+ * A tick only takes changes older than DIRTY_SETTLE_MS (by this process's
+ * clock); one made while the tick's timer was already running — or stamped
+ * by a database clock a little ahead — is left for the next wake-up, which
+ * used to be the 20 s fallback. The worker now wakes again exactly when it
+ * settles.
+ */
+async function nextDirtyWakeMs({ pool = defaultPool, now = new Date() } = {}) {
+  const settled = new Date(now.getTime() - DIRTY_SETTLE_MS);
+  const { rows: [r] } = await pool.query(
+    `SELECT MIN(changed_at) AS next FROM invoicing_dirty_events WHERE changed_at > $1 AND attempts < $2`, [settled, DIRTY_MAX_ATTEMPTS]);
+  if (!r || !r.next) return null;
+  const ms = new Date(r.next).getTime() + DIRTY_SETTLE_MS - now.getTime() + 250;
+  return Math.min(Math.max(ms, 250), DIRTY_FALLBACK_MS);
+}
+const DIRTY_FALLBACK_MS = 20000;
+
+/**
  * Wake dirtyTick as soon as the calendar changes: LISTEN on one pooled
  * connection, debounce, run under an advisory lock (one instance at a time).
- * A fallback interval covers a lost connection or a missed notify.
+ * After each tick, a change that arrived meanwhile and has not settled yet
+ * gets its own wake-up when it settles (audit C302). A fallback interval
+ * covers a lost connection or a missed notify. `tick` is injectable for tests.
  */
-function startCalendarSync({ pool = defaultPool } = {}) {
-  let busy = false, again = false, timerId = null, listener = null;
+function startCalendarSync({ pool = defaultPool, tick = dirtyTick, fallbackMs = DIRTY_FALLBACK_MS } = {}) {
+  let busy = false, again = false, timerId = null, timerAt = 0, listener = null;
   const runTick = async () => {
     timerId = null;
     if (busy) { again = true; return; }
     busy = true;
+    let wake = null;
     const c = await pool.connect().catch(() => null);
     try {
       if (!c) return;
       const { rows: [l] } = await c.query(`SELECT pg_try_advisory_lock(hashtext('opal-invoicing-dirty')) AS ok`);
       if (!l.ok) return;
-      try { await dirtyTick({ pool }); }
+      try { await tick({ pool }); }
       finally { await c.query(`SELECT pg_advisory_unlock(hashtext('opal-invoicing-dirty'))`).catch(() => {}); }
+      wake = await nextDirtyWakeMs({ pool });
     } catch (e) { console.error('invoicing calendar sync tick:', e && e.message); }
     finally {
       if (c) c.release();
       busy = false;
       if (again) { again = false; schedule(); }
+      if (wake != null) schedule(wake);
     }
   };
-  const schedule = () => { if (!timerId) timerId = setTimeout(runTick, DIRTY_SETTLE_MS + 250); };
+  // One timer; a sooner wake-up replaces a later one, never the other way round.
+  const schedule = (delay = DIRTY_SETTLE_MS + 250) => {
+    const at = Date.now() + delay;
+    if (timerId && timerAt <= at) return;
+    if (timerId) clearTimeout(timerId);
+    timerAt = at;
+    timerId = setTimeout(runTick, delay);
+  };
+  const lost = () => {
+    const l = listener; listener = null;   // first, so the 'end' a release emits is not a second loss
+    if (l) { try { l.release(true); } catch (_) { /* gone */ } }
+    const t = setTimeout(listen, 30000); if (t.unref) t.unref();
+  };
   const listen = async () => {
     try {
       listener = await pool.connect();
       listener.on('notification', (m) => { if (m.channel === 'invoicing_dirty') schedule(); });
-      listener.on('error', () => { try { listener.release(true); } catch (_) { /* gone */ } listener = null; setTimeout(listen, 30000).unref(); });
+      listener.on('error', lost);
+      listener.on('end', () => { if (listener) lost(); });   // a dropped connection that raised no error
       await listener.query('LISTEN invoicing_dirty');
     } catch (e) {
       console.error('invoicing calendar sync: LISTEN failed, retrying:', e && e.message);
-      if (listener) { try { listener.release(true); } catch (_) { /* gone */ } listener = null; }
-      setTimeout(listen, 30000).unref();
+      lost();
     }
   };
   listen();
-  setInterval(schedule, 20000).unref();   // fallback: a missed notify waits at most ~20 s
+  const fb = setInterval(() => schedule(), fallbackMs);   // fallback: a missed notify waits at most ~20 s
+  if (fb.unref) fb.unref();
   schedule();                             // anything queued while the app was down
   return true;
 }
@@ -565,4 +602,4 @@ function startAutoDrafts({ pool = defaultPool } = {}) {
   return true;
 }
 
-module.exports = { dirtyTick, repriceNow, setNotifier, livePushes, _pushes: pushes, startCalendarSync, refreshDraftsForEvents, liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };
+module.exports = { nextDirtyWakeMs, dirtyTick, repriceNow, setNotifier, livePushes, _pushes: pushes, startCalendarSync, refreshDraftsForEvents, liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };
