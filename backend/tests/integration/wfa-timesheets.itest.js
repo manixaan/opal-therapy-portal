@@ -763,16 +763,161 @@ describe.each(ROUNDS)('round %i — edge input and open questions', (round) => {
     expect(r.status).toBe(200);
     expect(r.body.timesheet.overheads.filter(l => l.activity === 'Admin')).toHaveLength(2);
   });
+});
 
-  test('DECISION TIMESHEETS-7 no notification reaches the owner on submit, or the therapist on approve/reject', async () => {
+// ════════════════════════════════════════════════════════════════════════════
+// TIMESHEETS-7 (owner decision, 7 Dec 2026): in-portal notifications only, no
+// email. submit / revoke → the practice's owner; approve / reject (with the
+// reason) / unapprove → the staff member. Each transition: exactly one
+// notification, to the right person, and nothing for anyone else — another
+// practice's owner, a same-practice admin or therapist, or the actor.
+describe.each(ROUNDS)('round %i — TIMESHEETS-7 in-portal notifications', (round) => {
+  const WEEK = WEEKS[round];
+  let others;
+  beforeEach(async () => {
+    const org2 = await seedOrganisation('Other practice');
+    others = {
+      admin: await seedUser({ role: 'admin', organisation_id: org.id, name: 'Ada Admin' }),
+      bea: await seedUser({ role: 'therapist', organisation_id: org.id, name: 'Bea Therapist' }),
+      owner2: await seedUser({ role: 'owner', organisation_id: org2.id, name: 'Olga Other' }),
+      tom: await seedUser({ role: 'therapist', organisation_id: org2.id, name: 'Tom Other' }),
+    };
+    await asContractor(others.bea.id);
+    await asContractor(others.tom.id);
+  });
+  const tsNotes = async () => (await db.pool.query(
+    `SELECT id, user_id, type, title, message, severity, status, related_entity, action_payload
+       FROM user_notifications WHERE type LIKE 'timesheet\_%' ORDER BY id`)).rows;
+  /** Run `fn`; expect exactly one new timesheet notification, to `to`, and return it. */
+  async function exactlyOne(fn, to, type) {
+    const before = (await tsNotes()).map(n => n.id);
+    await fn();
+    const fresh = (await tsNotes()).filter(n => !before.includes(n.id));
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].user_id).toBe(to);
+    expect(fresh[0].type).toBe(type);
+    expect(fresh[0].status).toBe('unread');
+    expect(fresh[0].related_entity).toBe('timesheets');
+    const { rows: [all] } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM user_notifications WHERE type LIKE 'timesheet\_%' AND user_id <> ALL($1::uuid[])`, [[owner.user.id, hui.user.id]]);
+    expect(all.n).toBe(0);
+    return fresh[0];
+  }
+
+  test('TIMESHEETS-7 submit → one notification to the owner only, naming her and the week', async () => {
+    const d = await draftWithAdmin(WEEK);
+    const n = await exactlyOne(() => hui.agent.post(`/api/timesheets/${d.id}/submit`).expect(200), owner.user.id, `timesheet_submit:${d.id}`);
+    expect(n.title).toBe('Timesheet submitted');
+    expect(n.message).toContain('Hui Hui Lim');
+    expect(n.message).toContain(`week of ${Number(WEEK.slice(8))} Nov 2026`);
+    expect(n.action_payload).toMatchObject({ kind: 'timesheet', timesheetId: d.id, weekStart: WEEK });
+    expect((await tsNotes()).filter(x => x.user_id === hui.user.id)).toHaveLength(0);
+  });
+
+  test('TIMESHEETS-7 revoke → one notification to the owner only', async () => {
+    const { id } = await submitted(WEEK);
+    const n = await exactlyOne(() => hui.agent.post(`/api/timesheets/${id}/revoke`).expect(200), owner.user.id, `timesheet_revoke:${id}`);
+    expect(n.title).toBe('Timesheet revoked');
+    expect(n.message).toContain('Hui Hui Lim');
+  });
+
+  test('TIMESHEETS-7 approve → one notification to the staff member only', async () => {
+    const { id } = await submitted(WEEK);
+    const n = await exactlyOne(() => owner.agent.post(`/api/timesheets/${id}/approve`).expect(200), hui.user.id, `timesheet_approve:${id}`);
+    expect(n).toMatchObject({ title: 'Timesheet approved', severity: 'success' });
+  });
+
+  test('TIMESHEETS-7 reject → one notification to the staff member only, carrying the reason', async () => {
+    const { id } = await submitted(WEEK);
+    const n = await exactlyOne(() => owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: `  Monday is missing R${round}  ` }).expect(200),
+      hui.user.id, `timesheet_reject:${id}`);
+    expect(n).toMatchObject({ title: 'Timesheet rejected', severity: 'warning' });
+    expect(n.message).toContain(`Reason: Monday is missing R${round}.`);
+    const bare = await submitted(WEEKS[round % 3 + 1]);
+    const n2 = await exactlyOne(() => owner.agent.post(`/api/timesheets/${bare.id}/reject`).send({}).expect(200), hui.user.id, `timesheet_reject:${bare.id}`);
+    expect(n2.message).toContain('Reason: no reason given.');
+  });
+
+  test('TIMESHEETS-7 unapprove → one notification to the staff member only', async () => {
+    const { id } = await submitted(WEEK);
+    await owner.agent.post(`/api/timesheets/${id}/approve`).expect(200);
+    const n = await exactlyOne(() => owner.agent.post(`/api/timesheets/${id}/unapprove`).expect(200), hui.user.id, `timesheet_unapprove:${id}`);
+    expect(n.title).toBe('Timesheet approval withdrawn');
+  });
+
+  test('TIMESHEETS-7 resubmit after a rejection notifies the owner once more; the whole cycle is one per transition', async () => {
     const { id } = await submitted(WEEK);
     await owner.agent.post(`/api/timesheets/${id}/reject`).send({ comment: 'fix' }).expect(200);
-    const { rows } = await db.pool.query(
-      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name ILIKE '%notification%'`);
-    for (const t of rows) {
-      const { rows: [c] } = await db.pool.query(`SELECT COUNT(*)::int AS n FROM ${t.table_name}`);
-      expect(c.n).toBe(0);
-    }
+    await exactlyOne(() => hui.agent.post(`/api/timesheets/${id}/submit`).expect(200), owner.user.id, `timesheet_submit:${id}`);
+    const all = await tsNotes();
+    expect(all.map(n => [n.user_id, n.type.split(':')[0]])).toEqual([
+      [owner.user.id, 'timesheet_submit'], [hui.user.id, 'timesheet_reject'], [owner.user.id, 'timesheet_submit']]);
+  });
+
+  test('TIMESHEETS-7 refused transitions leave no notification', async () => {
+    const d = await draftWithAdmin(WEEK);
+    expect((await owner.agent.post(`/api/timesheets/${d.id}/approve`)).status).toBe(409);
+    expect((await hui.agent.post(`/api/timesheets/${d.id}/approve`)).status).toBe(403);
+    expect((await hui.agent.post(`/api/timesheets/${d.id}/revoke`)).status).toBe(409);
+    expect((await owner.agent.post(`/api/timesheets/${d.id}/submit`)).status).toBe(403);
+    const empty = await openWeek(hui.agent, WEEKS[round % 3 + 1]);
+    expect((await hui.agent.post(`/api/timesheets/${empty.id}/submit`)).status).toBe(400);
+    await hui.agent.post(`/api/timesheets/${d.id}/submit`).expect(200);
+    expect((await hui.agent.post(`/api/timesheets/${d.id}/submit`)).status).toBe(409);
+    expect(await tsNotes()).toHaveLength(1);
+  });
+
+  test('TIMESHEETS-7 two owners in the practice each get one; the other practice gets none', async () => {
+    const second = await seedUser({ role: 'owner', organisation_id: org.id, name: 'Second Owner' });
+    const gone = await seedUser({ role: 'owner', organisation_id: org.id, name: 'Gone Owner', is_active: false, account_status: 'deactivated' });
+    const { id } = await submitted(WEEK);
+    const rows = await tsNotes();
+    expect(rows.map(r => r.user_id).sort()).toEqual([owner.user.id, second.id].sort());
+    expect(rows.every(r => r.type === `timesheet_submit:${id}`)).toBe(true);
+    expect(rows.some(r => [gone.id, others.owner2.id, others.admin.id, others.bea.id, others.tom.id].includes(r.user_id))).toBe(false);
+  });
+
+  test('TIMESHEETS-7 another practice\'s submit reaches only that practice\'s owner', async () => {
+    const tom = { agent: request.agent(app) };
+    await db.pool.query(`UPDATE users SET password_hash = $2 WHERE id = $1`, [others.tom.id, await bcrypt.hash(PASSWORD, 4)]);
+    expect((await tom.agent.post('/api/auth/login').send({ email: others.tom.email, password: PASSWORD })).status).toBe(200);
+    const s = (await tom.agent.get(`/api/timesheets/me/week?date=${WEEK}`).expect(200)).body.timesheet;
+    const r = await tom.agent.post(`/api/timesheets/${s.id}/lines`).send({ clientId: null, activity: 'Admin' }).expect(200);
+    await tom.agent.put(`/api/timesheets/${s.id}/lines/${r.body.lineId}/days/0`).send({ hours: 2 }).expect(200);
+    await tom.agent.post(`/api/timesheets/${s.id}/submit`).expect(200);
+    const rows = await tsNotes();
+    expect(rows.map(x => x.user_id)).toEqual([others.owner2.id]);
+    const mine = (await owner.agent.get('/api/notifications').expect(200)).body.notifications;
+    expect(mine.filter(n => String(n.type).startsWith('timesheet_'))).toHaveLength(0);
+  });
+
+  test('TIMESHEETS-7 the bell: each person sees only their own; mark-as-read works and is scoped', async () => {
+    const { id } = await submitted(WEEK);
+    const ownerList = (await owner.agent.get('/api/notifications').expect(200)).body.notifications.filter(n => String(n.type).startsWith('timesheet_'));
+    expect(ownerList).toHaveLength(1);
+    expect(ownerList[0]).toMatchObject({ type: `timesheet_submit:${id}`, status: 'unread', relatedEntityType: 'timesheets' });
+    const huiList = (await hui.agent.get('/api/notifications').expect(200)).body.notifications.filter(n => String(n.type).startsWith('timesheet_'));
+    expect(huiList).toHaveLength(0);
+
+    // She cannot mark (or dismiss) the owner's notification — the row is untouched.
+    await hui.agent.patch(`/api/notifications/${ownerList[0].id}`).send({ status: 'read' }).expect(200);
+    await hui.agent.patch(`/api/notifications/${ownerList[0].id}`).send({ status: 'dismissed' }).expect(200);
+    await hui.agent.post('/api/notifications/mark-all-read').expect(200);
+    expect((await tsNotes())[0].status).toBe('unread');
+
+    // The owner marks it read.
+    await owner.agent.patch(`/api/notifications/${ownerList[0].id}`).send({ status: 'read' }).expect(200);
+    expect((await tsNotes())[0].status).toBe('read');
+    const again = (await owner.agent.get('/api/notifications').expect(200)).body.notifications.filter(n => String(n.type).startsWith('timesheet_'));
+    expect(again).toEqual([expect.objectContaining({ id: ownerList[0].id, status: 'read' })]);
+
+    // Her approval notice: mark-all-read clears hers and leaves the owner's alone.
+    await owner.agent.post(`/api/timesheets/${id}/approve`).expect(200);
+    const mineNow = (await hui.agent.get('/api/notifications').expect(200)).body.notifications.filter(n => String(n.type).startsWith('timesheet_'));
+    expect(mineNow).toEqual([expect.objectContaining({ type: `timesheet_approve:${id}`, status: 'unread' })]);
+    await hui.agent.post('/api/notifications/mark-all-read').expect(200);
+    const after = await tsNotes();
+    expect(after.find(n => n.user_id === hui.user.id).status).toBe('read');
+    expect(after.find(n => n.user_id === owner.user.id).status).toBe('read');
   });
 });
 

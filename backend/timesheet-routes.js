@@ -22,6 +22,11 @@
  * Only the therapist may submit or revoke her own sheet — not even the owner.
  * Only the owner may approve, reject or unapprove. Every transition is audited
  * (ids and statuses only — never hours or comments).
+ *
+ * Every transition also leaves one in-portal notification (TIMESHEETS-7, no
+ * email): submit/revoke → the practice's owners; approve/reject (with the
+ * reason)/unapprove → the staff member. Read and marked read through the
+ * existing /api/notifications routes (app-routes.js), scoped to the caller.
  */
 
 const express = require('express');

@@ -27414,6 +27414,8 @@ function detectAndMarkRuralTrips() {
         actionHtml = '<button class="notif-retry-btn" onclick="event.stopPropagation();switchTab(\'dormant\');closeNotificationsPanel()">View Cases</button>';
       } else if (n.relatedEntityType === 'contacts') {
         actionHtml = '<button class="notif-retry-btn" onclick="event.stopPropagation();switchTab(\'contacts\');closeNotificationsPanel()">View Contacts</button>';
+      } else if (n.relatedEntityType === 'timesheets') {
+        actionHtml = '<button class="notif-retry-btn" onclick="event.stopPropagation();markNotificationRead(\'' + n.id + '\');switchTab(\'timesheets\');closeNotificationsPanel()">Open Timesheets</button>';
       }
 
       html += '<div class="notif-item ' + (n.status === 'unread' ? 'unread' : '') + '" onclick="onNotifClick(\'' + n.id + '\')">' +
@@ -27447,6 +27449,7 @@ function detectAndMarkRuralTrips() {
     else if (et === 'travel')      { switchTab('logbook');   closeNotificationsPanel(); }
     else if (et === 'dormant')     { switchTab('dormant');   closeNotificationsPanel(); }
     else if (et === 'contacts')    { switchTab('contacts');  closeNotificationsPanel(); }
+    else if (et === 'timesheets')  { switchTab('timesheets'); closeNotificationsPanel(); }
     else if (et === 'integration') {
       switchTab('settings');
       if (typeof showSettingsSection === 'function') showSettingsSection('integration-settings');

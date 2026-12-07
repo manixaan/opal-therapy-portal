@@ -559,7 +559,64 @@ async function transition(q, sheet, action, actorId, { comment } = {}) {
   if (action === 'unapprove') sets.push('decided_at = NULL', 'decided_by = NULL');
   const { rowCount } = await q.query(`UPDATE timesheets SET ${sets.join(', ')} WHERE id = $1 AND status = $2`, params);
   if (!rowCount) return { status: 409, error: 'The timesheet changed — reload and try again' };
+  const reason = action === 'reject' ? params[params.length - 1] : null;
+  await notifyTransition(q, sheet, action, actorId, { reason });
   return { ok: true, status: t.to };
+}
+
+/**
+ * TIMESHEETS-7 (owner decision, 7 Dec 2026): in-portal notifications only — no
+ * email. Written into user_notifications (the bell in the top bar) inside the
+ * transition's own transaction, so a transition and its notification commit or
+ * roll back together and each transition yields exactly one notification per
+ * recipient.
+ *   submit / revoke              → every active owner of the sheet's own practice
+ *   approve / reject / unapprove → the staff member whose sheet it is (a
+ *                                  rejection carries the owner's reason)
+ * Never the person who acted, never anyone in another practice.
+ */
+const NOTICE = Object.freeze({
+  submit:    { to: 'owners', severity: 'info',    title: 'Timesheet submitted' },
+  revoke:    { to: 'owners', severity: 'info',    title: 'Timesheet revoked' },
+  approve:   { to: 'staff',  severity: 'success', title: 'Timesheet approved' },
+  reject:    { to: 'staff',  severity: 'warning', title: 'Timesheet rejected' },
+  unapprove: { to: 'staff',  severity: 'info',    title: 'Timesheet approval withdrawn' },
+});
+
+async function notifyTransition(q, sheet, action, actorId, { reason } = {}) {
+  const n = NOTICE[action];
+  if (!n) return;
+  const week = dateLabel(sheet.week_start);
+  let recipients;
+  let message;
+  if (n.to === 'owners') {
+    const { rows } = await q.query(
+      `SELECT id FROM users
+        WHERE role = 'owner' AND COALESCE(is_active, TRUE) = TRUE
+          AND account_status IS DISTINCT FROM 'deactivated'
+          AND organisation_id IS NOT DISTINCT FROM $1 AND id <> $2`,
+      [sheet.organisation_id || null, actorId]);
+    recipients = rows.map(r => r.id);
+    const { rows: [who] } = await q.query(`SELECT name FROM users WHERE id = $1`, [sheet.user_id]);
+    const name = (who && who.name) || 'A staff member';
+    message = action === 'submit'
+      ? `${name} submitted the timesheet for the week of ${week} for approval.`
+      : `${name} took back the timesheet for the week of ${week}; it is no longer waiting for approval.`;
+  } else {
+    recipients = String(sheet.user_id) === String(actorId) ? [] : [sheet.user_id];
+    message = action === 'approve'
+      ? `Your timesheet for the week of ${week} was approved.`
+      : action === 'reject'
+        ? `Your timesheet for the week of ${week} was rejected. Reason: ${reason || 'no reason given'}. Amend it and submit again.`
+        : `The approval of your timesheet for the week of ${week} was withdrawn; it is waiting for approval again.`;
+  }
+  const payload = JSON.stringify({ kind: 'timesheet', action: 'open_timesheets', timesheetId: sheet.id, weekStart: String(sheet.week_start).slice(0, 10) });
+  for (const userId of recipients) {
+    await q.query(
+      `INSERT INTO user_notifications (user_id, type, title, message, severity, status, related_entity, action_payload)
+       VALUES ($1, $2, $3, $4, $5, 'unread', 'timesheets', $6::jsonb)`,
+      [userId, `timesheet_${action}:${sheet.id}`, n.title, message, n.severity, payload]);
+  }
 }
 
 module.exports = {
