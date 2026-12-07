@@ -879,6 +879,27 @@ async function prepare(q, orgId, opts) {
       if (leg) { leg.directMinutes = directMin; leg.detourMinutes = detourMin; leg.minutes = billed; leg.billedAs = chose; }
       d.reviewNotes.push(`${S.displayDate(d.date)}: ${fromP} → ${via} → ${toP} = ${detourMin == null ? 'not priced' : detourMin + ' min'}; direct ${directMin} min; billed the lesser (${billed} min, ${chose}).`);
     }
+    // Travel frozen once its day has passed (owner, 6 Dec 2026): a leg the
+    // calendar never recorded is stored with the minutes billed now, so no
+    // later run, calendar view or route-lookup refresh changes it; the
+    // calendar shows these minutes for the day from then on (migration 116).
+    if (!dry && d.date < CTM.perthDate(now)) {
+      const toFreeze = [];
+      const add = (o, de, m, owner, side) => { if (m > 0 && CTM.minutesFor(dayCal, o, de) == null) toFreeze.push({ origin: o, destination: de, minutes: m, ownerEventId: owner, side }); };
+      for (const leg of d.route.legs) {
+        const owner = leg.kind === 'RETURN' ? leg.fromEventId : (leg.toEventId || leg.fromEventId);
+        const side = leg.kind === 'RETURN' ? 'after' : 'before';
+        const direct = leg.detour ? leg.directMinutes : leg.minutes;
+        add(leg.origin, leg.destination, direct, owner, side);
+        if (leg.detour) for (const l of leg.detour.legs) add(l.origin, l.destination, minsOf(l.origin, l.destination), owner, side);
+      }
+      const stored = toFreeze.length ? await CTM.freezeLegs(q, d.userId, d.date, toFreeze, now) : 0;
+      if (stored) {
+        await recordAudit(q, { orgId, actorUserId: opts.userId || null, action: 'travel.day_frozen', entityType: 'travel_day',
+          entityId: `${d.userId}|${d.date}`, after: { legs: toFreeze.map(l => ({ origin: l.origin, destination: l.destination, minutes: l.minutes })) },
+          reason: 'Past day priced for the first time: travel the calendar never recorded is frozen at the route lookup' });
+      }
+    }
     const inOrder = [...d.list].sort((a, b) => new Date(a.ev.start_time) - new Date(b.ev.start_time));
     d.allocation = T.allocateDay({
       practitionerId: d.userId, date: d.date, legs: d.route.legs,

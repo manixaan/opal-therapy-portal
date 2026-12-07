@@ -6,6 +6,7 @@
  *   PUT /api/travel/outlook-sync         { date, legs: [...], seenEventIds: [...] }
  *   PUT /api/travel/outlook-sync/batch   { days: [ <the same body>, … ] }  (≤ 7)
  *   PUT /api/travel/calendar-minutes     { days: [{ date, legs: [{ origin, destination, minutes, ownerEventId, side }] }] } (≤ 7)
+ *   GET /api/travel/calendar-minutes?from&to  the frozen legs of the caller's past days (migration 116)
  *       — the calendar's traffic-aware leg minutes, kept for invoicing
  *         (billing/calendar-travel-minutes.js, migration 090). Own calendar only.
  *
@@ -33,6 +34,26 @@ router.put('/api/travel/calendar-minutes', async (req, res) => {
   } catch (e) {
     console.error('Calendar travel minutes error:', e && e.message);
     res.status(500).json({ error: 'Could not record travel minutes' });
+  }
+});
+
+/* GET /api/travel/calendar-minutes?from=YYYY-MM-DD&to=YYYY-MM-DD — the frozen
+   legs of the caller's own PAST days (owner, 6 Dec 2026: travel is fixed once
+   its day has passed). The calendar draws a past day with these minutes, so
+   it shows exactly what is invoiced. At most 42 days; today and later are live. */
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+router.get('/api/travel/calendar-minutes', async (req, res) => {
+  try {
+    const from = String(req.query.from || ''), to = String(req.query.to || '');
+    const ok = d => YMD.test(d) && !Number.isNaN(Date.parse(d + 'T00:00:00Z')) && new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) === d;
+    if (!ok(from) || !ok(to) || from > to || (Date.parse(to) - Date.parse(from)) / 86400000 > 42) {
+      return res.status(400).json({ error: 'from and to must be dates no more than 42 days apart' });
+    }
+    const days = await require('./billing/calendar-travel-minutes').loadFrozen(db.pool, req.session.userId, from, to);
+    res.json({ days });
+  } catch (e) {
+    console.error('Frozen travel minutes error:', e && e.message);
+    res.status(500).json({ error: 'Could not load travel minutes' });
   }
 });
 

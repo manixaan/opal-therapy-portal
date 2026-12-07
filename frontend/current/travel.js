@@ -415,7 +415,47 @@ function _legDepartureIso(day, departMin) {
   if (!(t > now + 60 * 1000) || t > now + 89 * 86400000) return null;
   return iso;
 }
+/* ---------- Travel frozen once its day has passed (owner, 6 Dec 2026) ----------
+   On the day (and after) legs follow live traffic. Once a day has ended its
+   minutes are fixed on the server (calendar_travel_legs, migration 116) — what
+   the calendar recorded, or what invoicing first priced — and that is what is
+   invoiced. A past day is drawn with those minutes, never re-priced from
+   Google, so the calendar and the invoice show the same travel. */
+const FROZEN_TRAVEL = { byDate: {}, loaded: {}, inflight: null };
+function _frozenMinutes(day, from, to) {
+  const date = (typeof DAY_DATES !== 'undefined' && DAY_DATES) ? DAY_DATES[day] : null;
+  if (!date || !from || !to || !travelDayIsPast(day)) return null;
+  const m = FROZEN_TRAVEL.byDate[date];
+  if (!m) return null;
+  const v = m.get(canonAddr(from) + '|' + canonAddr(to));
+  return Number.isInteger(v) && v > 0 ? v : null;
+}
+function ensureFrozenTravel() {
+  if (typeof fetch !== 'function' || FROZEN_TRAVEL.inflight) return;
+  const dates = Object.keys((typeof DAY_DATES !== 'undefined' && DAY_DATES) || {})
+    .filter(d => travelDayIsPast(d)).map(d => DAY_DATES[d]).filter(dt => dt && !FROZEN_TRAVEL.loaded[dt]).sort();
+  if (!dates.length) return;
+  const from = dates[0], to = dates[dates.length - 1];
+  FROZEN_TRAVEL.inflight = fetch('/api/travel/calendar-minutes?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to), { credentials: 'include' })
+    .then(r => (r.ok ? r.json() : null))
+    .then(j => {
+      if (!j || !j.days) return;
+      dates.forEach(dt => {
+        FROZEN_TRAVEL.loaded[dt] = true;
+        const m = new Map();
+        (j.days[dt] || []).forEach(l => m.set(canonAddr(l.origin) + '|' + canonAddr(l.destination), Number(l.minutes)));
+        FROZEN_TRAVEL.byDate[dt] = m;
+      });
+      if (dates.some(dt => FROZEN_TRAVEL.byDate[dt].size) && typeof scheduleOverlayRefresh === 'function') scheduleOverlayRefresh();
+    })
+    .catch(() => {})
+    .finally(() => { FROZEN_TRAVEL.inflight = null; });
+}
+window.ensureFrozenTravel = ensureFrozenTravel;
 function travelAt(from, to, day, departMin) {
+  // A past day: the frozen minutes, never live traffic.
+  const frozen = _frozenMinutes(day, from, to);
+  if (frozen != null) return { min: frozen, real: true, frozen: true };
   const plain = travelMinutes(from, to);
   const plainEntry = from && to ? ROUTE_CACHE.get(routeKey(from, to, 'driving')) : null;
   const plainReal = !!(plainEntry && isFresh(plainEntry) && plainEntry.source === 'routes-api');
@@ -2841,6 +2881,7 @@ function refreshDayOverlays(day) {
   // A leg being dragged in this column: redraw when it is let go, or the
   // drag (and its save) is lost under the redraw (audit T-11).
   if (TRAVEL_DRAG.leg && col.contains(TRAVEL_DRAG.leg)) { TRAVEL_DRAG.pendingRefresh = true; return; }
+  if (travelDayIsPast(day)) ensureFrozenTravel();      // a past day draws its frozen minutes
   const segs = computeDayTravelSegments(day);
   _renderDayLegs(col, segs);
   decorateTravelBadges(day, segs);
@@ -3322,7 +3363,10 @@ function scheduleCalendarMinutes(day, segs) {
       j.results.forEach(x => {
         const d = due.find(q => q.payload.date === x.date);
         if (d && x.status !== 500) CAL_MINUTES.sent[x.date] = d.sig;   // refused or kept: final for this set
+        // A past day the server just recomputed (an edit after the day): read its frozen legs again.
+        if (x.status === 200 && x.body && x.body.recorded != null && FROZEN_TRAVEL.loaded[x.date]) delete FROZEN_TRAVEL.loaded[x.date];
       });
+      ensureFrozenTravel();
     } catch (e) { /* offline: the next redraw sends it */ }
   }, CAL_MINUTES.delayMs);
 }

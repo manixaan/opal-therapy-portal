@@ -5,6 +5,8 @@
  *   1. MDT meetings are never telehealth; session lines name the booked type.
  *   2. MMM zone = the lower of the therapist's work-location zone that day and
  *      the client's zone, for every activity ("Charge at" still wins).
+ *   3. Online = no travel: an online session with an address is not a stop.
+ *   4. Travel frozen once its day has passed (migration 116).
  * Same harness as invoicing-pricing-rules.itest.js: real Postgres, synthetic
  * MMM squares, a deterministic maps provider, Splose disconnected.
  */
@@ -257,5 +259,116 @@ describe('2. MMM zone = the lower of the therapist\'s day work location and the 
     const l = nfLine(await linesFor(agent, 'k7'), cn);
     expect(Number(l.mmm_zone)).toBe(6);
     expect(l.calculation.mmmSource).toMatchObject({ zone: 6, source: 'set by owner' });
+  });
+});
+
+const CTM = require('../../billing/calendar-travel-minutes');
+const W1 = '12 Smith St, Willetton WA 6155', W2 = '5 Main St, Joondalup WA 6027', W3 = '9 Beach Rd, Scarborough WA 6019';
+const BASE_PERTH = '1 Hay St, Perth WA 6000';
+async function perthPractitioner(orgId, dates) {
+  const u = await seedUser({ role: 'therapist', organisation_id: orgId, name: 'Fran Frozen' });
+  const schedule = {};
+  for (const d of dates) { const wk = DR.weekKeyForDate(d); schedule[wk] = schedule[wk] || {}; schedule[wk][DR.dayKeyForDate(d)] = 'home-1'; }
+  await db.pool.query(`UPDATE users SET default_work_location = $2, work_location_schedule = $3 WHERE id = $1`,
+    [u.id, JSON.stringify({ homes: [{ id: 'home-1', label: 'Home', kind: 'local', addr: BASE_PERTH }] }), JSON.stringify(schedule)]);
+  return u;
+}
+const travelMinutesOn = lines => lines.filter(l => l.component === 'TRAVEL_LABOUR').reduce((a, l) => a + Number(l.duration_minutes || 0), 0);
+async function storedLegs(userId, date) {
+  const { rows } = await db.pool.query(
+    `SELECT origin, destination, minutes, source FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2 ORDER BY origin, destination`, [userId, date]);
+  return rows.map(r => ({ ...r, minutes: Number(r.minutes) }));
+}
+
+describe('3. online = no travel: an online session that keeps an address is not a stop in billing', () => {
+  test('the day route runs straight from the visit before to the visit after', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await perthPractitioner(org.id, [day(0)]);
+    await profile(agent, 'm1', planManaged('Mia Metro', 1));
+    await profile(agent, 'o1', planManaged('Olly Online', 1));
+    await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(0), start: '09:00', location: W1 });
+    const on = await session_(pr, { clientId: 'o1', clientName: 'Olly Online', date: day(0), start: '10:30', location: W3, travel: { online: true } });
+    await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(0), start: '13:00', location: W2 });
+    await run(agent, day(0), day(4));
+    expect((await linesFor(agent, 'o1')).filter(l => /^TRAVEL/.test(l.component))).toHaveLength(0);
+    const [alloc] = (await linesFor(agent, 'm1')).filter(l => l.component === 'TRAVEL_LABOUR');
+    const legs = alloc.calculation.legs.map(l => l.id);
+    expect(legs.some(id => id.includes(on))).toBe(false);
+    expect(legs.filter(id => id.startsWith('between:'))).toHaveLength(1);
+  });
+});
+
+describe('4. travel frozen once its day has passed', () => {
+  test('a past day priced from the route lookup is frozen: a later lookup change never re-prices it, and the calendar reads the same minutes', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent, user: owner } = await login(app, 'owner', org.id);
+    const pr = await perthPractitioner(org.id, [day(0)]);
+    await profile(agent, 'm1', planManaged('Mia Metro', 1));
+    await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(0), start: '09:00', location: W1 });
+    await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(0), start: '11:00', location: W2 });
+    route(BASE_PERTH, W1, 20, 15); route(W1, W2, 35, 30); route(W2, BASE_PERTH, 30, 28);
+    await run(agent, day(0), day(4));
+    const before = travelMinutesOn(await linesFor(agent, 'm1'));
+    expect(before).toBeGreaterThan(0);
+    const frozen = await storedLegs(pr.id, day(0));
+    expect(frozen.map(l => [l.minutes, l.source])).toEqual(expect.arrayContaining([[20, 'invoicing'], [35, 'invoicing'], [30, 'invoicing']]));
+    const { rows: audit } = await db.pool.query(`SELECT actor_user_id FROM billing_audit_events WHERE action = 'travel.day_frozen' AND entity_id = $1`, [`${pr.id}|${day(0)}`]);
+    expect(audit).toHaveLength(1);
+    expect(audit[0].actor_user_id).toBe(owner.id);
+    // Google now says otherwise and the cached lookup is refreshed: nothing changes.
+    route(BASE_PERTH, W1, 50, 15); route(W1, W2, 80, 30); route(W2, BASE_PERTH, 70, 28);
+    await db.pool.query(`DELETE FROM travel_route_facts`);
+    await run(agent, day(0), day(4));
+    expect(travelMinutesOn(await linesFor(agent, 'm1'))).toBe(before);
+    expect(await storedLegs(pr.id, day(0))).toEqual(frozen);
+    // A redraw sending live minutes for the past day is kept out.
+    const evs = (await db.pool.query(`SELECT id FROM events WHERE user_id = $1 ORDER BY start_time`, [pr.id])).rows.map(r => r.id);
+    const r = await CTM.recordDays(db.pool, pr.id, [{ date: day(0), legs: [
+      { origin: BASE_PERTH, destination: W1, minutes: 50, ownerEventId: evs[0], side: 'before' }] }]);
+    expect(r.body.results[0].body).toEqual({ kept: true, reason: 'past' });
+    // What the calendar reads for the past day is exactly the frozen set.
+    const shown = await CTM.loadFrozen(db.pool, pr.id, day(0), day(0));
+    expect(shown[day(0)].map(l => l.minutes).sort()).toEqual(frozen.map(l => l.minutes).sort());
+  });
+
+  test('an edit to a past day recomputes it once: legs that still apply keep their minutes, only the changed stop is new — audited', async () => {
+    const org = await seedOrganisation();
+    const pr = await perthPractitioner(org.id, [day(1)]);
+    const a = await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(1), start: '09:00', location: W1 });
+    const b = await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(1), start: '11:00', location: W2 });
+    const leg = (o, d, m, owner, side) => ({ origin: o, destination: d, minutes: m, ownerEventId: owner, side });
+    await CTM.recordDays(db.pool, pr.id, [{ date: day(1), legs: [leg(BASE_PERTH, W1, 21, a, 'before'), leg(W1, W2, 36, b, 'before'), leg(W2, BASE_PERTH, 31, b, 'after')] }]);
+    // Later, the second visit moves to Scarborough; the calendar redraws with different traffic.
+    await new Promise(r => setTimeout(r, 20));
+    await db.pool.query(`UPDATE events SET location = $2, updated_at = NOW() WHERE id = $1`, [b, W3]);
+    const r = await CTM.recordDays(db.pool, pr.id, [{ date: day(1), legs: [leg(BASE_PERTH, W1, 44, a, 'before'), leg(W1, W3, 27, b, 'before'), leg(W3, BASE_PERTH, 33, b, 'after')] }]);
+    expect(r.body.results[0].body).toEqual({ recorded: 3 });
+    const now = await storedLegs(pr.id, day(1));
+    const m = Object.fromEntries(now.map(l => [`${l.origin}>${l.destination}`, l.minutes]));
+    expect(m[`${BASE_PERTH}>${W1}`]).toBe(21);          // still applies: frozen minutes kept
+    expect(m[`${W1}>${W3}`]).toBe(27);                  // changed stop: new
+    expect(m[`${W3}>${BASE_PERTH}`]).toBe(33);
+    expect(m[`${W1}>${W2}`]).toBeUndefined();
+    const { rows: [au] } = await db.pool.query(`SELECT before_state, after_state FROM billing_audit_events WHERE action = 'travel.frozen_day_recomputed'`);
+    expect(au.after_state).toMatchObject({ keptLegs: 1, newLegs: 2 });
+    expect(au.before_state.legs).toHaveLength(3);
+    // Sent again with no further edit: kept, no second recompute.
+    const again = await CTM.recordDays(db.pool, pr.id, [{ date: day(1), legs: [leg(BASE_PERTH, W1, 60, a, 'before'), leg(W1, W3, 60, b, 'before'), leg(W3, BASE_PERTH, 60, b, 'after')] }]);
+    expect(again.body.results[0].body).toEqual({ kept: true, reason: 'past' });
+    expect((await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'travel.frozen_day_recomputed'`)).rows).toHaveLength(1);
+  });
+
+  test('today stays live: each redraw replaces the day\'s minutes, and invoicing freezes nothing for it', async () => {
+    const org = await seedOrganisation();
+    const today = CTM.perthDate(new Date());
+    const pr = await perthPractitioner(org.id, [today]);
+    const a = await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: today, start: '09:00', location: W1 });
+    const leg = m => ({ origin: BASE_PERTH, destination: W1, minutes: m, ownerEventId: a, side: 'before' });
+    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: [leg(20)] }]);
+    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: [leg(26)] }]);
+    expect((await storedLegs(pr.id, today)).map(l => l.minutes)).toEqual([26]);
+    expect(await CTM.freezeLegs(db.pool, pr.id, today, [leg(40)])).toBe(0);
+    expect(await CTM.loadFrozen(db.pool, pr.id, today, today)).toEqual({});
   });
 });

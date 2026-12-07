@@ -295,6 +295,23 @@ describe('browser and billing build the same legs for the same day (T-04)', () =
     }
   });
 
+  test('a past day is drawn with its frozen minutes, never live traffic (owner, 6 Dec 2026)', async () => {
+    const c = loadBrowser('home-1');
+    c.DAY_DATES = { mon: DATE };                      // 23 Nov 2026 — a past day
+    const day = { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'b', at: '11:00', to: '12:00', address: JOONDALUP })] };
+    for (const f of day.events) c.SESSIONS[f.id] = toBrowserSession(f);
+    c.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ days: { [DATE]: [
+      { origin: HOME.addr, destination: OSBORNE, minutes: 41 }, { origin: OSBORNE, destination: JOONDALUP, minutes: 52 }] } }) }));
+    c.ensureFrozenTravel();
+    await vm.runInContext('FROZEN_TRAVEL.inflight', c);
+    expect(c.fetch.mock.calls[0][0]).toBe(`/api/travel/calendar-minutes?from=${DATE}&to=${DATE}`);
+    const mins = c.computeDayTravelSegments('mon').filter(x => x.kind !== 'gap' && x.travelMin > 0).map(x => x.travelMin);
+    expect(mins).toEqual([41, 52, 40]);              // frozen, frozen, and a leg never frozen stays as priced
+    // The same day as "today" is live again.
+    vm.runInContext('travelDayIsPast = function () { return false; };', c);
+    expect(c.computeDayTravelSegments('mon').filter(x => x.kind !== 'gap' && x.travelMin > 0).map(x => x.travelMin)).toEqual([25, 30, 40]);
+  });
+
   test('a sanity check: the comparison does see a different leg', () => {
     const day = { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'b', at: '11:00', to: '12:00', address: JOONDALUP })] };
     const tweaked = { events: [day.events[0], A({ id: 'b', at: '11:00', to: '12:00', address: SCHOOL })] };

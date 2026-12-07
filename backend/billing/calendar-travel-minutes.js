@@ -12,14 +12,22 @@
  *
  * Rules (fail-closed):
  *   • a leg must belong to one of the user's own live events on that date;
- *   • today or later: the day's set replaces what was stored;
- *   • a past day is frozen: written only when nothing is stored for it yet,
- *     so a later redraw (with different traffic) never changes billed minutes;
+ *   • today or later: the day's set replaces what was stored (live traffic);
+ *   • a past day is FROZEN (owner, 6 Dec 2026; migration 116): written only
+ *     when nothing is stored for it yet, so a later redraw (with different
+ *     traffic) never changes billed minutes. When one of its events was edited
+ *     afterwards, the day is recomputed once: the frozen legs that still apply
+ *     keep their minutes, only legs for changed stops take the calendar's new
+ *     figure — and the change is audited (billing_audit_events);
+ *   • invoicing fills a past day's legs the calendar never recorded from the
+ *     route lookup the first time it prices that day (freezeLegs), and the
+ *     calendar shows those minutes from then on (loadFrozen);
  *   • a day already on a finalised invoice is never rewritten;
  *   • at most 60 days back and 14 ahead. Rows hold addresses and minutes only.
  */
 
 const { canonAddr } = require('./route-facts');
+const { recordAudit } = require('./billing-audit');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -71,25 +79,45 @@ async function recordDay(q, userId, day) {
       WHERE e.user_id = $1 AND l.component IN ('TRAVEL_LABOUR','TRAVEL_KM') AND l.line_status = 'ACTIVE'
         AND l.service_date = $2::date AND i.status NOT IN ('DRAFT','NEEDS_ATTENTION','VOID') LIMIT 1`, [userId, day.date]);
   if (fin.length) return { date: day.date, status: 200, body: { kept: true, reason: 'invoiced' } };
+  let frozen = null;   // a past day's stored legs, when it is being recomputed after an edit
   if (day.past) {
     // A past day keeps what was recorded — unless one of its events changed
-    // since (a session moved or edited later), then the calendar's new figure wins.
-    const { rows: [had] } = await q.query(
-      `SELECT MAX(recorded_at) AS at FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2`, [userId, day.date]);
-    if (had && had.at) {
+    // since (a session moved, added or edited later): then it is recomputed
+    // once, keeping the frozen minutes of every leg that still applies.
+    const { rows: stored } = await q.query(
+      `SELECT origin_canon, destination_canon, origin, destination, minutes, source, recorded_at
+         FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2`, [userId, day.date]);
+    if (stored.length) {
+      const at = stored.reduce((m, r) => (r.recorded_at > m ? r.recorded_at : m), stored[0].recorded_at);
       const { rows: changed } = await q.query(
         `SELECT 1 FROM events WHERE user_id = $1 AND updated_at > $3
-            AND ((start_time AT TIME ZONE 'UTC') AT TIME ZONE '${TZ}')::date = $2::date LIMIT 1`, [userId, day.date, had.at]);
+            AND ((start_time AT TIME ZONE 'UTC') AT TIME ZONE '${TZ}')::date = $2::date LIMIT 1`, [userId, day.date, at]);
       if (!changed.length) return { date: day.date, status: 200, body: { kept: true, reason: 'past' } };
+      frozen = new Map(stored.map(r => [`${r.origin_canon}|${r.destination_canon}`, r]));
+      for (const l of day.legs) {
+        const f = frozen.get(`${l.originCanon}|${l.destinationCanon}`);
+        if (f) { l.minutes = Number(f.minutes); l.source = f.source; l.kept = true; }
+      }
+      const same = day.legs.length === stored.length && day.legs.every(l => l.kept);
+      if (same) return { date: day.date, status: 200, body: { kept: true, reason: 'past' } };
     }
   }
   await q.query(`DELETE FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2`, [userId, day.date]);
   for (const l of day.legs) {
     await q.query(
-      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (user_id, local_date, origin_canon, destination_canon) DO NOTHING`,
-      [userId, day.date, l.originCanon, l.destinationCanon, l.origin, l.destination, l.minutes, l.ownerEventId, l.side]);
+      [userId, day.date, l.originCanon, l.destinationCanon, l.origin, l.destination, l.minutes, l.ownerEventId, l.side, l.source || 'calendar']);
+  }
+  if (frozen) {
+    const { rows: [u] } = await q.query(`SELECT organisation_id FROM users WHERE id = $1`, [userId]);
+    const legView = l => ({ origin: l.origin, destination: l.destination, minutes: Number(l.minutes) });
+    await recordAudit(q, { orgId: u && u.organisation_id, actorUserId: userId, action: 'travel.frozen_day_recomputed',
+      entityType: 'travel_day', entityId: `${userId}|${day.date}`,
+      before: { legs: [...frozen.values()].map(legView) },
+      after: { legs: day.legs.map(legView), keptLegs: day.legs.filter(l => l.kept).length, newLegs: day.legs.filter(l => !l.kept).length },
+      reason: 'An event on a past day changed: frozen legs that still apply kept their minutes; legs for changed stops are new' });
   }
   // Travel is divided across the whole day: every session's draft that day is recalculated.
   for (const id of owners) await q.query(`SELECT billing_flag_event_change_for($1, $2)`, [id, 'calendar travel minutes changed']);
@@ -137,6 +165,47 @@ async function loadForDays(q, keys) {
 }
 
 /**
+ * The frozen legs of a user's PAST days in [from, to] — what the calendar
+ * shows for a day once it has ended (owner, 6 Dec 2026). Today and later are
+ * live and not returned. Returns { 'YYYY-MM-DD': [{ origin, destination, minutes, source }] }.
+ */
+async function loadFrozen(q, userId, from, to, now = new Date()) {
+  const today = perthDate(now);
+  const { rows } = await q.query(
+    `SELECT to_char(local_date, 'YYYY-MM-DD') AS d, origin, destination, minutes, source
+       FROM calendar_travel_legs
+      WHERE user_id = $1 AND local_date BETWEEN $2::date AND $3::date AND local_date < $4::date
+      ORDER BY local_date, recorded_at`, [userId, from, to, today]);
+  const out = {};
+  for (const r of rows) (out[r.d] = out[r.d] || []).push({ origin: r.origin, destination: r.destination, minutes: Number(r.minutes), source: r.source });
+  return out;
+}
+
+/**
+ * Freeze legs invoicing priced for a PAST day the calendar never recorded
+ * (route lookup): stored once, never overwritten (ON CONFLICT DO NOTHING), so
+ * every later run and the calendar read the same minutes. legs: [{ origin,
+ * destination, minutes, ownerEventId, side }]. Returns how many were stored.
+ */
+async function freezeLegs(q, userId, date, legs, now = new Date()) {
+  if (!(date < perthDate(now))) return 0;              // on the day it is still live
+  let n = 0;
+  for (const l of legs) {
+    const oc = canonAddr(l.origin), dc = canonAddr(l.destination);
+    const minutes = Math.round(Number(l.minutes));
+    if (!oc || !dc || oc === dc || !(minutes > 0) || minutes > 1440) continue;
+    const r = await q.query(
+      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'invoicing')
+       ON CONFLICT (user_id, local_date, origin_canon, destination_canon) DO NOTHING`,
+      [userId, date, oc, dc, String(l.origin).slice(0, 300), String(l.destination).slice(0, 300), minutes,
+        UUID_RE.test(String(l.ownerEventId || '')) ? l.ownerEventId : null, l.side === 'before' || l.side === 'after' ? l.side : null]);
+    n += r.rowCount || 0;
+  }
+  return n;
+}
+
+/**
  * Is a calendar figure believable next to the route lookup (no traffic)?
  * Traffic can double a drive; it does not make it 3x, nor halve it.
  */
@@ -152,4 +221,4 @@ function minutesFor(dayMap, origin, destination) {
   return Number.isInteger(v) && v > 0 ? v : null;
 }
 
-module.exports = { validateDay, recordDays, loadForDays, minutesFor, plausible, perthDate };
+module.exports = { validateDay, recordDays, loadForDays, loadFrozen, freezeLegs, minutesFor, plausible, perthDate };

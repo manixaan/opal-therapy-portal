@@ -82,3 +82,34 @@ describe('PUT /api/travel/outlook-sync/batch', () => {
     expect((await put({})).status).toBe(400);
   });
 });
+
+describe('GET /api/travel/calendar-minutes — the frozen legs of past days (owner, 6 Dec 2026)', () => {
+  const db = require('../database');
+  test('signed-out and read-only accounts are refused; nothing is read', async () => {
+    expect((await request(app()).get('/api/travel/calendar-minutes?from=2026-11-01&to=2026-11-07')).status).toBe(401);
+    as('read_only');
+    expect((await request(app()).get('/api/travel/calendar-minutes?from=2026-11-01&to=2026-11-07')).status).toBe(403);
+    expect(db.pool.query).not.toHaveBeenCalled();
+  });
+  test('bad or too-wide ranges are a 400', async () => {
+    as('therapist');
+    for (const q of ['from=x&to=2026-11-07', 'from=2026-11-08&to=2026-11-07', 'from=2026-02-30&to=2026-03-02', 'from=2026-01-01&to=2026-03-01']) {
+      expect((await request(app()).get('/api/travel/calendar-minutes?' + q)).status).toBe(400);
+    }
+    expect(db.pool.query).not.toHaveBeenCalled();
+  });
+  test("the caller's own past days only, grouped by date; errors say nothing internal", async () => {
+    as('therapist');
+    db.pool.query.mockResolvedValueOnce({ rows: [{ d: '2026-11-02', origin: 'A', destination: 'B', minutes: 22, source: 'calendar' }] });
+    const r = await request(app()).get('/api/travel/calendar-minutes?from=2026-11-01&to=2026-11-07');
+    expect(r.status).toBe(200);
+    expect(r.body.days).toEqual({ '2026-11-02': [{ origin: 'A', destination: 'B', minutes: 22, source: 'calendar' }] });
+    const [sql, params] = db.pool.query.mock.calls[0];
+    expect(params[0]).toBe(mockUser.id);
+    expect(sql).toMatch(/local_date < \$4::date/);
+    db.pool.query.mockRejectedValueOnce(new Error('relation secret_table does not exist'));
+    const e = await request(app()).get('/api/travel/calendar-minutes?from=2026-11-01&to=2026-11-07');
+    expect(e.status).toBe(500);
+    expect(JSON.stringify(e.body)).not.toMatch(/secret_table/);
+  });
+});

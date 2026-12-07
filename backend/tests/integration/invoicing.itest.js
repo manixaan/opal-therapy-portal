@@ -326,21 +326,17 @@ describe('normal invoicing', () => {
     route('Cal Base Rd, Perth WA 6000', 'CM home, Perth WA 6000', 18, 11);
     const ev = await event(pr, { clientId: 'cm1', clientName: 'Calendar Client', date: d, start: '10:00', location: 'CM home, Perth WA 6000' });
 
-    // No recorded minutes yet: the lookup prices it, quietly (3 Dec 2026).
-    await run(agent, d, d);
-    let [inv] = await invoices(agent);
-    let lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
-    expect(lab.quantity).toBe('0.4667');   // exact time (4 Dec 2026)                           // 18 out + 10 home = 28 ≤ 30
-    const iss = (await agent.get('/api/invoicing/issues')).body.issues || [];
-    expect(iss.some((i) => i.issue_type === 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toBe(false);
-
-    // The calendar recorded 25 min (traffic). The draft follows it.
+    // The calendar recorded 25 min (traffic) for the day. The invoice bills it.
+    // (A past day priced before the calendar recorded it is frozen at the lookup
+    // instead — owner, 6 Dec 2026; invoicing-addons-g2.itest.js covers that.)
     const leg = { origin: 'Cal Base Rd, Perth WA 6000', destination: 'CM home, Perth WA 6000', minutes: 25, ownerEventId: ev, side: 'before' };
     const rec = await CTM.recordDays(db.pool, pr.id, [{ date: d, legs: [leg] }]);
     expect(rec.body.results[0]).toMatchObject({ status: 200, body: { recorded: 1 } });
     await run(agent, d, d);
-    [inv] = await invoices(agent);
-    lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
+    const iss = (await agent.get('/api/invoicing/issues')).body.issues || [];
+    expect(iss.some((i) => i.issue_type === 'TRAVEL_MINUTES_NOT_FROM_CALENDAR')).toBe(false);
+    let [inv] = await invoices(agent);
+    let lab = byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')[0];
     expect(lab.quantity).toBe('0.5833');                                 // 25 + 10 = 35 > 30: 30 + return 5
     expect(lab.amount).toBe('56.58');   // 35/60 × $97.00 = 56.5833, exact time
 
@@ -511,8 +507,8 @@ describe('normal invoicing', () => {
     const app = buildApp();
     const org = await seedOrganisation();
     const { agent } = await login(app, 'owner', org.id);
-    const d = day(3);
-    const pr = await practitioner(org.id, 'Det', 'Det Base, Perth WA 6000', [d]);
+    const d = day(3), d2 = day(4);
+    const pr = await practitioner(org.id, 'Det', 'Det Base, Perth WA 6000', [d, d2]);
     await profile(agent, 'da', planManaged('Det A', 1));
     await profile(agent, 'db', planManaged('Det B', 1));
     route('Det Base, Perth WA 6000', 'A Place, Perth WA 6000', 30, 20); route('A Place, Perth WA 6000', 'Det Base, Perth WA 6000', 30, 20);
@@ -529,13 +525,20 @@ describe('normal invoicing', () => {
     expect(lab.calculation.reviewNotes.join(' ')).toMatch(/→ home → .* = 45 min; direct 40 min; billed the lesser \(40 min, direct\)/);
     expect(lab.calculation.dayTotalMinutes).toBe(30 + 40 + 15);
 
-    // A detour shorter than the direct drive (heavy traffic on the direct road) is billed instead.
+    // A detour shorter than the direct drive (heavy traffic on the direct road) is billed instead —
+    // on another day: the first day's travel is frozen now it has passed (owner, 6 Dec 2026).
     route('A Place, Perth WA 6000', 'B Place, Perth WA 6000', 60, 30);
     await db.pool.query(`DELETE FROM travel_route_facts`);
-    await run(agent, d, d);
-    lab = byComp((await detail(agent, (await invoices(agent))[0].id)).lines, 'TRAVEL_LABOUR')[0];
-    between = lab.calculation.legs.find((l) => l.kind === 'BETWEEN');
+    const a2 = await event(pr, { clientId: 'da', clientName: 'Det A', date: d2, start: '09:00', location: 'A Place, Perth WA 6000' });
+    await event(pr, { clientId: 'db', clientName: 'Det B', date: d2, start: '14:00', location: 'B Place, Perth WA 6000' });
+    await db.pool.query(`UPDATE events SET custom_metadata = '{"travel":{"next":"home"}}'::jsonb WHERE id = $1`, [a2]);
+    await run(agent, d, d2);
+    const labs2 = [];
+    for (const inv of await invoices(agent)) labs2.push(...byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR'));
+    between = labs2.find(l => l.service_date === d2).calculation.legs.find((l) => l.kind === 'BETWEEN');
     expect(between).toMatchObject({ minutes: 45, directMinutes: 60, detourMinutes: 45, billedAs: 'detour' });
+    // The first day did not move with the new lookup: frozen at 40.
+    expect(labs2.find(l => l.service_date === d).calculation.legs.find((l) => l.kind === 'BETWEEN')).toMatchObject({ minutes: 40, directMinutes: 40, billedAs: 'direct' });
   });
 
   test('G — the trip home is always part of the day (rule book); the old setting changes nothing', async () => {
