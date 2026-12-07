@@ -1278,7 +1278,7 @@
   // already have them; block answers are remembered per calendar block.
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
     'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'SESSION_MMM_ASSUMED', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
-    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'CLIENT_DOB_MISSING'];
+    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'CLIENT_DOB_MISSING', 'WORK_LOCATION_MMM_UNKNOWN'];
   state.issueCache = state.issueCache || {};
   function zoneSelect(only) {
     var o = '<option value="">Choose…</option>';
@@ -1352,6 +1352,11 @@
       case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW': case 'SESSION_MMM_ASSUMED':
         title = 'MMM zone for ' + (t.address || 'this session');
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Zone' + zoneSelect(t.zones) + '</label></form><div class="inv-dim">Remembered for this address.</div>';
+        foot = qfButtons([['save', 'Save']]); break;
+      case 'WORK_LOCATION_MMM_UNKNOWN':
+        // The work location chosen that day is not in the MMM data (G2-1): its zone, remembered for the address.
+        title = 'MMM zone for the work location ' + (t.address || '');
+        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>Zone' + zoneSelect() + '</label></form><div class="inv-dim">Remembered for this work location; every day worked from it is priced again.</div>';
         foot = qfButtons([['save', 'Save']]); break;
       case 'CASE_NOTE_MISSING':
         title = 'No case noting booked — ' + (i.client_name || 'client') + ', ' + dmy(i.service_date || t.date);
@@ -1449,7 +1454,7 @@
         case 'MMM_UNRESOLVED': case 'MMM_REVIEW':
           await put('/clients/' + encodeURIComponent(i.client_id) + '/mmm-override', { zone: v('zone'), reason: 'Quick fix' });
           out = await post('/issues/' + i.id + '/quick-fix'); break;
-        case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW': case 'SESSION_MMM_ASSUMED':
+        case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW': case 'SESSION_MMM_ASSUMED': case 'WORK_LOCATION_MMM_UNKNOWN':
           out = await post('/issues/' + i.id + '/quick-fix', { zone: v('zone') }); break;
         case 'EVENT_NO_LOCATION':
           out = await post('/issues/' + i.id + '/quick-fix', { address: v('address'),

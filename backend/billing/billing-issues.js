@@ -18,6 +18,8 @@ const ISSUE_TYPES = Object.freeze({
   SESSION_MMM_UNRESOLVED:    { severity: 'BLOCKING', label: 'Session MMM zone unknown' },
   SESSION_MMM_REVIEW:        { severity: 'BLOCKING', label: 'Session MMM zone needs confirmation' },
   SESSION_MMM_ASSUMED:       { severity: 'WARNING',  label: "Session billed at the client's own zone — address not in the MMM data" },
+  // The work location chosen for a day is not in the MMM data: work capped at it is held (G2-1).
+  WORK_LOCATION_MMM_UNKNOWN: { severity: 'BLOCKING', label: 'Work location MMM zone unknown' },
   NF2F_TIMER_RUNNING:        { severity: 'WARNING',  label: 'Non-face-to-face timer still running' },
   NF2F_UNTIMED:              { severity: 'BLOCKING', label: 'Non-face-to-face block has no time entered' },
   BLOCK_AWAITING_REVIEW:     { severity: 'WARNING',  label: 'Calendar block not checked yet' },

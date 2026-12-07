@@ -745,6 +745,32 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     return res.status(202).json({ job: RJ.startRun({ pool, orgId: o, userId: u, from: it.sd, to: it.sd,
       practitionerIds: it.practitioner_user_id ? [it.practitioner_user_id] : null }) });
   }
+  // A day's work location that is not in the MMM data (G2-1): its zone, remembered
+  // for the address, and every day held on it priced again.
+  if (it.issue_type === 'WORK_LOCATION_MMM_UNKNOWN') {
+    const zone = SessionMmm.validZone(body.zone);
+    if (zone == null) return res.status(400).json({ error: 'Choose the zone (MM1–MM7)' });
+    const address = it.fix_target && it.fix_target.address ? String(it.fix_target.address) : '';
+    if (!address) return res.status(409).json({ error: 'This item names no work location. Set the day’s work location in My Profile.' });
+    const key = Gen.addressKey(address);
+    const range = await Life.withTx(pool, async tx => {
+      await tx.query(
+        `INSERT INTO billing_address_zones (organisation_id, address_key, address, mmm_zone, set_by_user_id) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (organisation_id, address_key) DO UPDATE SET mmm_zone = EXCLUDED.mmm_zone, address = EXCLUDED.address,
+           set_by_user_id = EXCLUDED.set_by_user_id, set_at = NOW()`, [o, key, address.slice(0, 500), zone, u]);
+      await recordAudit(tx, { orgId: o, actorUserId: u, action: 'billing.work_location_zone_set', entityType: 'address', entityId: key,
+        after: { address: address.slice(0, 500), zone }, reason: 'Needs attention fix' });
+      // Every open item about the same location, whichever day or client.
+      const { rows: [r] } = await tx.query(
+        `SELECT to_char(MIN(service_date),'YYYY-MM-DD') AS f, to_char(MAX(service_date),'YYYY-MM-DD') AS t,
+                array_agg(DISTINCT practitioner_user_id::text) FILTER (WHERE practitioner_user_id IS NOT NULL) AS users
+           FROM billing_issues WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type = 'WORK_LOCATION_MMM_UNKNOWN'
+            AND (id = $2 OR fix_target->>'address' = $3)`, [o, it.id, address]);
+      return r;
+    });
+    return res.status(202).json({ job: RJ.startRun({ pool, orgId: o, userId: u, from: range.f || it.sd, to: range.t || it.sd,
+      practitionerIds: range.users && range.users.length ? range.users : null }) });
+  }
   if (it.issue_type === 'CLIENT_ADDRESS_MISSING') {
     const p = it.client_id ? await BP.getProfile(pool, o, it.client_id) : null;
     if (!(p && p.service_address && String(p.service_address).trim())) return res.status(400).json({ error: 'Enter the address', code: 'STILL_MISSING' });
@@ -759,8 +785,14 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     const { rows: [p] } = await pool.query(
       `SELECT to_char(period_start,'YYYY-MM-DD') AS f, to_char(period_end,'YYYY-MM-DD') AS t FROM invoice_runs
         WHERE id = $1 AND organisation_id = $2`, [it.run_id, o]);
-    const from = it.sd || (p && p.f) || RJ.mondayOf(new Date().toISOString().slice(0, 10));
-    const to = it.sd || (p && p.t) || new Date().toISOString().slice(0, 10);
+    // A dated item (a share asked about only on the day it was worked outside MM1 — G2-2):
+    // every day the client has the same open item is priced again, not only this one.
+    const { rows: [span] } = it.sd && it.client_id ? await pool.query(
+      `SELECT to_char(MIN(service_date),'YYYY-MM-DD') AS f, to_char(MAX(service_date),'YYYY-MM-DD') AS t FROM billing_issues
+        WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type = $2 AND client_id = $3 AND service_date IS NOT NULL`,
+      [o, it.issue_type, it.client_id]) : { rows: [null] };
+    const from = (span && span.f && span.f < it.sd ? span.f : it.sd) || (p && p.f) || RJ.mondayOf(new Date().toISOString().slice(0, 10));
+    const to = (span && span.t && span.t > it.sd ? span.t : it.sd) || (p && p.t) || new Date().toISOString().slice(0, 10);
     const job = RJ.startRun({ pool, orgId: o, userId: u, from: from <= to ? from : to, to: from <= to ? to : from,
       clientIds: it.client_id ? [it.client_id] : null });
     return res.status(202).json({ job });

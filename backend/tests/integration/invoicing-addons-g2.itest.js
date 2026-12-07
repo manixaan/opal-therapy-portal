@@ -439,3 +439,111 @@ describe('4. travel frozen once its day has passed', () => {
     expect(await CTM.loadFrozen(db.pool, pr.id, today, today)).toEqual({});
   });
 });
+
+describe('master — zone rule follow-ups (G2-1, G2-2, G2-4, G2-7)', () => {
+  const HOSPITAL = 'Kununurra Hospital';   // a real place, not a WA suburb or postcode the MMM lookup knows
+  async function withBases(orgId, perDay) {
+    const u = await seedUser({ role: 'therapist', organisation_id: orgId, name: 'Pat Practitioner' });
+    const schedule = {};
+    for (const [d, key] of Object.entries(perDay)) { const wk = DR.weekKeyForDate(d); schedule[wk] = schedule[wk] || {}; schedule[wk][DR.dayKeyForDate(d)] = key; }
+    await db.pool.query(`UPDATE users SET default_work_location = $2, work_location_schedule = $3 WHERE id = $1`,
+      [u.id, JSON.stringify({ homes: [
+        { id: 'home-1', label: 'Home', kind: 'local', addr: PERTH_BASE },
+        { id: 'kun', label: 'Kununurra', kind: 'local', addr: KUNUNURRA_BASE },
+        { id: 'hosp', label: 'Hospital', kind: 'local', addr: HOSPITAL },
+      ] }), JSON.stringify(schedule)]);
+    return u;
+  }
+  const waitFor = async (fn, ms = 8000) => { const t = Date.now(); for (;;) { const v = await fn(); if (v || Date.now() - t > ms) return v; await new Promise(r => setTimeout(r, 150)); } };
+
+  test('G2-1: a work location not in the MMM data holds remote work and asks its zone — never priced as metro; the answer prices it', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await withBases(org.id, { [day(0)]: 'hosp' });
+    await profile(agent, 'k7', planManaged('Kai Kununurra', 7));
+    await profile(agent, 'p1', planManaged('Perth Pat', 1));
+    const cm = await block(pr, { date: day(0), start: '09:00', booking: nf2f('case-management', 'k7', 'Kai Kununurra') });
+    const tele = await session_(pr, { clientId: 'k7', clientName: 'Kai Kununurra', date: day(0), start: '11:00', booking: { kind: 'telehealth', clientId: 'k7' }, teams: true });
+    const cmP = await block(pr, { date: day(0), start: '13:00', booking: nf2f('case-management', 'p1', 'Perth Pat') });
+    await run(agent, day(0), day(4));
+    const k = await linesFor(agent, 'k7');
+    expect(nfLine(k, cm)).toBeUndefined();
+    expect(k.find(l => l.calendar_event_id === tele && l.component === 'SESSION')).toBeUndefined();
+    // A Perth (MM1) client is MM1 whatever the day's zone is: nothing to ask.
+    expect(Number(nfLine(await linesFor(agent, 'p1'), cmP).mmm_zone)).toBe(1);
+    const items = await openIssues(agent, 'WORK_LOCATION_MMM_UNKNOWN');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ client_id: 'k7', severity: 'BLOCKING' });
+    expect(items[0].fix_target).toMatchObject({ kind: 'work_location', address: HOSPITAL });
+    // The owner says the zone: remembered for the address, audited, the day priced again.
+    const fix = await agent.post(`/api/invoicing/issues/${items[0].id}/quick-fix`).send({ zone: 7 });
+    expect(fix.status).toBe(202);
+    const priced = await waitFor(async () => nfLine(await linesFor(agent, 'k7'), cm));
+    expect(Number(priced.mmm_zone)).toBe(7);
+    expect(priced.calculation.mmmSource).toMatchObject({ workingFromZone: 7, workingFromSource: "the day's work location" });
+    expect(await openIssues(agent, 'WORK_LOCATION_MMM_UNKNOWN')).toHaveLength(0);
+    const { rows: [a] } = await db.pool.query(`SELECT after_state FROM billing_audit_events WHERE action = 'billing.work_location_zone_set'`);
+    expect(a.after_state).toMatchObject({ address: HOSPITAL, zone: 7 });
+    expect((await agent.post(`/api/invoicing/issues/${items[0].id}/quick-fix`).send({ zone: 9 })).status).toBe(400);
+  });
+
+  test('G2-2: the client-zone question of a remote day is that day\'s — a run of a metro day never closes it, and it holds the share priced before', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await withBases(org.id, { [day(0)]: 'home-1', [day(1)]: 'home-1' });
+    await profile(agent, 'nz', { ...planManaged('No Zone', 1), serviceAddress: null });
+    const d0 = await block(pr, { date: day(0), start: '09:00', booking: nf2f('emails', 'nz', 'No Zone') });
+    const d1 = await block(pr, { date: day(1), start: '09:00', booking: nf2f('resource-prep', 'nz', 'No Zone') });
+    await run(agent, day(0), day(4));
+    expect(Number(nfLine(await linesFor(agent, 'nz'), d0).mmm_zone)).toBe(1);   // drafted while day 0 was metro
+    // Day 0 turns out to have been worked from Kununurra.
+    const sched = (await db.pool.query(`SELECT work_location_schedule AS s FROM users WHERE id = $1`, [pr.id])).rows[0].s;
+    sched[DR.weekKeyForDate(day(0))][DR.dayKeyForDate(day(0))] = 'kun';
+    await db.pool.query(`UPDATE users SET work_location_schedule = $2 WHERE id = $1`, [pr.id, JSON.stringify(sched)]);
+    await run(agent, day(0), day(0));
+    let items = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect(items.map(i => [i.client_id, String(i.service_date).slice(0, 10) === day(0) || i.service_date === day(0)])).toEqual([['nz', true]]);
+    // A run of the metro day (where no zone is needed) leaves it open.
+    await run(agent, day(1), day(1));
+    items = await openIssues(agent, 'CLIENT_ADDRESS_MISSING');
+    expect(items).toHaveLength(1);
+    expect(Number(nfLine(await linesFor(agent, 'nz'), d1).mmm_zone)).toBe(1);
+    // The share priced before is held: the draft cannot be finalised with the stale MM1 line.
+    const inv = await invoiceFor(agent, 'nz');
+    const d = (await agent.get(`/api/invoicing/invoices/${inv.id}`)).body;
+    expect(d.invoice.display_status).toBe('NEEDS_ATTENTION');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
+  });
+
+  test('G2-4: a charged cancellation in a remote town does not raise where the therapist worked', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)]);   // Perth base
+    await profile(agent, 'k7', planManaged('Kai Kununurra', 7));
+    await profile(agent, 'b6', planManaged('Bo Broome', 6));
+    const cx = await session_(pr, { clientId: 'k7', clientName: 'Kai Kununurra', date: day(0), start: '09:00', location: '5 Ivanhoe Rd, Kununurra WA 6743' });
+    await db.pool.query(`UPDATE events SET status = 'cancelled', custom_metadata = custom_metadata || '{"cancellation":{"charge":true}}'::jsonb WHERE id = $1`, [cx]);
+    const em = await block(pr, { date: day(0), start: '13:00', minutes: 30, seconds: 1800, booking: nf2f('emails', 'b6', 'Bo Broome') });
+    await run(agent, day(0), day(4));
+    expect((await linesFor(agent, 'k7')).find(l => l.calendar_event_id === cx).item_code).toMatch(/_CA$/);
+    const l = nfLine(await linesFor(agent, 'b6'), em);
+    expect(Number(l.mmm_zone)).toBe(1);
+    expect(l.calculation.mmmSource.workingFromSource).not.toBe('in-person sessions that day');
+  });
+
+  test('G2-7: an online session for a metro client while working remotely says the client\'s zone is the lower', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, [day(0)], { perDay: { [day(0)]: 'kun' } });
+    await profile(agent, 'p1', planManaged('Perth Pat', 1));
+    await profile(agent, 'k7', planManaged('Kai Kununurra', 7));
+    const t1 = await session_(pr, { clientId: 'p1', clientName: 'Perth Pat', date: day(0), start: '09:00', booking: { kind: 'telehealth', clientId: 'p1' }, teams: true });
+    const t7 = await session_(pr, { clientId: 'k7', clientName: 'Kai Kununurra', date: day(0), start: '11:00', booking: { kind: 'telehealth', clientId: 'k7' }, teams: true });
+    await run(agent, day(0), day(4));
+    const s1 = (await linesFor(agent, 'p1')).find(l => l.calendar_event_id === t1 && l.component === 'SESSION');
+    expect(s1.calculation.mmmSource).toMatchObject({ zone: 1, clientZone: 1, workingFromZone: 7 });
+    expect(s1.calculation.mmmSource.source).toMatch(/the client's zone \(MM1\), the lower of the two/);
+    const s7 = (await linesFor(agent, 'k7')).find(l => l.calendar_event_id === t7 && l.component === 'SESSION');
+    expect(s7.calculation.mmmSource.source).toBe("online while working in the client's region");
+  });
+});
