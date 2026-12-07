@@ -227,6 +227,11 @@ router.get('/api/nf2f/untimed', safe(async (req, res) => {
         AND COALESCE(ceb.attendance, '') NOT IN ('CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND')
         AND e.custom_metadata->'booking'->>'group' = 'nf2f'
         AND e.end_time <= NOW() AND e.end_time > NOW() - INTERVAL '62 days'
+        -- Never about work before "Invoicing starts from" (migration 121): it is never billed,
+        -- so it is never asked about either (G4-2).
+        AND NOT EXISTS (SELECT 1 FROM users u JOIN billing_settings bs ON bs.organisation_id = u.organisation_id
+                         WHERE u.id = e.user_id AND bs.invoicing_starts_from IS NOT NULL
+                           AND ((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth'))::date < bs.invoicing_starts_from)
       ORDER BY e.start_time`, [req.session.userId]);
   const blocks = [];
   for (const ev of rows) {

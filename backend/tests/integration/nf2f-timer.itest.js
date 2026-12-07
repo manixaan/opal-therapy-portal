@@ -235,3 +235,24 @@ describe('non-face-to-face timer', () => {
     expect(plan.nf2f.map((n) => n.part.seconds)).toEqual([900, 900]);
   });
 });
+
+describe('master G4-2 — the untimed popup never asks about work before "Invoicing starts from"', () => {
+  test('a block dated before the start date is not listed; one on or after it still is', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await agentFor(app, 'therapist', org.id);
+    const mk = async (daysAgo) => {
+      const end = new Date(Date.now() - daysAgo * 86400e3); end.setUTCSeconds(0, 0);
+      const start = new Date(end.getTime() - 30 * 60e3);
+      return (await agent.post('/api/outlook/events').send({ ...block(five.slice(0, 1)), startTime: start.toISOString(), endTime: end.toISOString() })).body.dbId;
+    };
+    const old = await mk(10);
+    const recent = await mk(1);
+    expect((await agent.get('/api/nf2f/untimed')).body.blocks.map(x => x.eventId).sort()).toEqual([old, recent].sort());
+    const startYmd = new Date(Date.now() - 5 * 86400e3 + 8 * 3600e3).toISOString().slice(0, 10);
+    await db.pool.query(
+      `INSERT INTO billing_settings (organisation_id, invoicing_starts_from) VALUES ($1, $2::date)
+       ON CONFLICT (organisation_id) DO UPDATE SET invoicing_starts_from = EXCLUDED.invoicing_starts_from`, [org.id, startYmd]);
+    expect((await agent.get('/api/nf2f/untimed')).body.blocks.map(x => x.eventId)).toEqual([recent]);
+  });
+});
