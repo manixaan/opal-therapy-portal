@@ -20,12 +20,51 @@ const M = require('./money');
 
 const MAX_SESSION_MINUTES = 8 * 60;
 
+/** The booking kind the event was made as ('therapy', 'mdt', 'telehealth-ei', …), or ''. */
+function bookedKind(ev) {
+  const k = ev && ev.custom_metadata && ev.custom_metadata.booking && ev.custom_metadata.booking.kind;
+  return String(k || '');
+}
+
+/** An MDT meeting (booking kind 'mdt' / 'mdt-ei'). Never telehealth, even online (owner, 6 Dec 2026; INV-2129). */
+function isMdt(ev) {
+  return /^mdt(-ei)?$/.test(bookedKind(ev));
+}
+
+/**
+ * Online: no travel to or from it, and it is not a stop on the day's route
+ * (owner, 6 Dec 2026 — "online = no travel, anywhere"). Marked Online in the
+ * side panel, a Teams meeting, or booked as a telehealth kind.
+ */
+function isOnline(ev) {
+  const online = !!(ev && ev.custom_metadata && ev.custom_metadata.travel && ev.custom_metadata.travel.online === true);
+  return online || !!(ev && ev.is_teams_meeting) || (ev && ev.event_type === 'teams_meeting') || /^telehealth/.test(bookedKind(ev));
+}
+
+/**
+ * Telehealth as a CLAIM (the _TH suffix and "Telehealth" wording): online
+ * work, except an MDT meeting — an MDT bills as a direct service however it
+ * is held (owner, 6 Dec 2026). Online MDT still bills no travel (isOnline).
+ */
 function isTelehealth(ev) {
-  const kind = ev.custom_metadata && ev.custom_metadata.booking && ev.custom_metadata.booking.kind;
-  // A Smart Booking telehealth kind is telehealth even when no Teams link was made.
-  // Marked Online in the side panel: travel may be drawn, but it is never billed.
-  const online = !!(ev.custom_metadata && ev.custom_metadata.travel && ev.custom_metadata.travel.online === true);
-  return online || !!ev.is_teams_meeting || ev.event_type === 'teams_meeting' || /^telehealth/.test(String(kind || ''));
+  return isOnline(ev) && !isMdt(ev);
+}
+
+/**
+ * What a session line calls the work: the booked type, as the booking panel
+ * names it (owner, 6 Dec 2026). An event not booked in the portal (Splose,
+ * Outlook) has no kind and keeps the practice-wide wording (fallback).
+ */
+const SESSION_KIND_LABELS = {
+  therapy: 'Therapy Session',
+  telehealth: 'Telehealth Therapy Session',
+  assessment: 'Assessment Session',
+  initial: 'Initial Assessment / Consultation',
+  mdt: 'MDT Meeting',
+};
+function sessionKindLabel(ev, fallback) {
+  const k = bookedKind(ev).replace(/-ei$/, '');
+  return SESSION_KIND_LABELS[k] || fallback || 'Therapy Session';
 }
 
 function durationMinutes(ev) {
@@ -36,7 +75,7 @@ function durationMinutes(ev) {
 }
 
 /**
- * @returns {{state:'BILLABLE'|'SKIP'|'ISSUE', reason?:string, issues?:string[], minutes?:number, telehealth?:boolean}}
+ * @returns {{state:'BILLABLE'|'SKIP'|'ISSUE', reason?:string, issues?:string[], minutes?:number, telehealth?:boolean, online?:boolean}}
  */
 function evaluateEvent(ev, { now = new Date(), completionRule = 'PAST_CONFIRMED', hasLocation } = {}) {
   if (ev.is_deleted) return { state: 'SKIP', reason: 'deleted' };
@@ -59,11 +98,13 @@ function evaluateEvent(ev, { now = new Date(), completionRule = 'PAST_CONFIRMED'
   const minutes = durationMinutes(ev);
   // No length (or an implausible one) is simply not billed — no Needs attention item (owner, 3 Dec 2026).
   if (!(minutes > 0) || minutes > MAX_SESSION_MINUTES) return { state: 'SKIP', reason: 'invalid_duration' };
-  const telehealth = isTelehealth(ev);
+  // online: not a stop, no travel. telehealth: the _TH claim (never an MDT).
+  const online = isOnline(ev);
+  const telehealth = online && !isMdt(ev);
   const located = hasLocation != null ? hasLocation : !!(ev.location || (ev.manual_location && ev.manual_location.address));
-  if (!telehealth && !located) issues.push('EVENT_NO_LOCATION');
-  if (issues.length) return { state: 'ISSUE', issues, minutes, telehealth, ...(charged ? { cancellation: true } : {}) };
-  return { state: 'BILLABLE', minutes, telehealth, ...(charged ? { cancellation: true } : {}) };
+  if (!online && !located) issues.push('EVENT_NO_LOCATION');
+  if (issues.length) return { state: 'ISSUE', issues, minutes, telehealth, online, ...(charged ? { cancellation: true } : {}) };
+  return { state: 'BILLABLE', minutes, telehealth, online, ...(charged ? { cancellation: true } : {}) };
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -360,6 +401,6 @@ function displayStatus(inv, today) {
 }
 
 module.exports = {
-  MAX_SESSION_MINUTES, isTelehealth, durationMinutes, evaluateEvent, displayDate, gstFor,
+  MAX_SESSION_MINUTES, isTelehealth, isOnline, isMdt, bookedKind, sessionKindLabel, SESSION_KIND_LABELS, durationMinutes, evaluateEvent, displayDate, gstFor,
   LINE_ORDER_SQL, CLAIM_SUFFIX, claimCode, minutesText, buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus, isYmd,
 };

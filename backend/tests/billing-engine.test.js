@@ -475,6 +475,45 @@ describe('online sessions never bill travel (29 Nov 2026)', () => {
   });
 });
 
+describe('MDT meetings are never telehealth; lines name the booked type (owner, 6 Dec 2026)', () => {
+  const past = { start_time: '2026-09-24T01:00:00Z', end_time: '2026-09-24T02:00:00Z', event_type: 'therapy', client_id: 'c1', location: '' };
+  const now = new Date('2026-09-25T00:00:00Z');
+  const mdt = (extra = {}) => ({ ...past, custom_metadata: { booking: { kind: 'mdt' }, ...extra } });
+  test('an online MDT (Teams link or marked Online) is online — no travel — but not a telehealth claim', () => {
+    for (const ev of [{ ...mdt(), is_teams_meeting: true }, mdt({ travel: { online: true } }), { ...mdt(), event_type: 'teams_meeting' }]) {
+      expect(S.isOnline(ev)).toBe(true);
+      expect(S.isTelehealth(ev)).toBe(false);
+    }
+    expect(S.isTelehealth({ ...past, custom_metadata: { booking: { kind: 'mdt-ei' } }, is_teams_meeting: true })).toBe(false);
+    expect(S.evaluateEvent({ ...mdt(), is_teams_meeting: true }, { now })).toMatchObject({ state: 'BILLABLE', online: true, telehealth: false });
+    // A telehealth booking and a therapy session marked Online stay telehealth claims.
+    expect(S.evaluateEvent({ ...past, custom_metadata: { booking: { kind: 'telehealth' } } }, { now })).toMatchObject({ online: true, telehealth: true });
+    expect(S.evaluateEvent({ ...past, custom_metadata: { booking: { kind: 'therapy' }, travel: { online: true } } }, { now })).toMatchObject({ online: true, telehealth: true });
+    // In person: neither.
+    expect(S.evaluateEvent({ ...past, location: '1 Main St, Perth WA 6000', custom_metadata: { booking: { kind: 'mdt' } } }, { now })).toMatchObject({ online: false, telehealth: false });
+  });
+  test('an online MDT line is a direct service: no _TH, no "Telehealth", named MDT Meeting', () => {
+    const ev = { ...mdt(), is_teams_meeting: true };
+    const res = S.evaluateEvent(ev, { now });
+    const line = S.buildSessionLine({ serviceDate: '2026-09-24', minutes: 60, rate: rateFor(1), mmm: 1,
+      sessionLabel: S.sessionKindLabel(ev, 'Therapy Session'), telehealth: res.telehealth });
+    expect(line.itemCode).toBe(rateFor(1).rule.sessionItemCode);
+    expect(line.itemCode).not.toMatch(/_TH$/);
+    expect(line.description).toBe('24 Sep 2026, 60 minutes, MDT Meeting (Occupational Therapy)');
+    expect(line.calculation.telehealth).toBe(false);
+  });
+  test('the booked type names the line; an event not booked in the portal keeps the practice wording', () => {
+    const k = kind => ({ custom_metadata: { booking: { kind } } });
+    expect(S.sessionKindLabel(k('initial'), 'X')).toBe('Initial Assessment / Consultation');
+    expect(S.sessionKindLabel(k('initial-ei'), 'X')).toBe('Initial Assessment / Consultation');
+    expect(S.sessionKindLabel(k('assessment'), 'X')).toBe('Assessment Session');
+    expect(S.sessionKindLabel(k('therapy'), 'X')).toBe('Therapy Session');
+    expect(S.sessionKindLabel(k('mdt'), 'X')).toBe('MDT Meeting');
+    expect(S.sessionKindLabel({ custom_metadata: {} }, 'Practice Session')).toBe('Practice Session');
+    expect(S.sessionKindLabel(k('something-new'), 'Practice Session')).toBe('Practice Session');
+  });
+});
+
 describe('NDIS claim-type suffixes (owner price list, 1 Dec 2026)', () => {
   const S = require('../billing/session-billing');
   test('direct none, telehealth _TH, cancellation _CA, NF2F _NF; an existing suffix is kept', () => {

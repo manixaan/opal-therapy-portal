@@ -121,6 +121,11 @@ function flagLockedLine(issues, claim, line, who) {
     const base = computedBaseline(claim);
     if (!base) return;
     diff = describeDifference(base, line);
+    // The claim itself changed (e.g. an MDT billed as telehealth, _TH → direct —
+    // owner, 6 Dec 2026): raised too. Wording alone is not a billing difference.
+    if (!claim.is_overridden && claim.item_code && line.itemCode && String(claim.item_code) !== String(line.itemCode)) {
+      diff = [`item code ${claim.item_code} → ${line.itemCode}`, diff].filter(Boolean).join(', ');
+    }
     if (!diff) return;
   } else {
     diff = 'the calendar no longer bills it (cancelled, deleted or marked not billable)';
@@ -594,7 +599,7 @@ async function prepare(q, orgId, opts) {
       // outside MM1: a zone question about text that names no place would bill
       // the unplaceable address and keep travel to the old one (audit B302).
       // A preview never calls the geocoder, so it does not judge this.
-      if (!dry && raw && raw.mmm == null && !res.telehealth && ev.mmm_set_zone == null
+      if (!dry && raw && raw.mmm == null && !res.online && ev.mmm_set_zone == null
           && !(await addressIsPlaceable(DR.eventAddress(ev)))) {
         const address = DR.eventAddress(ev);
         entry.blocked = true;
@@ -737,7 +742,7 @@ async function prepare(q, orgId, opts) {
   const days = new Map();
   for (const s of sessions) {
     // A charged cancellation is not a stop the therapist drove to: it never joins the day's route.
-    if (s.res.telehealth || s.res.cancellation || !s.ev.client_id) continue;
+    if (s.res.online || s.res.cancellation || !s.ev.client_id) continue;
     const trip = s.mmm != null && T.zoneGroup(s.mmm) === 'R' ? tripOf(s) : null;
     if (trip) {
       // Billed by its trip (Generate Trip Invoices). A weekly run leaves its travel alone.
@@ -976,7 +981,7 @@ async function prepare(q, orgId, opts) {
       // Travel is billable only beside a face-to-face session with this client that
       // day; travel for an online session (or no session) is never offered for billing.
       const faceToFace = sessions.some(s => String(s.ev.client_id) === clientId && String(s.ev.user_id) === String(t.user_id)
-        && s.ev.local_date === t.local_date && !s.res.telehealth);
+        && s.ev.local_date === t.local_date && !s.res.online);
       if (!faceToFace) continue;
       issues.raise('TRAVEL_BLOCK_NOT_INVOICED', { eventId: t.id, clientId, practitionerId: t.user_id, serviceDate: t.local_date,
         message: `Travel block "${t.title || 'Travel'}" on ${S.displayDate(t.local_date)} (${t.practitioner_name}, ${mins} min) for ${b.clientName || 'the client'} is not billed yet.`,
@@ -1032,12 +1037,15 @@ async function loadAddressZones(q, orgId) {
   return new Map(rows.map(r => [r.address_key, Number(r.mmm_zone)]));
 }
 
+/** evaluateEvent's online flag (older callers pass only telehealth). */
+function onlineRes(res) { return !!(res && (res.online != null ? res.online : res.telehealth)); }
+
 function sessionZone(ev, res, profile, addressZones = new Map()) {
   if (ev.mmm_set_zone != null) {
     const zone = Number(ev.mmm_set_zone);
     return { mmm: zone, snapshot: { zone, source: ev.mmm_set_source === 'OWNER' ? 'set by owner' : 'set at booking' } };
   }
-  if (!res.telehealth) {
+  if (!onlineRes(res)) {
     const address = DR.eventAddress(ev);
     const remembered = address ? addressZones.get(addressKey(address)) : null;
     if (remembered) return { mmm: remembered, snapshot: { zone: remembered, source: 'owner answer for this address' } };
@@ -1066,7 +1074,7 @@ const SPLOSE_ACTIVITIES_BILLED = false;
 async function workingZones(q, orgId, evaluated, addressZones, opts) {
   const day = new Map();
   for (const { ev, res } of evaluated) {
-    if (res.state === 'SKIP' || res.telehealth) continue;
+    if (res.state === 'SKIP' || res.online) continue;
     const z = sessionZone(ev, res, null, addressZones).mmm;
     if (z == null) continue;
     const k = `${ev.user_id}|${ev.local_date}`;
@@ -1094,7 +1102,7 @@ async function workingZones(q, orgId, evaluated, addressZones, opts) {
 function pricedZone(ev, res, p, raw, whereWorking) {
   if (ev.mmm_set_zone != null) return raw;
   const cz = MMM.effectiveMmm(p);
-  if (!res.telehealth) {
+  if (!onlineRes(res)) {
     if (raw.mmm == null) {
       // Not in the MMM data: priced at the client's own zone, and the owner is told so (6 Dec 2026).
       if (cz === 1) return { mmm: 1, assumed: true, lookup: raw.lookup, snapshot: { zone: 1, source: 'client based in MM1 — always the MM1 rate' } };
@@ -1620,10 +1628,10 @@ async function checkCaseNotes(q, orgId, sessions, issues, { tz, practitionerIds 
 function sessionPlannedLines(s, settings) {
   const ev = s.ev;
   const planned = [S.buildSessionLine({ serviceDate: ev.local_date, minutes: s.res.minutes, rate: s.rate, mmm: s.mmm,
-    sessionLabel: settings.sessionDescription, telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot, cancellation: !!s.res.cancellation })];
+    sessionLabel: S.sessionKindLabel(ev, settings.sessionDescription), telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot, cancellation: !!s.res.cancellation })];
   // Travel is billed only with a face-to-face session — never an online one,
   // and never with a charged cancellation (travel there is the owner's call).
-  if (s.travel && s.travel.allocation && !s.res.telehealth && !s.res.cancellation) {
+  if (s.travel && s.travel.allocation && !s.res.online && !s.res.cancellation) {
     planned.push(...S.buildTravelLines({ serviceDate: ev.local_date, allocation: s.travel.allocation, rate: s.rate,
       practitionerName: ev.practitioner_name, legs: s.travel.legs }));
   }
@@ -1756,7 +1764,7 @@ async function saveRun(q, opts, plan) {
       // A travel component this run no longer produces (e.g. the day's route now has no km) leaves a draft.
       // (Only when this run could judge travel: a computed day, or a session now marked telehealth.)
       const travelWho = { eventId: ev.id, clientId: ev.client_id, clientName: ev.client_name, practitionerId: ev.user_id, serviceDate: ev.local_date };
-      if (s.travel || s.res.telehealth) {
+      if (s.travel || s.res.online) {
         for (const comp of ['TRAVEL_LABOUR', 'TRAVEL_KM']) {
           const claim = claims.get(`${ev.id}|${comp}`);
           if (claim && !plannedComponents.has(comp) && !s.travelByTrip && !isUpdatable(claim)) {
@@ -1777,7 +1785,7 @@ async function saveRun(q, opts, plan) {
       // onto a day whose travel waits has no travel on its old day any more:
       // that line leaves the invoice, and the new day's travel is billed once
       // the day can be routed (audit C101).
-      if (!s.travel && !s.res.telehealth && !s.travelByTrip) {
+      if (!s.travel && !s.res.online && !s.travelByTrip) {
         for (const comp of ['TRAVEL_LABOUR', 'TRAVEL_KM']) {
           const claim = claims.get(`${ev.id}|${comp}`);
           if (!claim || claim.line_status !== 'ACTIVE' || claim.service_ymd === ev.local_date) continue;
