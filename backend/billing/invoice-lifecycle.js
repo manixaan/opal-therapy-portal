@@ -469,7 +469,8 @@ function isFinancialOverride(o) {
 }
 
 async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
-  return withTx(pool, async tx => {
+  let reprice = null;
+  const out = await withTx(pool, async tx => {
     const inv = await lockInvoice(tx, orgId, invoiceId);
     if (!EDITABLE_STATUSES.includes(inv.status)) throw err(409, 'Only a draft invoice can be undone', 'INVOICE_LOCKED');
     const ev = await lastUndoable(tx, invoiceId);
@@ -497,6 +498,20 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
           [line.id, before.description != null ? before.description : line.description, qty, unit, M.fromCents(amountCents),
             M.fromCents(gst.cents), 'item_code' in before ? before.item_code : line.item_code, overridden,
             JSON.stringify({ ...calc, overrides })]);
+        // Nothing left edited: the line follows the calendar again, and the edit's
+        // "before" values may be from an older calendar (a session moved since —
+        // fix12 G1-2). It is re-priced from the calendar straight after this
+        // Undo; until then the draft is stale, so Finalise refuses it.
+        if (!overridden && !overrides.length && line.calendar_event_id) {
+          await tx.query(`UPDATE invoices SET is_stale = TRUE, stale_reason = $2, updated_at = NOW() WHERE id = $1`,
+            [invoiceId, 'An undone edit is being re-priced from the calendar']);
+          const { rows: [e] } = await tx.query(
+            `SELECT to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE 'Australia/Perth')::date, 'YYYY-MM-DD') AS d FROM events e WHERE e.id = $1`,
+            [line.calendar_event_id]);
+          reprice = { clientId: inv.client_id, tripId: inv.trip_id || null,
+            from: [String(inv.period_start ? ymdOf(inv.period_start) : ''), e && e.d].filter(Boolean).sort()[0] || null,
+            to: [String(inv.period_end ? ymdOf(inv.period_end) : ''), e && e.d].filter(Boolean).sort().pop() || null };
+        }
       } else {
         // removed -> bring back; restored or added -> take out again.
         const takeOut = ev.action !== 'invoice.line_removed';
@@ -522,6 +537,28 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
     const next = await lastUndoable(tx, invoiceId);
     return { total: M.fromCents(t.totalCents), undone: describeUndo(ev), next: next ? describeUndo(next) : null };
   });
+  if (reprice) {
+    // The same request re-prices it from the calendar as it is now (like Update from calendar).
+    // Should that fail, the Undo stands and the draft stays stale: Finalise refuses it
+    // until Update from calendar succeeds — never the old values finalised.
+    try {
+      if (reprice.tripId) await require('./trips').generateTripInvoices({ pool, orgId, userId, tripId: reprice.tripId });
+      else if (reprice.from && reprice.to && reprice.clientId) {
+        await require('./invoice-generation').runInvoicing({ pool, orgId, userId, from: reprice.from, to: reprice.to, clientIds: [reprice.clientId], kind: 'NORMAL' });
+      }
+    } catch (e) {
+      log.warn('re-price after undo failed; the draft stays stale', { invoiceId, error: e && e.message });
+    }
+    const { rows: [now] } = await pool.query(`SELECT total, is_stale FROM invoices WHERE id = $1`, [invoiceId]);
+    if (now) { out.total = M.fromCents(M.toCents(now.total)); out.repriced = !now.is_stale; }
+  }
+  return out;
+}
+
+/** A DATE column as YYYY-MM-DD (node-postgres may hand it back as a local Date). */
+function ymdOf(v) {
+  if (v instanceof Date) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+  return String(v).slice(0, 10);
 }
 
 /** Header fields of a draft: notes, due date, and (audited) recipient correction. */

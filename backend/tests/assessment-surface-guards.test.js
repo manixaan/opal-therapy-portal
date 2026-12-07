@@ -746,7 +746,7 @@ describe('changed assets are cache-busted', () => {
       // 80: the no-time note shrinks to "!" where it would cover a short tile's words;
       // a gap filled by other events says "no free slot".
       // 83: a trip home that does not fit says "No time to go home · needs N min" and a click goes direct.
-      ['travel.js', 86],
+      ['travel.js', 89],
       // 1: traffic alerts — a re-priced drive running into a client session.
       ['travel-alerts.js', 1], ['travel-alerts.css', 2],
       // 1: booking-route.js/.css are new — client location selector, the
@@ -812,8 +812,8 @@ describe('changed assets are cache-busted', () => {
       // 1: Invoicing — calendar-driven NDIS invoices, travel and rural trip billing.
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
-      // 81 (js) / 32 (css): "Invoicing starts from" line under the header and its dialog (7 Dec 2026).
-      ['invoicing.js', 81], ['invoicing.css', 32], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      // 84 (js) / 35 (css): "Invoicing starts from" line, split-screen fit, single red warning (7 Dec 2026 add-ons).
+      ['invoicing.js', 84], ['invoicing.css', 35], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 1], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

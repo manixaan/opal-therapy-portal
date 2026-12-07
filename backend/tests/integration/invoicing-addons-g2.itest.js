@@ -39,10 +39,11 @@ async function seedMmmDataset() {
   }
 }
 const ROUTES = new Map();
+const MAPS = { down: false };   // fix12 G2-3: the route lookup finds nothing
 function route(o, d, minutes, km) { ROUTES.set(`${o}>${d}`, { minutes, km }); }
 setMapsProvider({
   async geocode(address) { const m = /Zone MM(\d)/.exec(address); return m ? { ...zonePoint(Number(m[1])), precise: true, provider: 'test' } : null; },
-  async route(o, d) { const hit = ROUTES.get(`${o}>${d}`); return hit ? { ...hit, provider: 'test_routes' } : { minutes: 10, km: 8, provider: 'test_routes' }; },
+  async route(o, d) { if (MAPS.down) return null; const hit = ROUTES.get(`${o}>${d}`); return hit ? { ...hit, provider: 'test_routes' } : { minutes: 10, km: 8, provider: 'test_routes' }; },
 });
 
 function buildApp() {
@@ -108,7 +109,7 @@ async function linesFor(agent, clientId) {
 async function openIssues(agent, type) { const r = await agent.get('/api/invoicing/issues'); return r.body.issues.filter(i => i.issue_type === type && i.status === 'OPEN'); }
 
 beforeAll(async () => { await seedMmmDataset(); });
-beforeEach(async () => { await truncateAll(); require('../../auth')._resetLoginRateLimit(); ROUTES.clear(); });
+beforeEach(async () => { await truncateAll(); require('../../auth')._resetLoginRateLimit(); ROUTES.clear(); MAPS.down = false; });
 afterAll(async () => {
   for (let i = 0; i < 50 && [...RJ._jobs.values()].some(j => j.state === 'RUNNING'); i++) await new Promise(r => setTimeout(r, 100));
   await db.pool.query(`DELETE FROM mmm_datasets WHERE version = 'TEST-SYNTH-G2'`);
@@ -328,7 +329,9 @@ describe('4. travel frozen once its day has passed', () => {
     const evs = (await db.pool.query(`SELECT id FROM events WHERE user_id = $1 ORDER BY start_time`, [pr.id])).rows.map(r => r.id);
     const r = await CTM.recordDays(db.pool, pr.id, [{ date: day(0), legs: [
       { origin: BASE_PERTH, destination: W1, minutes: 50, ownerEventId: evs[0], side: 'before' }] }]);
-    expect(r.body.results[0].body).toEqual({ kept: true, reason: 'past' });
+    // Kept — with the server's frozen legs, which the calendar adopts (fix12 G2-2).
+    expect(r.body.results[0].body).toMatchObject({ kept: true, reason: 'past' });
+    expect(r.body.results[0].body.legs.map(l => l.minutes).sort()).toEqual(frozen.map(l => l.minutes).sort());
     // What the calendar reads for the past day is exactly the frozen set.
     const shown = await CTM.loadFrozen(db.pool, pr.id, day(0), day(0));
     expect(shown[day(0)].map(l => l.minutes).sort()).toEqual(frozen.map(l => l.minutes).sort());
@@ -357,8 +360,70 @@ describe('4. travel frozen once its day has passed', () => {
     expect(au.before_state.legs).toHaveLength(3);
     // Sent again with no further edit: kept, no second recompute.
     const again = await CTM.recordDays(db.pool, pr.id, [{ date: day(1), legs: [leg(BASE_PERTH, W1, 60, a, 'before'), leg(W1, W3, 60, b, 'before'), leg(W3, BASE_PERTH, 60, b, 'after')] }]);
-    expect(again.body.results[0].body).toEqual({ kept: true, reason: 'past' });
+    expect(again.body.results[0].body).toMatchObject({ kept: true, reason: 'past' });
+    expect(again.body.results[0].body.legs.map(l => l.minutes).sort()).toEqual([21, 27, 33]);
     expect((await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'travel.frozen_day_recomputed'`)).rows).toHaveLength(1);
+  });
+
+  test('fix12 G2-3: kilometres are frozen with the minutes — a changed or missing route lookup never moves a past day', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await perthPractitioner(org.id, [day(0)]);
+    await profile(agent, 'm1', planManaged('Mia Metro', 1));
+    const a = await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(0), start: '09:00', location: W1 });
+    await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(0), start: '10:15', location: W2 });
+    // The calendar recorded the first leg (minutes only) while the day was live.
+    await db.pool.query(
+      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side)
+       VALUES ($1, $2, $3, $4, $5, $6, 22, $7, 'before')`, [pr.id, day(0), require('../../billing/route-facts').canonAddr(BASE_PERTH), require('../../billing/route-facts').canonAddr(W1), BASE_PERTH, W1, a]);
+    route(BASE_PERTH, W1, 20, 15); route(W1, W2, 35, 30); route(W2, BASE_PERTH, 30, 28);
+    await run(agent, day(0), day(4));
+    const km = async () => (await db.pool.query(
+      `SELECT origin, km::float AS km, minutes FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2 ORDER BY origin`, [pr.id, day(0)])).rows;
+    const stored = await km();
+    expect(Object.fromEntries(stored.map(r => [r.origin, [r.minutes, r.km]]))).toEqual({
+      [BASE_PERTH]: [22, 15], [W1]: [35, 30], [W2]: [30, 28] });   // the calendar's leg kept its minutes and took its km
+    const legKm = lines => lines.filter(l => l.component === 'TRAVEL_LABOUR').flatMap(l => (l.calculation.legs || []).map(x => Number(x.km))).sort();
+    const linesBefore = await linesFor(agent, 'm1');
+    const kmBefore = legKm(linesBefore), minBefore = travelMinutesOn(linesBefore);
+    expect(kmBefore).toEqual([15, 28, 30]);
+    // Google now gives other distances: the past day keeps its km.
+    route(BASE_PERTH, W1, 20, 40); route(W1, W2, 35, 70); route(W2, BASE_PERTH, 30, 60);
+    await db.pool.query(`DELETE FROM travel_route_facts`);
+    await run(agent, day(0), day(4));
+    expect(legKm(await linesFor(agent, 'm1'))).toEqual(kmBefore);
+    expect(await km()).toEqual(stored);
+    // The route lookup finds nothing at all now: the frozen legs are billed, never "no travel".
+    MAPS.down = true;
+    await db.pool.query(`DELETE FROM travel_route_facts`);
+    await run(agent, day(0), day(4));
+    const linesDown = await linesFor(agent, 'm1');
+    expect(travelMinutesOn(linesDown)).toBe(minBefore);
+    expect(legKm(linesDown)).toEqual(kmBefore);
+    expect(await openIssues(agent, 'TRAVEL_DAY_UNPRICED')).toHaveLength(0);
+  });
+
+  test('fix12 G2-3: a past day with no route and no frozen travel is held and asked, never priced as no travel', async () => {
+    const app = buildApp(); const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await perthPractitioner(org.id, [day(2)]);
+    await profile(agent, 'm1', planManaged('Mia Metro', 1));
+    await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: day(2), start: '09:00', location: W1 });
+    MAPS.down = true;
+    await run(agent, day(0), day(4));
+    const items = await openIssues(agent, 'TRAVEL_DAY_UNPRICED');
+    expect(items.length).toBeGreaterThan(0);
+    expect(items[0]).toMatchObject({ severity: 'BLOCKING' });
+    expect(items[0].fix_target).toMatchObject({ kind: 'route' });
+    const inv = await invoiceFor(agent, 'm1');
+    expect(inv.display_status).toBe('NEEDS_ATTENTION');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
+    // Once the route is found the day is priced and the item closes.
+    MAPS.down = false;
+    await db.pool.query(`DELETE FROM travel_route_facts`);
+    await run(agent, day(0), day(4));
+    expect(await openIssues(agent, 'TRAVEL_DAY_UNPRICED')).toHaveLength(0);
+    expect(travelMinutesOn(await linesFor(agent, 'm1'))).toBeGreaterThan(0);
   });
 
   test('today stays live: each redraw replaces the day\'s minutes, and invoicing freezes nothing for it', async () => {

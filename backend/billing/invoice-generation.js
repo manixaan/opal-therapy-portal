@@ -879,10 +879,15 @@ async function prepare(q, orgId, opts) {
       const shown = leg.detour ? leg.detour.legs.map(l => CTM.minutesFor(dayCal, l.origin, l.destination)) : [CTM.minutesFor(dayCal, leg.origin, leg.destination)];
       if (shown.some(m => m == null)) d.legsNotOnCalendar++; else d.calendarMinutes += shown.reduce((a, b) => a + b, 0);
     }
+    // A past day's travel is fixed (owner, 6 Dec 2026): its frozen minutes AND
+    // kilometres (migration 125) are read back, whatever the route lookup now
+    // says — or holds no longer (fix12 G2-3).
+    const pastDay = d.date < CTM.perthDate(now);
     for (const leg of d.route.legs) {
       const f = facts.get(RF.routeKey(leg.origin, leg.destination));
       const needed = true;            // the trip home is part of the day's total T (rule book)
       let cal = CTM.minutesFor(dayCal, leg.origin, leg.destination);
+      const frozenKm = pastDay ? CTM.kmFor(dayCal, leg.origin, leg.destination) : null;
       // A calendar figure far from the route lookup is not trusted blindly (a bug or a tampered client).
       if (cal != null && f && f.status === 'ok' && !CTM.plausible(cal, f.minutes)) {
         if (needed) {
@@ -895,8 +900,12 @@ async function prepare(q, orgId, opts) {
         cal = null;
       }
       if (f && f.status === 'ok') {
-        leg.minutes = cal != null ? cal : f.minutes; leg.km = f.km; leg.provider = f.provider;
+        leg.minutes = cal != null ? cal : f.minutes; leg.km = frozenKm != null ? frozenKm : f.km; leg.provider = f.provider;
         leg.minutesSource = cal != null ? 'calendar' : 'route lookup';
+      }
+      else if (pastDay && cal != null && frozenKm != null) {
+        // The route lookup is gone or failing now, but the day was frozen: bill the frozen leg.
+        leg.minutes = cal; leg.km = frozenKm; leg.provider = 'frozen'; leg.minutesSource = 'frozen';
       }
       else if (needed && f && f.status === 'not_cached') {
         // Dry run only: the route was never looked up — a real run would ask the maps provider.
@@ -904,6 +913,15 @@ async function prepare(q, orgId, opts) {
       }
       else if (needed) {
         failed = true; d.failedLegs++;
+        // A past day with no route and nothing frozen is never billed as "no travel"
+        // in silence: it is held and asked (fix12 G2-3).
+        if (pastDay) {
+          const owner = leg.toEventId || leg.fromEventId;
+          issues.raise('TRAVEL_DAY_UNPRICED', { eventId: owner, practitionerId: d.userId, serviceDate: d.date, extraKey: leg.id,
+            clientId: (d.list.find(s => s.ev.id === owner) || {}).ev?.client_id || null,
+            message: `Travel on ${S.displayDate(d.date)} cannot be priced: no route was found for ${leg.origin} → ${leg.destination} and the day has no frozen travel for it. Enter the drive time and distance, then reprocess.`,
+            fixTarget: { kind: 'route', origin: leg.origin, destination: leg.destination, eventId: owner, date: d.date } });
+        }
       }
     }
     if (failed) { d.failed = true; continue; }
@@ -935,7 +953,13 @@ async function prepare(q, orgId, opts) {
     // calendar shows these minutes for the day from then on (migration 116).
     if (!dry && d.date < CTM.perthDate(now)) {
       const toFreeze = [];
-      const add = (o, de, m, owner, side) => { if (m > 0 && CTM.minutesFor(dayCal, o, de) == null) toFreeze.push({ origin: o, destination: de, minutes: m, ownerEventId: owner, side }); };
+      // With its kilometres (migration 125): a leg the calendar recorded takes its km once.
+      const kmOf = (o, de) => { const f = facts.get(RF.routeKey(o, de)); return f && f.status === 'ok' && f.km != null ? f.km : null; };
+      const add = (o, de, m, owner, side) => {
+        if (!(m > 0)) return;
+        const km = kmOf(o, de);
+        if (CTM.minutesFor(dayCal, o, de) == null || (CTM.kmFor(dayCal, o, de) == null && km != null)) toFreeze.push({ origin: o, destination: de, minutes: m, km, ownerEventId: owner, side });
+      };
       for (const leg of d.route.legs) {
         const owner = leg.kind === 'RETURN' ? leg.fromEventId : (leg.toEventId || leg.fromEventId);
         const side = leg.kind === 'RETURN' ? 'after' : 'before';
@@ -946,7 +970,7 @@ async function prepare(q, orgId, opts) {
       const stored = toFreeze.length ? await CTM.freezeLegs(q, d.userId, d.date, toFreeze, now) : 0;
       if (stored) {
         await recordAudit(q, { orgId, actorUserId: opts.userId || null, action: 'travel.day_frozen', entityType: 'travel_day',
-          entityId: `${d.userId}|${d.date}`, after: { legs: toFreeze.map(l => ({ origin: l.origin, destination: l.destination, minutes: l.minutes })) },
+          entityId: `${d.userId}|${d.date}`, after: { legs: toFreeze.map(l => ({ origin: l.origin, destination: l.destination, minutes: l.minutes, km: l.km })) },
           reason: 'Past day priced for the first time: travel the calendar never recorded is frozen at the route lookup' });
       }
     }
@@ -1432,16 +1456,19 @@ class DraftBook {
  * whichever clients it read — looks for a draft held for its recipient with no
  * open recipient item, and raises the item again tied to it; a draft whose
  * client has since been filled in stops being held. Never a held draft with
- * nothing to say why.
+ * nothing to say why. The Dismiss route runs it for the one client too, in the
+ * same transaction (fix12 G1-1), so a dismissal never leaves the draft held
+ * with no item even until the next update.
  */
-async function reraiseDismissedRecipients(tx, orgId, userId) {
+async function reraiseDismissedRecipients(tx, orgId, userId, { clientId = null } = {}) {
   const { rows } = await tx.query(
     `SELECT i.id, i.client_id, i.client_name FROM invoices i
       WHERE i.organisation_id = $1 AND i.status = 'NEEDS_ATTENTION' AND i.client_id IS NOT NULL
+        AND ($2::text IS NULL OR i.client_id = $2::text)
         AND NOT EXISTS (SELECT 1 FROM billing_issues b WHERE b.organisation_id = i.organisation_id AND b.status = 'OPEN'
                           AND b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
                           AND (b.invoice_id = i.id OR (b.invoice_id IS NULL AND b.client_id = i.client_id)))
-      ORDER BY i.created_at FOR UPDATE OF i`, [orgId]);
+      ORDER BY i.created_at FOR UPDATE OF i`, [orgId, clientId == null ? null : String(clientId)]);
   for (const inv of rows) {
     const p = await BP.getProfile(tx, orgId, inv.client_id);
     const missing = [];
@@ -2293,4 +2320,4 @@ async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
 module.exports = {
   addressIsPlaceable,
   UPDATABLE_SQL, isUpdatable, lineChanged,
-  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, opalActivityIds, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, reraiseDismissedRecipients, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, opalActivityIds, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

@@ -31,6 +31,8 @@ const ISSUE_TYPES = Object.freeze({
   TRAVEL_MIXED_ZONE_DAY:     { severity: 'WARNING',  label: 'Travel day mixes MMM zones — review' },
   TRAVEL_SPLIT_OUTDATED:     { severity: 'BLOCKING', label: 'Adjusted travel no longer fits the day' },
   TRAVEL_MINUTES_IMPLAUSIBLE: { severity: 'BLOCKING', label: 'Calendar travel minutes far from the route' },
+  // A past day whose route cannot be looked up and has no frozen travel (fix12 G2-3).
+  TRAVEL_DAY_UNPRICED:       { severity: 'BLOCKING', label: 'Past day’s travel cannot be priced' },
   TRAVEL_BLOCK_NOT_INVOICED: { severity: 'WARNING',  label: 'Travel block not billed' },
   WORK_LOCATION_NOT_SET:     { severity: 'WARNING',  label: 'Day work location not set (no start/end travel leg)' },
   TRIP_COST_INCOMPLETE:      { severity: 'BLOCKING', label: 'Trip cost incomplete' },
@@ -87,7 +89,23 @@ class IssueCollector {
   forClient(clientId) { return this.list().filter(i => i.clientId === clientId); }
 }
 
+// Raised again whatever a dismissal said: they hold the invoice until the client's details are in.
+const ALWAYS_RAISED = Object.freeze(['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_DOB_MISSING']);
+
 async function upsertIssue(q, orgId, runId, it) {
+  if (ALWAYS_RAISED.includes(it.type)) {
+    // Raised again after a dismissal: the same row opens again — never one more
+    // DISMISSED row for each dismiss-and-return cycle (fix12 G1-1).
+    const { rows: [re] } = await q.query(
+      `UPDATE billing_issues SET status = 'OPEN', resolved_at = NULL, resolved_by_user_id = NULL, resolution_note = NULL,
+              last_seen_at = NOW(), run_id = $3::uuid, message = $4, invoice_id = COALESCE($5::uuid, invoice_id), fix_target = $6::jsonb
+        WHERE id = (SELECT d.id FROM billing_issues d WHERE d.organisation_id = $1 AND d.dedupe_key = $2 AND d.status = 'DISMISSED'
+                     ORDER BY d.resolved_at DESC NULLS LAST, d.created_at DESC LIMIT 1)
+          AND NOT EXISTS (SELECT 1 FROM billing_issues o WHERE o.organisation_id = $1 AND o.dedupe_key = $2 AND o.status = 'OPEN')
+        RETURNING id`,
+      [orgId, it.dedupeKey, runId || null, it.message, it.invoiceId || null, JSON.stringify(it.fixTarget || {})]);
+    if (re) return re.id;
+  }
   const { rows } = await q.query(
     // A dismissed item stays dismissed: the next run does not raise it again
     // (except a missing payer / NDIS number / date of birth, which still holds the invoice).

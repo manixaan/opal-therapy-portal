@@ -2929,7 +2929,7 @@
           // Say what Dismiss really does before it does it.
           var di = state.issueCache[id] || {};
           if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_DOB_MISSING'].indexOf(di.issue_type) >= 0) {
-            if (!(await confirmIt('This hides the item for now, but it comes back on the next update until the client’s details are filled in. Dismiss it?'))) break;
+            if (!(await confirmIt('While a draft is held for it, this item stays until the client’s details are filled in; otherwise it is hidden until the next update. Dismiss it?'))) break;
           } else if (['INVOICED_LINE_DIFFERS', 'SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'SPLOSE_DOUBLE_BILLED'].indexOf(di.issue_type) >= 0) {
             if (!(await confirmIt('The invoice has already gone out and stays exactly as it is. Dismiss this item (nothing is billed or changed)?'))) break;
           } else if (di.severity === 'BLOCKING') {
@@ -2938,7 +2938,10 @@
           // One dismissal per press: a second click while it is on its way does nothing (audit B203).
           if (btn.disabled) break;
           btn.disabled = true;
-          try { await post('/issues/' + id + '/dismiss', {}); } catch (de) { btn.disabled = false; throw de; }
+          var dr;
+          try { dr = await post('/issues/' + id + '/dismiss', {}); } catch (de) { btn.disabled = false; throw de; }
+          // Still holding a draft: it stays, and says so (fix12 G1-1).
+          if (dr && dr.reraised) { btn.disabled = false; toast('Still needed', dr.message || 'This holds the draft until the client’s details are filled in.'); loadOverview(); go('attention'); break; }
           loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
         case 'manual-route': {
@@ -3220,6 +3223,7 @@
      a calendar change touches within seconds and notes which invoices changed
      (GET /live, behind the invoicing permission). The tab refreshes what is on
      screen; the calendar says which invoice the change went to. */
+  var toastedFlags = {}, FLAG_TOAST_QUIET_MS = 10000;
   function onInvoicingUpdated(p) {
     p = p || {};
     var invs = Array.isArray(p.invoices) ? p.invoices : [], flagged = Array.isArray(p.flagged) ? p.flagged : [];
@@ -3242,11 +3246,22 @@
       }
     }
     var cal = document.getElementById('view-calendar');
+    // A run may have frozen a past day's travel: an open calendar reads it again (fix12 G2-2).
+    if (cal && cal.classList.contains('active') && typeof window.refreshFrozenTravel === 'function') {
+      try { window.refreshFrozenTravel(); } catch (_) { /* the calendar catches up on its next redraw */ }
+    }
     // On the Calendar only what needs the owner is said (owner, 7 Dec 2026): a draft
     // quietly following the calendar is routine, so no "Invoice updated" toast —
     // the red "no longer matches the calendar" warnings stay.
     if (cal && cal.classList.contains('active') && typeof window.showToast === 'function') {
+      // One warning per invoice and item (fix12 G1-4): the same change can arrive
+      // as two flagged rows (its session and travel lines), and again from the
+      // split screen's own re-price and the live poll — said once.
+      var nowT = Date.now();
       flagged.forEach(function (f) {
+        var fk = (f.invoice_id || f.invoice_number || f.id || '') + '|' + (f.issue_type || '');
+        if (toastedFlags[fk] && nowT - toastedFlags[fk] < FLAG_TOAST_QUIET_MS) return;
+        toastedFlags[fk] = nowT;
         window.showToast((f.invoice_number ? f.invoice_number + ' ' : 'An invoice ') + 'no longer matches the calendar',
           f.issue_type === 'INVOICED_LINE_DIFFERS' ? 'It is finalised, so it was not changed — review it in Invoicing.' : 'A hand-edited line was kept — review it in Invoicing.', 'warn');
       });

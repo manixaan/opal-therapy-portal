@@ -581,7 +581,7 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
   const r = await Life.withTx(pool, async tx => {
     const { rows: [it] } = await tx.query(
       `UPDATE billing_issues SET status = 'DISMISSED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = $4
-        WHERE id = $1 AND organisation_id = $2 AND status = 'OPEN' RETURNING id, issue_type, invoice_id`,
+        WHERE id = $1 AND organisation_id = $2 AND status = 'OPEN' RETURNING id, issue_type, invoice_id, client_id`,
       [req.params.id, orgId(req), req.user.id, reason.slice(0, 1000)]);
     if (!it) return null;
     if (it.issue_type === 'SOURCE_CHANGED_AFTER_FINALISE' && it.invoice_id) {
@@ -591,6 +591,13 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
     }
     await recordAudit(tx, { orgId: orgId(req), actorUserId: req.user.id, action: 'issue.dismissed', entityType: 'billing_issue',
       entityId: it.id, invoiceId: it.invoice_id, after: { issueType: it.issue_type }, reason });
+    // A recipient item that is the reason a draft is held comes straight back
+    // (same transaction): the draft is never held with no item to say why (fix12 G1-1).
+    if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING'].includes(it.issue_type) && it.client_id) {
+      await Gen.reraiseDismissedRecipients(tx, orgId(req), req.user.id, { clientId: it.client_id });
+      const { rows: [again] } = await tx.query(`SELECT status FROM billing_issues WHERE id = $1`, [it.id]);
+      it.reraised = !!again && again.status === 'OPEN';
+    }
     return it;
   });
   if (!r) {
@@ -601,6 +608,7 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
     if (!now) return res.status(404).json({ error: 'Attention item not found' });
     return res.json({ ok: true, already: now.status });
   }
+  if (r.reraised) return res.json({ ok: true, reraised: true, message: 'This holds the draft until the client’s details are filled in, so it stays open.' });
   res.json({ ok: true });
 }));
 

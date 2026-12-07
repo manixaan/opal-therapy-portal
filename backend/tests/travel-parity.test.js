@@ -312,6 +312,35 @@ describe('browser and billing build the same legs for the same day (T-04)', () =
     expect(c.computeDayTravelSegments('mon').filter(x => x.kind !== 'gap' && x.travelMin > 0).map(x => x.travelMin)).toEqual([25, 30, 40]);
   });
 
+  test('fix12 G2-2: an open calendar takes legs invoicing froze later, and adopts the server\'s legs when its PUT is kept', async () => {
+    const c = loadBrowser('home-1');
+    c.DAY_DATES = { mon: DATE };
+    const day = { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'b', at: '11:00', to: '12:00', address: JOONDALUP })] };
+    for (const f of day.events) c.SESSIONS[f.id] = toBrowserSession(f);
+    const mins = () => c.computeDayTravelSegments('mon').filter(x => x.kind !== 'gap' && x.travelMin > 0).map(x => x.travelMin);
+    let frozen = [{ origin: HOME.addr, destination: OSBORNE, minutes: 41 }];
+    c.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ days: { [DATE]: frozen } }) }));
+    c.ensureFrozenTravel();
+    await vm.runInContext('FROZEN_TRAVEL.inflight', c);
+    expect(mins()).toEqual([41, 30, 40]);
+    // Invoicing then freezes the other two legs; the day stays open on the calendar.
+    frozen = frozen.concat([{ origin: OSBORNE, destination: JOONDALUP, minutes: 52 }, { origin: JOONDALUP, destination: HOME.addr, minutes: 47 }]);
+    c.ensureFrozenTravel();                            // just read: not asked again yet
+    expect(c.fetch).toHaveBeenCalledTimes(1);
+    c.refreshFrozenTravel();                           // the invoicing update reaches the calendar
+    await vm.runInContext('FROZEN_TRAVEL.inflight', c);
+    expect(mins()).toEqual([41, 52, 47]);
+    // A redraw sends its own figure; the server keeps the frozen day and answers with its legs.
+    vm.runInContext(`travelCalculationEnabled = () => true; travelMirrorReady = () => true;
+      calendarMinutesPayload = () => ({ date: '${DATE}', legs: [{ origin: 'x', destination: 'y', minutes: 9 }] }); CAL_MINUTES.delayMs = 0;`, c);
+    c.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ results: [{ date: DATE, status: 200, body: { kept: true, reason: 'past', legs: [
+      { origin: HOME.addr, destination: OSBORNE, minutes: 39 }, { origin: OSBORNE, destination: JOONDALUP, minutes: 50 }, { origin: JOONDALUP, destination: HOME.addr, minutes: 45 }] } }] }) }));
+    c.scheduleCalendarMinutes('mon', []);
+    await new Promise(r => setTimeout(r, 20));
+    expect(c.fetch.mock.calls[0][1]).toMatchObject({ method: 'PUT' });
+    expect(mins()).toEqual([39, 50, 45]);
+  });
+
   test('a sanity check: the comparison does see a different leg', () => {
     const day = { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'b', at: '11:00', to: '12:00', address: JOONDALUP })] };
     const tweaked = { events: [day.events[0], A({ id: 'b', at: '11:00', to: '12:00', address: SCHOOL })] };

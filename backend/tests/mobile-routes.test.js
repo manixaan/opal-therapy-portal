@@ -555,6 +555,22 @@ describe('GET /api/mobile/travel', () => {
     expect(db.getEventsForTherapists.mock.calls[0][0]).toEqual([TP_A]);
   });
 
+  test('fix12 G2-1: online blocks with an address are never trips — the calendar\'s and the invoice\'s rule', async () => {
+    const addr = { location: '9 Jones Way, Willetton WA 6155' };
+    db.getEventsForTherapists.mockResolvedValue([
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000001', ...addr, custom_metadata: { booking: { kind: 'telehealth', group: 'direct' } } },
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000002', ...addr, is_teams_meeting: true },
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000003', ...addr, custom_metadata: { booking: { kind: 'mdt', group: 'direct' }, travel: { online: true } } },
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000004', ...addr, is_teams_meeting: true, custom_metadata: { booking: { kind: 'mdt', group: 'direct' } } },
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000005', ...addr, custom_metadata: { booking: { kind: 'case_noting', group: 'nf2f' } } },
+      EVENT_A,
+    ]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get('/api/mobile/travel?date=2026-08-10');
+    expect(res.status).toBe(200);
+    expect(res.body.trips.map((t) => t.appointmentId)).toEqual([EVENT_A.id]);
+  });
+
   test('cancelled appointments produce no trips', async () => {
     db.getEventsForTherapists.mockResolvedValue([{ ...EVENT_A, status: 'cancelled' }]);
     const agent = await loginAs(USER_A);

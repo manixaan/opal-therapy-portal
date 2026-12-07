@@ -406,6 +406,46 @@ describe('C303 — a description-only edit is kept when the calendar re-prices t
   });
 });
 
+describe('fix12 G1-2 — Undo of a description-only edit leaves the line priced from the calendar as it is now', () => {
+  test('moved a day and +15 min after the wording edit: Undo shows the calendar\'s quantity, amount and date at once; Finalise locks those in', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958', xeroSalesAccountCode: '200' });
+    const pr = await practitioner(org.id, 'G1 P', 'Base, Perth WA 6000', [day(0), day(1)]);
+    await profile(agent, 'x1', planManaged('Xero Client', 1, 'Alpha PM'));
+    const ev = await event(pr, { clientId: 'x1', clientName: 'Xero Client', date: day(0), start: '09:00', minutes: 60, location: 'Base, Perth WA 6000' });
+    await run(agent, day(0), day(6));
+    const [inv] = await invoices(agent);
+    const before = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect(Number(before.quantity)).toBe(1);
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${before.id}`).send({ description: 'Therapy (wording by hand)' })).status).toBe(200);
+    // The calendar moves the session a day later and 15 minutes longer; the line follows.
+    await db.pool.query(`UPDATE events SET start_time = start_time + interval '1 day', end_time = end_time + interval '1 day 15 minutes' WHERE id = $1`, [ev]);
+    await run(agent, day(0), day(6), pr.id);
+    const movedDetail = await detail(agent, inv.id);
+    const moved = byComp(movedDetail.lines, 'SESSION')[0];
+    expect(Number(moved.quantity)).toBe(1.25);
+    expect(moved.description).toBe('Therapy (wording by hand)');
+    // Undo: no update in between — the line is the calendar's, never the edit's stale before-values.
+    const u = await agent.post(`/api/invoicing/invoices/${inv.id}/undo`).send({});
+    expect(u.status).toBe(200);
+    const d = await detail(agent, inv.id);
+    const l = byComp(d.lines, 'SESSION')[0];
+    expect(Number(l.quantity)).toBe(1.25);
+    expect(l.amount).toBe(moved.amount);
+    expect(l.description).not.toBe('Therapy (wording by hand)');
+    expect(l.description).not.toContain(displayDate(day(0)));
+    expect(String(l.service_date).slice(0, 10)).toBe(day(1));
+    expect(l.calculation.overrides || []).toHaveLength(0);
+    expect(d.invoice.total).toBe(movedDetail.invoice.total);
+    // Finalise straight after locks in the calendar's amount.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0].amount).toBe(moved.amount);
+  });
+});
+
 describe('A301 — the voided-work item recomputes when the partial re-draft is deleted or voided', () => {
   async function threeWeeks() {
     const app = buildApp();
@@ -591,4 +631,40 @@ describe('E301 — a dismissed recipient item comes back on the next update; the
       }
     });
   }
+
+  test('fix12 G1-1: Dismiss of the item holding a draft brings it straight back (same row), never a held draft with no item', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const pr = await practitioner(org.id, 'Ann E', 'Base Rd, Canning Vale', [day(0)]);
+    await profile(agent, 'c1', { ...planManaged('Oscar One', 1), ndisNumber: null });
+    await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: day(0), start: '09:00', location: 'A home, Perth WA 6000' });
+    await run(agent, day(0), day(6));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    const [first] = await openItem(org.id, 'NDIS_NUMBER_MISSING');
+    for (let t = 0; t < 3; t++) {
+      const res = await agent.post(`/api/invoicing/issues/${first.id}/dismiss`).send({});
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ok: true, reraised: true });
+      // No update in between: the draft still says why it is held.
+      const d = await detail(agent, inv.id);
+      expect(d.invoice.status).toBe('NEEDS_ATTENTION');
+      expect(d.issues.filter(i => i.status === 'OPEN' || !i.status).map(i => i.issue_type)).toContain('NDIS_NUMBER_MISSING');
+      expect(await openItem(org.id, 'NDIS_NUMBER_MISSING')).toEqual([{ id: first.id, invoice_id: inv.id }]);
+    }
+    // Each dismiss-and-return cycle reuses the one row: no pile of DISMISSED copies.
+    const { rows: all } = await db.pool.query(
+      `SELECT status FROM billing_issues WHERE organisation_id = $1 AND issue_type = 'NDIS_NUMBER_MISSING'`, [org.id]);
+    expect(all).toEqual([{ status: 'OPEN' }]);
+    // A run after a dismissal reuses it too.
+    await db.pool.query(`UPDATE billing_issues SET status = 'DISMISSED', resolved_at = NOW() WHERE id = $1`, [first.id]);
+    await run(agent, day(0), day(6));
+    const { rows: after } = await db.pool.query(
+      `SELECT id, status FROM billing_issues WHERE organisation_id = $1 AND issue_type = 'NDIS_NUMBER_MISSING'`, [org.id]);
+    expect(after).toEqual([{ id: first.id, status: 'OPEN' }]);
+    // Finalise still refuses: held, and the item says why.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
+  });
 });
