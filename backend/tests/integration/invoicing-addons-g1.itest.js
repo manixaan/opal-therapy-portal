@@ -381,3 +381,26 @@ describe('2 — lines in date order everywhere (page, PDF view model, Xero copy)
   });
 });
 
+describe('C303 — a description-only edit is kept when the calendar re-prices the line', () => {
+  test('wording held; quantity and price still follow the calendar; the edit record stays (3 times)', async () => {
+    const { agent, inv, ev, pr } = await oneDraft({ finalise: false, oldIssue: null });
+    const session = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${session.id}`).send({ description: 'Therapy — home visit (wording by hand)' })).status).toBe(200);
+    let minutes = 50;
+    for (let t = 0; t < 3; t++) {
+      minutes += 10;
+      await db.pool.query(`UPDATE events SET end_time = start_time + ($2 || ' minutes')::interval WHERE id = $1`, [ev, String(minutes)]);
+      await run(agent, day(0), day(0), pr.id);
+      const l = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+      expect(l.description).toBe('Therapy — home visit (wording by hand)');
+      expect(Number(l.duration_minutes)).toBe(minutes);
+      expect(l.is_overridden).toBe(false);
+      expect(l.calculation.overrides).toHaveLength(1);
+    }
+    // Undo of the wording edit puts the line back to following the calendar's wording.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/undo`).send({})).status).toBe(200);
+    await run(agent, day(0), day(0), pr.id);
+    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0].description).not.toBe('Therapy — home visit (wording by hand)');
+  });
+});
+

@@ -1327,23 +1327,48 @@ async function updateLine(tx, lineId, line, extra) {
  * the session left would see a line dated outside its session and take it
  * off (audit C103).
  */
+/**
+ * Edited wording follows a moved session's date: the old date in it becomes
+ * the new one, and the rest stays (audit C202). Whole dates only: "6 Nov 2026"
+ * inside "16 Nov 2026" is not it.
+ */
+function followDateInWords(description, oldYmd, newYmd) {
+  if (!oldYmd || !newYmd || oldYmd === newYmd) return description;
+  const oldDate = S.displayDate(oldYmd);
+  const dateRe = new RegExp(`(^|[^0-9])${oldDate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g');
+  return String(description || '').replace(dateRe, (m, pre) => pre + S.displayDate(newYmd)).slice(0, 500);
+}
+
 async function holdEditedLine(tx, book, claim, line, extra) {
   if (claim.invoice_status !== 'READY') book.touch(claim.invoice_id);
   if (!line || !line.serviceDate || claim.service_ymd === line.serviceDate) return false;
-  // The client reads the date in the line's wording too: the old date there
-  // becomes the new one, and the rest of the (edited) wording stays (audit C202).
-  // (Whole dates only: "6 Nov 2026" inside "16 Nov 2026" is not it.)
-  const oldDate = claim.service_ymd ? S.displayDate(claim.service_ymd) : null;
-  const dateRe = oldDate ? new RegExp(`(^|[^0-9])${oldDate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g') : null;
-  const description = dateRe ? String(claim.description || '').replace(dateRe, (m, pre) => pre + S.displayDate(line.serviceDate)).slice(0, 500)
-    : claim.description;
+  // The client reads the date in the line's wording too (audit C202).
+  const description = claim.service_ymd ? followDateInWords(claim.description, claim.service_ymd, line.serviceDate) : claim.description;
   await tx.query(`UPDATE invoice_lines SET service_date = $2::date, sort_order = $3, description = $4, updated_at = NOW() WHERE id = $1`,
     [claim.id, line.serviceDate, extra.sortOrder || 0, description]);
   book.touch(claim.invoice_id);
   return true;
 }
 
+/**
+ * A line whose wording the owner edited — and nothing else (no quantity, price
+ * or item: those hold the whole line, is_overridden) — keeps that wording when
+ * the calendar re-prices it (audit C303): quantity and price still follow the
+ * calendar, the description does not, and its edit record stays on the line
+ * (so Undo still finds it). Returns the line to write.
+ */
+function descriptionEdited(claim) {
+  const o = claim && claim.calculation && Array.isArray(claim.calculation.overrides) ? claim.calculation.overrides : [];
+  return o.filter(x => x && x.from && x.to && String(x.from.description ?? '') !== String(x.to.description ?? ''));
+}
+function keepEditedWording(claim, line) {
+  if (claim.is_overridden || !descriptionEdited(claim).length) return line;
+  const description = claim.service_ymd && line.serviceDate ? followDateInWords(claim.description, claim.service_ymd, line.serviceDate) : claim.description;
+  return { ...line, description, calculation: { ...(line.calculation || {}), overrides: claim.calculation.overrides, descriptionEdited: true } };
+}
+
 async function writeClaimLine(tx, book, claim, line, extra) {
+  line = keepEditedWording(claim, line);
   if (claim.invoice_status === 'READY') {
     if (!lineChanged(claim, line)) return false;
   }
