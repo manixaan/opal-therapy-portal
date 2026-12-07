@@ -89,6 +89,7 @@ function primePoolQuery({ outlookId } = {}) {
     if (/SELECT outlook_id/.test(sql)) {
       return Promise.resolve({ rows: [{ outlook_id: outlookId, title: 'Client Appointment — Test Patient' }], rowCount: 1 });
     }
+    if (/SET is_deleted = TRUE[\s\S]*RETURNING id/.test(sql)) return Promise.resolve({ rows: [{ id: DB_ID }], rowCount: 1 }); // guarded soft-delete (OWNERCAL-D1-2)
     return Promise.resolve({ rows: [], rowCount: 0 });
   });
 }
@@ -253,6 +254,23 @@ describe('DELETE /api/outlook/events/:dbId — app → Outlook delete propagatio
     expect(softDelete[1]).toEqual([DB_ID, USER_ID]);
   });
 
+  test('OWNERCAL-D1-2 an already-deleted event is 404: the lookup and the soft-delete skip tombstoned rows, no audit', async () => {
+    primePoolQuery({ outlookId: OL_ID });
+    // Lost race: the row was tombstoned between the lookup and the UPDATE.
+    const base = db.pool.query.getMockImplementation();
+    db.pool.query.mockImplementation((sql, params) => (/SET is_deleted = TRUE[\s\S]*RETURNING id/.test(sql)
+      ? Promise.resolve({ rows: [], rowCount: 0 }) : base(sql, params)));
+
+    const res = await request(buildApp()).delete(`/api/outlook/events/${DB_ID}`);
+
+    expect(res.status).toBe(404);
+    const lookup = db.pool.query.mock.calls.find(([sql]) => /SELECT outlook_id/.test(sql));
+    expect(lookup[0]).toMatch(/is_deleted IS NULL OR is_deleted = FALSE/);
+    const softDelete = db.pool.query.mock.calls.find(([sql]) => /SET is_deleted = TRUE/.test(sql));
+    expect(softDelete[0]).toMatch(/is_deleted IS NULL OR is_deleted = FALSE/);
+    expect(db.logAuditEvent.mock.calls.filter(([a]) => a && a.action === 'calendar.event_deleted')).toHaveLength(0);
+  });
+
   test('Graph delete failure is non-fatal: local soft-delete still happens', async () => {
     primePoolQuery({ outlookId: OL_ID });
     outlookApi.deleteOutlookEvent.mockRejectedValueOnce(new Error('ErrorItemNotFound'));
@@ -295,6 +313,7 @@ function primeOtherConnectedUser({ outlookId = OL_ID, restoreRow = null } = {}) 
     if (!restoreRow && /SELECT outlook_id/.test(sql)) {
       return Promise.resolve({ rows: [{ outlook_id: outlookId, title: 'Client Appointment — Test Patient' }], rowCount: 1 });
     }
+    if (/SET is_deleted = TRUE[\s\S]*RETURNING id/.test(sql)) return Promise.resolve({ rows: [{ id: DB_ID }], rowCount: 1 }); // guarded soft-delete (OWNERCAL-D1-2)
     return Promise.resolve({ rows: [], rowCount: 0 });
   });
 }
@@ -334,6 +353,7 @@ describe('DELETE /api/outlook/events/:dbId — travel-block cascade + dryRun', (
         if (candidatesFail) return Promise.reject(new Error('candidates query down'));
         return Promise.resolve({ rows: candidates, rowCount: candidates.length });
       }
+      if (/SET is_deleted = TRUE[\s\S]*RETURNING id/.test(sql)) return Promise.resolve({ rows: [{ id: DB_ID }], rowCount: 1 }); // guarded soft-delete (OWNERCAL-D1-2)
       return Promise.resolve({ rows: [], rowCount: 0 });
     });
   }

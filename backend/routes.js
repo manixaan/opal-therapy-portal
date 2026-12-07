@@ -2967,8 +2967,11 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
     // rebook) removes the signed-in user's own row.
     const calUserId = calendarUserId || req.session.userId;
     const actorId = req.session.userId;
+    // An already soft-deleted row is gone: a second DELETE (owner then admin,
+    // or a double click) is a 404 with no second audit row (OWNERCAL-D1-2).
     const ev = await db.pool.query(
-      'SELECT outlook_id, title, start_time, end_time, splose_id, user_id FROM events WHERE id = $1 AND user_id = $2',
+      `SELECT outlook_id, title, start_time, end_time, splose_id, user_id FROM events
+        WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)`,
       [dbId, calUserId]
     );
     if (!ev.rows.length) return { status: 404, body: { error: 'Event not found' } };
@@ -3083,12 +3086,18 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
       }
     }
 
-    // Soft-delete locally — this is the authoritative action
-    await db.pool.query(`
+    // Soft-delete locally — this is the authoritative action. Guarded so of
+    // two concurrent deletes only one tombstones the row and audits; the other
+    // is a 404 (OWNERCAL-D1-2).
+    const tomb = await db.pool.query(`
       UPDATE events
       SET is_deleted = TRUE, deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1 AND user_id = $2
+      WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)
+      RETURNING id
     `, [dbId, calUserId]);
+    if (tomb && Array.isArray(tomb.rows) && tomb.rows.length === 0 && tomb.rowCount === 0) {
+      return { status: 404, body: { error: 'Event not found' } };
+    }
 
     // Soft-delete the cascaded travel blocks (user-scoped, same tombstone shape)
     if (travelBlockIds.length) {
