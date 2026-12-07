@@ -15916,12 +15916,15 @@ function openBlockDetail(id, opts) {
   if (s.cancelled) tags.push('<span class="detail-tag" style="background:var(--danger-soft);color:var(--danger-ink);">Cancelled</span>');
 
   const rows = [];
-  // Swap type (25 Nov 2026): booked as the wrong type (Case Noting for a
-  // session) — rebook the same slot as the right one; the old goes once the new saves.
+  // Swap type (owner, 7 Dec 2026): a dropdown of types → Confirm changes THIS
+  // event in place (same event, same id, re-priced) — never a new booking.
   rows.push(row('Session type', escapeHtml(sessionKindLabel(s)) + (bdCanSwapType(s)
     ? ` <button type="button" class="btn btn-xs" id="bd-swap-btn" onclick="bdSwapType('${id}')">Swap type</button>
        <div id="bd-swap" hidden style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;"></div>`
     : '')));
+  // Early intervention (owner, 7 Dec 2026): decided by each client's age on the
+  // session date; a per-client tick here overrides it for this event only.
+  if (s.dbId && !s.cancelled) rows.push(`<div class="row" id="bd-ei-row" hidden><div class="k">Early intervention</div><div class="v" id="bd-ei"></div></div>`);
   // Day, with "Change" (19 Nov 2026): move the event to another date — same
   // start time, same duration.
   const _canMoveDay = MOVABLE_TYPES.has(s.type) && !s.cancelled && !s.allDay && s.endH < 24 && !!s.dbId && !!s.startTimeIso;
@@ -15975,6 +15978,7 @@ function openBlockDetail(id, opts) {
   }
 
   document.getElementById('bd-body').innerHTML = (tags.length ? `<div class="detail-tags" style="margin-bottom:10px;">${tags.join('')}</div>` : '') + rows.join('');
+  if (document.getElementById('bd-ei-row')) bdLoadEi(id);
 
   // Wire Google Places Autocomplete to the routing address input.
   // Runs in a short timeout so the DOM is ready. On place selection the address
@@ -16087,97 +16091,141 @@ function bdDeleteEvent(id) {
   deleteEventFlow(id);
 }
 
-/* ── Swap type (25 Nov 2026) ─────────────────────────────────────────────
-   An event booked as the wrong type is rebooked as the right one through
-   Smart Booking — same day, time, length, client and address — so every
-   booking rule (client required, Splose draft, billing) is the one a new
-   booking gets. The old event is removed only once the new one has saved
-   (__bspFinishSwap); closing the panel instead leaves it as it was. */
+/* ── Swap type, in place (owner, 7 Dec 2026) ──────────────────────────────
+   "Swap type" is a dropdown of session types → Confirm: THIS event (same id,
+   time, length, client, address, travel choices, notes) becomes the chosen
+   type on the server (POST /api/events/:dbId/swap-type) and is re-priced like
+   any calendar edit. It never opens Smart Booking or makes a new appointment,
+   and nothing is written to Splose or Outlook. Replaces the 25 Nov 2026 swap
+   that rebooked the slot and deleted the old event. */
+var BD_SWAP_KINDS = ['assessment', 'initial', 'mdt', 'telehealth', 'therapy', 'fca', 'at-report', 'progress-report', 'support-letter',
+  'case-noting', 'case-management', 'resource-prep', 'emails', 'phone-calls', 'pd', 'supervision', 'lunch'];
 function bdCanSwapType(s) {
   if (!s || !s.dbId || !s.startTimeIso || s.cancelled || s.allDay || !(s.endH < 24)) return false;
   if (typeof isTravelBlock === 'function' && isTravelBlock(s)) return false;
   if (s.booking && s.booking.group === 'travel') return false;
-  return !!(window.BookingRoute && typeof BookingRoute.openPrefilled === 'function');
-}
-function bdSwapClientId(s) {
-  const b = s.booking || {};
-  if (s.patientId != null) return String(s.patientId);
-  if (b.clientId != null) return String(b.clientId);
-  const c = Array.isArray(b.clients) && b.clients[0];
-  return c && c.clientId != null ? String(c.clientId) : null;
-}
-/* The list is the Smart Booking picker's: the plain types in its groups, and
-   the same Early Intervention Under 9 switch beside them (3 Dec 2026) — an
-   `-ei` kind is never its own entry. The switch starts as the event is. */
-function bdSwapIsEi(s) {
-  const b = (s && s.booking) || {};
-  return !!(b.earlyIntervention || /-ei$/.test(String(b.kind || '')));
+  return typeof BOOKING_LEAVES === 'object';
 }
 function bdSwapType(id) {
   const s = SESSIONS[id], box = document.getElementById('bd-swap');
   if (!s || !box) return;
   if (!box.hidden) { box.hidden = true; return; }
-  box.dataset.ei = bdSwapIsEi(s) ? '1' : '';
-  box.innerHTML = `<select id="bd-swap-kind" aria-label="New type" style="flex:1;min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--ink);font:inherit;font-size:12.5px;"></select>
-    <button type="button" class="bk-ei-toggle" id="bd-swap-ei" aria-pressed="false" onclick="bdSwapToggleEi('${id}')"
-            title="Early Intervention Under 9 — applies to direct services, telehealth, NDIA requested reports and non-face-to-face">
-      <span class="bk-ei-icon" aria-hidden="true">EI</span><span class="bk-ei-text">Under 9</span></button>
-    <button type="button" class="btn btn-xs primary" onclick="bdSwapGo('${id}')">Continue</button>`;
+  box.innerHTML = `<select id="bd-swap-kind" aria-label="New type" onchange="bdSwapPicked()" style="flex:1;min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--ink);font:inherit;font-size:12.5px;"></select>
+    <button type="button" class="btn btn-xs primary" id="bd-swap-go" disabled onclick="bdSwapGo('${id}')">Confirm</button>
+    <button type="button" class="btn btn-xs" onclick="document.getElementById('bd-swap').hidden = true">Cancel</button>
+    <div id="bd-swap-msg" role="status" style="flex-basis:100%;font-size:11.5px;color:var(--ink-soft);"></div>`;
   bdSwapRenderOptions(id);
   box.hidden = false;
   const sel = document.getElementById('bd-swap-kind'); if (sel) sel.focus();
 }
+function bdSwapPicked() {
+  const sel = document.getElementById('bd-swap-kind'), go = document.getElementById('bd-swap-go');
+  if (go) go.disabled = !(sel && sel.value);
+}
 function bdSwapRenderOptions(id) {
-  const s = SESSIONS[id], box = document.getElementById('bd-swap'), sel = document.getElementById('bd-swap-kind');
-  if (!s || !box || !sel) return;
-  const ei = box.dataset.ei === '1';
-  const tgl = document.getElementById('bd-swap-ei');
-  if (tgl) { tgl.classList.toggle('on', ei); tgl.setAttribute('aria-pressed', ei ? 'true' : 'false'); }
-  const curEi = bdSwapIsEi(s);
+  const s = SESSIONS[id], sel = document.getElementById('bd-swap-kind');
+  if (!s || !sel) return;
   const cur = String((s.booking && s.booking.kind) || '').replace(/-ei$/, '');
-  const keep = sel.value;
   const GROUPS = [['direct', 'Direct services'], ['telehealth', 'Telehealth'], ['report', 'NDIA Requested Reports'], ['nf2f', 'Non-face-to-face'], ['other', 'Non-billable']];
   const opts = GROUPS.map(([g, label]) => {
-    const leaves = Object.keys(BOOKING_LEAVES).filter(k => {
+    const leaves = BD_SWAP_KINDS.filter(k => {
       const l = BOOKING_LEAVES[k];
-      if (l.ei || (l.section || l.group) !== g) return false;
-      if (l.group === 'direct' && !l.serviceId) return false;
-      // The event's own type is no swap — unless the switch changes it.
-      return !(k === cur && (!EI_GROUPS[l.group] || ei === curEi));
+      return l && (l.section || l.group) === g && k !== cur;
     });
-    const suffix = ei && EI_GROUPS[g === 'telehealth' ? 'direct' : g] ? EI_SUFFIX : '';
-    return leaves.length ? `<optgroup label="${label}">${leaves.map(k => `<option value="${k}">${escapeHtml(BOOKING_LEAVES[k].label + suffix)}</option>`).join('')}</optgroup>` : '';
+    return leaves.length ? `<optgroup label="${label}">${leaves.map(k => `<option value="${k}">${escapeHtml(BOOKING_LEAVES[k].label)}</option>`).join('')}</optgroup>` : '';
   }).join('');
   sel.innerHTML = `<option value="">Swap to…</option>${opts}`;
-  if (keep && sel.querySelector(`option[value="${keep}"]`)) sel.value = keep;
 }
-function bdSwapToggleEi(id) {
-  const box = document.getElementById('bd-swap'); if (!box) return;
-  box.dataset.ei = box.dataset.ei === '1' ? '' : '1';
-  bdSwapRenderOptions(id);
+async function bdSwapGo(id) {
+  const s = SESSIONS[id], sel = document.getElementById('bd-swap-kind'), go = document.getElementById('bd-swap-go'), msg = document.getElementById('bd-swap-msg');
+  const kind = sel && sel.value;
+  if (!s || !s.dbId || !kind || !BOOKING_LEAVES[kind]) { showToast('Pick a type', 'Choose what this should have been booked as.', 'warn'); return; }
+  const oldKind = String((s.booking && s.booking.kind) || '').replace(/-ei$/, '');
+  const oldLabel = sessionKindLabel(s);
+  if (go) go.disabled = true;
+  if (msg) msg.textContent = 'Saving…';
+  try {
+    const r = await fetch(`/api/events/${encodeURIComponent(s.dbId)}/swap-type`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    s.booking = j.booking;
+    showToast('Type changed', `${oldLabel} is now ${BOOKING_LEAVES[kind].label} — the same appointment; its invoice follows.`);
+    if (window.OpalUndo && oldKind && BD_SWAP_KINDS.indexOf(oldKind) >= 0) {
+      OpalUndo.register({ group: 'calendar', label: 'Swap type — ' + oldLabel, undo: async () => {
+        const u = await fetch(`/api/events/${encodeURIComponent(s.dbId)}/swap-type`, {
+          method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: oldKind }) });
+        if (!u.ok) throw new Error(((await u.json().catch(() => ({}))).error) || 'swap back failed');
+        if (typeof loadOutlookEventsToCalendar === 'function') loadOutlookEventsToCalendar();
+      } });
+    }
+    openBlockDetail(id);
+    if (typeof loadOutlookEventsToCalendar === 'function') loadOutlookEventsToCalendar();
+  } catch (e) {
+    if (go) go.disabled = false;
+    if (msg) msg.textContent = 'Not changed: ' + e.message;
+  }
 }
-function bdSwapGo(id) {
-  const s = SESSIONS[id], sel = document.getElementById('bd-swap-kind'), box = document.getElementById('bd-swap');
-  const leaf = sel && sel.value;
-  if (!s || !leaf || !BOOKING_LEAVES[leaf]) { showToast('Pick a type', 'Choose what this should have been booked as.', 'warn'); return; }
-  const ei = !!(box && box.dataset.ei === '1' && EI_GROUPS[BOOKING_LEAVES[leaf].group]);
-  const pad = n => String(n).padStart(2, '0');
-  const addr = s.address && (typeof isPlaceAddress !== 'function' || isPlaceAddress(s.address)) ? s.address : null;
-  const oldLabel = sessionDrawerTitle(s);
-  const swap = { sessionId: id, dbId: s.dbId, label: oldLabel };
-  closeBlockDetail();
-  BookingRoute.openPrefilled({
-    day: s.day, start: pad(s.startH) + ':' + pad(s.startM || 0), dur: durMin(s), leaf,
-    patientId: BOOKING_LEAVES[leaf].client === 'none' ? null : bdSwapClientId(s),
-    location: addr ? { value: addr, lat: s.lat || '', lng: s.lng || '' } : null,
-    unsure: false, home: false,
-  }, () => {
-    // The Smart Booking switch is set as chosen here (the panel opens with it off).
-    if (typeof setBookingEarlyIntervention === 'function') setBookingEarlyIntervention(ei);
-    window.__bspSwap = swap;
-    const text = document.getElementById('bsp-prefill-text'), strip = document.getElementById('bsp-prefill-strip');
-    if (text && strip) { strip.style.display = 'flex'; text.textContent = 'Swapping ' + oldLabel + ' — Create replaces it'; }
-  });
+
+/* ── Early intervention per client, in place (owner, 7 Dec 2026) ──────────
+   Each client's early intervention is decided by their age on the session
+   date (aged 9 or under). The tick overrides that for THIS event and client
+   (the cases the age rule gets wrong) → "Confirm the change" saves it on the
+   event (PUT /api/events/:dbId/early-intervention), audited; untick back to
+   what the age rule says and it follows the rule again. Never a new booking,
+   never a write to Splose or Outlook. */
+async function bdLoadEi(id) {
+  const s = SESSIONS[id], rowEl = document.getElementById('bd-ei-row'), box = document.getElementById('bd-ei');
+  if (!s || !s.dbId || !rowEl || !box) return;
+  let j;
+  try {
+    const r = await fetch(`/api/events/${encodeURIComponent(s.dbId)}/early-intervention`, { credentials: 'include' });
+    if (!r.ok) return;
+    j = await r.json();
+  } catch (_) { return; }
+  if (window.__bdCurrentSessionId !== id || !document.getElementById('bd-ei')) return;   // the panel moved on
+  if (!j.billable || !j.clients || !j.clients.length) { rowEl.hidden = true; return; }
+  const RULE = { EI: 'aged 9 or under on the day', STANDARD: 'over 9 on the day', UNKNOWN: 'date of birth not recorded' };
+  box.innerHTML = j.clients.map(c => {
+    const on = c.effective === true;
+    const why = c.override !== null ? 'set here (overrides the age rule: ' + RULE[c.rule] + ')' : RULE[c.rule];
+    return `<div class="bd-ei-client" data-client="${escapeHtml(c.clientId)}" data-rule="${c.rule}" data-orig="${on ? 1 : 0}" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;">
+      <label style="display:inline-flex;gap:6px;align-items:center;font-size:12.5px;cursor:pointer;">
+        <input type="checkbox" ${on ? 'checked' : ''} onchange="bdEiChanged('${id}', this)" aria-label="Early intervention for ${escapeHtml(c.clientName || 'client')}">
+        ${j.clients.length > 1 ? escapeHtml(c.clientName || 'Client') + ' · ' : ''}${on ? 'Early intervention' : (c.effective === null ? 'Not decided' : 'Standard')}
+      </label>
+      <span style="font-size:11.5px;color:var(--ink-soft);">${escapeHtml(why)}</span>
+      <button type="button" class="btn btn-xs primary bd-ei-confirm" hidden onclick="bdEiConfirm('${id}', this)">Confirm the change</button>
+    </div>`;
+  }).join('');
+  rowEl.hidden = false;
+}
+function bdEiChanged(id, cb) {
+  const wrap = cb.closest('.bd-ei-client'); if (!wrap) return;
+  const btn = wrap.querySelector('.bd-ei-confirm');
+  if (btn) btn.hidden = (cb.checked ? '1' : '0') === wrap.dataset.orig;
+}
+async function bdEiConfirm(id, btn) {
+  const s = SESSIONS[id], wrap = btn.closest('.bd-ei-client');
+  if (!s || !wrap) return;
+  const cb = wrap.querySelector('input[type="checkbox"]');
+  const want = !!(cb && cb.checked);
+  // Back to what the age rule says = no override; anything else is this event's override.
+  const rule = wrap.dataset.rule;
+  const override = (rule === 'EI' && want) || (rule === 'STANDARD' && !want) ? null : want;
+  btn.disabled = true;
+  try {
+    const r = await fetch(`/api/events/${encodeURIComponent(s.dbId)}/early-intervention`, {
+      method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: wrap.dataset.client, override }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    showToast('Early intervention updated', want ? 'Billed under the early intervention codes for this session.' : 'Billed under the standard codes for this session.');
+    bdLoadEi(id);
+  } catch (e) {
+    btn.disabled = false;
+    showToast('Not changed', e.message, 'warn');
+  }
 }
 /* The new booking saved: remove the one it replaces. Travel around the slot
    stays (?cascade=0) — it serves the new booking just the same. */

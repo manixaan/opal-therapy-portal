@@ -1003,18 +1003,28 @@ describe('grouped booking-type picker', () => {
     expect(HTML).toContain('selectBookingCat(leaf.cat)'); // rides the existing category plumbing
   });
 
-  test('Swap type lists the Smart Booking types with the same Early Intervention switch (3 Dec 2026)', () => {
-    const start = HTML.indexOf('function bdSwapType(id)');
+  test('Swap type changes the same event in place, and early intervention is a per-client override (7 Dec 2026)', () => {
+    const start = HTML.indexOf('var BD_SWAP_KINDS');
     const body = HTML.slice(start, HTML.indexOf('async function __bspFinishSwap', start));
-    // No "– Early Intervention Under 9" copy of each type in the list…
-    expect(body).toContain('if (l.ei || (l.section || l.group) !== g) return false;');
-    // …but the picker's own switch, starting as the event is, applied on Continue.
-    expect(body).toContain('class="bk-ei-toggle" id="bd-swap-ei"');
-    expect(body).toContain("box.dataset.ei = bdSwapIsEi(s) ? '1' : '';");
-    expect(body).toContain('setBookingEarlyIntervention(ei);');
+    // A dropdown of the plain Smart Booking types → Confirm → the server swaps THIS event.
+    expect(body).toContain('id="bd-swap-kind"');
+    expect(body).toContain('>Confirm</button>');
+    expect(body).toContain('/swap-type`');
     for (const g of ['Direct services', 'Telehealth', 'NDIA Requested Reports', 'Non-face-to-face', 'Non-billable']) {
       expect(body).toContain("'" + g + "'");
     }
+    // Never Smart Booking, never a new appointment, never the old EI switch.
+    expect(body).not.toContain('openPrefilled');
+    expect(body).not.toContain('__bspSwap');
+    expect(body).not.toContain('setBookingEarlyIntervention');
+    expect(body).not.toContain('bd-swap-ei');
+    expect(body).not.toMatch(/method: 'DELETE'/);
+    expect(body).not.toContain("'/api/outlook/events'");
+    // Early intervention: a tick per client → "Confirm the change" → stored on the event.
+    expect(body).toContain('Confirm the change');
+    expect(body).toContain('/early-intervention`');
+    expect(body).toContain("method: 'PUT'");
+    expect(HTML).toContain('if (document.getElementById(\'bd-ei-row\')) bdLoadEi(id);');
   });
 
   test('client rules: required for direct services and reports, optional for non-face-to-face', () => {
