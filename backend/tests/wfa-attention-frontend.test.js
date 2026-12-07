@@ -29,7 +29,7 @@ describe('[ATTENTION-6] Needs attention quick-fix card', () => {
     const body = fnBody('saveQuickFix');
     const guard = body.indexOf('out.stillMissing.indexOf(i.issue_type) >= 0');
     const close = body.indexOf('closeModal();\n      if (q.host)');
-    const remove = body.indexOf('removeIssueRow(i.id)');
+    const remove = body.indexOf('completeIssue(i.id)');   // fixed: "Completed", then it folds away (7 Dec 2026)
     expect(guard).toBeGreaterThan(-1);
     expect(close).toBeGreaterThan(guard);
     expect(remove).toBeGreaterThan(guard);

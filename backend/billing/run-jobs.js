@@ -319,7 +319,8 @@ async function paymentsTick({ pool = defaultPool } = {}) {
    NOTIFY invoicing_dirty. dirtyTick re-prices, per practitioner, each week a
    queued event is in (and the week it moved out of), once edits have settled
    for DIRTY_SETTLE_MS, then tells the screens which invoices changed. */
-const DIRTY_SETTLE_MS = Number(process.env.INVOICING_DIRTY_SETTLE_MS || 1500);
+// 0.7 s (owner, 7 Dec 2026: instant): long enough to fold one drag's few writes into one re-price.
+const DIRTY_SETTLE_MS = Number(process.env.INVOICING_DIRTY_SETTLE_MS || 700);
 const DIRTY_MAX_ATTEMPTS = 5;
 let notifier = null;
 /** Tests may listen in: fn({ orgId, practitionerId, invoices, flagged }). */
@@ -429,20 +430,24 @@ async function dirtyTick({ pool = defaultPool, now = new Date(), run = Gen.runIn
  * their queue rows are then done. Runs whatever the auto-drafts switch says:
  * someone is watching this invoice. Returns { invoices, flagged }.
  */
-async function repriceNow({ pool = defaultPool, orgId, eventIds, run = Gen.runInvoicing, now = new Date() }) {
+async function repriceNow({ pool = defaultPool, orgId, eventIds, run = Gen.runInvoicing, now = new Date(), onlyStarted = false }) {
   const ids = [...new Set((eventIds || []).map(String))].filter(x => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 20);
   if (!ids.length) return { invoices: [], flagged: [] };
   const { rows } = await pool.query(
     `SELECT e.id::text AS event_id, e.user_id::text AS user_id,
             to_char(date_trunc('week', ((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date, 'YYYY-MM-DD') AS wk,
             to_char(date_trunc('week', ((d.old_start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date, 'YYYY-MM-DD') AS old_wk,
-            d.changed_at
+            d.changed_at,
+            (e.start_time AT TIME ZONE 'UTC') <= $3::timestamptz OR (d.old_start_time AT TIME ZONE 'UTC') <= $3::timestamptz AS started
        FROM events e JOIN users u ON u.id = e.user_id
        LEFT JOIN billing_settings bs ON bs.organisation_id = u.organisation_id
        LEFT JOIN invoicing_dirty_events d ON d.event_id = e.id
-      WHERE e.id = ANY($1::uuid[]) AND u.organisation_id = $2`, [ids, orgId]);
+      WHERE e.id = ANY($1::uuid[]) AND u.organisation_id = $2`, [ids, orgId, now]);
   const groups = new Map();
   for (const r of rows) {
+    // A calendar save of work that has not happened (and did not move out of the past)
+    // bills nothing yet: no run for it (the worker drops its queue row the same way).
+    if (onlyStarted && !r.started) continue;
     if (!groups.has(r.user_id)) groups.set(r.user_id, { weeks: new Set(), events: [] });
     const g = groups.get(r.user_id);
     if (r.wk) g.weeks.add(r.wk);
@@ -602,4 +607,4 @@ function startAutoDrafts({ pool = defaultPool } = {}) {
   return true;
 }
 
-module.exports = { nextDirtyWakeMs, dirtyTick, repriceNow, setNotifier, livePushes, _pushes: pushes, startCalendarSync, refreshDraftsForEvents, liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };
+module.exports = { DIRTY_SETTLE_MS, nextDirtyWakeMs, dirtyTick, repriceNow, setNotifier, livePushes, _pushes: pushes, startCalendarSync, refreshDraftsForEvents, liveDraftsTick, changedSince, staleDrafts, liveStatusFor, _liveMarks: liveMarks, _liveStatus: liveStatus, syncPaymentsFor, paymentsTick, startRun, getJob, latestJob, autoDraftsTick, startAutoDrafts, mondayOf, localParts, _jobs: jobs };

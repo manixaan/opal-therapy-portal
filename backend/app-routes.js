@@ -819,6 +819,22 @@ function sanitizeCategoryColours(input) {
   return out;
 }
 
+// Categories the user made with right-click › Categorise › New category
+// (7 Dec 2026): [{ name, preset }], at most 40, names unique (any case).
+function sanitizeCustomCategories(input) {
+  if (!Array.isArray(input)) return null;
+  const out = [], seen = new Set();
+  for (const c of input.slice(0, 40)) {
+    if (!c || typeof c !== 'object') continue;
+    const name = String(c.name || '').replace(/\s+/g, ' ').trim();
+    if (!name || name.length > 60 || seen.has(name.toLowerCase())) continue;
+    if (typeof c.preset !== 'string' || !CATEGORY_PRESET_RE.test(c.preset)) continue;
+    seen.add(name.toLowerCase());
+    out.push({ name, preset: c.preset });
+  }
+  return out;
+}
+
 router.patch('/api/settings', requireAuth, async (req, res) => {
   const userId  = req.user?.id || req.session.userId;
   const allowed = [
@@ -828,7 +844,7 @@ router.patch('/api/settings', requireAuth, async (req, res) => {
     'showSploseEvents','showOutlookEvents','showTravelBlocks','showIdleGaps',
     'enableTravelCalculation','travelWarnThresholdMin','travelFromBase','travelReturnBase',
     'defaultAppointmentDurationMinutes','defaultBookingType',
-    'reportPreferences','notificationPreferences','calendarCategoryColours',
+    'reportPreferences','notificationPreferences','calendarCategoryColours','calendarCustomCategories',
   ];
 
   const payload = {};
@@ -837,6 +853,11 @@ router.patch('/api/settings', requireAuth, async (req, res) => {
     const colours = sanitizeCategoryColours(payload.calendarCategoryColours);
     if (!colours) return res.status(400).json({ error: 'Invalid calendar colours' });
     payload.calendarCategoryColours = colours;
+  }
+  if (payload.calendarCustomCategories !== undefined) {
+    const cats = sanitizeCustomCategories(payload.calendarCustomCategories);
+    if (!cats) return res.status(400).json({ error: 'Invalid categories' });
+    payload.calendarCustomCategories = cats;
   }
 
   try {

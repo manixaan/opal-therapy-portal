@@ -519,3 +519,26 @@ html:where([data-theme="dark"]) .inv-held { color: #ffd59a; background: rgba(255
   .inv-period-arrow { display: none; }
   .inv-dfilter { flex: 1 1 100%; }
 }
+
+/* A fixed Needs attention item (owner, 7 Dec 2026): a green "✓ Completed" over the card, then it folds away. */
+.inv-attn-row.inv-done { position: relative; pointer-events: none; overflow: hidden; }
+.inv-attn-row.inv-done > :not(.inv-done-badge) { transition: opacity .2s ease, filter .2s ease; opacity: .25; filter: blur(1px); }
+.inv-done-badge {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, #1f8a5b 14%, transparent);
+  animation: inv-done-in .25s ease both;
+}
+.inv-done-pill {
+  display: inline-flex; align-items: center; gap: 8px; padding: 7px 16px 7px 8px; border-radius: 999px;
+  background: #1f8a5b; color: #fff; font-size: 14.5px; font-weight: 700; letter-spacing: .01em;
+  box-shadow: 0 4px 14px rgba(31, 138, 91, .35);
+}
+.inv-done-tick svg { display: block; }
+.inv-done-tick circle { fill: #fff; }
+.inv-done-tick path { fill: none; stroke: #1f8a5b; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 16; stroke-dashoffset: 16; animation: inv-done-draw .35s .12s ease forwards; }
+@keyframes inv-done-in { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes inv-done-draw { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .inv-done-badge { animation: none; }
+  .inv-done-tick path { animation: none; stroke-dashoffset: 0; }
+}

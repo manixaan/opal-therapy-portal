@@ -915,6 +915,35 @@ describe('calendar → invoicing at once (migration 105, 4 Dec 2026)', () => {
     expect((await ther.agent.post('/api/invoicing/reprice-events').send({ eventIds: [ev] })).status).toBe(403);
   });
 
+  test('every calendar save re-prices at once (source calendar): past work now; future work and auto-drafts-off are skipped (7 Dec 2026)', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Ann Mary', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'c', planManaged('Cal Save', 1, 'NDSP'));
+    const ev = await event(pr, { clientId: 'c', clientName: 'Cal Save', date: day(0), location: 'Base, Perth WA 6000', minutes: 45 });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    await db.pool.query(`UPDATE events SET end_time = start_time + interval '60 minutes' WHERE id = $1`, [ev]);
+    let r = await agent.post('/api/invoicing/reprice-events').send({ eventIds: [ev], source: 'calendar' });
+    expect(r.status).toBe(200);
+    expect(r.body.invoices.map(i => i.id)).toEqual([inv.id]);
+    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0].amount).toBe('193.99');
+    expect(await queued()).toEqual([]);
+    // Work that has not happened yet bills nothing: no run, its queue row is left to the worker.
+    const future = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const ev2 = await event(pr, { clientId: 'c', clientName: 'Cal Save', date: future, location: 'Base, Perth WA 6000', minutes: 45 });
+    r = await agent.post('/api/invoicing/reprice-events').send({ eventIds: [ev2], source: 'calendar' });
+    expect(r.body).toMatchObject({ invoices: [] });
+    expect((await queued()).map(x => x.event_id)).toEqual([ev2]);
+    // Auto drafts off: a calendar save changes no invoice (the owner's own run covers it).
+    await agent.put('/api/invoicing/settings').send({ autoDraftsEnabled: false });
+    await db.pool.query(`UPDATE events SET end_time = start_time + interval '45 minutes' WHERE id = $1`, [ev]);
+    r = await agent.post('/api/invoicing/reprice-events').send({ eventIds: [ev], source: 'calendar' });
+    expect(r.body).toMatchObject({ invoices: [], skipped: 'auto_drafts_off' });
+    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0].amount).toBe('193.99');
+  });
+
   test('a run that fails keeps the change queued and counts the attempt', async () => {
     const app = buildApp();
     const org = await seedOrganisation();

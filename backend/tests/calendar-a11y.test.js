@@ -89,10 +89,14 @@ describe('tiles and toasts are announced (Q-08)', () => {
     expect(t.getAttribute('aria-live')).toBe('polite');
     expect(t.textContent).toBe('');
     expect(t.style.opacity).toBe('0');
-    w.showToast('Saved');
-    expect([t.getAttribute('role'), t.getAttribute('aria-live'), t.style.opacity]).toEqual(['status', 'polite', '1']);
+    // News is never shown (owner, 7 Dec 2026: no black box) — it is read out from a hidden status region.
+    w.showToast('Saved', 'In the portal calendar');
+    expect(t.style.opacity).toBe('0');
+    const sr = w.document.getElementById('admin-toast-sr');
+    expect([sr.getAttribute('role'), sr.getAttribute('aria-live'), sr.textContent]).toEqual(['status', 'polite', 'Saved. In the portal calendar']);
+    expect(sr.style.clip).toBe('rect(0px, 0px, 0px, 0px)');
     w.showToast('Could not save', true);
-    expect([t.getAttribute('role'), t.getAttribute('aria-live')]).toEqual(['alert', 'assertive']);
+    expect([t.getAttribute('role'), t.getAttribute('aria-live'), t.style.opacity]).toEqual(['alert', 'assertive', '1']);
     w.close();
     expect(HTML).toMatch(/if \(document\.body\) showToast\(\); else document\.addEventListener\('DOMContentLoaded'/);
   });

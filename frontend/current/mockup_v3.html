@@ -121,7 +121,7 @@
 <link rel="stylesheet" href="/resourcelibrary.css?v=4" />
 <link rel="stylesheet" href="/opa.css?v=5" />
 <link rel="stylesheet" href="/finance.css?v=2" />
-<link rel="stylesheet" href="/invoicing.css?v=37" />
+<link rel="stylesheet" href="/invoicing.css?v=38" />
 <link rel="stylesheet" href="/travel-adjust.css?v=1" />
 <link rel="stylesheet" href="/timesheets.css?v=1" />
 <link rel="stylesheet" href="/induction-assistant.css?v=4" />
@@ -145,6 +145,7 @@
 <link rel="stylesheet" href="/sync-settings.css?v=3" />
 <link rel="stylesheet" href="/block-review.css?v=5" />
 <link rel="stylesheet" href="/calendar-bill-icon.css?v=1" />
+<link rel="stylesheet" href="/calendar-categorise.css?v=1" />
 <link rel="stylesheet" href="/booking-route.css?v=7" />
 <link rel="stylesheet" href="/recurrence.css?v=2" />
 <link rel="stylesheet" href="/nf2f.css?v=5" />
@@ -165,7 +166,7 @@
 <script src="/docpreview.js?v=6" defer></script>
 <script src="/opa.js?v=4" defer></script>
 <script src="/finance.js?v=1" defer></script>
-<script src="/invoicing.js?v=88" defer></script>
+<script src="/invoicing.js?v=89" defer></script>
 <script src="/travel-adjust.js?v=1" defer></script>
 <script src="/timesheets.js?v=6" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
@@ -239,6 +240,7 @@
 <script src="/block-review.js?v=8" defer></script>
 <!-- Billing-status icon on billable calendar tiles (grey / orange / green). -->
 <script src="/calendar-bill-icon.js?v=1" defer></script>
+<script src="/calendar-categorise.js?v=1" defer></script>
 <!-- My Profile: leave, CPD, professional-development documents, credentials,
      work schedule and notification preferences. Deferred, so it runs after
      the shell's inline scripts and keeps the same globals they expect. -->
@@ -6868,14 +6870,6 @@ window.opIcon = function (name, size) {
           </div>
           <div class="settings-row">
             <div class="settings-row-label">
-              <strong>Calendar conflict warnings</strong>
-            </div>
-            <div class="settings-row-control">
-              <label class="settings-toggle"><input type="checkbox" id="stg-notif-conflicts" checked><span class="settings-toggle-slider"></span></label>
-            </div>
-          </div>
-          <div class="settings-row">
-            <div class="settings-row-label">
               <strong>Long travel time warning</strong>
               <span>Alert when travel between appointments exceeds threshold</span>
             </div>
@@ -10341,6 +10335,12 @@ function calColourOverrides() {
   return (s.calendarCategoryColours && typeof s.calendarCategoryColours === 'object') ? s.calendarCategoryColours : {};
 }
 
+// Categories made with right-click › Categorise › New category (7 Dec 2026).
+function customCategoryFor(key) {
+  const list = (window.APP_SETTINGS && Array.isArray(window.APP_SETTINGS.calendarCustomCategories)) ? window.APP_SETTINGS.calendarCustomCategories : [];
+  return list.find(c => c && String(c.name).toLowerCase() === key) || null;
+}
+
 function legendDefaultFor(key) {
   return CALENDAR_LEGEND_DEFAULTS.find(d => d.name.toLowerCase() === key || (d.aliases || []).includes(key)) || null;
 }
@@ -10360,7 +10360,8 @@ function rebuildCategoryColours() {
 async function loadOutlookCategories() {
   try {
     const resp = await fetch('/api/outlook/categories', { credentials: 'include' });
-    if (!resp.ok) return;
+    // No Outlook (not connected): the practice's and the user's own categories still colour the tiles.
+    if (!resp.ok) { recolourOutlookEvents(); renderCalLegend(); return; }
     const { data } = await resp.json();
     window.OUTLOOK_CATEGORIES = (data || [])
       .filter(cat => cat && cat.displayName && OUTLOOK_PRESET_COLOURS[cat.color])
@@ -10383,7 +10384,8 @@ function colourForCategoryName(name) {
   const ov = calColourOverrides();
   const fromOutlook = window.OUTLOOK_CATEGORY_COLOURS[key];
   const def = legendDefaultFor(key);
-  const preset = ov[key] || (fromOutlook && fromOutlook.preset) || (def && def.preset);
+  const custom = customCategoryFor(key);
+  const preset = ov[key] || (fromOutlook && fromOutlook.preset) || (custom && custom.preset) || (def && def.preset);
   const colours = preset && OUTLOOK_PRESET_COLOURS[preset];
   return colours ? { ...colours, preset } : null;
 }
@@ -10480,6 +10482,13 @@ function legendEntries() {
     seen.add(key);
     const def = legendDefaultFor(key);
     if (def) { seen.add(def.name.toLowerCase()); (def.aliases || []).forEach(a => seen.add(a)); }
+    rows.push({ name: c.name, key, preset: ov[key] || c.preset, overridden: !!ov[key] });
+  });
+  // A category made here joins the legend at once (owner, 7 Dec 2026).
+  ((window.APP_SETTINGS && window.APP_SETTINGS.calendarCustomCategories) || []).forEach(c => {
+    const key = String(c.name).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
     rows.push({ name: c.name, key, preset: ov[key] || c.preset, overridden: !!ov[key] });
   });
   CALENDAR_LEGEND_DEFAULTS.forEach(d => {
@@ -15363,6 +15372,7 @@ function showCalContextMenu(x, y, id) {
     ${!s.cancelled && window.SessionCancel && SessionCancel.canCancel(s) ? `<div class="cal-ctx-menu-item" onclick="closeCalContextMenu(); SessionCancel.open('${id}')">
       <span class="ctx-icon">${opIcon('x', 13)}</span> Cancel session…
     </div>` : ''}
+    ${window.CalCategorise ? CalCategorise.menuItem(s, id) : ''}
     <div class="cal-ctx-menu-sep"></div>
     <div class="cal-ctx-menu-item" style="color:var(--danger,#c2412e);"
          onclick="ctxDeleteEvent('${id}')">
@@ -26309,7 +26319,6 @@ async function loadUserSettings() {
     var np = s.notificationPreferences || {};
     _setb('stg-notif-daily-schedule', np.dailySchedule !== false);
     _setb('stg-notif-missing-loc',    np.missingLocation !== false);
-    _setb('stg-notif-conflicts',      np.conflicts !== false);
     _setb('stg-notif-long-travel',    np.longTravelWarn !== false);
     _setb('stg-notif-creds',          np.credentialExpiry !== false);
     _setv('stg-cred-warn-days',       np.credWarnDays || 30);
@@ -26391,7 +26400,6 @@ async function saveUserSettings(section) {
     notificationPreferences: {
       dailySchedule:       _sb('stg-notif-daily-schedule'),
       missingLocation:     _sb('stg-notif-missing-loc'),
-      conflicts:           _sb('stg-notif-conflicts'),
       longTravelWarn:      _sb('stg-notif-long-travel'),
       credentialExpiry:    _sb('stg-notif-creds'),
       credWarnDays:        _si('stg-cred-warn-days', 30),
@@ -26774,6 +26782,24 @@ function showToast(msg, isErrorOrSub, kind) {
     document.body.appendChild(toast);
   }
   if (msg === undefined) return;
+  // No black box (owner, 7 Dec 2026): news about saves and background work is
+  // never shown on screen — every workflow carries on exactly as before. It is
+  // still read out to a screen reader (a visually hidden live region). Only a
+  // failure, in red, is shown.
+  if (!isError) {
+    var sr = document.getElementById('admin-toast-sr');
+    if (!sr) {
+      sr = document.createElement('div');
+      sr.id = 'admin-toast-sr';
+      sr.setAttribute('role', 'status');
+      sr.setAttribute('aria-live', 'polite');
+      sr.setAttribute('aria-atomic', 'true');
+      sr.style.cssText = 'position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;';
+      document.body.appendChild(sr);
+    }
+    sr.textContent = sub ? msg + '. ' + sub : msg;
+    return;
+  }
   // Announced (Q-08): a status line for news, an alert for a failure.
   toast.setAttribute('role', isError ? 'alert' : 'status');
   toast.setAttribute('aria-live', isError ? 'assertive' : 'polite');
@@ -27321,99 +27347,19 @@ function applyUserSettings(s, os) {
 //  TASK #104 — CALENDAR CONFLICT DETECTION + TILE BADGES
 // ═══════════════════════════════════════════════════════
 
-/* Who an appointment is for, normalised so the portal, Splose and Outlook
-   copies agree: the client's name (patient / clientName, else the part of an
-   Outlook title after "—"), lower-cased, spaces collapsed. '' when unknown. */
-function _conflictClientKey(s) {
-  var name = s.patient || s.clientName || '';
-  if (!name && s.title) { var m = String(s.title).split(/\s+[—–-]\s+/); if (m.length > 1) name = m[m.length - 1]; }
-  return String(name || '').toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
 function detectAndMarkCalendarConflicts() {
-  // Clear any previous conflict marks
+  // No conflict marking (owner, 7 Dec 2026): two events that overlap are simply
+  // laid out side by side, each thinner (the lane layout), with no red ring,
+  // no CONFLICT badge and no "conflict detected" notification. Anything an
+  // older build drew is cleared.
   document.querySelectorAll('.session.conflict-tile').forEach(function(el) {
     el.classList.remove('conflict-tile');
     var badge = el.querySelector('.conflict-badge');
     if (badge) badge.remove();
   });
-
-  // Respect the "Calendar conflict warnings" setting — if disabled, just clear and exit
-  if ((window.NOTIF_FILTER || {}).conflicts === false) return;
-
-  // Group sessions by day, only therapy-type events that aren't cancelled
-  var THERAPY_TYPES = new Set(['therapy','initial','assessment','mdt','outlook']);
-  var byDay = {};
-  Object.values(window.SESSIONS || {}).forEach(function(s) {
-    if (!s || !s.element || s.element.classList.contains('cancelled')) return;
-    if (s.allDay) return; // all-day chips span the day by definition — not a booking clash
-    if (!THERAPY_TYPES.has(s.type || 'outlook')) return;
-    // Only tiles the user can see can clash. Tiles hidden by Settings (Show
-    // Splose / Show Outlook off) are still in SESSIONS — a hidden Splose copy of
-    // the same appointment marked the visible tile CONFLICT against itself.
-    if (!s.element.isConnected || s.element.style.display === 'none') return;
-    if (!s.day) return;
-    if (!byDay[s.day]) byDay[s.day] = [];
-    var startMin = (s.startH || 0) * 60 + (s.startM || 0);
-    var endMin   = (s.endH   || s.startH || 0) * 60 + (s.endM || 0);
-    if (endMin <= startMin) endMin = startMin + 60; // fallback 60 min
-    byDay[s.day].push({ id: s.id, startMin: startMin, endMin: endMin, el: s.element, title: s.title, who: _conflictClientKey(s) });
-  });
-
-  var conflictCount = 0;
-  Object.keys(byDay).forEach(function(day) {
-    var sessions = byDay[day];
-    for (var i = 0; i < sessions.length; i++) {
-      for (var j = i + 1; j < sessions.length; j++) {
-        var a = sessions[i], b = sessions[j];
-        // The same client at the same time is one appointment shown twice
-        // (portal + Splose / Outlook copies) — never a clash.
-        if (a.who && a.who === b.who && a.startMin === b.startMin && a.endMin === b.endMin) continue;
-        // Overlap: a starts before b ends AND a ends after b starts
-        if (a.startMin < b.endMin && a.endMin > b.startMin) {
-          [a, b].forEach(function(s) {
-            if (!s.el.classList.contains('conflict-tile')) {
-              s.el.classList.add('conflict-tile');
-              var badge = document.createElement('span');
-              badge.className = 'conflict-badge';
-              badge.textContent = 'CONFLICT';
-              badge.title = 'This appointment overlaps with another scheduled session';
-              var titleEl = s.el.querySelector('.s-title');
-              if (titleEl) titleEl.appendChild(badge);
-              else s.el.insertBefore(badge, s.el.firstChild);
-              conflictCount++;
-            }
-          });
-        }
-      }
-    }
-  });
-
-  if (conflictCount > 0) {
-    console.warn('⚡ ' + conflictCount + ' conflicting calendar tiles detected');
-    // Inject a local notification so the panel reflects it
-    var existing = (__notifications || []).find(function(n) { return n.id === 'local-conflict'; });
-    if (!existing) {
-      var msg = conflictCount + ' appointment conflict' + (conflictCount > 1 ? 's' : '') + ' detected in this week — overlapping sessions highlighted in red on the calendar.';
-      __notifications = __notifications || [];
-      __notifications.unshift({
-        id: 'local-conflict',
-        type: 'calendar_conflict',
-        severity: 'error',
-        title: 'Scheduling conflict detected',
-        message: msg,
-        status: 'unread',
-        relatedEntityType: 'calendar',
-        createdAt: new Date().toISOString(),
-      });
-      updateNotificationBadge();
-    }
-  } else {
-    // Remove stale local conflict notification if resolved
-    if (window.__notifications) {
-      window.__notifications = window.__notifications.filter(function(n) { return n.id !== 'local-conflict'; });
-      updateNotificationBadge();
-    }
+  if (window.__notifications && window.__notifications.some(function(n) { return n.id === 'local-conflict'; })) {
+    window.__notifications = window.__notifications.filter(function(n) { return n.id !== 'local-conflict'; });
+    if (typeof updateNotificationBadge === 'function') updateNotificationBadge();
   }
 }
 

@@ -3096,27 +3096,34 @@ describe('Smart Booking review fixes (10 Oct 2026)', () => {
     const w = dom.window;
     w.eval(fnSrc('function showToast('));
     const RED = 'rgb(194, 65, 46)';
+    // News goes to the hidden read-out region (7 Dec 2026: no black box on screen);
+    // a failure is the red, visible toast.
     const show = (...args) => {
+      // Each call on its own: the last toast faded, nothing read out yet.
+      const t0 = w.document.getElementById('admin-toast'); if (t0) t0.style.opacity = '0';
+      const s0 = w.document.getElementById('admin-toast-sr'); if (s0) s0.textContent = '';
       w.showToast(...args);
       const t = w.document.getElementById('admin-toast');
-      const sub = t.querySelector('div');
-      return { text: t.childNodes[0].textContent, sub: sub ? sub.textContent : '', red: t.style.background === RED, z: t.style.zIndex };
+      const sr = w.document.getElementById('admin-toast-sr');
+      const red = t.style.background === RED && t.style.opacity === '1';
+      if (red) { const sub = t.querySelector('div'); return { text: t.childNodes[0].textContent, sub: sub ? sub.textContent : '', red: true, z: t.style.zIndex }; }
+      return { said: sr ? sr.textContent : '', red: false, shown: t.style.opacity === '1' && t.style.background !== RED };
     };
     try {
       expect(show('Ann Smith added', 'Saved in the portal calendar'))
-        .toEqual({ text: 'Ann Smith added', sub: 'Saved in the portal calendar', red: false, z: '99999' });
+        .toEqual({ said: 'Ann Smith added. Saved in the portal calendar', red: false, shown: false });
       expect(show('Appointment not saved', 'Overlaps another booking', 'warn'))
         .toMatchObject({ sub: 'Overlaps another booking', red: true });
       expect(show('Error', 'Could not remove document.', 'error')).toMatchObject({ red: true });
-      expect(show('Employees', 'Loaded', 'info')).toMatchObject({ sub: 'Loaded', red: false });
+      expect(show('Employees', 'Loaded', 'info')).toMatchObject({ said: 'Employees. Loaded', red: false, shown: false });
       // The boolean shape (onboarding, interview, undo, suspend…) is unchanged:
       // never a "true" subtitle.
       expect(show('Could not undo', true)).toEqual({ text: 'Could not undo', sub: '', red: true, z: '99999' });
-      expect(show('Saved', false)).toMatchObject({ sub: '', red: false });
-      expect(show('Welcome', '', 'info')).toMatchObject({ sub: '', red: false });
-      // A later toast never keeps the previous one's second line.
-      show('First', 'a second line');
-      expect(show('Second')).toMatchObject({ text: 'Second', sub: '' });
+      expect(show('Saved', false)).toMatchObject({ said: 'Saved', red: false });
+      expect(show('Welcome', '', 'info')).toMatchObject({ said: 'Welcome', red: false });
+      // A later failure never keeps the previous one's second line.
+      show('First', 'a second line', 'warn');
+      expect(show('Second', true)).toMatchObject({ text: 'Second', sub: '' });
     } finally { w.close(); }
   });
 

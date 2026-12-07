@@ -157,9 +157,17 @@ router.get('/api/invoicing/live', safe(async (req, res) => {
 }));
 
 // The split screen: re-price the events just moved or edited beside an invoice, now.
+// Every calendar save does the same (owner, 7 Dec 2026: invoices follow the calendar
+// instantly), sent with source 'calendar': then the auto-drafts switch is honoured
+// and work that has not happened yet is skipped, as the background worker does.
 router.post('/api/invoicing/reprice-events', safe(async (req, res) => {
   const ids = Array.isArray(req.body && req.body.eventIds) ? req.body.eventIds : [];
-  res.json(await RJ.repriceNow({ pool, orgId: orgId(req), eventIds: ids }));
+  const fromCalendar = req.body && req.body.source === 'calendar';
+  if (fromCalendar) {
+    const st = await Settings.ensureSettings(pool, orgId(req));
+    if (st.autoDraftsEnabled === false) return res.json({ invoices: [], flagged: [], skipped: 'auto_drafts_off' });
+  }
+  res.json(await RJ.repriceNow({ pool, orgId: orgId(req), eventIds: ids, onlyStarted: fromCalendar }));
 }));
 
 // Adjust travel (migration 106): one day — its calendar, its invoices, and the

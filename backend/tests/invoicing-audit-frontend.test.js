@@ -69,7 +69,10 @@ test('B1: a quick-fix field of spaces is refused in red; nothing is sent', () =>
 test('B2/B5: a live update or a finished fix job never folds a card being worked on; the list catches up when it closes', () => {
   expect(fn('function attnBusy()')).toContain('.inv-attn-card.expanded');
   const r = fn('function refreshAttention()');
-  expect(r).toContain('if (attnBusy()) { state.attnStale = true; closeIfFixedElsewhere(); return; }');
+  // 7 Dec 2026: the list is diffed — a fixed item (even the open card's) completes and folds
+  // away at once; new items wait while a card is being worked on.
+  expect(r).toContain('gone.forEach(function (id) { completeIssue(id); });');
+  expect(r).toContain('if (attnBusy()) { state.attnStale = true; return; }');
   expect(fn('function onInvoicingUpdated(p)')).toContain("else if (el && state.section === 'attention') refreshAttention();");
   expect(fn('function onInvoicingUpdated(p)')).not.toContain('renderAttention(el)');
   expect(fn('function watchJob(jobId, ui)')).toContain('refreshAttention();');

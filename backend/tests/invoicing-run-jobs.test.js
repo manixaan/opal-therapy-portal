@@ -80,7 +80,7 @@ describe('calendar → invoice wake-ups (audit C302)', () => {
     const now = new Date('2026-12-07T01:00:10.000Z');
     const q = jest.fn();
     q.mockResolvedValueOnce({ rows: [{ next: new Date('2026-12-07T01:00:09.500Z') }] });
-    expect(await RJ.nextDirtyWakeMs({ pool: { query: q }, now })).toBe(1500 - 500 + 250);
+    expect(await RJ.nextDirtyWakeMs({ pool: { query: q }, now })).toBe(Math.max(RJ.DIRTY_SETTLE_MS - 500 + 250, 250));
     expect(q.mock.calls[0][0]).toMatch(/changed_at > \$1/);
     q.mockResolvedValueOnce({ rows: [{ next: null }] });
     expect(await RJ.nextDirtyWakeMs({ pool: { query: q }, now })).toBeNull();
@@ -106,21 +106,23 @@ describe('calendar → invoice wake-ups (audit C302)', () => {
       },
     };
     const ticks = [];
-    const tick = async () => { ticks.push(Date.now()); const settled = Date.now() - 1500; pending = pending.filter(t => t > settled); };
+    const S = RJ.DIRTY_SETTLE_MS;
+    const tick = async () => { ticks.push(Date.now()); const settled = Date.now() - S; pending = pending.filter(t => t > settled); };
     const t0 = Date.now();
     RJ.startCalendarSync({ pool, tick, fallbackMs: 60000 });
     await Promise.resolve(); await Promise.resolve();
     // The start-up tick, then quiet.
-    await jest.advanceTimersByTimeAsync(2000);
+    await jest.advanceTimersByTimeAsync(S + 500);
     expect(ticks).toHaveLength(1);
-    // A change and its notify; a second change 1 s later (its notify finds the timer already set).
+    // A change and its notify; a second one two thirds of a settle later (its notify finds the timer already set).
+    const gap = Math.round(S * 2 / 3);
     pending.push(Date.now()); listeners.notification({ channel: 'invoicing_dirty' });
-    await jest.advanceTimersByTimeAsync(1000);
+    await jest.advanceTimersByTimeAsync(gap);
     pending.push(Date.now()); listeners.notification({ channel: 'invoicing_dirty' });
-    await jest.advanceTimersByTimeAsync(800);     // first wake-up: only the first change has settled
+    await jest.advanceTimersByTimeAsync(S + 250 - gap + 10);   // first wake-up: only the first change has settled
     expect(ticks).toHaveLength(2);
     expect(pending).toHaveLength(1);
-    await jest.advanceTimersByTimeAsync(1500);    // the second change settles → its own wake-up
+    await jest.advanceTimersByTimeAsync(S);                    // the second change settles → its own wake-up
     expect(ticks).toHaveLength(3);
     expect(pending).toHaveLength(0);
     expect(ticks[2] - t0).toBeLessThan(6000);

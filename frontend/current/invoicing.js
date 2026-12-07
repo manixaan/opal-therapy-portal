@@ -327,7 +327,7 @@
       var prevOpen = state.overview && state.overview.counts ? state.overview.counts.open_issues : null;
       state.overview = o;
       // The open-item count moved while a card is open: it may be that card's item (audit B102).
-      if (prevOpen != null && o.counts && o.counts.open_issues !== prevOpen && state.section === 'attention' && attnBusy()) closeIfFixedElsewhere();
+      if (prevOpen != null && o.counts && o.counts.open_issues !== prevOpen && state.section === 'attention') refreshAttention();
       state.practitioners = o.practitioners || [];
       var c = o.counts || {};
       var cards = [
@@ -587,7 +587,6 @@
     var f = state.filters, b = blankFilters();
     return Object.keys(b).some(function (k) { return k !== 'sort' && k !== 'dir' && k !== 'status' && f[k] !== b[k]; });
   }
-  function opt(v, label, cur) { return '<option value="' + esc(v) + '"' + (String(cur || '') === String(v) ? ' selected' : '') + '>' + esc(label) + '</option>'; }
   function filterBarHtml() {
     var f = state.filters, n = moreCount();
     return '<div class="inv-filters">' +
@@ -1656,7 +1655,7 @@
         var y = window.scrollY, del0 = section();
         invalidateDetail(state.invoiceId);
         if (del0) renderInvoiceDetail(del0, state.invoiceId, { quiet: true, fresh: true }).then(function () { window.scrollTo(0, y); }).catch(function () {});
-      } else if (state.section === 'attention') { removeIssueRow(i.id); flushAttention(); }
+      } else if (state.section === 'attention') { completeIssue(i.id); setTimeout(flushAttention, COMPLETE_MS + 300); }
     } catch (e) { btn.disabled = false; if (msg) msg.innerHTML = '<div class="inv-error" role="alert">' + esc(e.message) + '</div>'; }
   }
 
@@ -1668,31 +1667,57 @@
   function attnBusy() {
     return !!(document.querySelector('#view-invoicing .inv-attn-card.expanded') || (state.qf && document.getElementById('inv-qf-form')));
   }
+  /* The list follows the server at once (owner, 7 Dec 2026): items fixed anywhere —
+     here, on the calendar, by someone else — say "Completed" and fold away; new ones
+     appear. A card being worked on is never redrawn under the person (audit B2): if
+     its own item was fixed it completes too, otherwise new items wait until it closes. */
+  var attnSync = { busy: false, again: false };
   function refreshAttention() {
     if (state.section !== 'attention' || state.invoiceId) return;
-    if (attnBusy()) { state.attnStale = true; closeIfFixedElsewhere(); return; }
-    state.attnStale = false;
-    var el = section(); if (el) renderAttention(el).catch(function () {});
-  }
-  /* The card being worked on was fixed somewhere else — the NF2F answer dialog,
-     the calendar beside the list, another person: it is no longer open on the
-     server, so it closes and the list catches up with the badge (audit B102).
-     A card whose item is still open is left alone (audit B2). */
-  var fixedCheck = null;
-  function closeIfFixedElsewhere() {
-    var card = document.querySelector('#view-invoicing .inv-attn-card.expanded');
-    var id = card ? card.getAttribute('data-id') : (state.qf && state.qf.issue ? String(state.qf.issue.id) : null);
-    if (!id || fixedCheck) return;
-    fixedCheck = get('/issues').then(function (r) {
+    if (attnSync.busy) { attnSync.again = true; return; }
+    attnSync.busy = true;
+    get('/issues').then(function (r) {
       if (state.section !== 'attention' || state.invoiceId) return;
-      if ((r.issues || []).some(function (x) { return String(x.id) === String(id); })) return;
-      if (state.qf && !state.qf.host && document.getElementById('inv-qf-form')) closeModal();
-      collapseAttn();
-      state.qf = null;
+      var el = section(); if (!el) return;
+      var open = {};
+      (r.issues || []).forEach(function (i) { open[String(i.id)] = i; });
+      var shown = {};
+      el.querySelectorAll('.inv-attn-row[data-id]').forEach(function (row) { shown[row.getAttribute('data-id')] = row; });
+      var gone = Object.keys(shown).filter(function (id) { return !open[id]; });
+      var added = Object.keys(open).some(function (id) { return !shown[id]; });
+      gone.forEach(function (id) { completeIssue(id); });
+      if (!added) { state.attnStale = false; return; }
+      if (attnBusy()) { state.attnStale = true; return; }
       state.attnStale = false;
-      var el = section(); if (el) renderAttention(el).catch(function () {});
-      toast('Fixed', 'That item was resolved — the list is up to date');
-    }).catch(function () { /* the next update checks again */ }).finally(function () { fixedCheck = null; });
+      // After the completed rows have folded away, draw the list with the new items.
+      setTimeout(function () {
+        if (state.section !== 'attention' || state.invoiceId || attnBusy()) { state.attnStale = true; return; }
+        var el2 = section(); if (el2) renderAttention(el2, r).catch(function () {});
+      }, gone.length ? COMPLETE_MS + 260 : 0);
+    }).catch(function () { /* the next update tries again */ }).finally(function () {
+      attnSync.busy = false;
+      if (attnSync.again) { attnSync.again = false; refreshAttention(); }
+    });
+  }
+  /* "✓ Completed" on a fixed item, then it folds away. Its open card and quick fix close with it. */
+  var COMPLETE_MS = 1100;
+  function completeIssue(issueId) {
+    var id = String(issueId).replace(/"/g, '');
+    var row = document.querySelector('#view-invoicing .inv-attn-row[data-id="' + id + '"]');
+    if (!row || row.classList.contains('inv-done')) return;
+    if (row.classList.contains('expanded')) {
+      if (state.qf && state.qf.issue && String(state.qf.issue.id) === id) { if (!state.qf.host && document.getElementById('inv-qf-form')) closeModal(); state.qf = null; }
+      collapseAttn();
+    }
+    state.listQuietUntil = Date.now() + COMPLETE_MS + 400;   // nothing lands on a moving row (audit B301)
+    row.classList.add('inv-done');
+    row.setAttribute('aria-label', 'Completed');
+    var badge = document.createElement('div');
+    badge.className = 'inv-done-badge';
+    badge.setAttribute('role', 'status');
+    badge.innerHTML = '<span class="inv-done-pill"><span class="inv-done-tick" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="11"/><path d="m7 12.5 3.2 3.2L17 9"/></svg></span>Completed</span>';
+    row.appendChild(badge);
+    setTimeout(function () { removeIssueRow(id); }, COMPLETE_MS);
   }
   function flushAttention() { if (state.attnStale) refreshAttention(); }
   function collapseAttn() {
@@ -1728,8 +1753,10 @@
   /** Drop a fixed/dismissed item's row in place; the empty message only when none are left. */
   function removeIssueRow(issueId) {
     state.listQuietUntil = Date.now() + 800;   // the rows below move up (audit B301)
-    var b = document.querySelector('#view-invoicing [data-inv="dismiss"][data-id="' + String(issueId).replace(/"/g, '') + '"]');
-    var row = b && (b.closest('.inv-attn-row') || b.closest('tr')); if (!row) return;
+    var qid = String(issueId).replace(/"/g, '');
+    var row = document.querySelector('#view-invoicing .inv-attn-row[data-id="' + qid + '"]');
+    if (!row) { var b = document.querySelector('#view-invoicing [data-inv="dismiss"][data-id="' + qid + '"]'); row = b && (b.closest('.inv-attn-row') || b.closest('tr')); }
+    if (!row) return;
     var day = row.closest('.inv-attn-day'), body = row.parentNode;
     // Out of the counts and lookups now; folded away, then removed (the whole
     // day when it was its last item, so its heading goes with it).
@@ -1981,8 +2008,8 @@
   // one line with Dismiss, the message full width beneath, then its event. The
   // whole card opens the item — its event slides in on the calendar beside the
   // list (wide screens), or its fix opens. Fixes are picked up within seconds.
-  async function renderAttention(el) {
-    var r = await get('/issues');
+  async function renderAttention(el, pre) {
+    var r = pre || await get('/issues');
     if (!r.issues.length) { el.innerHTML = '<div class="inv-panel inv-empty">Nothing needs attention. 🎉</div>'; return; }
     var days = [], byDay = {};
     r.issues.slice().sort(function (a, b) {
@@ -2567,8 +2594,12 @@
        and the invoice on screen redraws with the result. */
     var pending = {}, repTimer = null, repBusy = false;
     function status(text) { var el = document.getElementById('inv-split-status'); if (el) el.textContent = text; }
+    /* Every calendar save re-prices at once (owner, 7 Dec 2026) — not only beside an
+       invoice: for anyone with invoicing access (the live poll has answered), the
+       invoices and Needs attention follow the calendar within a second or two. */
+    function watching() { return on || canInvoice(); }
     function queueReprice(eventId) {
-      if (!on || !eventId || !/^[0-9a-f-]{36}$/i.test(String(eventId))) return;
+      if (!watching() || !eventId || !/^[0-9a-f-]{36}$/i.test(String(eventId))) return;
       pending[String(eventId)] = true;
       clearTimeout(repTimer);
       repTimer = setTimeout(flushReprice, 250);
@@ -2576,21 +2607,24 @@
     async function flushReprice() {
       if (repBusy) { repTimer = setTimeout(flushReprice, 300); return; }
       var ids = Object.keys(pending); pending = {};
-      if (!ids.length || !on) return;
+      if (!ids.length || !watching()) return;
       repBusy = true;
       status('Updating the invoice…');
       try {
-        var r = await post('/reprice-events', { eventIds: ids });
+        // Away from the split screen it is the calendar's own save: the server follows the
+        // auto-drafts switch and skips work that has not happened yet.
+        var r = await post('/reprice-events', on ? { eventIds: ids } : { eventIds: ids, source: 'calendar' });
         var invs = (r && r.invoices) || [];
         onInvoicingUpdated({ invoices: invs, flagged: (r && r.flagged) || [], at: new Date().toISOString() });
         status(invs.length ? 'Invoice updated: ' + invs.map(function (i) { return i.invoice_number + ' ' + money(i.total); }).join(' · ')
           : 'Saved — no invoice changed (not billable yet, or on a finalised invoice: see Needs attention)');
       } catch (e) {
+        if (e && e.status === 403) live.off = true;   // no invoicing access after all: stop asking
         status('Could not update the invoice: ' + (e.message || 'error') + ' — it will catch up within seconds');
       } finally { repBusy = false; }
     }
     // Saved writes to an event, wherever on the calendar they come from.
-    window.addEventListener('opal:session-moved', function (e) { if (on && e.detail && e.detail.dbId) queueReprice(e.detail.dbId); });
+    window.addEventListener('opal:session-moved', function (e) { if (watching() && e.detail && e.detail.dbId) queueReprice(e.detail.dbId); });
     if (typeof window.fetch === 'function' && !window.fetch.__invSplit) {
       var origFetch = window.fetch;
       var wrapped = function (input, init) {
@@ -2598,10 +2632,12 @@
         try {
           var url = typeof input === 'string' ? input : (input && input.url) || '';
           var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-          var m = on && method !== 'GET' && /\/api\/(?:outlook\/)?events\/([0-9a-f-]{36})/i.exec(url);
+          var w = watching();
+          // A category or a note changes no price: no re-price for those.
+          var m = w && method !== 'GET' && !/\/(?:categories|notes)(?:\?|$)/.test(url) && /\/api\/(?:outlook\/)?events\/([0-9a-f-]{36})/i.exec(url);
           if (m) p.then(function (res) { if (res && res.ok) queueReprice(m[1]); }, function () {});
           // A new event booked beside the invoice: price it from the id the save returns.
-          else if (on && method === 'POST' && /\/api\/(?:outlook\/)?events\/?(?:\?|$)/i.test(url)) {
+          else if (w && method === 'POST' && /\/api\/(?:outlook\/)?events\/?(?:\?|$)/i.test(url)) {
             p.then(function (res) {
               if (!res || !res.ok) return;
               res.clone().json().then(function (b) {
@@ -3515,14 +3551,17 @@
   // Invoicing or Calendar tab is on screen. Someone without invoicing access
   // gets 403 once and stops asking.
   var live = { seq: -1, off: false, busy: false, fails: 0, until: 0 };
+  /* Has the server said yes to invoicing for this person (the live poll answered)? */
+  function canInvoice() { return !live.off && live.seq >= 0; }
   function viewOn(id) { var v = document.getElementById(id); return !!(v && v.classList.contains('active')); }
   async function pollLive() {
     if (live.off || live.busy || document.hidden) return;
     var nowMs = Date.now();
     if (nowMs < live.until) return;   // backing off after the server failed
-    // Every 1.5 s beside the calendar (split screen), every 5 s on Invoicing,
-    // every 15 s on the Calendar alone (it only shows a note).
-    var every = split.active() ? 0 : viewOn('view-invoicing') ? 4900 : 14900;
+    // Every 1.5 s on Invoicing (and beside the calendar), every 5 s on the Calendar
+    // alone — its own saves re-price straight away, this only catches other
+    // people's changes and Outlook / Splose (owner, 7 Dec 2026: instant).
+    var every = split.active() || viewOn('view-invoicing') ? 0 : 4900;
     if (live.last && nowMs - live.last < every) return;
     if (!viewOn('view-invoicing') && !viewOn('view-calendar')) return;
     live.last = nowMs;

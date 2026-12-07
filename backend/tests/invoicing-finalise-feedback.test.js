@@ -76,12 +76,12 @@ describe('showToast', () => {
     expect(timers.pop()).toBe(8000);
   });
 
-  test('news is unchanged: dark status line, 3 s (4.5 s with a second line)', () => {
+  test('news is never shown on screen (7 Dec 2026: no black box) — only read out', () => {
     const { w, timers } = load();
-    w.showToast('Invoice finalised');
-    expect(w.document.getElementById('admin-toast').getAttribute('role')).toBe('status');
-    expect(timers.pop()).toBe(3000);
+    const n = timers.length;
     w.showToast('Invoice finalised', 'Number 2135');
-    expect(timers.pop()).toBe(4500);
+    expect(timers.length).toBe(n);   // nothing shown, so nothing to hide later
+    expect(w.document.getElementById('admin-toast').style.opacity).toBe('0');
+    expect(w.document.getElementById('admin-toast-sr').textContent).toBe('Invoice finalised. Number 2135');
   });
 });

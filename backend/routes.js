@@ -2775,6 +2775,68 @@ router.patch('/api/events/:dbId/notes', requireAuth, requireEventUuid, async (re
 });
 
 /**
+ * PATCH /api/events/:dbId/categories   { categories: ["Case management", …] }
+ * Right-click › Categorise (owner, 7 Dec 2026), as in Outlook: the event's
+ * categories set its colour on the calendar and its row in the legend. Only
+ * the categories change — never the booking type, so billing is unaffected.
+ * Saved on the event; mirrored to the Outlook copy when it has one and
+ * portal → Outlook sync allows it (best effort, as the location write-back).
+ * Own events, or an owner/admin of the same practice; read-only refused.
+ */
+router.patch('/api/events/:dbId/categories', requireAuth, requireEventUuid, async (req, res) => {
+  try {
+    if (req.user.role === 'read_only' || req.user.role === 'pre_employee') {
+      return res.status(403).json({ error: 'Your account cannot change bookings' });
+    }
+    const raw = req.body && req.body.categories;
+    if (!Array.isArray(raw) || raw.length > 10 || raw.some(c => typeof c !== 'string')) {
+      return res.status(400).json({ error: 'categories must be a list of up to 10 names' });
+    }
+    const seen = new Set();
+    const categories = [];
+    for (const c of raw) {
+      const name = c.replace(/\s+/g, ' ').trim();
+      if (!name) continue;
+      if (name.length > 60) return res.status(400).json({ error: 'A category name is at most 60 characters' });
+      if (seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      categories.push(name);
+    }
+    const scope = await eventCalendarScope(req, req.params.dbId);
+    const r = await db.pool.query(
+      `UPDATE events SET categories = $3::text[], updated_at = NOW()
+        WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)
+        RETURNING outlook_id`,
+      [req.params.dbId, scope.userId, categories]
+    );
+    if (!r.rows.length) return res.status(404).json({ error: 'Event not found' });
+    await auditForOther(req, scope, 'calendar.event_categories_changed', req.params.dbId, { count: categories.length });
+
+    const outlookId = r.rows[0].outlook_id;
+    let savedToOutlook = false;
+    if (outlookId) {
+      try {
+        const prefs = await require('./sync-preferences').effectiveOrNull(db, scope.userId);
+        if (require('./sync-preferences').allowsLinked(prefs, 'portal_to_outlook')) {
+          const user = await db.getUser(scope.userId);
+          const accessToken = await getValidAccessToken(user);
+          await outlookApi.updateOutlookEvent(accessToken, outlookId, { categories });
+          savedToOutlook = true;
+        }
+      } catch (mirrorErr) {
+        console.warn(`🏷️  Categories saved; Outlook mirror skipped: ${mirrorErr.message}`);
+      }
+    }
+    res.json({ ok: true, categories, savedToOutlook });
+  } catch (err) {
+    if (err && err.status === 404) return res.status(404).json({ error: 'Event not found' });
+    if (err && err.status === 403) return res.status(403).json({ error: 'Not allowed' });
+    console.error('Event categories save error:', err.message);
+    res.status(500).json({ error: 'Could not save the categories' });
+  }
+});
+
+/**
  * PATCH /api/outlook/events/:dbId/location
  * Write the routing address back to the corresponding Outlook event.
  * Also persists the manual_location override to the local DB row so it
