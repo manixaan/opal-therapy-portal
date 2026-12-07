@@ -45,6 +45,14 @@
     return ymdLocal(d);
   }
   function addDays(ymd, n) { var d = new Date(ymd + 'T00:00:00'); d.setDate(d.getDate() + n); return ymdLocal(d); }
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  /** '2026-12-14' → '14 Dec 2026' — the same words the server uses. */
+  function dateLabel(ymd) {
+    var p = String(ymd).slice(0, 10).split('-').map(Number);
+    return p[2] + ' ' + MONTHS[p[1] - 1] + ' ' + p[0];
+  }
+  /** This week's Monday: the practice's (from the server) when known, else this browser's. */
+  function thisWeek() { return state.currentWeekStart || mondayOf(); }
   function dmy(ymd) {
     var d = new Date(String(ymd).slice(0, 10) + 'T00:00:00');
     return isNaN(d) ? '' : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -69,9 +77,14 @@
    * Why this sheet cannot be submitted yet, or null. Mirrors the server's rules
    * (owner decisions 7 Dec 2026) so the button can explain itself; the server
    * enforces them regardless.
+   *   TIMESHEETS-4  a week that has not started yet. `currentWeek` is the
+   *                 practice's (Perth) Monday from the server, not this browser's.
    *   TIMESHEETS-3  0.00 hours in total.
    */
-  function submitProblem(sheet) {
+  function submitProblem(sheet, currentWeek) {
+    if (sheet.future || (currentWeek && String(sheet.weekStart) > currentWeek)) {
+      return 'Only this week and past weeks can be submitted — the week of ' + dateLabel(sheet.weekStart) + ' has not started yet';
+    }
     var t = totals(sheet);
     if (!(t.week > 0)) return 'This timesheet has 0.00 hours — enter your hours before submitting';
     return null;
@@ -79,7 +92,7 @@
 
   // Node (unit tests): the pure helpers only — no DOM here.
   if (typeof document === 'undefined') {
-    if (typeof module !== 'undefined' && module.exports) module.exports = { parseHours: parseHours, totals: totals, fmt: fmt, mondayOf: mondayOf, submitProblem: submitProblem };
+    if (typeof module !== 'undefined' && module.exports) module.exports = { parseHours: parseHours, totals: totals, fmt: fmt, mondayOf: mondayOf, submitProblem: submitProblem, dateLabel: dateLabel };
     return;
   }
 
@@ -101,6 +114,7 @@
       state.activities = r.data.activities || [];
       state.overheadActivities = r.data.overheadActivities || [];
       state.access = r.data.access;
+      if (r.data.currentWeekStart) state.currentWeekStart = r.data.currentWeekStart;
       if (had !== window.TIMESHEET_ACCESS && typeof window.applyNavRoleVisibility === 'function') window.applyNavRoleVisibility();
       return null;
     });
@@ -109,7 +123,7 @@
   // ── Contractor ────────────────────────────────────────────────────────────
   function openMine(weekStart) {
     state.mode = 'mine';
-    state.weekStart = weekStart || state.weekStart || mondayOf();
+    state.weekStart = weekStart || state.weekStart || thisWeek();
     var el = root(); if (!el) return;
     if (!state.sheet) el.innerHTML = '<div class="ts-page"><p class="ts-sub">Loading timesheet…</p></div>';
     return refreshAccess().then(function (loadError) {
@@ -118,6 +132,8 @@
           '<div class="ts-actions"><button class="btn" type="button" data-ts="retry">Try again</button></div></div>';
         return;
       }
+      // TIMESHEETS-4: never ask for a week that has not started yet.
+      if (state.currentWeekStart && state.weekStart > state.currentWeekStart) state.weekStart = state.currentWeekStart;
       if (!window.TIMESHEET_ACCESS) { el.innerHTML = '<div class="ts-page"><p class="ts-sub">Timesheets are not available for your account.</p></div>'; return; }
       if (state.access === 'pending-only') {
         // Full time: only open sheets (pending, or rejected/revoked to amend and resubmit).
@@ -140,13 +156,13 @@
       '<div class="ts-actions"><span class="ts-weeknav">' +
       (state.access === 'full' ? '<button class="btn" type="button" data-ts="prev" aria-label="Previous week">‹</button>' : '') +
       '<span class="ts-weeklabel">Week of ' + esc(dmy(state.weekStart)) + '</span>' +
-      (state.access === 'full' ? '<button class="btn" type="button" data-ts="next" aria-label="Next week">›</button><button class="btn" type="button" data-ts="today">This week</button>' : '') +
+      (state.access === 'full' ? '<button class="btn" type="button" data-ts="next" aria-label="Next week"' + (state.weekStart >= thisWeek() ? ' disabled title="Future weeks open once they start"' : '') + '>›</button><button class="btn" type="button" data-ts="today">This week</button>' : '') +
       '</span></div></div>';
     if (error) html += '<div class="ts-error">' + esc(error) + '</div>';
     if (s) {
       html += '<div class="ts-actions" style="margin-bottom:12px">Status: <span class="ts-status ' + esc(s.status) + '">' + esc(STATUS_LABEL[s.status] || s.status) + '</span>';
       if (s.editable) {
-        var why = submitProblem(s);
+        var why = submitProblem(s, state.currentWeekStart);
         html += '<button class="btn primary" type="button" data-ts="submit" aria-describedby="ts-submit-why"' + (why ? ' disabled' : '') + '>' + (s.status === 'draft' ? 'Submit for approval' : 'Resubmit') + '</button>' +
           '<span class="ts-sub" id="ts-submit-why" data-ts-why' + (why ? '' : ' hidden') + '>' + esc(why || '') + '</span>';
       }
@@ -235,7 +251,7 @@
     var btn = document.querySelector('#ts-root [data-ts="submit"]');
     var why = document.querySelector('#ts-root [data-ts-why]');
     if (!btn) return;
-    var problem = submitProblem(s);
+    var problem = submitProblem(s, state.currentWeekStart);
     btn.disabled = !!problem;
     if (why) { why.textContent = problem || ''; why.hidden = !problem; }
   }
@@ -363,8 +379,8 @@
     var a = b.getAttribute('data-ts');
     var s = state.sheet;
     if (a === 'prev') return openMine(addDays(state.weekStart, -7));
-    if (a === 'next') return openMine(addDays(state.weekStart, 7));
-    if (a === 'today') return openMine(mondayOf());
+    if (a === 'next') { if (state.weekStart >= thisWeek()) return; return openMine(addDays(state.weekStart, 7)); }
+    if (a === 'today') return openMine(thisWeek());
     if (a === 'retry') return openMine(state.weekStart);
     if (a === 'filter') { state.filter = b.getAttribute('data-filter'); return renderReview(); }
     if (a === 'back') return openReview();
@@ -386,7 +402,7 @@
     }
     if (a === 'submit') {
       if (state.saving) { toast('Still saving — try again in a moment', true); return; }
-      var problem = submitProblem(s);
+      var problem = submitProblem(s, state.currentWeekStart);
       if (problem) { toast(problem, true); return; }
       return confirmIt('Submit ' + fmt(totals(s).week) + ' hours for the week of ' + dmy(s.weekStart) + ' for approval?').then(function (yes) {
         if (!yes) return;

@@ -147,6 +147,43 @@ describe.each(ROUNDS)('round %i — contractor buttons', () => {
     expect(FRONT.submitProblem(SHEET())).toBeNull();
   });
 
+  test('DECISION TIMESHEETS-4 (7 Dec) the practice week from the server bounds the week picker: no Next past this week, This week = the server\'s Monday', async () => {
+    const app = boot({ role: 'therapist', routes: {
+      'GET /api/timesheets/me': [200, { access: 'full', currentWeekStart: '2026-11-09', activities: ['Admin'], overheadActivities: ['Admin'], timesheets: [] }],
+      'GET /api/timesheets/me/week': (o) => [200, { timesheet: SHEET() }],
+    } });
+    await flush();
+    await app.w.Timesheets.open(); await flush();
+    // Opens on the practice's week, whatever the browser's clock says.
+    expect(app.calls.filter(c => c.url.startsWith('/api/timesheets/me/week')).pop().url).toBe('/api/timesheets/me/week?date=2026-11-09');
+    const next = () => app.root().querySelector('button[data-ts="next"]');
+    expect(next().disabled).toBe(true);
+    const before = app.calls.length;
+    next().disabled = false; click(app.w, 'button[data-ts="next"]'); await flush();
+    expect(app.calls.slice(before).some(c => c.url.includes('date=2026-11-16'))).toBe(false);
+    click(app.w, 'button[data-ts="prev"]'); await flush();
+    expect(app.calls.filter(c => c.url.startsWith('/api/timesheets/me/week')).pop().url).toBe('/api/timesheets/me/week?date=2026-11-02');
+    expect(next().disabled).toBe(false);
+    click(app.w, 'button[data-ts="today"]'); await flush();
+    expect(app.calls.filter(c => c.url.startsWith('/api/timesheets/me/week')).pop().url).toBe('/api/timesheets/me/week?date=2026-11-09');
+  });
+
+  test('DECISION TIMESHEETS-4 a future sheet: Submit is disabled and names the week', async () => {
+    const FRONT = require('../../frontend/current/timesheets.js');
+    const msg = 'Only this week and past weeks can be submitted — the week of 16 Nov 2026 has not started yet';
+    expect(FRONT.submitProblem(SHEET({ weekStart: '2026-11-16' }), '2026-11-09')).toBe(msg);
+    expect(FRONT.submitProblem(SHEET({ weekStart: '2026-11-16', future: true }))).toBe(msg);
+    expect(FRONT.submitProblem(SHEET({ weekStart: '2026-11-09' }), '2026-11-09')).toBeNull();
+    const app = boot({ role: 'therapist', routes: {
+      'GET /api/timesheets/me': [200, { access: 'full', currentWeekStart: '2026-11-09', activities: [], overheadActivities: [], timesheets: [] }],
+      'GET /api/timesheets/me/week': [200, { timesheet: SHEET({ weekStart: '2026-11-16', future: true, status: 'rejected' }) }],
+    } });
+    await flush();
+    await app.w.Timesheets.open(); await flush();
+    expect(app.root().querySelector('button[data-ts="submit"]').disabled).toBe(true);
+    expect(app.root().querySelector('[data-ts-why]').textContent).toBe(msg);
+  });
+
   test('FIXED TIMESHEETS-1 full time (pending-only): the tab opens her rejected sheet, shows the reason and offers Resubmit', async () => {
     const app = boot({ role: 'therapist', routes: {
       'GET /api/timesheets/me': [200, { access: 'pending-only', activities: [], overheadActivities: [], timesheets: [

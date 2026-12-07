@@ -108,6 +108,30 @@ function weekStartOf(date, now = new Date()) {
   return monday < MIN_WEEK_START || monday > MAX_WEEK_START ? null : monday;
 }
 
+/** The Monday of this week in the practice's time zone (Perth). */
+function currentWeekStart(now = new Date()) { return weekStartOf(null, now); }
+
+/**
+ * TIMESHEETS-4 (owner decision 7 Dec 2026): only this week and past weeks may
+ * be opened, changed or submitted. "This week" is the Perth week, whatever
+ * the server's or the browser's own clock zone.
+ */
+function isFutureWeek(weekStart, now = new Date()) {
+  return String(weekStart).slice(0, 10) > currentWeekStart(now);
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** '2026-12-14' → '14 Dec 2026'. */
+function dateLabel(ymd) {
+  const [y, m, d] = String(ymd).slice(0, 10).split('-').map(Number);
+  return `${d} ${MONTHS[m - 1]} ${y}`;
+}
+
+/** The refusal for a week that has not started yet; `verb` is opened / changed / submitted. */
+function futureWeekError(weekStart, verb) {
+  return { status: 400, code: 'future_week', error: `Only this week and past weeks can be ${verb} — the week of ${dateLabel(weekStart)} has not started yet` };
+}
+
 /** Perth local date (YYYY-MM-DD) of a UTC timestamp. */
 function perthDate(ts) {
   const ms = ts instanceof Date ? ts.getTime() : Date.parse(String(ts).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(ts)) ? '' : 'Z'));
@@ -216,7 +240,7 @@ function buildAutoLines(events, legs, weekStart) {
  * activities beneath, then Overheads, then the totals row. Totals are the sum
  * of the 2 dp cells as shown, so a day total always equals its column.
  */
-function shapeSheet(sheet, lines) {
+function shapeSheet(sheet, lines, now = new Date()) {
   const order = a => { const i = ACTIVITIES.indexOf(a); return i < 0 ? 99 : i; };
   const toLine = l => {
     const hours = (l.hours || []).map(r2);
@@ -251,6 +275,7 @@ function shapeSheet(sheet, lines) {
     days: DAYS.map((d, i) => ({ label: d, date: iso(Date.parse(ws + 'T00:00:00Z') + i * DAY_MS) })),
     status: sheet.status,
     editable: EDITABLE.has(sheet.status),
+    future: ws > currentWeekStart(now),
     ownerComment: sheet.owner_comment || null,
     submittedAt: sheet.submitted_at || null, decidedAt: sheet.decided_at || null, revokedAt: sheet.revoked_at || null,
     clients: clientList, overheads: overheadLines,
@@ -457,10 +482,12 @@ async function deleteLine(q, sheet, lineId) {
 /**
  * PURE — why this shaped sheet may not be submitted, or null when it may.
  * Owner decisions 7 Dec 2026:
+ *   TIMESHEETS-4  a week that has not started yet (Perth) cannot be submitted.
  *   TIMESHEETS-3  a sheet with 0.00 hours in total cannot be submitted.
  * Returns { status, code, error } in the routes' error shape.
  */
-function submitProblem(shapedSheet) {
+function submitProblem(shapedSheet, now = new Date()) {
+  if (shapedSheet && isFutureWeek(shapedSheet.weekStart, now)) return futureWeekError(shapedSheet.weekStart, 'submitted');
   const t = shapedSheet && shapedSheet.totals;
   if (!t || !(r2(t.week) > 0)) {
     return { status: 400, code: 'empty_timesheet', error: 'This timesheet has 0.00 hours — enter your hours before submitting' };
@@ -499,7 +526,7 @@ async function transition(q, sheet, action, actorId, { comment } = {}) {
 
 module.exports = {
   ACTIVITIES, OVERHEAD_ACTIVITIES, STATUSES, EDITABLE, OPEN_STATUSES, TRANSITIONS, DAYS,
-  weekStartOf, perthDate, parseHours, minutesToHours, activityOf, clientsOf,
+  weekStartOf, currentWeekStart, isFutureWeek, futureWeekError, dateLabel, perthDate, parseHours, minutesToHours, activityOf, clientsOf,
   buildAutoLines, shapeSheet, accessLevel,
   loadPerson, openWeek, refreshIfEditable, sheetById, shaped, listForUser, listForReview,
   setCell, addLine, deleteLine, transition, submitProblem,

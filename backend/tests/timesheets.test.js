@@ -47,6 +47,22 @@ describe('week', () => {
     expect(TS.weekStartOf('0001-01-01')).toBe('0001-01-01'); // a Monday
     expect(TS.weekStartOf('0001-01-07')).toBe('0001-01-01');
   });
+
+  test('TIMESHEETS-4: "this week" is the Perth week — the Monday turns at 00:00 Perth (16:00 UTC Sunday)', () => {
+    const sunLate = new Date('2026-12-06T15:59:00Z'); // Sunday 23:59 in Perth
+    const monEarly = new Date('2026-12-06T16:00:00Z'); // Monday 00:00 in Perth, still Sunday in UTC
+    expect(TS.currentWeekStart(sunLate)).toBe('2026-11-30');
+    expect(TS.currentWeekStart(monEarly)).toBe('2026-12-07');
+    expect(TS.isFutureWeek('2026-12-07', sunLate)).toBe(true);
+    expect(TS.isFutureWeek('2026-12-07', monEarly)).toBe(false);
+    expect(TS.isFutureWeek('2026-11-30', sunLate)).toBe(false);
+    expect(TS.isFutureWeek('2999-01-07', monEarly)).toBe(true);
+    expect(TS.futureWeekError('2026-12-14', 'opened')).toEqual({ status: 400, code: 'future_week',
+      error: 'Only this week and past weeks can be opened — the week of 14 Dec 2026 has not started yet' });
+    const shaped = TS.shapeSheet({ id: 'x', user_id: 'u', week_start: '2026-12-07', status: 'draft' }, [], sunLate);
+    expect(shaped.future).toBe(true);
+    expect(TS.submitProblem(shaped, sunLate)).toMatchObject({ code: 'future_week' });
+  });
 });
 
 describe('auto-fill (T1, T2)', () => {

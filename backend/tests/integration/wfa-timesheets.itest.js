@@ -53,6 +53,12 @@ const asContractor = id => db.pool.query(`UPDATE users SET employment_type = 'co
 const WEEKS = { 1: '2026-11-02', 2: '2026-11-09', 3: '2026-11-16' };
 const utc = (date, hm) => new Date(`${date}T${hm}:00+08:00`).toISOString();
 const plusDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+/** This week's Monday in Perth (UTC+8, no daylight saving) — computed here, not borrowed from the code under test. */
+function perthMonday() {
+  const perth = new Date(Date.now() + 8 * 3600000);
+  const day = perth.toISOString().slice(0, 10);
+  return plusDays(day, -((perth.getUTCDay() + 6) % 7));
+}
 
 async function block(user, { date, start = '09:00', minutes = 60, type = 'therapy', status = 'confirmed', booking }) {
   const s = utc(date, start);
@@ -630,13 +636,63 @@ describe.each(ROUNDS)('round %i — edge input and open questions', (round) => {
     expect((await statusOf(id)).status).toBe('revoked');
   });
 
-  test('DECISION TIMESHEETS-4 a future week (and a far-future one) can be opened and submitted before it happens', async () => {
-    const far = await openWeek(hui.agent, '2999-01-07');
-    expect(far.status).toBe('draft');
-    expect(new Date(far.weekStart + 'T00:00:00Z').getUTCDay()).toBe(1);
-    const fl = (await hui.agent.post(`/api/timesheets/${far.id}/lines`).send({ activity: 'Admin' })).body.lineId;
-    await hui.agent.put(`/api/timesheets/${far.id}/lines/${fl}/days/0`).send({ hours: 1 }).expect(200);
-    expect((await hui.agent.post(`/api/timesheets/${far.id}/submit`)).status).toBe(200);
+  test('DECISION TIMESHEETS-4 (owner decision 7 Dec) this week and past weeks open; a future week (and 2999) is refused 400 and nothing is created', async () => {
+    const THIS = perthMonday();
+    const NEXT = plusDays(THIS, 7);
+    for (const d of [THIS, plusDays(THIS, 6), WEEK]) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
+      expect(r.status).toBe(200);
+    }
+    for (const d of [NEXT, plusDays(NEXT, 3), '2999-01-07']) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
+      expect(r.status).toBe(400);
+      expect(r.body.code).toBe('future_week');
+      expect(r.body.error).toMatch(/^Only this week and past weeks can be opened — the week of \d{1,2} [A-Z][a-z]{2} \d{4} has not started yet$/);
+    }
+    const { rows } = await db.pool.query(`SELECT week_start::text AS w FROM timesheets WHERE user_id = $1 AND week_start > $2::date`, [hui.user.id, THIS]);
+    expect(rows).toEqual([]);
+    expect((await hui.agent.get('/api/timesheets/me')).body.currentWeekStart).toBe(THIS);
+  });
+
+  test('DECISION TIMESHEETS-4 the current week can be filled in and submitted', async () => {
+    const { id } = await submitted(perthMonday(), 2);
+    expect((await statusOf(id)).status).toBe('pending');
+  });
+
+  test('DECISION TIMESHEETS-4 a future sheet stored before the rule: she cannot open, change or submit it; the owner can still look; a pending one can be revoked', async () => {
+    const NEXT = plusDays(perthMonday(), 7);
+    const seed = async (status) => {
+      const { rows: [t] } = await db.pool.query(
+        `INSERT INTO timesheets (organisation_id, user_id, week_start, status) VALUES ($1, $2, $3, $4) RETURNING id`,
+        [org.id, hui.user.id, status === 'pending' ? plusDays(NEXT, 7) : NEXT, status]);
+      const { rows: [l] } = await db.pool.query(
+        `INSERT INTO timesheet_lines (timesheet_id, activity, source, hours) VALUES ($1, 'Admin', 'manual', '{2,0,0,0,0,0,0}') RETURNING id`, [t.id]);
+      return { id: t.id, lineId: l.id };
+    };
+    const draft = await seed('rejected');
+    const r = await hui.agent.get(`/api/timesheets/${draft.id}`);
+    expect(r.status).toBe(400);
+    expect(r.body.code).toBe('future_week');
+    const put = await hui.agent.put(`/api/timesheets/${draft.id}/lines/${draft.lineId}/days/0`).send({ hours: 1 });
+    expect(put.status).toBe(400);
+    expect(put.body.error).toMatch(/can be changed/);
+    expect((await hui.agent.post(`/api/timesheets/${draft.id}/lines`).send({ activity: 'Admin' })).status).toBe(400);
+    expect((await hui.agent.delete(`/api/timesheets/${draft.id}/lines/${draft.lineId}`)).status).toBe(400);
+    // Amend / resubmit: a rejected future sheet cannot be resubmitted.
+    const sub = await hui.agent.post(`/api/timesheets/${draft.id}/submit`);
+    expect(sub.status).toBe(400);
+    expect(sub.body.code).toBe('future_week');
+    expect(sub.body.error).toMatch(/can be submitted/);
+    expect((await statusOf(draft.id)).status).toBe('rejected');
+    const { rows: [h] } = await db.pool.query(`SELECT hours::float8[] AS hours FROM timesheet_lines WHERE id = $1`, [draft.lineId]);
+    expect(h.hours).toEqual([2, 0, 0, 0, 0, 0, 0]);
+    const ov = await owner.agent.get(`/api/timesheets/${draft.id}`);
+    expect(ov.status).toBe(200);
+    expect(ov.body.timesheet.future).toBe(true);
+    const pend = await seed('pending');
+    expect((await hui.agent.post(`/api/timesheets/${pend.id}/revoke`)).status).toBe(200);
+    expect((await hui.agent.post(`/api/timesheets/${pend.id}/submit`)).status).toBe(400);
+    expect((await statusOf(pend.id)).status).toBe('revoked');
   });
 
   test('DECISION TIMESHEETS-5 one day can total more than 24 hours across lines', async () => {
@@ -700,13 +756,17 @@ describe.each(ROUNDS)('round %i — retest 1: week-date upper boundary', () => {
 // RETEST round 2 (TIMESHEETS-R1-1 fix ec0eee1): exact edges + a whole lifecycle
 // on the first and last openable weeks, with an event on each edge day.
 describe.each(ROUNDS)('round %i — retest 2: week-date edges exact', () => {
-  test('R2 exact edges: 0001-01-01..07 and 9999-12-20..26 open; 9999-12-27..31 and year 0 are 400; never 500', async () => {
-    const open = { '0001-01-01': '0001-01-01', '0001-01-07': '0001-01-01', '0001-01-08': '0001-01-08',
-      '9999-12-19': '9999-12-13', '9999-12-20': '9999-12-20', '9999-12-26': '9999-12-20' };
+  // TIMESHEETS-4 (7 Dec): year-9999 weeks are future weeks now — 400 future_week, still never 500.
+  test('R2 exact edges: 0001-01-01..07 open; 9999-12-19..26 are future (400 future_week); 9999-12-27..31 and year 0 are 400; never 500', async () => {
+    const open = { '0001-01-01': '0001-01-01', '0001-01-07': '0001-01-01', '0001-01-08': '0001-01-08' };
     for (const [d, ws] of Object.entries(open)) {
       const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
       expect([d, r.status]).toEqual([d, 200]);
       expect(r.body.timesheet.weekStart).toBe(ws);
+    }
+    for (const d of ['9999-12-19', '9999-12-20', '9999-12-26']) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
+      expect([d, r.status, r.body.code]).toEqual([d, 400, 'future_week']);
     }
     for (const d of ['9999-12-27', '9999-12-31', '0000-12-31']) {
       const r = await hui.agent.get(`/api/timesheets/me/week?date=${d}`);
@@ -714,10 +774,9 @@ describe.each(ROUNDS)('round %i — retest 2: week-date edges exact', () => {
     }
   });
 
-  test('R2 lifecycle on the edge weeks: add line, hours, submit, owner sees and approves', async () => {
+  test('R2 lifecycle on the first week (the last week, 9999, is a future week since TIMESHEETS-4): add line, hours, submit, owner sees and approves', async () => {
     await block(hui.user, { date: '0001-01-01', minutes: 60 });
-    await block(hui.user, { date: '9999-12-26', minutes: 60 });
-    for (const wk of ['0001-01-01', '9999-12-20']) {
+    for (const wk of ['0001-01-01']) {
       const d = await submitted(wk, 2);
       const rv = await owner.agent.get('/api/timesheets/review');
       expect(rv.status).toBe(200);
@@ -741,17 +800,18 @@ describe.each(ROUNDS)('round %i — F1 full time with several open sheets', (rou
 
   test('F1 rejected + pending + draft: only the two open ones reach her; she edits/adds/removes lines on the rejected one; draft stays closed; access ends when both are approved', async () => {
     const a = await submitted(WEEK);                       // will be rejected
-    const b = await submitted(plusDays(WEEK, 21));         // stays pending
-    const c = await draftWithAdmin(plusDays(WEEK, 42));    // a draft from contractor days
+    // Earlier weeks, never future ones (TIMESHEETS-4, 7 Dec).
+    const b = await submitted(plusDays(WEEK, -21));        // stays pending
+    const c = await draftWithAdmin(plusDays(WEEK, -42));    // a draft from contractor days
     await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
     await owner.agent.post(`/api/timesheets/${a.id}/reject`).send({ comment: 'Fix it' }).expect(200);
     const me = (await hui.agent.get('/api/timesheets/me')).body;
     expect(me.access).toBe('pending-only');
     expect(me.timesheets.map(t => t.id).sort()).toEqual([a.id, b.id].sort());
     expect((await hui.agent.get(`/api/timesheets/me/week?date=${WEEK}`)).body.timesheet.id).toBe(a.id);
-    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, 21)}`)).body.timesheet).toMatchObject({ id: b.id, status: 'pending', editable: false });
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, -21)}`)).body.timesheet).toMatchObject({ id: b.id, status: 'pending', editable: false });
     // The draft is not open: no view, no edit, no submit, no week open.
-    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, 42)}`)).status).toBe(403);
+    expect((await hui.agent.get(`/api/timesheets/me/week?date=${plusDays(WEEK, -42)}`)).status).toBe(403);
     expect((await hui.agent.get(`/api/timesheets/${c.id}`)).status).toBe(403);
     expect((await hui.agent.put(`/api/timesheets/${c.id}/lines/${c.lineId}/days/0`).send({ hours: 5 })).status).toBe(403);
     expect((await hui.agent.post(`/api/timesheets/${c.id}/submit`)).status).toBe(403);

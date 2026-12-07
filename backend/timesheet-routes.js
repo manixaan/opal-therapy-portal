@@ -5,7 +5,8 @@
  *
  * Therapist (her own sheets only; the Contractor / Full time switch decides access):
  *   GET    /api/timesheets/me                       { access, timesheets[] }
- *   GET    /api/timesheets/me/week?date=YYYY-MM-DD  open (create + refill) that week — Contractor; Full time only an open sheet
+ *   GET    /api/timesheets/me/week?date=YYYY-MM-DD  open (create + refill) that week — Contractor; Full time only an open sheet;
+ *                                                    never a week that has not started yet (Perth) — TIMESHEETS-4
  *   GET    /api/timesheets/:id                      one sheet (hers; the owner may open any)
  *   PUT    /api/timesheets/:id/lines/:lineId/days/:day   { hours }
  *   POST   /api/timesheets/:id/lines                { clientId|null, activity }
@@ -91,7 +92,7 @@ router.get('/api/timesheets/me', safe(async (req, res) => {
   const me = await TS.loadPerson(db.pool, req.user.id);
   if (!me || me.access === 'none') return res.json({ access: 'none', timesheets: [] });
   const timesheets = await TS.listForUser(db.pool, me.id, me.access === 'pending-only' ? { statuses: TS.OPEN_STATUSES } : {});
-  res.json({ access: me.access, activities: TS.ACTIVITIES, overheadActivities: TS.OVERHEAD_ACTIVITIES, timesheets });
+  res.json({ access: me.access, currentWeekStart: TS.currentWeekStart(), activities: TS.ACTIVITIES, overheadActivities: TS.OVERHEAD_ACTIVITIES, timesheets });
 }));
 
 router.get('/api/timesheets/me/week', safe(async (req, res) => {
@@ -99,6 +100,9 @@ router.get('/api/timesheets/me/week', safe(async (req, res) => {
   if (!me || me.access === 'none') return res.status(403).json({ error: 'Timesheets are not available for your account' });
   const weekStart = TS.weekStartOf(req.query.date);
   if (!weekStart) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  // TIMESHEETS-4: a week that has not started yet (Perth) never opens — not even an
+  // existing sheet, and nothing is created for it.
+  if (TS.isFutureWeek(weekStart)) return fail(res, TS.futureWeekError(weekStart, 'opened'));
   if (me.access !== 'full') {
     // Full time with an open sheet: only an existing open sheet opens (never a new week).
     // A rejected or revoked one is hers to amend, so it follows the calendar like any editable sheet.
@@ -136,19 +140,26 @@ router.get('/api/timesheets/:id', safe(async (req, res) => {
   const sheet = await TS.sheetById(db.pool, req.params.id);
   const g = await gate(req, sheet);
   if (!g.ok) return fail(res, g);
+  // TIMESHEETS-4: she cannot open a week that has not started yet; the owner can still look.
+  if (!g.owner && TS.isFutureWeek(sheet.week_start)) return fail(res, TS.futureWeekError(sheet.week_start, 'opened'));
   // Her own editable sheet follows the calendar; the owner's view never rewrites it.
   const timesheet = g.owner ? await TS.shaped(db.pool, sheet)
     : await inTx(async c => TS.refreshIfEditable(c, await TS.sheetById(c, sheet.id, { forUpdate: true })));
   res.json({ timesheet });
 }));
 
-/** Therapist-only edit wrapper: her own sheet, inside one transaction holding the sheet's row lock. */
-function ownEdit(fn) {
+/**
+ * Therapist-only edit wrapper: her own sheet, inside one transaction holding the sheet's row lock.
+ * A week that has not started yet cannot be changed (TIMESHEETS-4) unless `allowFuture`
+ * (revoke: a future sheet submitted before the rule can still be taken back).
+ */
+function ownEdit(fn, { allowFuture = false, verb = 'changed' } = {}) {
   return safe(async (req, res) => {
     const pre = await TS.sheetById(db.pool, req.params.id);
     const g = await gate(req, pre);
     if (!g.ok) return fail(res, g);
     if (g.owner) return res.status(403).json({ error: 'Only the therapist can change her own timesheet' });
+    if (!allowFuture && TS.isFutureWeek(pre.week_start)) return fail(res, TS.futureWeekError(pre.week_start, verb));
     const out = await inTx(async c => {
       const sheet = await TS.sheetById(c, pre.id, { forUpdate: true });
       const r = await fn(c, sheet, req);
@@ -179,12 +190,12 @@ router.post('/api/timesheets/:id/submit', ownEdit(async (c, sheet, req) => {
   }
   const r = await TS.transition(c, sheet, 'submit', req.user.id);
   return r.ok ? { ...r, audit: 'submitted' } : r;
-}));
+}, { verb: 'submitted' }));
 
 router.post('/api/timesheets/:id/revoke', ownEdit(async (c, sheet, req) => {
   const r = await TS.transition(c, sheet, 'revoke', req.user.id);
   return r.ok ? { ...r, audit: 'revoked' } : r;
-}));
+}, { allowFuture: true }));
 
 for (const action of ['approve', 'reject', 'unapprove']) {
   router.post(`/api/timesheets/:id/${action}`, requireRole('owner'), safe(async (req, res) => {
