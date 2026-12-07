@@ -744,6 +744,7 @@ const FINALISE_STEPS = {
 async function finaliseStep(step, fn) {
   try { return await fn(); } catch (e) {
     if (e && e.status && e.status < 500) throw e;
+    if (isRetryablePg(e)) throw e;   // a deadlock is retried by finalise (audit A302)
     const out = err(500, `Finalise failed while ${FINALISE_STEPS[step]}. Nothing was changed — the invoice is still a draft. Try again; if it fails again, tell support: finalise step "${step}".`, 'FINALISE_FAILED');
     out.cause = e; out.finaliseStep = step;
     log.error('finalise failed', { step, error: e });
@@ -835,7 +836,32 @@ async function assertNotHeld(q, inv) {
   if (held.length) throw err(409, `Fix what holds this invoice first (Needs attention): ${held.join('; ')}`, 'NEEDS_ATTENTION');
 }
 
-async function finalise({ pool = defaultPool, orgId, userId, invoiceId }) {
+/**
+ * Finalise and a background calendar re-price can each hold a lock the other
+ * needs (Postgres then aborts one with a deadlock, 40P01) — finalise then said
+ * "Internal error" (audit A302). Both take the invoice row first where they
+ * can, but the calendar trigger and the run touch several rows, so the order
+ * cannot be fixed everywhere: a deadlock (or a serialisation failure) is
+ * retried from the start — nothing was saved — and, if it still happens, it
+ * is a clear 409 saying nothing changed and to try again.
+ */
+const RETRYABLE_PG = new Set(['40P01', '40001']);
+const isRetryablePg = e => !!e && (RETRYABLE_PG.has(e.code) || (e.cause && RETRYABLE_PG.has(e.cause.code)));
+const FINALISE_ATTEMPTS = 3;
+async function finalise(args) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await finaliseOnce(args); } catch (e) {
+      if (!isRetryablePg(e)) throw e;
+      log.warn('finalise met a concurrent calendar update; retrying', { attempt, code: (e.cause && e.cause.code) || e.code });
+      if (attempt >= FINALISE_ATTEMPTS) {
+        throw err(409, 'The calendar was updating this invoice at the same moment, so it was not finalised. Nothing was changed — press Finalise again.', 'FINALISE_BUSY');
+      }
+      await new Promise(r => setTimeout(r, 100 * attempt + Math.floor(Math.random() * 100)));
+    }
+  }
+}
+
+async function finaliseOnce({ pool = defaultPool, orgId, userId, invoiceId }) {
   await finaliseStep('splose', () => clearNumberOfSplose(pool, orgId, userId, invoiceId));
   // Render outside the lock from current data, then re-check under the lock that nothing moved.
   const { vm } = await finaliseStep('read', () => pdfViewModel(pool, orgId, invoiceId));

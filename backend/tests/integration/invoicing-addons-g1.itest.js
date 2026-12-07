@@ -451,3 +451,42 @@ describe('A301 — the voided-work item recomputes when the partial re-draft is 
   });
 });
 
+describe('A302 — Finalise meeting a deadlock is retried, then refused clearly', () => {
+  const Life = require('../../billing/invoice-lifecycle');
+  // A pool whose transactions hit a deadlock on the invoice lock `n` times.
+  function deadlockingPool(n) {
+    let left = n;
+    return {
+      query: (...a) => db.pool.query(...a),
+      connect: async () => {
+        const c = await db.pool.connect();
+        const real = c.query.bind(c);
+        return Object.assign(Object.create(c), {
+          release: (...a) => c.release(...a),
+          query: async (sql, ...rest) => {
+            if (left > 0 && typeof sql === 'string' && /FROM invoices WHERE id = \$1 AND organisation_id = \$2 FOR UPDATE/.test(sql)) {
+              left--; throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+            }
+            return real(sql, ...rest);
+          },
+        });
+      },
+    };
+  }
+  test('one deadlock: finalised on the retry, once; always deadlocked: 409, still a draft, nothing saved', async () => {
+    const { org, user, inv } = await oneDraft({ finalise: false });
+    const r = await Life.finalise({ pool: deadlockingPool(1), orgId: org.id, userId: user.id, invoiceId: inv.id });
+    expect(r.status).toBe('READY');
+    expect(await auditsOf(inv.id, 'invoice.finalised')).toHaveLength(1);
+    expect((await db.pool.query(`SELECT COUNT(*)::int AS n FROM invoice_documents WHERE invoice_id = $1 AND is_final`, [inv.id])).rows[0].n).toBe(1);
+
+    await truncateAll(); require('../../auth')._resetLoginRateLimit();
+    const b = await oneDraft({ finalise: false });
+    const e = await Life.finalise({ pool: deadlockingPool(99), orgId: b.org.id, userId: b.user.id, invoiceId: b.inv.id }).catch(x => x);
+    expect([e.status, e.code]).toEqual([409, 'FINALISE_BUSY']);
+    expect(e.message).toMatch(/Nothing was changed/);
+    expect((await db.pool.query(`SELECT status FROM invoices WHERE id = $1`, [b.inv.id])).rows[0].status).toBe('DRAFT');
+    expect(await auditsOf(b.inv.id, 'invoice.finalised')).toHaveLength(0);
+  });
+});
+
