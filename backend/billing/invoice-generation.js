@@ -1412,16 +1412,19 @@ class DraftBook {
  * whichever clients it read — looks for a draft held for its recipient with no
  * open recipient item, and raises the item again tied to it; a draft whose
  * client has since been filled in stops being held. Never a held draft with
- * nothing to say why.
+ * nothing to say why. The Dismiss route runs it for the one client too, in the
+ * same transaction (fix12 G1-1), so a dismissal never leaves the draft held
+ * with no item even until the next update.
  */
-async function reraiseDismissedRecipients(tx, orgId, userId) {
+async function reraiseDismissedRecipients(tx, orgId, userId, { clientId = null } = {}) {
   const { rows } = await tx.query(
     `SELECT i.id, i.client_id, i.client_name FROM invoices i
       WHERE i.organisation_id = $1 AND i.status = 'NEEDS_ATTENTION' AND i.client_id IS NOT NULL
+        AND ($2::text IS NULL OR i.client_id = $2::text)
         AND NOT EXISTS (SELECT 1 FROM billing_issues b WHERE b.organisation_id = i.organisation_id AND b.status = 'OPEN'
                           AND b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING')
                           AND (b.invoice_id = i.id OR (b.invoice_id IS NULL AND b.client_id = i.client_id)))
-      ORDER BY i.created_at FOR UPDATE OF i`, [orgId]);
+      ORDER BY i.created_at FOR UPDATE OF i`, [orgId, clientId == null ? null : String(clientId)]);
   for (const inv of rows) {
     const p = await BP.getProfile(tx, orgId, inv.client_id);
     const missing = [];
@@ -2256,4 +2259,4 @@ async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
 module.exports = {
   addressIsPlaceable,
   UPDATABLE_SQL, isUpdatable, lineChanged,
-  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
+  pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, reraiseDismissedRecipients, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };

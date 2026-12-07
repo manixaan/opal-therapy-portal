@@ -591,4 +591,40 @@ describe('E301 — a dismissed recipient item comes back on the next update; the
       }
     });
   }
+
+  test('fix12 G1-1: Dismiss of the item holding a draft brings it straight back (same row), never a held draft with no item', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const pr = await practitioner(org.id, 'Ann E', 'Base Rd, Canning Vale', [day(0)]);
+    await profile(agent, 'c1', { ...planManaged('Oscar One', 1), ndisNumber: null });
+    await event(pr, { clientId: 'c1', clientName: 'Oscar One', date: day(0), start: '09:00', location: 'A home, Perth WA 6000' });
+    await run(agent, day(0), day(6));
+    const inv = (await invoices(agent)).find(i => i.client_id === 'c1');
+    const [first] = await openItem(org.id, 'NDIS_NUMBER_MISSING');
+    for (let t = 0; t < 3; t++) {
+      const res = await agent.post(`/api/invoicing/issues/${first.id}/dismiss`).send({});
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ok: true, reraised: true });
+      // No update in between: the draft still says why it is held.
+      const d = await detail(agent, inv.id);
+      expect(d.invoice.status).toBe('NEEDS_ATTENTION');
+      expect(d.issues.filter(i => i.status === 'OPEN' || !i.status).map(i => i.issue_type)).toContain('NDIS_NUMBER_MISSING');
+      expect(await openItem(org.id, 'NDIS_NUMBER_MISSING')).toEqual([{ id: first.id, invoice_id: inv.id }]);
+    }
+    // Each dismiss-and-return cycle reuses the one row: no pile of DISMISSED copies.
+    const { rows: all } = await db.pool.query(
+      `SELECT status FROM billing_issues WHERE organisation_id = $1 AND issue_type = 'NDIS_NUMBER_MISSING'`, [org.id]);
+    expect(all).toEqual([{ status: 'OPEN' }]);
+    // A run after a dismissal reuses it too.
+    await db.pool.query(`UPDATE billing_issues SET status = 'DISMISSED', resolved_at = NOW() WHERE id = $1`, [first.id]);
+    await run(agent, day(0), day(6));
+    const { rows: after } = await db.pool.query(
+      `SELECT id, status FROM billing_issues WHERE organisation_id = $1 AND issue_type = 'NDIS_NUMBER_MISSING'`, [org.id]);
+    expect(after).toEqual([{ id: first.id, status: 'OPEN' }]);
+    // Finalise still refuses: held, and the item says why.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
+  });
 });

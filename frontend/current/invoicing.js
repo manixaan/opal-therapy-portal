@@ -2831,7 +2831,7 @@
           // Say what Dismiss really does before it does it.
           var di = state.issueCache[id] || {};
           if (['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_DOB_MISSING'].indexOf(di.issue_type) >= 0) {
-            if (!(await confirmIt('This hides the item for now, but it comes back on the next update until the client’s details are filled in. Dismiss it?'))) break;
+            if (!(await confirmIt('While a draft is held for it, this item stays until the client’s details are filled in; otherwise it is hidden until the next update. Dismiss it?'))) break;
           } else if (['INVOICED_LINE_DIFFERS', 'SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'SPLOSE_DOUBLE_BILLED'].indexOf(di.issue_type) >= 0) {
             if (!(await confirmIt('The invoice has already gone out and stays exactly as it is. Dismiss this item (nothing is billed or changed)?'))) break;
           } else if (di.severity === 'BLOCKING') {
@@ -2840,7 +2840,10 @@
           // One dismissal per press: a second click while it is on its way does nothing (audit B203).
           if (btn.disabled) break;
           btn.disabled = true;
-          try { await post('/issues/' + id + '/dismiss', {}); } catch (de) { btn.disabled = false; throw de; }
+          var dr;
+          try { dr = await post('/issues/' + id + '/dismiss', {}); } catch (de) { btn.disabled = false; throw de; }
+          // Still holding a draft: it stays, and says so (fix12 G1-1).
+          if (dr && dr.reraised) { btn.disabled = false; toast('Still needed', dr.message || 'This holds the draft until the client’s details are filled in.'); loadOverview(); go('attention'); break; }
           loadOverview(); if (state.section === 'attention' && !state.invoiceId) removeIssueRow(id); else go('attention'); break;
         }
         case 'manual-route': {
