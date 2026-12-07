@@ -274,7 +274,7 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
     }
     const { rows: lines } = await tx.query(
       `SELECT item_code, description, quantity, unit_price, amount, duration_minutes FROM invoice_lines
-        WHERE invoice_id = $1 AND line_status = 'ACTIVE' ORDER BY sort_order, created_at`, [invoiceId]);
+        WHERE invoice_id = $1 AND line_status = 'ACTIVE' ORDER BY ${require('./session-billing').LINE_ORDER_SQL('')}`, [invoiceId]);
     return { inv, lines, key: `${base}-a${attempt}`, knownXeroId: link ? link.xero_invoice_id : null, wasHeld: linkHeld(link),
       heldNumber: link && linkHeld(link) && link.invoice_number !== inv.invoice_number ? link.invoice_number : null };
   }).catch(e => {

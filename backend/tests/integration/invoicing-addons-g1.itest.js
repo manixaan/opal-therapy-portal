@@ -335,3 +335,49 @@ describe('1 — migration 115: unsent invoices made due issue + 7; sent ones unt
   });
 });
 
+describe('2 — lines in date order everywhere (page, PDF view model, Xero copy)', () => {
+  test('earliest service date first; within a day session → case noting → travel; hand-added lines on their day; old sort keys fixed at read time', async () => {
+    process.env.ENABLE_XERO_WRITE = 'true'; process.env.ENABLE_XERO_INVOICE_PUSH = 'true';
+    const X = fakeXero();
+    const app = buildApp();
+    const org = await seedOrganisation();
+    CUR_ORG = org.id;
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958', xeroSalesAccountCode: '200' });
+    const pr = await practitioner(org.id, 'Order P', 'Base Rd, Canning Vale', [day(0), day(1), day(2)]);
+    await profile(agent, 'x1', planManaged('Xero Client', 1, 'Alpha PM'));
+    route('Base Rd, Canning Vale', 'Xero Client home, Perth WA 6000', 30, 20);
+    route('Xero Client home, Perth WA 6000', 'Base Rd, Canning Vale', 30, 20);
+    // Made out of order: the later day first, a late session before an early one.
+    await event(pr, { clientId: 'x1', clientName: 'Xero Client', date: day(2), start: '08:00' });
+    await event(pr, { clientId: 'x1', clientName: 'Xero Client', date: day(0), start: '15:00' });
+    await event(pr, { clientId: 'x1', clientName: 'Xero Client', date: day(1), start: '10:00' });
+    await run(agent, day(0), day(4));
+    const [inv] = await invoices(agent);
+    // A hand-added line for the first day, and one with no date.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/lines`).send({ description: 'Report writing', quantity: 1, unitPrice: 10, serviceDate: day(0), reason: 'added by hand' })).status).toBe(201);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/lines`).send({ description: 'Undated extra', quantity: 1, unitPrice: 5, reason: 'added by hand' })).status).toBe(201);
+    // An invoice made before this rule: its last day's session carries the smallest sort key.
+    await db.pool.query(`UPDATE invoice_lines SET sort_order = 1 WHERE invoice_id = $1 AND service_date = $2 AND component = 'SESSION'`, [inv.id, day(2)]);
+    const lines = active((await detail(agent, inv.id)).lines);
+    const seq = lines.map(l => [l.service_date, l.component]);
+    const dates = seq.map(x => x[0] || '9999');
+    expect(dates).toEqual([...dates].sort());
+    for (const d of [day(0), day(1)]) {
+      const comps = seq.filter(x => x[0] === d).map(x => x[1]);
+      expect(comps[0]).toBe('SESSION');
+      expect(comps.indexOf('SESSION')).toBeLessThan(comps.indexOf('TRAVEL_LABOUR') === -1 ? 99 : comps.indexOf('TRAVEL_LABOUR'));
+    }
+    expect(seq.filter(x => x[0] === day(0)).pop()[1]).toBe('MANUAL');
+    expect(seq[seq.length - 1]).toEqual([null, 'MANUAL']);
+    // The PDF is drawn from the same read; the Xero copy goes in the same order.
+    const Life = require('../../billing/invoice-lifecycle');
+    const { vm } = await Life.pdfViewModel(db.pool, org.id, inv.id);
+    expect(vm.lines.map(l => l.description)).toEqual(lines.map(l => l.description));
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).status).toBe(200);
+    expect(X.posts[0].LineItems).toHaveLength(lines.length);
+    X.posts[0].LineItems.forEach((li, k) => expect(li.Description).toContain(lines[k].description));
+  });
+});
+

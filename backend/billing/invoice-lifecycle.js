@@ -254,7 +254,7 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
        LEFT JOIN users u ON u.id = l.practitioner_user_id
        LEFT JOIN events e ON e.id = l.calendar_event_id
        LEFT JOIN travel_billing_allocations tba ON tba.id = l.travel_allocation_id
-      WHERE l.invoice_id = $1 ORDER BY l.sort_order, l.created_at`, [invoiceId]),
+      WHERE l.invoice_id = $1 ORDER BY ${S.LINE_ORDER_SQL('l')}`, [invoiceId]),
   q.query(
     `SELECT p.id, p.amount, to_char(p.paid_on,'YYYY-MM-DD') AS paid_on, p.method, p.reference, p.created_at, p.reversed_at, p.reverse_reason, u.name AS recorded_by
        FROM invoice_payments p LEFT JOIN users u ON u.id = p.recorded_by_user_id

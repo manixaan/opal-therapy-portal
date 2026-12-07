@@ -314,6 +314,20 @@ function invoiceTotals(lines) {
   return { subtotalCents: subtotal, gstCents: gst, totalCents: subtotal + gst };
 }
 
+/**
+ * The order of an invoice's lines everywhere they are read — the page, the PDF,
+ * the Xero copy (owner, 7 Dec 2026): earliest service date first; within a day
+ * by sort_order, which is the session's start time with its components in
+ * order (session → its case noting → its travel; sortKey in
+ * invoice-generation.js), then hand-added and trip lines. Applied when lines
+ * are read, so invoices made before this (sent ones included) read the same
+ * way without being rewritten. `a` is the invoice_lines alias ('' for none).
+ */
+const LINE_ORDER_SQL = (a = 'l') => {
+  const p = a ? `${a}.` : '';
+  return `${p}service_date NULLS LAST, ${p}sort_order, ${p}created_at, ${p}id`;
+};
+
 function addDays(ymd, days) {
   const [y, m, d] = String(ymd).split('-').map(Number);
   const t = new Date(Date.UTC(y, m - 1, d) + days * 86400000);
@@ -347,5 +361,5 @@ function displayStatus(inv, today) {
 
 module.exports = {
   MAX_SESSION_MINUTES, isTelehealth, durationMinutes, evaluateEvent, displayDate, gstFor,
-  CLAIM_SUFFIX, claimCode, minutesText, buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus, isYmd,
+  LINE_ORDER_SQL, CLAIM_SUFFIX, claimCode, minutesText, buildSessionLine, buildNf2fLine, buildSploseActivityLine, buildTravelLines, invoiceTotals, addDays, todayInTz, displayStatus, isYmd,
 };
