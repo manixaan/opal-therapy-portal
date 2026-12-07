@@ -1,4 +1,4 @@
--- 112 — a leaver's case-note drafts can be handed to another therapist
+-- 115 — a leaver's case-note drafts can be handed to another therapist
 -- (owner decision ACCOUNTS-10, 7 Dec 2026).
 --
 -- When a therapist is suspended or deactivated with unreviewed drafts, the
