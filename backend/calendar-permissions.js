@@ -15,10 +15,10 @@
  *               read_only, and canManageTherapistSchedule stays false.
  */
 
+'use strict';
+
 // Roles that may VIEW every therapist's calendar in their practice.
 const VIEW_ALL_CALENDAR_ROLES = ['owner', 'admin', 'read_only'];
-
-'use strict';
 
 // ── Core role checks ────────────────────────────────────────────────────────
 
