@@ -102,10 +102,10 @@ describe('PATCH /api/events/:dbId/travel — a leg keeps its routed facts', () =
   test('the endpoint still refuses read-only accounts and scopes the row to the caller', async () => {
     const a = app('../routes');
     as('read_only');
-    expect((await request(a).patch('/api/events/e1/travel').send({ after: { kind: 'base', id: 'home-1' } })).status).toBe(403);
+    expect((await request(a).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ after: { kind: 'base', id: 'home-1' } })).status).toBe(403);
     as('therapist');
-    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1', custom_metadata: { travel: { after: { kind: 'base', id: 'home-1', travelMin: 20 } } } }] });
-    const r = await request(a).patch('/api/events/e1/travel').send({ after: { kind: 'base', id: 'home-1', purpose: 'home', travelMin: 20 } });
+    db.pool.query.mockResolvedValue({ rows: [{ id: 'e1a00000-0000-4000-8000-0000000000e1', custom_metadata: { travel: { after: { kind: 'base', id: 'home-1', travelMin: 20 } } } }] });
+    const r = await request(a).patch('/api/events/e1a00000-0000-4000-8000-0000000000e1/travel').send({ after: { kind: 'base', id: 'home-1', purpose: 'home', travelMin: 20 } });
     expect(r.status).toBe(200);
     const [, params] = db.pool.query.mock.calls.find(([t]) => /UPDATE events/.test(t));
     expect(params[1]).toBe(ME);

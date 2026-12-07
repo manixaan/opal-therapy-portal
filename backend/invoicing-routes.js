@@ -93,6 +93,7 @@ router.post('/api/mmm-zone/lookup', requireAuth, async (req, res) => {
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const S = require('./billing/session-billing');   // S.isYmd: a real calendar day
 
 function orgId(req) { return req.user && req.user.organisation_id ? req.user.organisation_id : null; }
@@ -576,7 +577,8 @@ router.get('/api/invoicing/issues', safe(async (req, res) => {
 }));
 
 router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (req, res) => {
-  // One click, no note (owner, 29 Nov 2026); a dismissed item is never raised again.
+  // One click, no note (owner, 29 Nov 2026); a dismissed item is never raised again for
+  // the work it held — a client zone item covers only the sessions held now [ATTENTION-3].
   const reason = String((req.body || {}).reason || '').trim() || 'Dismissed';
   const r = await Life.withTx(pool, async tx => {
     const { rows: [it] } = await tx.query(
@@ -645,6 +647,13 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   if (!it) return res.status(404).json({ error: 'Attention item not found' });
   const body = req.body || {};
   const o = orgId(req); const u = req.user.id;
+  // A fix that writes the answer onto the session, the address memory or the
+  // item itself is only taken while the item is still open: a list loaded before
+  // the calendar (or someone else) fixed it must not overwrite that fix [ATTENTION-1].
+  const ALREADY_FIXED = { error: 'This item is already fixed — reload Needs attention', code: 'ALREADY_FIXED' };
+  const writesFromForm = ['EVENT_NO_LOCATION', 'TRAVEL_ROUTE_FAILED', 'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW'].includes(it.issue_type)
+    || (it.issue_type === 'CASE_NOTE_MISSING' && body.leaveOff);
+  if (writesFromForm && it.status !== 'OPEN') return res.status(409).json(ALREADY_FIXED);
   if (QF.RECIPIENT_ISSUES.includes(it.issue_type)) {
     if (!it.client_id) return res.status(409).json({ error: 'This item has no client' });
     // Only a real answer fixes it (audit B1): the client must now have what this item asks for.
@@ -655,13 +664,16 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   }
   if (it.issue_type === 'CASE_NOTE_MISSING') {
     if (body.leaveOff) {
-      await Life.withTx(pool, async tx => {
-        await tx.query(
+      const done = await Life.withTx(pool, async tx => {
+        const { rowCount } = await tx.query(
           `UPDATE billing_issues SET status = 'DISMISSED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = 'No case noting for this session'
             WHERE id = $1 AND organisation_id = $2 AND status = 'OPEN'`, [it.id, o, u]);
+        if (!rowCount) return false;
         await recordAudit(tx, { orgId: o, actorUserId: u, action: 'billing_issue.dismissed', entityType: 'billing_issue', entityId: it.id,
           after: { issueType: it.issue_type }, reason: 'No case noting for this session' });
+        return true;
       });
+      if (!done) return res.status(409).json(ALREADY_FIXED);
       return res.json({ ok: true, dismissed: true });
     }
     // Case noting is billed only from a case-noting block on the calendar — never typed in here (owner, 1 Dec 2026).
@@ -698,6 +710,16 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
       return res.status(400).json({ error: 'That address could not be found. Enter the street, suburb and postcode (e.g. 12 Smith St, Perth WA 6000).', code: 'ADDRESS_NOT_FOUND' });
     }
     const out = await Life.withTx(pool, async tx => {
+      const { rows: [cur] } = await tx.query(
+        `SELECT e.id, e.location, e.manual_location FROM events e JOIN users u ON u.id = e.user_id
+          WHERE e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE FOR UPDATE OF e`, [it.event_id, o]);
+      if (!cur) return null;
+      // The session got its address meanwhile (on the calendar, or a double-submit): keep it [ATTENTION-1].
+      // An item raised about text that names no place (main's B101/B302) records that text: the
+      // session still holding exactly it is what this fix is for, so only a different address counts.
+      const curAddr = String(DR.eventAddress(cur) || '').trim();
+      const raisedAbout = String((it.fix_target && it.fix_target.address) || '').trim();
+      if (curAddr && curAddr !== raisedAbout) return { conflict: true };
       // A location typed on the calendar is kept as its manual override
       // (manual_location), which billing reads first: the answer replaces that
       // too, or the run would keep reading the old text and raise the item again
@@ -724,6 +746,43 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
       return { eventId: ev.id, otherSessions: clientSessions.length };
     });
     if (!out) return res.status(404).json({ error: 'Session not found' });
+    if (out.conflict) return res.status(409).json({ error: 'This session already has an address — reload Needs attention', code: 'ALREADY_FIXED' });
+    return res.json({ ok: true, ...out });
+  }
+  // A session address the map cannot route (owner, 6 Dec 2026) [ATTENTION-5]:
+  // the corrected address replaces it on the session (pinned, so an Outlook
+  // re-sync does not bring the old text back) and, when the client's own address
+  // was the same unroutable one, on the client too. The calendar → invoicing
+  // trigger re-prices the day; the item clears once the route is found.
+  if (it.issue_type === 'TRAVEL_ROUTE_FAILED') {
+    const address = String(body.address || '').trim().slice(0, 500);
+    if (address.length < 5) return res.status(400).json({ error: 'Enter the session address' });
+    const bad = String((it.fix_target || {}).address || '');
+    if (RF.canonAddr(address) === RF.canonAddr(bad)) return res.status(400).json({ error: 'That is the address the map could not find — enter the corrected one', code: 'SAME_ADDRESS' });
+    const out = await Life.withTx(pool, async tx => {
+      const { rows: [cur] } = await tx.query(
+        `SELECT e.id, e.location, e.manual_location, e.client_id FROM events e JOIN users u ON u.id = e.user_id
+          WHERE e.id = $1 AND u.organisation_id = $2 AND COALESCE(e.is_deleted, FALSE) = FALSE FOR UPDATE OF e`, [it.event_id, o]);
+      if (!cur) return null;
+      // The address was already changed (on the calendar, or a double-submit): keep that change [ATTENTION-1].
+      if (RF.canonAddr(DR.eventAddress(cur)) !== RF.canonAddr(bad)) return { conflict: true };
+      await tx.query(
+        `UPDATE events SET location = $2::text, manual_location = jsonb_build_object('address', $2::text, 'source', 'needs_attention'),
+                is_manual_location_override = TRUE, updated_at = NOW() WHERE id = $1`, [cur.id, address]);
+      let clientUpdated = false;
+      if (body.saveForClient !== false && cur.client_id) {
+        const p = await BP.getProfile(tx, o, String(cur.client_id));
+        if (p && p.service_address && RF.canonAddr(p.service_address) === RF.canonAddr(bad)) {
+          await BP.upsertProfile(tx, o, String(cur.client_id), u, { serviceAddress: address });
+          clientUpdated = true;
+        }
+      }
+      await recordAudit(tx, { orgId: o, actorUserId: u, action: 'event.location_set', entityType: 'event', entityId: String(cur.id),
+        before: { address: bad }, after: { address, clientAddressUpdated: clientUpdated }, reason: 'Needs attention fix: address not found on the map' });
+      return { eventId: String(cur.id), clientAddressUpdated: clientUpdated };
+    });
+    if (!out) return res.status(404).json({ error: 'Session not found' });
+    if (out.conflict) return res.status(409).json(ALREADY_FIXED);
     return res.json({ ok: true, ...out });
   }
   // A session's zone: set it, and remember it for the address (migration 097).
@@ -801,8 +860,13 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
       `SELECT to_char(MIN(service_date),'YYYY-MM-DD') AS f, to_char(MAX(service_date),'YYYY-MM-DD') AS t FROM billing_issues
         WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type = $2 AND client_id = $3 AND service_date IS NOT NULL`,
       [o, it.issue_type, it.client_id]) : { rows: [null] };
-    const from = (span && span.f && span.f < it.sd ? span.f : it.sd) || (p && p.f) || RJ.mondayOf(new Date().toISOString().slice(0, 10));
-    const to = (span && span.t && span.t > it.sd ? span.t : it.sd) || (p && p.t) || new Date().toISOString().slice(0, 10);
+    // Every session the item holds (heldFrom..heldTo), so the run can vouch for all of them [ATTENTION-2].
+    const ft = it.fix_target || {};
+    const held = YMD_RE.test(String(ft.heldFrom || '')) && YMD_RE.test(String(ft.heldTo || ''));
+    const lows = [it.sd, span && span.f, held && ft.heldFrom].filter(Boolean).sort();
+    const highs = [it.sd, span && span.t, held && ft.heldTo].filter(Boolean).sort();
+    const from = lows[0] || (p && p.f) || RJ.mondayOf(new Date().toISOString().slice(0, 10));
+    const to = highs.pop() || (p && p.t) || new Date().toISOString().slice(0, 10);
     const job = RJ.startRun({ pool, orgId: o, userId: u, from: from <= to ? from : to, to: from <= to ? to : from,
       clientIds: it.client_id ? [it.client_id] : null });
     return res.status(202).json({ job });
@@ -830,6 +894,12 @@ router.post('/api/invoicing/issues/:id/reprocess', uuidParam('id'), safe(async (
     const end = new Date(it.last_seen_at).toISOString().slice(0, 10);
     from = (p && p.f) || new Date(Date.parse(end) - 31 * 86400000).toISOString().slice(0, 10);
     to = (p && p.t) || end;
+    // A client-level item that held sessions: cover every one of them [ATTENTION-2].
+    const ft = it.fix_target || {};
+    if (YMD_RE.test(String(ft.heldFrom || '')) && YMD_RE.test(String(ft.heldTo || ''))) {
+      if (ft.heldFrom < from) from = ft.heldFrom;
+      if (ft.heldTo > to) to = ft.heldTo;
+    }
   }
   const result = await Gen.runInvoicing({ pool, orgId: orgId(req), userId: req.user.id, from, to,
     clientIds: it.client_id && !it.sd ? [it.client_id] : null,

@@ -83,16 +83,30 @@ afterAll(closePool);
 // ═══ RBAC — fail closed ══════════════════════════════════════════════════════
 
 describe('availability RBAC', () => {
-  test('therapist and read_only are denied org-wide availability', async () => {
+  test('therapist is denied org-wide availability', async () => {
     const app = buildApp();
-    for (const role of ['therapist', 'read_only']) {
-      const { agent } = await agentFor(app, role, await orgId());
-      const r = await agent.get(`/api/scheduler/availability?date=${DATE}`);
-      expect([401, 403]).toContain(r.status);
-      const c = await agent.post('/api/scheduler/common-availability')
-        .send({ date: DATE, therapistIds: ['a', 'b'] });
-      expect([401, 403]).toContain(c.status);
-    }
+    const { agent } = await agentFor(app, 'therapist', await orgId());
+    const r = await agent.get(`/api/scheduler/availability?date=${DATE}`);
+    expect([401, 403]).toContain(r.status);
+    const c = await agent.post('/api/scheduler/common-availability')
+      .send({ date: DATE, therapistIds: ['a', 'b'] });
+    expect([401, 403]).toContain(c.status);
+  });
+
+  test('read_only views org availability (DECISION OWNERCAL-8); common free time is a read they may use; other POST queries stay 403', async () => {
+    const app = buildApp();
+    const { agent } = await agentFor(app, 'read_only', await orgId());
+    const r = await agent.get(`/api/scheduler/availability?date=${DATE}`);
+    expect(r.status).toBe(200);
+    expect(Array.isArray(r.body.therapists)).toBe(true);
+    // Pure read (OWNERCAL-D2-1): past the role check, refused only for naming therapists outside the practice.
+    const c = await agent.post('/api/scheduler/common-availability')
+      .send({ date: DATE, therapistIds: ['a', 'b'] });
+    expect(c.status).toBe(400);
+    const f = await agent.post('/api/scheduler/find-availability').send({ date: DATE });
+    expect(f.status).toBe(403);
+    const k = await agent.post('/api/scheduler/candidates').send({ date: DATE, durationMin: 60, startMin: 540 });
+    expect(k.status).toBe(403);
   });
 
   test('owner and admin can compute org availability', async () => {

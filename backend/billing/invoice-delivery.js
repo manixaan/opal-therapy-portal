@@ -262,7 +262,7 @@ function statusWord(s) {
   return 'none';
 }
 
-/** Bulk send: every finalised invoice not yet sent. */
+/** Bulk send: every finalised invoice not yet sent, in number order (INV-9 before INV-10), as the invoice list sorts. */
 async function unsentFinal(q, orgId) {
   const { rows } = await q.query(
     `SELECT id, invoice_number, client_name, payer_name, payer_email, total, sent_status, email_last_error,

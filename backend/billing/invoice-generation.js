@@ -673,8 +673,10 @@ async function prepare(q, orgId, opts) {
             message: sessionZoneMessage(zone, ev, p),
             fixTarget: { kind: 'event', eventId: ev.id, date: ev.local_date, address: DR.eventAddress(ev) || null, zones: (zone.lookup && zone.lookup.zones) || [] } });
         } else {
-          const type = !p.service_address ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
-          issues.raise(type, { clientId: ev.client_id, message: issueMessage(type, ev, p), fixTarget: { kind: 'client', clientId: ev.client_id } });
+          const type = !BP.serviceAddressOf(p) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
+          issues.raise(type, { clientId: ev.client_id, message: issueMessage(type, ev, p),
+            fixTarget: { kind: 'client', clientId: ev.client_id, heldFrom: ev.local_date, heldTo: ev.local_date,
+              held: [Issues.heldEntry(ev.local_date, ev.user_id)] } });
         }
       } else {
         if (zone.assumed) {
@@ -727,10 +729,11 @@ async function prepare(q, orgId, opts) {
       // that day's (G2-2): a run of another day — where no zone is needed — cannot
       // close it, and it holds the block's line (a share priced before the day
       // turned remote) on the client's draft until the zone is known.
-      const type = !(p && p.service_address) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
+      const type = !BP.serviceAddressOf(p) ? 'CLIENT_ADDRESS_MISSING' : (p.mmm_zone && p.mmm_confidence === 'REVIEW' ? 'MMM_REVIEW' : 'MMM_UNRESOLVED');
       issues.raise(type, { clientId: n.part.clientId, eventId: n.block.id, practitionerId: n.block.user_id, serviceDate: n.block.local_date,
         message: `${issueMessage(type, n.ev, p)} Needed for ${n.activity || 'non-face-to-face work'} on ${S.displayDate(n.block.local_date)}, worked outside MM1.`,
-        fixTarget: { kind: 'client', clientId: n.part.clientId } });
+        fixTarget: { kind: 'client', clientId: n.part.clientId, heldFrom: n.block.local_date, heldTo: n.block.local_date,
+          held: [Issues.heldEntry(n.block.local_date, n.block.user_id)] } });
     }
     entry.mmm = mmm;
     if (!entry.blocked) {
@@ -824,6 +827,18 @@ async function prepare(q, orgId, opts) {
   }
   const dayPlans = [];
   const pairs = [];
+  // Which addresses the maps provider could route at all this run [ATTENTION-5]:
+  // canon address → { ok, failed } over every lookup that touched it.
+  const routeEvidence = new Map();
+  const routeSeen = (o, d2, f) => {
+    if (!f || (f.status !== 'ok' && f.status !== 'failed')) return;
+    for (const a of [o, d2]) {
+      const k = RF.canonAddr(a); if (!k) continue;
+      const e = routeEvidence.get(k) || { ok: 0, failed: 0 };
+      e[f.status === 'ok' ? 'ok' : 'failed']++;
+      routeEvidence.set(k, e);
+    }
+  };
   // Adjust travel (migration 106): the owner's own split for a practitioner-day.
   const manualSplits = new Map();   // `${userId}|${date}` → { clientMinutes, poolMinutes }
   if (days.size) {
@@ -860,6 +875,7 @@ async function prepare(q, orgId, opts) {
     // Facts for a possible trip home decide between chaining and going back to base.
     const cand = DR.candidatePairs({ user: list[0].ev, date, sessions: ordered });
     const candFacts = await RF.resolveRouteFacts(q, orgId, cand, { cacheOnly: dry });
+    cand.forEach(c => routeSeen(c.origin, c.destination, candFacts.get(RF.routeKey(c.origin, c.destination))));
     const minutesFor = (o, d2) => { const f = candFacts.get(RF.routeKey(o, d2)); return f && f.status === 'ok' ? f.minutes : null; };
     // Rule book: travel time is client-to-client driving only (mid-day detours billed as the direct drive).
     const route = DR.buildDayLegs({ user: list[0].ev, date, sessions: ordered, minutesFor, clientToClient: true,
@@ -879,6 +895,7 @@ async function prepare(q, orgId, opts) {
   }
   if (opts.progress) opts.progress('Working out travel');
   const facts = await RF.resolveRouteFacts(q, orgId, pairs, { cacheOnly: dry });
+  pairs.forEach(pr => routeSeen(pr.origin, pr.destination, facts.get(RF.routeKey(pr.origin, pr.destination))));
   // The calendar's own (traffic-aware) minutes win over the cached lookup, so
   // the invoice bills what the calendar showed (migration 090). Kilometres
   // still come from the route facts — distance does not depend on traffic.
@@ -935,6 +952,23 @@ async function prepare(q, orgId, opts) {
             message: `Travel on ${S.displayDate(d.date)} cannot be priced: no route was found for ${leg.origin} → ${leg.destination} and the day has no frozen travel for it. Enter the drive time and distance, then reprocess.`,
             fixTarget: { kind: 'route', origin: leg.origin, destination: leg.destination, eventId: owner, date: d.date } });
         }
+      }
+    }
+    if (failed && d.failedLegs) {
+      // A session address the map cannot find or route holds the whole day's
+      // travel back: ask for the address to be corrected, never drop it quietly
+      // (owner, 6 Dec 2026 — partly reverses the 3 Dec retirement) [ATTENTION-5].
+      // The address to blame is one no lookup could route at all this run.
+      const flagged = new Set();
+      for (const s of d.list) {
+        const addr = DR.eventAddress(s.ev); const k = RF.canonAddr(addr);
+        const e = k && routeEvidence.get(k);
+        if (!e || e.ok || !e.failed || flagged.has(s.ev.id)) continue;
+        flagged.add(s.ev.id);
+        const who = s.profile && s.profile.participant_name || s.ev.client_name || 'Client';
+        issues.raise('TRAVEL_ROUTE_FAILED', { eventId: s.ev.id, clientId: s.ev.client_id, practitionerId: d.userId, serviceDate: d.date, extraKey: k,
+          message: `${who}'s session on ${S.displayDate(d.date)} is at "${addr}", which the map cannot find or route, so ${s.ev.practitioner_name || 'the therapist'}'s travel that day is not billed. Correct the session address — the travel bills once it is found.`,
+          fixTarget: { kind: 'event_address', eventId: s.ev.id, date: d.date, address: addr, clientName: who } });
       }
     }
     if (failed) { d.failed = true; continue; }
@@ -1119,8 +1153,9 @@ async function prepare(q, orgId, opts) {
 function clientZone(p) {
   const mmm = MMM.effectiveMmm(p);
   if (mmm != null) return { mmm, snapshot: { ...MMM.mmmSnapshot(p), source: 'client profile (support activity)' } };
-  if (p && p.service_address) {
-    const r = Loc.lookupAddress(p.service_address);
+  const address = BP.serviceAddressOf(p);
+  if (address) {
+    const r = Loc.lookupAddress(address);
     if (r.confident) {
       return { mmm: r.zone, snapshot: { zone: r.zone, source: 'client address (support activity)', locality: r.locality,
         postcode: r.postcode, matchedBy: r.matchedBy, datasetVersion: r.datasetVersion } };
@@ -2338,7 +2373,8 @@ async function saveRun(q, opts, plan) {
     for (const it of issues.list()) {
       if (RECIPIENT_ISSUES.has(it.type) && invoiceByClient.has(it.clientId)) it.invoiceId = invoiceByClient.get(it.clientId);
       if (!it.invoiceId && it.eventId && heldByEvent.has(it.eventId)) it.invoiceId = heldByEvent.get(it.eventId);
-      await Issues.upsertIssue(tx, orgId, runId, it);
+      await Issues.upsertIssue(tx, orgId, runId, it, { from, to, practitionerIds: opts.practitionerIds, timezone: plan.tz,
+        onlyClientIds: opts.clientIds && opts.clientIds.length ? opts.clientIds : null });
     }
     await Issues.resolveStale(tx, orgId, {
       runId, from, to, practitionerIds: opts.practitionerIds, tripId: opts.trip ? opts.trip.id : null,

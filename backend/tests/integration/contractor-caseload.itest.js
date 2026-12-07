@@ -37,7 +37,7 @@ const session = require('express-session');
 const bodyParser = require('body-parser');
 const request = require('supertest');
 const bcrypt = require('bcryptjs');
-const { db, truncateAll, seedUser, seedOrganisation, closePool } = require('./helpers');
+const { db, truncateAll, seedUser, seedOrganisation, closePool, listen, closeServers } = require('./helpers');
 
 const PASSWORD = 'CaseloadPass1';
 function buildApp() {
@@ -70,11 +70,12 @@ let app, org, hui, owner;
 beforeEach(async () => {
   await truncateAll();
   require('../../auth')._resetLoginRateLimit();
-  app = buildApp();
+  app = await listen(buildApp());
   org = await seedOrganisation();
   hui = await login(app, 'therapist', org.id, 'HUI');
   owner = await login(app, 'owner', org.id, 'ANN');
 });
+afterEach(closeServers);
 afterAll(async () => { require('../../auth')._resetLoginRateLimit(); await closePool(); });
 
 describe('clients', () => {

@@ -85,20 +85,32 @@ function validateProfilePatch(patch) {
  * Who the invoice goes to. Returns null when the profile cannot say — the
  * caller raises CLIENT_MISSING_PAYER rather than guessing.
  */
+const text = s => (s == null ? null : String(s).trim() || null);
+
 function resolvePayer(p) {
   if (!p) return null;
   const type = p.payer_type || (p.management_type === 'SELF_MANAGED' ? 'PARTICIPANT' : null);
   if (!type) return null;
-  const blank = v => !v || !String(v).trim();
+  // A blank (spaces-only) name stored before names were trimmed is still no name [ATTENTION-4].
   if (type === 'PARTICIPANT') {
-    const name = (!blank(p.payer_name) && p.payer_name) || (!blank(p.participant_name) && p.participant_name) || null;
+    const name = text(p.payer_name) || text(p.participant_name);
     if (!name) return null;
     return { type, name, email: p.payer_email || null, reference: p.payer_reference || null,
       address: p.payer_address || p.participant_billing_address || null };
   }
-  if (blank(p.payer_name)) return null;
-  return { type, name: p.payer_name, email: p.payer_email || null, reference: p.payer_reference || null,
+  const name = text(p.payer_name);
+  if (!name) return null;
+  return { type, name, email: p.payer_email || null, reference: p.payer_reference || null,
     address: p.payer_address || null };
+}
+
+/**
+ * The client's service address as billing reads it: trimmed, and a blank
+ * (spaces-only) value stored before text was trimmed is no address
+ * [ATTENTION-R1-2]. Returns the trimmed text or null.
+ */
+function serviceAddressOf(p) {
+  return p ? text(p.service_address) : null;
 }
 
 /** Stable grouping key: invoices never mix payers. */
@@ -214,7 +226,7 @@ function fieldsFromSplosePatient(patient, existing) {
   if ((!existing || !existing.ndis_number) && patient.ndisNumber && /^\d{9}$/.test(String(patient.ndisNumber).replace(/\s+/g, ''))) {
     out.ndisNumber = String(patient.ndisNumber).replace(/\s+/g, '');
   }
-  if ((!existing || !existing.service_address) && patient.formattedAddress) out.serviceAddress = patient.formattedAddress;
+  if (!serviceAddressOf(existing) && patient.formattedAddress) out.serviceAddress = patient.formattedAddress;
   // A blank date of birth from Splose's patient record — only a real, past date (owner, 7 Dec 2026).
   if ((!existing || !existing.date_of_birth) && patient.dateOfBirth) {
     const dob = EI.validDob(String(patient.dateOfBirth).slice(0, 10), todayYmd());
@@ -224,7 +236,7 @@ function fieldsFromSplosePatient(patient, existing) {
 }
 
 module.exports = {
-  MANAGEMENT_TYPES, PAYER_TYPES, EDITABLE, validateProfilePatch, resolvePayer, payerKey, ndisNumberRequired,
+  MANAGEMENT_TYPES, PAYER_TYPES, EDITABLE, validateProfilePatch, resolvePayer, serviceAddressOf, payerKey, ndisNumberRequired,
   getProfilesByClient, ensureStubProfiles, listProfiles, getProfile, upsertProfile, setMmmOverride,
   fieldsFromSplosePatient, normaliseProfile: norm,
 };

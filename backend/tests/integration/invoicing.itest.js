@@ -656,7 +656,9 @@ describe('normal invoicing', () => {
     // Text that names no place is held as "cannot be found on the map", whatever the client's zone (audit B302).
     expect(types).toContain('EVENT_NO_LOCATION');
     expect(types).not.toContain('SESSION_MMM_UNRESOLVED');
-    expect(types).not.toContain('TRAVEL_ROUTE_FAILED');   // retired (3 Dec 2026): travel is held quietly
+    // An address that looks real but cannot be routed asks for the address again (owner, 6 Dec 2026) [ATTENTION-5].
+    const routeItems = (await agent.get('/api/invoicing/issues')).body.issues.filter(i => i.issue_type === 'TRAVEL_ROUTE_FAILED');
+    expect(routeItems.map(i => i.client_id)).toEqual(['ok']);
     const list = await invoices(agent);
     expect(list.map(i => i.client_id)).toEqual(['ok']);
     const d = await detail(agent, list[0].id);

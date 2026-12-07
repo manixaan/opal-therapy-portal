@@ -117,6 +117,27 @@ async function cancelEvent({ ev, actorId, body = {}, now = new Date(), ip = null
     travelStarted: body.travelStarted, note: body.note, clientId: ev.client_id,
   });
 
+  record.sploseQueued = false;
+  record.sploseId = ev.splose_id || null;
+
+  // Local first: this is the authoritative change. The status guard makes it
+  // a claim (OWNERCAL-D1-1): of two concurrent cancels (owner + admin, or a
+  // double click) exactly one updates the row; the other gets 409 and queues,
+  // mirrors and audits nothing, so the first cancellation record stands.
+  const claim = await d.db.pool.query(
+    `UPDATE events
+        SET status = 'cancelled',
+            custom_metadata = jsonb_set(COALESCE(custom_metadata, '{}'::jsonb), '{cancellation}', $2::jsonb, true),
+            last_modified_by = 'app', updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1
+        AND LOWER(COALESCE(status, '')) <> 'cancelled'
+        AND is_deleted IS NOT TRUE
+      RETURNING id`,
+    [ev.id, JSON.stringify(record)]);
+  if (!claim || !claim.rows || !claim.rows.length) {
+    return { status: 409, body: { error: refusalText('already_cancelled'), code: 'already_cancelled' } };
+  }
+
   // Splose: queue a cancel exactly as Delete does (058 / 081).
   let sploseQueued = false;
   if (d.flags.isSploseDraftSyncEnabled() && d.prefs.allowsLinked(prefs, 'portal_to_splose', { manual: true })) {
@@ -136,17 +157,14 @@ async function cancelEvent({ ev, actorId, body = {}, now = new Date(), ip = null
       }
     } catch (qErr) { console.warn('⚠️  Splose queue (session cancel) failed (non-fatal):', qErr.message); }
   }
-  record.sploseQueued = sploseQueued;
-  record.sploseId = ev.splose_id || null;
-
-  // Local first: this is the authoritative change.
-  await d.db.pool.query(
-    `UPDATE events
-        SET status = 'cancelled',
-            custom_metadata = jsonb_set(COALESCE(custom_metadata, '{}'::jsonb), '{cancellation}', $2::jsonb, true),
-            last_modified_by = 'app', updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1`,
-    [ev.id, JSON.stringify(record)]);
+  if (sploseQueued) {
+    record.sploseQueued = true;
+    await d.db.pool.query(
+      `UPDATE events
+          SET custom_metadata = jsonb_set(custom_metadata, '{cancellation,sploseQueued}', 'true'::jsonb, true)
+        WHERE id = $1 AND custom_metadata ? 'cancellation'`,
+      [ev.id]);
+  }
 
   const outlookStatus = await mirrorOutlook(d, ev, { title: outlookCancelledTitle(ev.title), showAs: 'free' }, prefs);
 

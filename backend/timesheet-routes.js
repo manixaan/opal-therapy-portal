@@ -5,7 +5,8 @@
  *
  * Therapist (her own sheets only; the Contractor / Full time switch decides access):
  *   GET    /api/timesheets/me                       { access, timesheets[] }
- *   GET    /api/timesheets/me/week?date=YYYY-MM-DD  open (create + refill) that week — Contractor only
+ *   GET    /api/timesheets/me/week?date=YYYY-MM-DD  open (create + refill) that week — Contractor; Full time only an open sheet;
+ *                                                    never a week that has not started yet (Perth) — TIMESHEETS-4
  *   GET    /api/timesheets/:id                      one sheet (hers; the owner may open any)
  *   PUT    /api/timesheets/:id/lines/:lineId/days/:day   { hours }
  *   POST   /api/timesheets/:id/lines                { clientId|null, activity }
@@ -21,6 +22,11 @@
  * Only the therapist may submit or revoke her own sheet — not even the owner.
  * Only the owner may approve, reject or unapprove. Every transition is audited
  * (ids and statuses only — never hours or comments).
+ *
+ * Every transition also leaves one in-portal notification (TIMESHEETS-7, no
+ * email): submit/revoke → the practice's owners; approve/reject (with the
+ * reason)/unapprove → the staff member. Read and marked read through the
+ * existing /api/notifications routes (app-routes.js), scoped to the caller.
  */
 
 const express = require('express');
@@ -64,8 +70,9 @@ function audit(req, action, sheet, extra = {}) {
 
 /**
  * May the caller see this sheet? The owner: always. The therapist: only her
- * own, and only while the switch allows it (Full time with nothing pending →
- * no access at all; Full time with something pending → only pending sheets).
+ * own, and only while the switch allows it (Full time with nothing open →
+ * no access at all; Full time with an open sheet → only her open sheets:
+ * pending, rejected or revoked, so she can amend and resubmit — TIMESHEETS-1).
  */
 async function gate(req, sheet) {
   if (!sheet) return { status: 404, error: 'Timesheet not found' };
@@ -78,19 +85,19 @@ async function gate(req, sheet) {
   if (String(sheet.user_id) !== String(req.user.id)) return { status: 404, error: 'Timesheet not found' };
   const me = await TS.loadPerson(db.pool, req.user.id);
   if (!me || me.access === 'none') return { status: 403, error: 'Timesheets are not available for your account' };
-  if (me.access === 'pending-only' && sheet.status !== 'pending') return { status: 403, error: 'Timesheets are not available for your account' };
+  if (me.access === 'pending-only' && !TS.OPEN_STATUSES.includes(sheet.status)) return { status: 403, error: 'Timesheets are not available for your account' };
   return { ok: true, owner: false, me };
 }
 
-const fail = (res, r) => res.status(r.status).json({ error: r.error });
+const fail = (res, r) => res.status(r.status).json(r.code ? { error: r.error, code: r.code } : { error: r.error });
 
 // ── Therapist ────────────────────────────────────────────────────────────────
 
 router.get('/api/timesheets/me', safe(async (req, res) => {
   const me = await TS.loadPerson(db.pool, req.user.id);
   if (!me || me.access === 'none') return res.json({ access: 'none', timesheets: [] });
-  const timesheets = await TS.listForUser(db.pool, me.id, me.access === 'pending-only' ? { statuses: ['pending'] } : {});
-  res.json({ access: me.access, activities: TS.ACTIVITIES, overheadActivities: TS.OVERHEAD_ACTIVITIES, timesheets });
+  const timesheets = await TS.listForUser(db.pool, me.id, me.access === 'pending-only' ? { statuses: TS.OPEN_STATUSES } : {});
+  res.json({ access: me.access, currentWeekStart: TS.currentWeekStart(), activities: TS.ACTIVITIES, overheadActivities: TS.OVERHEAD_ACTIVITIES, timesheets });
 }));
 
 router.get('/api/timesheets/me/week', safe(async (req, res) => {
@@ -98,11 +105,17 @@ router.get('/api/timesheets/me/week', safe(async (req, res) => {
   if (!me || me.access === 'none') return res.status(403).json({ error: 'Timesheets are not available for your account' });
   const weekStart = TS.weekStartOf(req.query.date);
   if (!weekStart) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  // TIMESHEETS-4: a week that has not started yet (Perth) never opens — not even an
+  // existing sheet, and nothing is created for it.
+  if (TS.isFutureWeek(weekStart)) return fail(res, TS.futureWeekError(weekStart, 'opened'));
   if (me.access !== 'full') {
-    // Full time with something still pending: only an existing pending sheet opens.
-    const { rows: [s] } = await db.pool.query(`SELECT id FROM timesheets WHERE user_id = $1 AND week_start = $2 AND status = 'pending'`, [me.id, weekStart]);
+    // Full time with an open sheet: only an existing open sheet opens (never a new week).
+    // A rejected or revoked one is hers to amend, so it follows the calendar like any editable sheet.
+    const { rows: [s] } = await db.pool.query(
+      `SELECT id FROM timesheets WHERE user_id = $1 AND week_start = $2 AND status = ANY($3::text[])`, [me.id, weekStart, TS.OPEN_STATUSES]);
     if (!s) return res.status(403).json({ error: 'Timesheets are not available for your account' });
-    return res.json({ timesheet: await TS.shaped(db.pool, await TS.sheetById(db.pool, s.id)) });
+    const timesheet = await inTx(async c => TS.refreshIfEditable(c, await TS.sheetById(c, s.id, { forUpdate: true })));
+    return res.json({ timesheet });
   }
   const timesheet = await inTx(c => TS.openWeek(c, me, weekStart));
   res.json({ timesheet });
@@ -132,19 +145,26 @@ router.get('/api/timesheets/:id', safe(async (req, res) => {
   const sheet = await TS.sheetById(db.pool, req.params.id);
   const g = await gate(req, sheet);
   if (!g.ok) return fail(res, g);
+  // TIMESHEETS-4: she cannot open a week that has not started yet; the owner can still look.
+  if (!g.owner && TS.isFutureWeek(sheet.week_start)) return fail(res, TS.futureWeekError(sheet.week_start, 'opened'));
   // Her own editable sheet follows the calendar; the owner's view never rewrites it.
   const timesheet = g.owner ? await TS.shaped(db.pool, sheet)
     : await inTx(async c => TS.refreshIfEditable(c, await TS.sheetById(c, sheet.id, { forUpdate: true })));
   res.json({ timesheet });
 }));
 
-/** Therapist-only edit wrapper: her own sheet, inside one transaction holding the sheet's row lock. */
-function ownEdit(fn) {
+/**
+ * Therapist-only edit wrapper: her own sheet, inside one transaction holding the sheet's row lock.
+ * A week that has not started yet cannot be changed (TIMESHEETS-4) unless `allowFuture`
+ * (revoke: a future sheet submitted before the rule can still be taken back).
+ */
+function ownEdit(fn, { allowFuture = false, verb = 'changed' } = {}) {
   return safe(async (req, res) => {
     const pre = await TS.sheetById(db.pool, req.params.id);
     const g = await gate(req, pre);
     if (!g.ok) return fail(res, g);
     if (g.owner) return res.status(403).json({ error: 'Only the therapist can change her own timesheet' });
+    if (!allowFuture && TS.isFutureWeek(pre.week_start)) return fail(res, TS.futureWeekError(pre.week_start, verb));
     const out = await inTx(async c => {
       const sheet = await TS.sheetById(c, pre.id, { forUpdate: true });
       const r = await fn(c, sheet, req);
@@ -157,22 +177,37 @@ function ownEdit(fn) {
   });
 }
 
-router.put('/api/timesheets/:id/lines/:lineId/days/:day', ownEdit((c, sheet, req) =>
-  TS.setCell(c, sheet, req.params.lineId, req.params.day, req.body && req.body.hours)));
+router.put('/api/timesheets/:id/lines/:lineId/days/:day', ownEdit(async (c, sheet, req) => {
+  const hours = req.body && req.body.hours;
+  // TIMESHEETS-5: a day's total across all lines is capped at 24 h (checked only on an editable sheet).
+  if (TS.EDITABLE.has(sheet.status)) {
+    const over = await TS.dayCapProblem(c, sheet, req.params.lineId, req.params.day, hours);
+    if (over) return over;
+  }
+  return TS.setCell(c, sheet, req.params.lineId, req.params.day, hours);
+}));
 
 router.post('/api/timesheets/:id/lines', ownEdit((c, sheet, req) => TS.addLine(c, sheet, req.body || {})));
 
 router.delete('/api/timesheets/:id/lines/:lineId', ownEdit((c, sheet, req) => TS.deleteLine(c, sheet, req.params.lineId)));
 
 router.post('/api/timesheets/:id/submit', ownEdit(async (c, sheet, req) => {
+  // The owner's timesheet rules (7 Dec 2026) are checked on what is stored, under
+  // the sheet's row lock, and only once the status itself allows a submit (a
+  // pending sheet stays a 409). A rejected or revoked sheet that breaks a rule
+  // cannot be resubmitted until it is corrected.
+  if (TS.TRANSITIONS.submit.from.includes(sheet.status)) {
+    const problem = TS.submitProblem(await TS.shaped(c, sheet));
+    if (problem) return problem;
+  }
   const r = await TS.transition(c, sheet, 'submit', req.user.id);
   return r.ok ? { ...r, audit: 'submitted' } : r;
-}));
+}, { verb: 'submitted' }));
 
 router.post('/api/timesheets/:id/revoke', ownEdit(async (c, sheet, req) => {
   const r = await TS.transition(c, sheet, 'revoke', req.user.id);
   return r.ok ? { ...r, audit: 'revoked' } : r;
-}));
+}, { allowFuture: true }));
 
 for (const action of ['approve', 'reject', 'unapprove']) {
   router.post(`/api/timesheets/:id/${action}`, requireRole('owner'), safe(async (req, res) => {
@@ -193,16 +228,41 @@ for (const action of ['approve', 'reject', 'unapprove']) {
 
 // ── The Contractor / Full time switch ────────────────────────────────────────
 
+// ACCOUNTS-12 (owner decision, 7 Dec 2026): only a therapist may be a
+// Contractor. Every other role (admin, read_only, pre_employee, owner) and a
+// deactivated account is refused with 409 contractor_therapists_only. The
+// owner is never switched either way (owners have no timesheet). Switching
+// anyone else to Full time stays allowed, so a person who is already a
+// non-therapist Contractor (set before this rule, or a contractor therapist
+// whose role later changed) is left exactly as stored until the owner moves
+// them to Full time — nothing is rewritten behind her back.
 router.patch('/api/admin/users/:id/employment-type', requireAuth, requireRole('owner'), safe(async (req, res) => {
   const { id } = req.params;
   const type = req.body && req.body.employmentType;
   if (!UUID_RE.test(String(id))) return res.status(404).json({ error: 'User not found' });
   if (!['contractor', 'full_time'].includes(type)) return res.status(400).json({ error: 'employmentType must be contractor or full_time' });
+  const orgId = req.user.organisation_id || null;
+  const { rows: [target] } = await db.pool.query(
+    `SELECT id, role, account_status, is_active FROM users
+      WHERE id = $1 AND ($2::uuid IS NULL OR organisation_id = $2)`, [id, orgId]);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  const refuse = (code, error) => res.status(409).json({ error, code });
+  if (target.role === 'owner') return refuse('owner_has_no_employment_type', 'An owner has no employment type');
+  const deactivated = target.account_status === 'deactivated' || target.is_active === false;
+  if (type === 'contractor' && (target.role !== 'therapist' || deactivated)) {
+    return refuse('contractor_therapists_only', deactivated
+      ? 'A deactivated account cannot be made a Contractor'
+      : 'Only a therapist can be a Contractor');
+  }
+  // Re-check the rule in the write itself, so a role change or deactivation
+  // racing this request cannot slip a non-therapist through.
   const { rows: [u] } = await db.pool.query(
     `UPDATE users SET employment_type = $1, updated_at = NOW()
       WHERE id = $2 AND role <> 'owner' AND ($3::uuid IS NULL OR organisation_id = $3)
-      RETURNING id, employment_type`, [type, id, req.user.organisation_id || null]);
-  if (!u) return res.status(404).json({ error: 'User not found' });
+        AND ($1 <> 'contractor' OR (role = 'therapist' AND is_active IS NOT FALSE
+             AND account_status IS DISTINCT FROM 'deactivated'))
+      RETURNING id, employment_type`, [type, id, orgId]);
+  if (!u) return refuse('contractor_therapists_only', 'Only a therapist can be a Contractor');
   await db.logAuditEvent({
     actorUserId: req.user.id, action: 'user.employment_type_changed', targetType: 'user', targetId: id,
     ipAddress: req.ip, metadata: { employmentType: type },

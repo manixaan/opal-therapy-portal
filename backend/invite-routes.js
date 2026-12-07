@@ -40,6 +40,16 @@ const email = require('./email');
 // write-block included) — this file used to carry its own copy without it.
 const { requireAuth, requireRole } = require('./permissions');
 
+// Invite ids are UUIDs. A malformed one is "not found", never a 500 from the
+// uuid cast (audit ACCOUNTS-6). Placed after the auth/role guards.
+const INVITE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function requireInviteIdParam(req, res, next) {
+  if (!INVITE_UUID_RE.test(String(req.params.id || ''))) {
+    return res.status(404).json({ error: 'Invite not found' });
+  }
+  next();
+}
+
 // ── POST /api/invites ─────────────────────────────────────────────────────────
 // Create a new invite and send the invite email. Owner-only.
 
@@ -189,7 +199,7 @@ router.get('/api/invites', requireAuth, requireRole('owner'), async (req, res) =
 // Revoke a pending invite. Owner-only. Onboarding invitations are cancelled
 // from Onboarding, not here.
 
-router.delete('/api/invites/:id', requireAuth, requireRole('owner'), async (req, res) => {
+router.delete('/api/invites/:id', requireAuth, requireRole('owner'), requireInviteIdParam, async (req, res) => {
   try {
     const existing = await db.pool.query(
       `SELECT * FROM user_invites
@@ -235,7 +245,7 @@ router.delete('/api/invites/:id', requireAuth, requireRole('owner'), async (req,
 // The token is deliberately stripped from list responses; this explicit,
 // audited endpoint is the ONLY post-creation way to obtain the link.
 
-router.get('/api/invites/:id/link', requireAuth, requireRole('owner'), async (req, res) => {
+router.get('/api/invites/:id/link', requireAuth, requireRole('owner'), requireInviteIdParam, async (req, res) => {
   try {
     const invites = await db.getInvitesByOrganisation(req.user.organisation_id);
     const invite  = invites.find(i => i.id === req.params.id && i.status === 'pending');
@@ -270,7 +280,7 @@ router.get('/api/invites/:id/link', requireAuth, requireRole('owner'), async (re
 // the resent email never carries a link that already says "expired"
 // (audit M-1a). The old token stops working the moment it is replaced.
 
-router.post('/api/invites/:id/resend', requireAuth, requireRole('owner'), async (req, res) => {
+router.post('/api/invites/:id/resend', requireAuth, requireRole('owner'), requireInviteIdParam, async (req, res) => {
   try {
     const invites = await db.getInvitesByOrganisation(req.user.organisation_id);
     let invite    = invites.find(i => i.id === req.params.id && i.status === 'pending');

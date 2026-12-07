@@ -652,7 +652,7 @@ describe('changed assets are cache-busted', () => {
       // people 1: Settings → Users & Roles redesigned — one row per person
       // (accounts + open invites from /api/admin/people), a side panel per
       // person, and the Splose practitioner chosen from a dropdown of names.
-      ['people.js', 3], ['people.css', 3],
+      ['people.js', 6], ['people.css', 4],
       // 2: the dashboard renders one card per module group (portal, then
       // Splose), and every step screenshot links to its full-size image. The
       // CSS carries the figure link and the stacked-card spacing.
@@ -812,10 +812,10 @@ describe('changed assets are cache-busted', () => {
       // 1: Invoicing — calendar-driven NDIS invoices, travel and rural trip billing.
       // 4 (js): the session's MMM zone selector in the calendar billing box.
       // 5 (js): Complete invoicing counts non-face-to-face shares.
-      // 84 (js) / 35 (css): "Invoicing starts from" line, split-screen fit, single red warning (7 Dec 2026 add-ons).
-      ['invoicing.js', 86], ['invoicing.css', 35], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      // 87 (js) / 36 (css): "Invoicing starts from" line, split-screen fit, single red warning (7 Dec 2026 add-ons).
+      ['invoicing.js', 87], ['invoicing.css', 36], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
-      ['timesheets.js', 1], ['timesheets.css', 1],
+      ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],
       // js 5: two-step editor panel, contents-mirroring outline with
       // drag-to-reorder, multi-article A4 pagination fix. css 5: the
@@ -962,7 +962,7 @@ describe('calendar move persistence — the shell state splose-sync.js depends o
   test('the event drawer and move dialog label a block by its booking leaf, not its broad type', () => {
     expect(SHELL).toMatch(/function sessionKindLabel\(s\)/);
     // + the Swap type button (25 Nov 2026) on events that can be rebooked.
-    expect(SHELL).toMatch(/rows\.push\(row\('Session type', escapeHtml\(sessionKindLabel\(s\)\) \+ \(bdCanSwapType\(s\)/);
+    expect(SHELL).toMatch(/rows\.push\(row\('Session type', escapeHtml\(sessionKindLabel\(s\)\) \+ \(!_off && bdCanSwapType\(s\)/);
     expect(SHELL).toMatch(/function __bspFinishSwap\(newDbId\)/);
     expect(SHELL).toContain('?cascade=0');
     expect(SHELL).not.toMatch(/rows\.push\(row\('Session type', TYPE_LABEL\[s\.type\]/);

@@ -495,12 +495,21 @@ async function requireAuth(req, res, next) {
     // act, not a business write, and a read_only account that is still an
     // employee must be able to do it. Every other onboarding path stays
     // blocked for them by the write rule below.
+    //
+    // POST /api/scheduler/common-availability is a pure read (it intersects
+    // the selected therapists' free time and writes nothing). It is a POST
+    // only because the therapist list goes in the body. read_only views the
+    // Master Scheduler (owner decision OWNERCAL-8, 7 Dec 2026), so it is
+    // allowed by exact path. Every other scheduler POST stays blocked.
     const UNSAFE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
+    const READ_ONLY_SAFE_POSTS = ['/api/scheduler/common-availability'];
+    const pathOnly = req.originalUrl.split('?')[0];
     if (
       req.user.role === 'read_only' &&
       UNSAFE_METHODS.includes(req.method) &&
       !req.originalUrl.startsWith('/api/auth/') &&
-      !req.originalUrl.startsWith('/api/onboarding/me/')
+      !req.originalUrl.startsWith('/api/onboarding/me/') &&
+      !(req.method === 'POST' && READ_ONLY_SAFE_POSTS.includes(pathOnly))
     ) {
 
       return res.status(403).json({ error: 'Read-only account — this action is not permitted' });

@@ -5,14 +5,14 @@
  * All routes enforce permission rules server-side via calendar-permissions.js.
  *
  * Endpoints:
- *   GET  /api/therapists                 — list all therapist profiles (owner/admin)
+ *   GET  /api/therapists                 — list all therapist profiles (owner/admin; read_only view-only)
  *   GET  /api/therapists/me              — get own therapist profile
- *   GET  /api/therapists/:id             — get a specific profile (owner/admin or self)
+ *   GET  /api/therapists/:id             — get a specific profile (owner/admin/read_only or self)
  *   POST /api/therapists                 — create a therapist profile (owner only)
  *   PUT  /api/therapists/:id             — update a profile (owner or self)
  *
  *   GET  /api/calendar/events            — events for one or more therapists
- *   GET  /api/calendar/master            — merged master calendar (owner/admin only)
+ *   GET  /api/calendar/master            — merged master calendar (owner/admin; read_only view-only)
  *   GET  /api/calendar/availability      — free/busy grid for selected therapists
  */
 
@@ -36,6 +36,41 @@ const {
 // From the single permissions.js choke point (read_only write-block
 // included). This file used to define its own copy WITHOUT that block.
 const { requireAuth, requireRole } = require('./permissions');
+
+// Therapist profile ids are UUIDs. A malformed one is "not found" — never a
+// 500 carrying Postgres's uuid-cast message (audit ACCOUNTS-5). 500s in this
+// file return a fixed message; the detail stays in the server log.
+const PROFILE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function requireProfileIdParam(req, res, next) {
+  if (!PROFILE_UUID_RE.test(String(req.params.id || ''))) {
+    return res.status(404).json({ error: 'Therapist profile not found' });
+  }
+  next();
+}
+
+// A profile in another practice does not exist as far as this caller is
+// concerned (audit OWNERCAL-2) — the same 404 master/events/cancel/series/
+// sync-settings give. Your own profile is always yours.
+function profileOutsideCallerOrg(user, profile) {
+  if (String(user.therapist_profile_id) === String(profile.id)) return false;
+  return String(profile.organisation_id ?? '') !== String(user.organisation_id ?? '');
+}
+
+// A read_only account sees a therapist profile view-only (OWNERCAL-8): who
+// the therapist is and how she is drawn, never the integration identifiers
+// the owner manages (Splose practitioner link, Outlook calendar / Microsoft
+// ids) or her default work location. Allowlist, so a new column stays hidden.
+const READ_ONLY_PROFILE_FIELDS = [
+  'id', 'user_id', 'organisation_id', 'display_name', 'role_title', 'colour',
+  'is_active', 'created_at', 'updated_at',
+  'user_name', 'user_email', 'user_is_active', 'has_outlook_connected',
+];
+function profileForViewer(profile, user) {
+  if (!profile || user.role !== 'read_only') return profile;
+  const out = {};
+  for (const k of READ_ONLY_PROFILE_FIELDS) if (k in profile) out[k] = profile[k];
+  return out;
+}
 
 // ── Helper: resolve and validate therapistIds from query params ─────────────
 function parseTherapistIds(raw) {
@@ -79,18 +114,18 @@ function formatEvent(ev, user) {
 /**
  * GET /api/therapists
  * List all active therapist profiles for the organisation.
- * Owner and Admin only.
+ * Owner and Admin; read_only gets the view-only projection (OWNERCAL-8).
  */
-router.get('/api/therapists', requireAuth, requireRole('owner', 'admin'), async (req, res) => {
+router.get('/api/therapists', requireAuth, requireRole('owner', 'admin', 'read_only'), async (req, res) => {
   try {
     const orgId = req.user.organisation_id;
     if (!orgId) return res.status(400).json({ error: 'User has no organisation assigned' });
 
     const profiles = await db.getAllTherapistProfiles(orgId);
-    res.json({ profiles });
+    res.json({ profiles: profiles.map(p => profileForViewer(p, req.user)) });
   } catch (err) {
     console.error('GET /api/therapists error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load therapist profiles' });
   }
 });
 
@@ -105,7 +140,7 @@ router.get('/api/therapists/me', requireAuth, async (req, res) => {
     res.json({ profile });
   } catch (err) {
     console.error('GET /api/therapists/me error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load your therapist profile' });
   }
 });
 
@@ -114,7 +149,7 @@ router.get('/api/therapists/me', requireAuth, async (req, res) => {
  * Get a specific therapist profile by its UUID.
  * Owner/Admin can view any. Therapist can only view their own.
  */
-router.get('/api/therapists/:id', requireAuth, async (req, res) => {
+router.get('/api/therapists/:id', requireAuth, requireProfileIdParam, async (req, res) => {
   try {
     const profile = await db.getTherapistProfileById(req.params.id);
     if (!profile) return res.status(404).json({ error: 'Therapist profile not found' });
@@ -122,10 +157,13 @@ router.get('/api/therapists/:id', requireAuth, async (req, res) => {
     if (!canViewTherapistCalendar(req.user, profile.id)) {
       return res.status(403).json({ error: 'Access denied' });
     }
-    res.json({ profile });
+    if (profileOutsideCallerOrg(req.user, profile)) {
+      return res.status(404).json({ error: 'Therapist profile not found' });
+    }
+    res.json({ profile: profileForViewer(profile, req.user) });
   } catch (err) {
     console.error('GET /api/therapists/:id error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load that therapist profile' });
   }
 });
 
@@ -186,7 +224,7 @@ router.post('/api/therapists', requireAuth, requireRole('owner'), async (req, re
     res.json({ profile, backfilledEvents: backfilled });
   } catch (err) {
     console.error('POST /api/therapists error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not create the therapist profile' });
   }
 });
 
@@ -197,7 +235,7 @@ router.post('/api/therapists', requireAuth, requireRole('owner'), async (req, re
  *
  * Body: { displayName?, roleTitle?, colour?, splosePractitionerId?, outlookCalendarId?, defaultWorkLocationId? }
  */
-router.put('/api/therapists/:id', requireAuth, async (req, res) => {
+router.put('/api/therapists/:id', requireAuth, requireProfileIdParam, async (req, res) => {
   try {
     const profile = await db.getTherapistProfileById(req.params.id);
     if (!profile) return res.status(404).json({ error: 'Therapist profile not found' });
@@ -209,8 +247,51 @@ router.put('/api/therapists/:id', requireAuth, async (req, res) => {
     if (req.user.role !== 'owner' && !isSelf) {
       return res.status(403).json({ error: 'Access denied' });
     }
+    if (profileOutsideCallerOrg(req.user, profile)) {
+      return res.status(404).json({ error: 'Therapist profile not found' });
+    }
 
     const { displayName, roleTitle, colour, splosePractitionerId, outlookCalendarId, defaultWorkLocationId } = req.body;
+
+    // The Splose practitioner link decides whose caseload this account sees,
+    // so it follows the same rules as splose-link-routes (audit ACCOUNTS-1):
+    //   • a therapist never re-points her own link here — self-linking is
+    //     Settings → Integrations, which requires the Splose email to match;
+    //   • the owner may move it, but never onto a practitioner another active
+    //     account in the practice already holds, and the change is audited;
+    //   • clearing it is the explicit Disconnect, not a null in this body.
+    const currentPrac = profile.splose_practitioner_id != null ? String(profile.splose_practitioner_id) : null;
+    const wantPrac = splosePractitionerId === undefined ? undefined
+      : (splosePractitionerId === null || String(splosePractitionerId).trim() === '' ? null : String(splosePractitionerId).trim());
+    const pracChanging = wantPrac !== undefined && wantPrac !== currentPrac;
+    if (pracChanging) {
+      if (req.user.role !== 'owner') {
+        return res.status(403).json({
+          error: 'Link your Splose practitioner from Settings → Integrations (your Splose email must match your sign-in), or ask the practice owner.',
+          code: 'practitioner_link_not_allowed',
+        });
+      }
+      if (wantPrac === null) {
+        return res.status(400).json({
+          error: 'Use Disconnect in Users & Roles to remove a Splose practitioner link.',
+          code: 'use_disconnect',
+        });
+      }
+      if (wantPrac.length > 64) return res.status(400).json({ error: 'Invalid practitioner id', code: 'invalid_practitioner' });
+      const claimed = await db.pool.query(
+        `SELECT u.name, u.display_name
+           FROM therapist_profiles tp JOIN users u ON u.id = tp.user_id
+          WHERE tp.splose_practitioner_id = $1 AND tp.user_id <> $2 AND u.is_active = TRUE
+            AND u.organisation_id IS NOT DISTINCT FROM $3
+          LIMIT 1`, [wantPrac, profile.user_id, profile.organisation_id || null]);
+      if (claimed.rows[0]) {
+        const who = claimed.rows[0].display_name || claimed.rows[0].name || 'another account';
+        return res.status(409).json({
+          error: `That practitioner is already linked to ${who}. Disconnect it there first.`,
+          code: 'practitioner_already_linked',
+        });
+      }
+    }
 
     const updated = await db.upsertTherapistProfile({
       userId:               profile.user_id,
@@ -218,15 +299,24 @@ router.put('/api/therapists/:id', requireAuth, async (req, res) => {
       displayName:          displayName            || profile.display_name,
       roleTitle:            roleTitle              !== undefined ? roleTitle            : profile.role_title,
       colour:               colour                 !== undefined ? colour               : profile.colour,
-      splosePractitionerId: splosePractitionerId   !== undefined ? splosePractitionerId : profile.splose_practitioner_id,
+      splosePractitionerId: pracChanging ? wantPrac : profile.splose_practitioner_id,
       outlookCalendarId:    outlookCalendarId      !== undefined ? outlookCalendarId    : profile.outlook_calendar_id,
       defaultWorkLocationId: defaultWorkLocationId !== undefined ? defaultWorkLocationId : profile.default_work_location_id,
     });
 
+    if (pracChanging) {
+      await db.logAuditEvent({
+        actorUserId: req.user.id, organisationId: req.user.organisation_id || null,
+        action: 'splose.practitioner_linked', targetType: 'splose_practitioner', targetId: wantPrac,
+        metadata: { self: false, userId: profile.user_id, previous: currentPrac, via: 'therapist_profile' },
+        ipAddress: req.ip,
+      });
+    }
+
     res.json({ profile: updated });
   } catch (err) {
     console.error('PUT /api/therapists/:id error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not update the therapist profile' });
   }
 });
 
@@ -284,7 +374,80 @@ router.get('/api/calendar/events', requireAuth, async (req, res) => {
     });
   } catch (err) {
     console.error('GET /api/calendar/events error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load calendar events' });
+  }
+});
+
+/**
+ * GET /api/calendar/events/:eventId
+ * One event, by its database id, for the event side panel opened from the
+ * Master Scheduler (owner decision OWNERCAL-7, 7 Dec 2026). The scheduler
+ * draws every therapist's day, but the caller's own calendar only holds her
+ * own events, so a click on someone else's block loads it from here.
+ *
+ *   - Your own event: always (canEdit unless read_only / pre_employee).
+ *   - Someone else's: owner/admin/read_only of the SAME practice
+ *     (canViewMasterCalendar). canEdit only for owner/admin — the rule the
+ *     edit routes themselves enforce (eventCalendarScope, OWNERCAL-6).
+ *   - Anyone else, another practice, a deleted or missing row, or a
+ *     malformed id: 404 (never a 403 that confirms the event exists).
+ *
+ * The row comes back in the shape GET /api/events returns (the calendar's
+ * own feed), so the panel reads it exactly as it reads an own event, plus
+ * whose calendar it is on. A read_only viewer gets no side-panel notes and
+ * no account id — the panel is view-only for them.
+ */
+const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PANEL_EVENT_FIELDS = [
+  'id', 'title', 'start_time', 'end_time', 'location', 'event_type', 'source', 'outlook_id',
+  'splose_id', 'categories', 'custom_metadata', 'client_name', 'client_id', 'series_id',
+  'series_index', 'status', 'manual_location', 'is_manual_location_override',
+];
+router.get('/api/calendar/events/:eventId', requireAuth, async (req, res) => {
+  const notFound = () => res.status(404).json({ error: 'Event not found' });
+  try {
+    if (!EVENT_ID_RE.test(String(req.params.eventId || ''))) return notFound();
+    const { rows: [ev] } = await db.pool.query(
+      `SELECT e.*, u.organisation_id AS calendar_org_id,
+              COALESCE(tp.display_name, u.display_name, u.name, u.email) AS calendar_name,
+              tp.id AS calendar_profile_id, tp.colour AS calendar_colour
+         FROM events e
+         JOIN users u ON u.id = e.user_id
+         LEFT JOIN therapist_profiles tp ON tp.id::text = COALESCE(e.therapist_profile_id::text, u.therapist_profile_id)
+        WHERE e.id = $1 AND (e.is_deleted IS NULL OR e.is_deleted = FALSE)`,
+      [req.params.eventId]);
+    if (!ev) return notFound();
+
+    const role = req.user.role;
+    const isOwn = String(ev.user_id) === String(req.session.userId);
+    if (!isOwn) {
+      if (!canViewMasterCalendar(req.user) || !req.user.organisation_id
+          || String(ev.calendar_org_id ?? '') !== String(req.user.organisation_id)) return notFound();
+    }
+    const canEdit = isOwn ? !['read_only', 'pre_employee'].includes(role) : ['owner', 'admin'].includes(role);
+
+    const event = {};
+    PANEL_EVENT_FIELDS.forEach(k => { if (k in ev) event[k] = ev[k]; });
+    let meta = event.custom_metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (_) { meta = {}; } }
+    meta = { ...(meta || {}) };
+    if (!canEdit) delete meta.notes;
+    event.custom_metadata = meta;
+
+    res.json({
+      event: stripFinancials(event, req.user),
+      calendar: {
+        isOwn,
+        therapistProfileId: ev.calendar_profile_id || null,
+        displayName: ev.calendar_name || null,
+        colour: ev.calendar_colour || null,
+        ...(canEdit ? { userId: String(ev.user_id) } : {}),
+      },
+      canEdit,
+    });
+  } catch (err) {
+    console.error('GET /api/calendar/events/:eventId error:', err.message);
+    res.status(500).json({ error: 'Could not load that appointment' });
   }
 });
 
@@ -333,7 +496,7 @@ router.get('/api/calendar/master', requireAuth, requireMasterCalendarAccess, asy
     });
   } catch (err) {
     console.error('GET /api/calendar/master error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load the master calendar' });
   }
 });
 
@@ -373,7 +536,7 @@ router.get('/api/calendar/availability', requireAuth, requireMasterCalendarAcces
     res.json({ availability, startDate, endDate });
   } catch (err) {
     console.error('GET /api/calendar/availability error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load availability' });
   }
 });
 
@@ -419,7 +582,7 @@ router.get('/api/calendar/therapists-summary', requireAuth, requireMasterCalenda
     res.json({ therapists: summaries });
   } catch (err) {
     console.error('GET /api/calendar/therapists-summary error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load the therapist summary' });
   }
 });
 

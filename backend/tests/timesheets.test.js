@@ -41,6 +41,42 @@ describe('week', () => {
     expect(TS.weekStartOf('2026-11-30')).toBe(WEEK);
     expect(TS.weekStartOf('2026-13-01')).toBeNull();
     expect(TS.weekStartOf('nope')).toBeNull();
+    // Year 0 parses in JS but Postgres DATE rejects it (TIMESHEETS-2).
+    expect(TS.weekStartOf('0000-01-05')).toBeNull();
+    expect(TS.weekStartOf('0000-12-31')).toBeNull();
+    expect(TS.weekStartOf('0001-01-01')).toBe('0001-01-01'); // a Monday
+    expect(TS.weekStartOf('0001-01-07')).toBe('0001-01-01');
+  });
+
+  test('TIMESHEETS-4: "this week" is the Perth week — the Monday turns at 00:00 Perth (16:00 UTC Sunday)', () => {
+    const sunLate = new Date('2026-12-06T15:59:00Z'); // Sunday 23:59 in Perth
+    const monEarly = new Date('2026-12-06T16:00:00Z'); // Monday 00:00 in Perth, still Sunday in UTC
+    expect(TS.currentWeekStart(sunLate)).toBe('2026-11-30');
+    expect(TS.currentWeekStart(monEarly)).toBe('2026-12-07');
+    expect(TS.isFutureWeek('2026-12-07', sunLate)).toBe(true);
+    expect(TS.isFutureWeek('2026-12-07', monEarly)).toBe(false);
+    expect(TS.isFutureWeek('2026-11-30', sunLate)).toBe(false);
+    expect(TS.isFutureWeek('2999-01-07', monEarly)).toBe(true);
+    expect(TS.futureWeekError('2026-12-14', 'opened')).toEqual({ status: 400, code: 'future_week',
+      error: 'Only this week and past weeks can be opened — the week of 14 Dec 2026 has not started yet' });
+    const shaped = TS.shapeSheet({ id: 'x', user_id: 'u', week_start: '2026-12-07', status: 'draft' }, [], sunLate);
+    expect(shaped.future).toBe(true);
+    expect(TS.submitProblem(shaped, sunLate)).toMatchObject({ code: 'future_week' });
+  });
+
+  test('TIMESHEETS-5 / -3: submitProblem names the first day over 24 h, then refuses an empty sheet; the front end says the same', () => {
+    const now = new Date('2026-12-07T04:00:00Z');
+    const line = (id, hours) => ({ id, client_id: null, activity: 'Admin', source: 'manual', hours, edited: [] });
+    const over = TS.shapeSheet({ id: 'x', user_id: 'u', week_start: WEEK, status: 'draft' },
+      [line('a', [0, 0, 20, 0, 0, 0, 25]), line('b', [0, 0, 4.01, 0, 0, 0, 0])], now);
+    const p = TS.submitProblem(over, now);
+    expect(p).toEqual({ status: 400, code: 'day_over_24', error: 'Wednesday 2 Dec 2026 totals 24.01 h — a day cannot be more than 24 hours' });
+    expect(FRONT.submitProblem(over)).toBe(p.error);
+    const full = TS.shapeSheet({ id: 'x', user_id: 'u', week_start: WEEK, status: 'draft' }, [line('a', [24, 24, 0, 0, 0, 0, 0])], now);
+    expect(TS.submitProblem(full, now)).toBeNull();
+    const empty = TS.shapeSheet({ id: 'x', user_id: 'u', week_start: WEEK, status: 'draft' }, [], now);
+    expect(TS.submitProblem(empty, now)).toMatchObject({ code: 'empty_timesheet' });
+    expect(FRONT.submitProblem(empty)).toBe(TS.submitProblem(empty, now).error);
   });
 });
 
@@ -165,7 +201,8 @@ describe('workflow table (§5)', () => {
 });
 
 describe('the Contractor / Full time switch (§6)', () => {
-  test('contractor → full; full time → only while something is pending; owner never', () => {
+  test('contractor → full; full time → only while a sheet is open (pending/rejected/revoked); owner never', () => {
+    expect(TS.OPEN_STATUSES).toEqual(['pending', 'rejected', 'revoked']);
     expect(TS.accessLevel({ role: 'therapist', employment_type: 'contractor' }, 0)).toBe('full');
     expect(TS.accessLevel({ role: 'therapist', employment_type: 'full_time' }, 1)).toBe('pending-only');
     expect(TS.accessLevel({ role: 'therapist', employment_type: 'full_time' }, 0)).toBe('none');

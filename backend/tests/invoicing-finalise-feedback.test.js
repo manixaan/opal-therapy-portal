@@ -43,7 +43,8 @@ test('Finalise shows it is working and is pressed once; a refusal puts the butto
 });
 
 test('"Email is not configured" reads as a warning, not as news', () => {
-  expect(JS).toContain("toast(mr.sent ? 'Invoice emailed' : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent', mr.sent ? undefined : 'warn')");
+  // INVOICING-1: a second send reads "Invoice emailed again"; the not-configured branch is still a warning.
+  expect(JS).toContain("toast(mr.sent ? (resend ? 'Invoice emailed again' : 'Invoice emailed') : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent', mr.sent ? undefined : 'warn')");
   expect(JS).toContain("toast(er.sent ? 'Invoice emailed' : 'Email is not configured', er.sent ? addr : 'Send it yourself and use Mark sent', er.sent ? undefined : 'warn')");
 });
 

@@ -46,7 +46,7 @@ describe('cancellation rules', () => {
   });
 });
 
-function fakeDeps({ queueRows = [], draftOn = true, outlookFails = false } = {}) {
+function fakeDeps({ queueRows = [], draftOn = true, outlookFails = false, lostRace = false } = {}) {
   const calls = { sql: [], enqueued: [], outlook: [], audit: [] };
   return {
     calls,
@@ -54,6 +54,7 @@ function fakeDeps({ queueRows = [], draftOn = true, outlookFails = false } = {})
       pool: { query: jest.fn(async (sql, params) => {
         calls.sql.push({ sql, params });
         if (/FROM splose_sync_queue/.test(sql) && /SELECT/.test(sql)) return { rows: queueRows };
+        if (/SET status = 'cancelled'/.test(sql)) return { rows: lostRace ? [] : [{ id: params[0] }] };
         return { rows: [] };
       }) },
       getUser: async () => ({ id: 'u1' }),
@@ -90,6 +91,28 @@ describe('cancelEvent', () => {
     const r = await C.cancelEvent({ ev: EV, actorId: 'u1', now: new Date('2026-12-02T01:00:00Z') }, d);
     expect(r.status).toBe(200);
     expect(r.body.outlookStatus).toBe('failed');
+  });
+
+  test('OWNERCAL-D1-1 the cancel UPDATE is a claim: it only matches a row not already cancelled or deleted', async () => {
+    const d = fakeDeps();
+    await C.cancelEvent({ ev: EV, actorId: 'u1', now: new Date('2026-12-02T01:00:00Z') }, d);
+    const upd = d.calls.sql.find(c => /SET status = 'cancelled'/.test(c.sql));
+    expect(upd.sql).toMatch(/<> 'cancelled'/);
+    expect(upd.sql).toMatch(/is_deleted IS NOT TRUE/);
+    expect(upd.sql).toMatch(/RETURNING id/);
+    // The claim comes before any Splose queue work.
+    const claimAt = d.calls.sql.indexOf(upd);
+    expect(d.calls.sql.findIndex(c => /splose_sync_queue/.test(c.sql))).toBeGreaterThan(claimAt);
+  });
+
+  test('OWNERCAL-D1-1 losing a concurrent cancel is 409 with no Splose queue, Outlook rename or audit row', async () => {
+    const d = fakeDeps({ lostRace: true });
+    const r = await C.cancelEvent({ ev: EV, actorId: 'u1', now: new Date('2026-12-02T01:00:00Z') }, d);
+    expect(r.status).toBe(409);
+    expect(r.body.code).toBe('already_cancelled');
+    expect(d.calls.enqueued).toHaveLength(0);
+    expect(d.calls.outlook).toHaveLength(0);
+    expect(d.calls.audit).toHaveLength(0);
   });
 
   test('a second cancel is refused (409) and changes nothing', async () => {

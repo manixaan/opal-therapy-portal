@@ -12,7 +12,7 @@ const bodyParser = require('body-parser');
 const request = require('supertest');
 const bcrypt = require('bcryptjs');
 
-const { db, truncateAll, seedUser, seedOrganisation, closePool } = require('./helpers');
+const { db, truncateAll, seedUser, seedOrganisation, closePool, listen, closeServers } = require('./helpers');
 
 const PASSWORD = 'TimesheetPass1';
 
@@ -55,18 +55,25 @@ let app, org, owner, hui;
 beforeEach(async () => {
   await truncateAll();
   require('../../auth')._resetLoginRateLimit();
-  app = buildApp();
+  app = await listen(buildApp());
   org = await seedOrganisation('Opal');
   owner = await login(app, { role: 'owner', organisation_id: org.id, name: 'Ann Owner' });
   hui = await login(app, { role: 'therapist', organisation_id: org.id, name: 'Hui Hui Lim' });
   await db.pool.query(`UPDATE users SET employment_type = 'contractor' WHERE id = $1`, [hui.user.id]);
 });
+afterEach(closeServers);
 afterAll(closePool);
 
 async function openWeek(agent = hui.agent, date = WEEK) {
   const res = await agent.get(`/api/timesheets/me/week?date=${date}`);
   expect(res.status).toBe(200);
   return res.body.timesheet;
+}
+/** Give a sheet one hour of Admin on Monday — an empty sheet cannot be submitted (TIMESHEETS-3). */
+async function withHours(s, agent = hui.agent) {
+  const { body } = await agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' });
+  await agent.put(`/api/timesheets/${s.id}/lines/${body.lineId}/days/0`).send({ hours: 1 }).expect(200);
+  return s;
 }
 const lineOf = (sheet, clientId, activity) => {
   const lines = clientId ? (sheet.clients.find(c => c.clientId === clientId) || { lines: [] }).lines : sheet.overheads;
@@ -266,7 +273,7 @@ describe('access', () => {
   test('only the owner flips the switch, never for an owner; it is audited and shown in Users & Roles', async () => {
     const r = await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' });
     expect(r.status).toBe(200);
-    expect((await owner.agent.patch(`/api/admin/users/${owner.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(404);
+    expect((await owner.agent.patch(`/api/admin/users/${owner.user.id}/employment-type`).send({ employmentType: 'contractor' })).status).toBe(409); // ACCOUNTS-12
     expect((await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'casual' })).status).toBe(400);
     const people = (await owner.agent.get('/api/admin/people')).body.people;
     expect(people.find(p => p.id === hui.user.id)).toMatchObject({ employmentType: 'full_time', pendingTimesheets: 0 });
@@ -275,7 +282,7 @@ describe('access', () => {
   });
 
   test('S1 — Full time with nothing pending: no timesheet, old ones closed even by direct URL; owner keeps the history', async () => {
-    const s = await openWeek();
+    const s = await withHours(await openWeek());
     await hui.agent.post(`/api/timesheets/${s.id}/submit`).expect(200);
     await owner.agent.post(`/api/timesheets/${s.id}/approve`).expect(200);
     await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
@@ -290,7 +297,7 @@ describe('access', () => {
   });
 
   test('S2 — Full time with one Pending: stays visible until resolved, then disappears; owner still sees it all', async () => {
-    const s = await openWeek();
+    const s = await withHours(await openWeek());
     await hui.agent.post(`/api/timesheets/${s.id}/submit`).expect(200);
     await owner.agent.patch(`/api/admin/users/${hui.user.id}/employment-type`).send({ employmentType: 'full_time' }).expect(200);
     const me = (await hui.agent.get('/api/timesheets/me')).body;

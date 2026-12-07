@@ -40,7 +40,15 @@ const DEFAULTS = {
   minDurationMin: 30,
 };
 
-function isYmd(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
+// A real calendar date, not just its shape: 2026-13-45 or 2026-02-30 is a 400,
+// never a 500 from date maths further down (OWNERCAL-D1-3).
+function isYmd(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  if (y < 1 || m < 1 || m > 12 || d < 1) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
 // ISO-8601 week key matching the frontend's work-location planner ('2026-W12').
 function isoWeekKey(ymd) {

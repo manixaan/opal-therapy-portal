@@ -61,8 +61,8 @@ describe('U-14 a slow create does not pull the user back', () => {
     expect(src).toContain('const _navAtSubmit = __bookingNavSnapshot();');
     expect((src.match(/const _stay = __bookingUserMoved\(_navAtSubmit\);/g) || []).length).toBe(2);
     expect((src.match(/if \(!_stay && typeof switchTab === 'function'\)/g) || []).length).toBe(2);
-    // the optimistic tile is drawn only on its own week
-    expect(src).toContain("(!t.dateStr || __isVisibleWeekDate(t.dateStr)) ? document.getElementById('day-' + t.day) : null");
+    // the optimistic tile is drawn only on its own week, and only on the user's own calendar (OWNERCAL-4)
+    expect(src).toContain("(_ownCal && (!t.dateStr || __isVisibleWeekDate(t.dateStr))) ? document.getElementById('day-' + t.day) : null");
     expect(src).toContain('(_bookedFor || __bookingUserMoved(_navAtSubmit)) ? null');
   });
   test('__bookingUserMoved compares tab and week', () => {

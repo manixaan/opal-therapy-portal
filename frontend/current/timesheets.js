@@ -45,6 +45,39 @@
     return ymdLocal(d);
   }
   function addDays(ymd, n) { var d = new Date(ymd + 'T00:00:00'); d.setDate(d.getDate() + n); return ymdLocal(d); }
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  /** '2026-12-14' → '14 Dec 2026' — the same words the server uses. */
+  function dateLabel(ymd) {
+    var p = String(ymd).slice(0, 10).split('-').map(Number);
+    return p[2] + ' ' + MONTHS[p[1] - 1] + ' ' + p[0];
+  }
+  var MAX_DAY_HOURS = 24;
+  var DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  /** 'Monday 2 Nov 2026 totals 26.00 h — …' — the same words the server uses. */
+  function dayOverMessage(sheet, i, total, would) {
+    var date = sheet.days && sheet.days[i] ? sheet.days[i].date : addDays(sheet.weekStart, i);
+    return DAY_NAMES[i] + ' ' + dateLabel(date) + (would ? ' would total ' : ' totals ') + fmt(total) + ' h — a day cannot be more than ' + MAX_DAY_HOURS + ' hours';
+  }
+  /**
+   * TIMESHEETS-5 — the refusal for setting line `lineId`, day `day` to `value`, or null.
+   * Lowering a cell is always allowed, so an over-full day can be brought down.
+   * `prevValue` is the saved value (the grid's copy may already hold what was typed).
+   */
+  function cellProblem(sheet, lineId, day, value, prevValue) {
+    var all = [];
+    (sheet.clients || []).forEach(function (c) { all = all.concat(c.lines); });
+    all = all.concat(sheet.overheads || []);
+    var old = 0, others = 0;
+    all.forEach(function (l) {
+      var h = Number(l.hours[day]) || 0;
+      if (String(l.id) === String(lineId)) old = h; else others += h;
+    });
+    var total = r2(r2(others) + value);
+    if (prevValue != null) old = Number(prevValue) || 0;
+    return total > MAX_DAY_HOURS && value > r2(old) ? dayOverMessage(sheet, day, total, true) : null;
+  }
+  /** This week's Monday: the practice's (from the server) when known, else this browser's. */
+  function thisWeek() { return state.currentWeekStart || mondayOf(); }
   function dmy(ymd) {
     var d = new Date(String(ymd).slice(0, 10) + 'T00:00:00');
     return isNaN(d) ? '' : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -65,39 +98,73 @@
     return { days: days, week: r2(days.reduce(function (s, h) { return s + h; }, 0)) };
   }
 
+  /**
+   * Why this sheet cannot be submitted yet, or null. Mirrors the server's rules
+   * (owner decisions 7 Dec 2026) so the button can explain itself; the server
+   * enforces them regardless.
+   *   TIMESHEETS-4  a week that has not started yet. `currentWeek` is the
+   *                 practice's (Perth) Monday from the server, not this browser's.
+   *   TIMESHEETS-5  a day totalling more than 24 h (the first one is named).
+   *   TIMESHEETS-3  0.00 hours in total.
+   */
+  function submitProblem(sheet, currentWeek) {
+    if (sheet.future || (currentWeek && String(sheet.weekStart) > currentWeek)) {
+      return 'Only this week and past weeks can be submitted — the week of ' + dateLabel(sheet.weekStart) + ' has not started yet';
+    }
+    var t = totals(sheet);
+    for (var i = 0; i < 7; i++) if (t.days[i] > MAX_DAY_HOURS) return dayOverMessage(sheet, i, t.days[i], false);
+    if (!(t.week > 0)) return 'This timesheet has 0.00 hours — enter your hours before submitting';
+    return null;
+  }
+
   // Node (unit tests): the pure helpers only — no DOM here.
   if (typeof document === 'undefined') {
-    if (typeof module !== 'undefined' && module.exports) module.exports = { parseHours: parseHours, totals: totals, fmt: fmt, mondayOf: mondayOf };
+    if (typeof module !== 'undefined' && module.exports) module.exports = { parseHours: parseHours, totals: totals, fmt: fmt, mondayOf: mondayOf, submitProblem: submitProblem, dateLabel: dateLabel, cellProblem: cellProblem };
     return;
   }
 
   // ── Access (drives the tab) ───────────────────────────────────────────────
+  // Resolves null when the server answered, or an error message when it could
+  // not be asked (server error, offline). Only a real answer changes access:
+  // a failed request leaves the tab exactly as it was and is reported as an
+  // error, never as "not available for your account".
   function refreshAccess() {
-    if (!window.APP_USER) return Promise.resolve();
-    if (isOwner()) { window.TIMESHEET_ACCESS = true; return Promise.resolve(); }
+    if (!window.APP_USER) return Promise.resolve(null);
+    if (isOwner()) { window.TIMESHEET_ACCESS = true; return Promise.resolve(null); }
     return api('/api/timesheets/me').then(function (r) {
-      var had = window.TIMESHEET_ACCESS;
-      window.TIMESHEET_ACCESS = !!(r.ok && r.data && r.data.access && r.data.access !== 'none');
-      if (r.ok) {
-        state.list = r.data.timesheets || [];
-        state.activities = r.data.activities || [];
-        state.overheadActivities = r.data.overheadActivities || [];
-        state.access = r.data.access;
+      if (!r.ok || !r.data || typeof r.data.access !== 'string') {
+        return (r.data && r.data.error) || 'Could not load timesheets';
       }
+      var had = window.TIMESHEET_ACCESS;
+      window.TIMESHEET_ACCESS = r.data.access !== 'none';
+      state.list = r.data.timesheets || [];
+      state.activities = r.data.activities || [];
+      state.overheadActivities = r.data.overheadActivities || [];
+      state.access = r.data.access;
+      if (r.data.currentWeekStart) state.currentWeekStart = r.data.currentWeekStart;
       if (had !== window.TIMESHEET_ACCESS && typeof window.applyNavRoleVisibility === 'function') window.applyNavRoleVisibility();
+      return null;
     });
   }
 
   // ── Contractor ────────────────────────────────────────────────────────────
   function openMine(weekStart) {
     state.mode = 'mine';
-    state.weekStart = weekStart || state.weekStart || mondayOf();
+    state.weekStart = weekStart || state.weekStart || thisWeek();
     var el = root(); if (!el) return;
     if (!state.sheet) el.innerHTML = '<div class="ts-page"><p class="ts-sub">Loading timesheet…</p></div>';
-    return refreshAccess().then(function () {
+    return refreshAccess().then(function (loadError) {
+      if (loadError) {
+        el.innerHTML = '<div class="ts-page"><div class="ts-error">' + esc(loadError) + ' — try again.</div>' +
+          '<div class="ts-actions"><button class="btn" type="button" data-ts="retry">Try again</button></div></div>';
+        return;
+      }
+      // TIMESHEETS-4: never ask for a week that has not started yet.
+      if (state.currentWeekStart && state.weekStart > state.currentWeekStart) state.weekStart = state.currentWeekStart;
       if (!window.TIMESHEET_ACCESS) { el.innerHTML = '<div class="ts-page"><p class="ts-sub">Timesheets are not available for your account.</p></div>'; return; }
       if (state.access === 'pending-only') {
-        var pend = state.list.filter(function (t) { return t.status === 'pending'; });
+        // Full time: only open sheets (pending, or rejected/revoked to amend and resubmit).
+        var pend = state.list.filter(function (t) { return t.status === 'pending' || t.status === 'rejected' || t.status === 'revoked'; });
         if (!pend.some(function (t) { return t.weekStart === state.weekStart; }) && pend.length) state.weekStart = pend[0].weekStart;
       }
       return api('/api/timesheets/me/week?date=' + encodeURIComponent(state.weekStart)).then(function (r) {
@@ -116,12 +183,16 @@
       '<div class="ts-actions"><span class="ts-weeknav">' +
       (state.access === 'full' ? '<button class="btn" type="button" data-ts="prev" aria-label="Previous week">‹</button>' : '') +
       '<span class="ts-weeklabel">Week of ' + esc(dmy(state.weekStart)) + '</span>' +
-      (state.access === 'full' ? '<button class="btn" type="button" data-ts="next" aria-label="Next week">›</button><button class="btn" type="button" data-ts="today">This week</button>' : '') +
+      (state.access === 'full' ? '<button class="btn" type="button" data-ts="next" aria-label="Next week"' + (state.weekStart >= thisWeek() ? ' disabled title="Future weeks open once they start"' : '') + '>›</button><button class="btn" type="button" data-ts="today">This week</button>' : '') +
       '</span></div></div>';
     if (error) html += '<div class="ts-error">' + esc(error) + '</div>';
     if (s) {
       html += '<div class="ts-actions" style="margin-bottom:12px">Status: <span class="ts-status ' + esc(s.status) + '">' + esc(STATUS_LABEL[s.status] || s.status) + '</span>';
-      if (s.editable) html += '<button class="btn primary" type="button" data-ts="submit">' + (s.status === 'draft' ? 'Submit for approval' : 'Resubmit') + '</button>';
+      if (s.editable) {
+        var why = submitProblem(s, state.currentWeekStart);
+        html += '<button class="btn primary" type="button" data-ts="submit" aria-describedby="ts-submit-why"' + (why ? ' disabled' : '') + '>' + (s.status === 'draft' ? 'Submit for approval' : 'Resubmit') + '</button>' +
+          '<span class="ts-sub" id="ts-submit-why" data-ts-why' + (why ? '' : ' hidden') + '>' + esc(why || '') + '</span>';
+      }
       if (s.status === 'pending') html += '<button class="btn" type="button" data-ts="revoke">Revoke</button>';
       html += '</div>';
       if (s.status === 'pending') html += '<div class="ts-note">Waiting for approval. Revoke it if you need to change something.</div>';
@@ -189,6 +260,7 @@
       if (line) line.hours[Number(inp.getAttribute('data-day'))] = v;
     });
     var t = totals(s);
+    updateSubmitState();
     var row = document.querySelector('#ts-root tr.ts-total');
     if (row) {
       var cells = row.querySelectorAll('td');
@@ -199,6 +271,16 @@
       var line = findLine(s, tr.getAttribute('data-line'));
       if (line) tr.lastElementChild.textContent = fmt(line.hours.reduce(function (a, b) { return a + (Number(b) || 0); }, 0));
     });
+  }
+  /** Enable or disable Submit, with the reason beside it, from the grid as it stands. */
+  function updateSubmitState() {
+    var s = state.sheet; if (!s) return;
+    var btn = document.querySelector('#ts-root [data-ts="submit"]');
+    var why = document.querySelector('#ts-root [data-ts-why]');
+    if (!btn) return;
+    var problem = submitProblem(s, state.currentWeekStart);
+    btn.disabled = !!problem;
+    if (why) { why.textContent = problem || ''; why.hidden = !problem; }
   }
   function findLine(s, id) {
     var all = [];
@@ -219,6 +301,15 @@
     }
     inp.value = fmt(v);
     if (fmt(v) === prev) return;
+    // TIMESHEETS-5: a day's total is capped at 24 h — refused here before it reaches the server.
+    var over = cellProblem(state.sheet, inp.getAttribute('data-line'), Number(inp.getAttribute('data-day')), v, prev);
+    if (over) {
+      inp.value = prev; inp.classList.add('bad');
+      setTimeout(function () { inp.classList.remove('bad'); }, 1200);
+      toast(over + ' — the previous value was kept.', true);
+      recalcLocal();
+      return;
+    }
     recalcLocal();
     state.saving++;
     api('/api/timesheets/' + state.sheet.id + '/lines/' + inp.getAttribute('data-line') + '/days/' + inp.getAttribute('data-day'), { method: 'PUT', body: { hours: v } })
@@ -324,8 +415,9 @@
     var a = b.getAttribute('data-ts');
     var s = state.sheet;
     if (a === 'prev') return openMine(addDays(state.weekStart, -7));
-    if (a === 'next') return openMine(addDays(state.weekStart, 7));
-    if (a === 'today') return openMine(mondayOf());
+    if (a === 'next') { if (state.weekStart >= thisWeek()) return; return openMine(addDays(state.weekStart, 7)); }
+    if (a === 'today') return openMine(thisWeek());
+    if (a === 'retry') return openMine(state.weekStart);
     if (a === 'filter') { state.filter = b.getAttribute('data-filter'); return renderReview(); }
     if (a === 'back') return openReview();
     if (a === 'history') return openHistory(b.getAttribute('data-user'));
@@ -346,6 +438,8 @@
     }
     if (a === 'submit') {
       if (state.saving) { toast('Still saving — try again in a moment', true); return; }
+      var problem = submitProblem(s, state.currentWeekStart);
+      if (problem) { toast(problem, true); return; }
       return confirmIt('Submit ' + fmt(totals(s).week) + ' hours for the week of ' + dmy(s.weekStart) + ' for approval?').then(function (yes) {
         if (!yes) return;
         return api('/api/timesheets/' + s.id + '/submit', { method: 'POST' }).then(function (r) { return afterChange(r, 'Timesheet submitted'); });

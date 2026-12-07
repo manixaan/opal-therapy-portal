@@ -1378,6 +1378,25 @@ router.get('/api/app-info', requireAuth, (req, res) => {
 
 const emailSvcAdmin = require('./email');
 
+// Every owner account action takes a user UUID. A malformed id is the
+// caller's mistake, answered as a 404 here — not a 500 from Postgres's uuid
+// cast (audit ACCOUNTS-6). Runs after requireAuth/requireRole so an
+// anonymous or non-owner caller still gets 401/403 first.
+const ADMIN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+//
+// The id is then canonicalised to lower case (audit ACCOUNTS-R1-1). Postgres
+// matches a uuid in any case, but the handlers' self-checks
+// (`id === req.user.id`), ownerGuardedUpdate's last-owner test and the
+// session purge compare strings — an UPPER-CASE copy of the caller's own id
+// used to slip past all three and let a sole owner remove herself.
+function requireUserIdParam(req, res, next) {
+  if (!ADMIN_UUID_RE.test(String(req.params.id || ''))) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+  req.params.id = String(req.params.id).toLowerCase();
+  next();
+}
+
 /**
  * GET /api/admin/users
  * Returns all users with rich status info. Owner-only.
@@ -1433,21 +1452,24 @@ router.get('/api/admin/users', requireAuth, requireRole('owner'), async (req, re
  * PATCH /api/admin/users/:id/approve
  * Approve a pending_approval account and make it active. Owner-only.
  */
-router.patch('/api/admin/users/:id/approve', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/approve', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   try {
     const { rows } = await pool.query(
       `UPDATE users SET account_status = 'active', approved_by_user_id = $1, approved_at = NOW(),
                         is_active = TRUE, updated_at = NOW()
          WHERE id = $2 AND account_status = 'pending_approval'
+           AND organisation_id IS NOT DISTINCT FROM $3
          RETURNING id, email, name, display_name, role`,
-      [req.user.id, id]
+      [req.user.id, id, req.user.organisation_id || null]
     );
     if (!rows[0]) {
       // pending_verification is deliberately NOT approvable (audit H-1):
       // approving it skipped the only proof that the person who registered
       // holds the mailbox — someone else could have registered that address.
-      const cur = await pool.query('SELECT account_status FROM users WHERE id = $1', [id]).catch(() => ({ rows: [] }));
+      const cur = await pool.query(
+        'SELECT account_status FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2',
+        [id, req.user.organisation_id || null]).catch(() => ({ rows: [] }));
       if (cur.rows[0]?.account_status === 'pending_verification') {
         return res.status(409).json({
           error: 'This account is waiting for its owner to verify their email address. It can be approved once they have clicked the link in the verification email.',
@@ -1626,11 +1648,59 @@ router.get('/api/admin/team-setup', requireAuth, requireRole('owner'), async (re
 });
 
 /**
+ * Run one owner account change (role / suspend / deactivate) inside a
+ * transaction that first locks every active owner row in the caller's
+ * organisation (audit ACCOUNTS-7). Two owners demoting, suspending or
+ * deactivating each other at the same moment used to both succeed and leave
+ * the practice with no owner at all. Under the lock the second request sees
+ * the first one's result: if the caller is no longer an active owner, or the
+ * change would leave no active owner, nothing is written and the caller gets
+ * a clear 409. Returns { rows } on success or { refused: {status, body} }.
+ */
+async function ownerGuardedUpdate(req, targetId, sql, params) {
+  const orgId = req.user.organisation_id || null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const owners = await client.query(
+      `SELECT id FROM users
+        WHERE organisation_id IS NOT DISTINCT FROM $1
+          AND role = 'owner' AND is_active = TRUE AND account_status = 'active'
+        ORDER BY id
+        FOR UPDATE`, [orgId]);
+    // uuids compared case-insensitively — Postgres treats them that way, so
+    // the last-owner test must too (audit ACCOUNTS-R1-1).
+    const ownerIds = owners.rows.map((r) => String(r.id).toLowerCase());
+    const target = String(targetId).toLowerCase();
+    if (!ownerIds.includes(String(req.user.id).toLowerCase())) {
+      await client.query('ROLLBACK');
+      return { refused: { status: 409, body: {
+        error: 'Your owner access changed while this was being saved. Nothing was changed — reload the page.',
+        code: 'caller_not_owner' } } };
+    }
+    if (!ownerIds.some((oid) => oid !== target)) {
+      await client.query('ROLLBACK');
+      return { refused: { status: 409, body: {
+        error: 'The practice must always keep at least one active owner. Nothing was changed.',
+        code: 'last_owner' } } };
+    }
+    const { rows } = await client.query(sql, params);
+    await client.query('COMMIT');
+    return { rows };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * PATCH /api/admin/users/:id/role
  * Change a user's role. Owner-only.
  * Body: { role: 'owner'|'admin'|'therapist' }
  */
-router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   const { role } = req.body || {};
   if (!['owner','admin','therapist','read_only'].includes(role)) {
@@ -1638,10 +1708,14 @@ router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), asy
   }
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot change your own role' });
   try {
-    const { rows } = await pool.query(
-      `UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2 RETURNING id, email, role`,
-      [role, id]
+    const result = await ownerGuardedUpdate(req, id,
+      `UPDATE users SET role = $1, updated_at = NOW()
+        WHERE id = $2 AND organisation_id IS NOT DISTINCT FROM $3
+        RETURNING id, email, role`,
+      [role, id, req.user.organisation_id || null]
     );
+    if (result.refused) return res.status(result.refused.status).json(result.refused.body);
+    const { rows } = result;
     if (!rows[0]) return res.status(404).json({ error: 'User not found' });
 
     // A therapist must never silently lack a therapist_profile (Stage 2):
@@ -1693,9 +1767,22 @@ async function releaseOutlookConnection(userId) {
   return rows[0];
 }
 
-router.post('/api/admin/users/:id/release-outlook', requireAuth, requireRole('owner'), async (req, res) => {
+/**
+ * Owner account actions only ever touch people in the caller's own
+ * organisation — the same scope as GET /api/admin/people, employment-type and
+ * the owner Splose link (audit ACCOUNTS-2). Someone elsewhere is "not found".
+ */
+async function userInCallersOrg(req, userId) {
+  const { rows } = await pool.query(
+    'SELECT 1 FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2',
+    [userId, req.user.organisation_id || null]);
+  return rows.length > 0;
+}
+
+router.post('/api/admin/users/:id/release-outlook', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   try {
+    if (!(await userInCallersOrg(req, id))) return res.status(404).json({ error: 'User not found' });
     const released = await releaseOutlookConnection(id);
     if (!released) return res.status(404).json({ error: 'User not found' });
     await require('./database').logAuditEvent({
@@ -1718,19 +1805,22 @@ router.post('/api/admin/users/:id/release-outlook', requireAuth, requireRole('ow
  * Suspend an active account. Owner-only.
  * Body: { reason?: string }
  */
-router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot suspend your own account' });
   const { reason } = req.body || {};
   try {
-    const { rows } = await pool.query(
+    const result = await ownerGuardedUpdate(req, id,
       `UPDATE users SET account_status = 'suspended', is_active = FALSE,
                         suspended_by_user_id = $1, suspended_at = NOW(), suspended_reason = $2,
                         updated_at = NOW()
          WHERE id = $3 AND account_status = 'active'
+           AND organisation_id IS NOT DISTINCT FROM $4
          RETURNING id, email, name`,
-      [req.user.id, reason || null, id]
+      [req.user.id, reason || null, id, req.user.organisation_id || null]
     );
+    if (result.refused) return res.status(result.refused.status).json(result.refused.body);
+    const { rows } = result;
     if (!rows[0]) return res.status(404).json({ error: 'User not found or not active' });
 
     // Invalidate all sessions for suspended user
@@ -1757,18 +1847,54 @@ router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), 
  * PATCH /api/admin/users/:id/activate
  * Re-activate a suspended or deactivated account. Owner-only.
  */
-router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   try {
+    // One Splose practitioner, one ACTIVE account (splose-link-routes). While
+    // someone is suspended or deactivated their practitioner counts as free,
+    // so the owner may have linked it to someone else since. Restoring them
+    // then would put two live accounts on one caseload (audit ACCOUNTS-4) —
+    // refuse it, say who holds the practitioner, and change nothing. The
+    // owner disconnects one of the two in Users & Roles and restores again.
     const { rows } = await pool.query(
       `UPDATE users SET account_status = 'active', is_active = TRUE,
                         suspended_by_user_id = NULL, suspended_at = NULL, suspended_reason = NULL,
                         updated_at = NOW()
          WHERE id = $1 AND account_status IN ('suspended','deactivated')
+           AND organisation_id IS NOT DISTINCT FROM $2
+           AND NOT EXISTS (
+             SELECT 1 FROM therapist_profiles mine
+               JOIN therapist_profiles other
+                 ON other.splose_practitioner_id = mine.splose_practitioner_id
+                AND other.user_id <> mine.user_id
+               JOIN users ou ON ou.id = other.user_id
+              WHERE mine.user_id = users.id
+                AND mine.splose_practitioner_id IS NOT NULL
+                AND ou.is_active = TRUE
+                AND ou.organisation_id IS NOT DISTINCT FROM $2)
          RETURNING id, email, name`,
-      [id]
+      [id, req.user.organisation_id || null]
     );
-    if (!rows[0]) return res.status(404).json({ error: 'User not found or already active' });
+    if (!rows[0]) {
+      const clash = await pool.query(
+        `SELECT ou.name, ou.display_name, mine.splose_practitioner_id
+           FROM users u
+           JOIN therapist_profiles mine ON mine.user_id = u.id AND mine.splose_practitioner_id IS NOT NULL
+           JOIN therapist_profiles other ON other.splose_practitioner_id = mine.splose_practitioner_id AND other.user_id <> u.id
+           JOIN users ou ON ou.id = other.user_id AND ou.is_active = TRUE
+                        AND ou.organisation_id IS NOT DISTINCT FROM $2
+          WHERE u.id = $1 AND u.organisation_id IS NOT DISTINCT FROM $2
+            AND u.account_status IN ('suspended','deactivated')
+          LIMIT 1`, [id, req.user.organisation_id || null]);
+      if (clash.rows[0]) {
+        const who = clash.rows[0].display_name || clash.rows[0].name || 'another account';
+        return res.status(409).json({
+          error: `Their Splose practitioner is now linked to ${who}. Disconnect it from one of them in Users & Roles, then restore this account. Nothing was changed.`,
+          code: 'practitioner_now_linked_elsewhere',
+        });
+      }
+      return res.status(404).json({ error: 'User not found or already active' });
+    }
 
     const dbMod = require('./database');
     await dbMod.logAuditEvent({
@@ -1788,16 +1914,38 @@ router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'),
  * PATCH /api/admin/users/:id/deactivate
  * Permanently deactivate an account. Data is preserved. Owner-only.
  */
-router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'), async (req, res) => {
+router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
   const { id } = req.params;
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot deactivate your own account' });
   try {
-    const { rows } = await pool.query(
+    const result = await ownerGuardedUpdate(req, id,
       `UPDATE users SET account_status = 'deactivated', is_active = FALSE, updated_at = NOW()
-         WHERE id = $1 RETURNING id, email, name, m365_object_id, m365_disabled_at`,
-      [id]
+         WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2
+           AND account_status IN ('active','suspended')
+         RETURNING id, email, name, m365_object_id, m365_disabled_at`,
+      [id, req.user.organisation_id || null]
     );
-    if (!rows[0]) return res.status(404).json({ error: 'User not found' });
+    if (result.refused) return res.status(result.refused.status).json(result.refused.body);
+    const { rows } = result;
+    if (!rows[0]) {
+      // Only a live (active or suspended) account can be deactivated — the
+      // only states the panel offers it in (audit ACCOUNTS-3). Deactivating
+      // a pending registration and then "restoring" it used to make an
+      // unverified mailbox a live account, and a repeat deactivate re-ran the
+      // audit and the Microsoft 365 offboarding.
+      const cur = await pool.query(
+        'SELECT account_status FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2',
+        [id, req.user.organisation_id || null]);
+      const status = cur.rows[0]?.account_status;
+      if (!status) return res.status(404).json({ error: 'User not found' });
+      if (status === 'deactivated') {
+        return res.status(409).json({ error: 'This account is already deactivated.', code: 'already_deactivated' });
+      }
+      return res.status(409).json({
+        error: 'Only an active or suspended account can be deactivated. A registration that has not been approved or verified cannot sign in already.',
+        code: 'not_deactivatable',
+      });
+    }
 
     await pool.query(`DELETE FROM sessions WHERE sess->>'userId' = $1`, [id]).catch(() => {});
     await releaseOutlookConnection(id).catch((e) => console.error('deactivate: Outlook release failed:', e.message));

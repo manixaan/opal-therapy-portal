@@ -581,7 +581,10 @@
     var cancel = bd.querySelector('[data-inv="close-modal"]');
     if (cancel) cancel.disabled = true;
     try {
-      var r = await post('/invoices/send-batch', { ids: ids });
+      // Each invoice is finalised, copied to Xero and emailed, with a 2.2 s pause between
+      // sends (up to 100 a batch): wait up to 10 minutes for the per-invoice results
+      // instead of api()'s 25 s, which gave up while the server kept sending.
+      var r = await post('/invoices/send-batch', { ids: ids }, 600000);
       var label = { sent: 'Sent', skipped: 'Skipped', failed: 'Not sent' };
       out.innerHTML = '<div class="' + (r.failed ? 'inv-error' : 'inv-ok') + '">' + r.sent + ' sent' + (r.skipped ? ', ' + r.skipped + ' skipped' : '') + (r.failed ? ', ' + r.failed + ' not sent' : '') + '.</div>' +
         '<table class="inv-table"><tbody>' + r.results.map(function (x) {
@@ -593,9 +596,15 @@
       loadOverview();
       loadInvoiceList();
     } catch (e) {
-      out.innerHTML = '<div class="inv-error" role="alert">' + esc(e.message) + '</div>';
+      // No answer (timeout / gateway): the server may still be sending. Say so plainly and show the
+      // list as it is now; a second press sends nothing twice (BATCH_RUNNING / already sent are refused).
+      var noAnswer = e.status === 0 || e.status === 502 || e.status === 503 || e.status === 504;
+      out.innerHTML = '<div class="inv-error" role="alert">' + esc(noAnswer
+        ? 'The page stopped waiting for an answer, but the server may still be sending. Close this and check each invoice\'s Sent column in a minute before sending again — nothing is ever emailed twice.'
+        : e.message) + '</div>';
       btn.disabled = false; btn.textContent = btn.dataset.label || 'Finalise & send';   // Bulk send keeps "Send ticked" (audit E9)
       if (cancel) cancel.disabled = false;
+      if (noAnswer) { loadOverview(); loadInvoiceList(); }
     }
   }
 
@@ -1296,7 +1305,7 @@
   // already have them; block answers are remembered per calendar block.
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
     'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'SESSION_MMM_ASSUMED', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
-    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'CLIENT_DOB_MISSING', 'WORK_LOCATION_MMM_UNKNOWN'];
+    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'CLIENT_DOB_MISSING', 'WORK_LOCATION_MMM_UNKNOWN', 'TRAVEL_ROUTE_FAILED'];
   state.issueCache = state.issueCache || {};
   function zoneSelect(only) {
     var o = '<option value="">Choose…</option>';
@@ -1342,7 +1351,7 @@
       }
       case 'NDIS_NUMBER_MISSING':
         title = 'NDIS number' + (who ? ' for ' + who : '');
-        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>NDIS number<input name="ndisNumber" inputmode="numeric" pattern="[0-9 ]{9,12}" required></label></form>';
+        html = '<form class="inv-form inv-qf" id="inv-qf-form"><label>NDIS number<input name="ndisNumber" inputmode="numeric" pattern="[ ]*([0-9][ ]*){9}" title="9 digits" required></label></form>';
         foot = qfButtons([['save', 'Save']]); break;
       case 'CLIENT_DOB_MISSING':
         // Early intervention by age (owner, 7 Dec 2026): aged 9 or under on the session date bills the Early Childhood codes.
@@ -1361,6 +1370,16 @@
         html = '<form class="inv-form inv-qf" id="inv-qf-form"><label class="wide">Session address<input name="address" autocomplete="off" placeholder="Start typing…" required></label>' +
           (cname ? '<label class="inv-qf-check"><input type="checkbox" name="saveForClient" checked> Also ' + esc(cname) + '’s address, if they have none yet (their other sessions with no location take it too)</label>' : '') +
           '</form><div class="inv-dim">Saved on the session itself, so the calendar, its travel and its invoice all use it.</div>';
+        foot = qfButtons([['save', 'Save']]); break;
+      }
+      case 'TRAVEL_ROUTE_FAILED': {
+        // The map cannot find the session's address, so the day's travel waits [ATTENTION-5].
+        var rname = i.client_name || t.clientName || '';
+        title = 'The map cannot find this session’s address' + (i.event_start ? ' — ' + dt(i.event_start) : '');
+        html = '<div class="inv-dim">Recorded as “' + esc(t.address || '') + '”. Travel for that day is billed once the address is found.</div>' +
+          '<form class="inv-form inv-qf" id="inv-qf-form"><label class="wide">Corrected address<input name="address" autocomplete="off" value="' + esc(t.address || '') + '" placeholder="Start typing…" required></label>' +
+          (rname ? '<label class="inv-qf-check"><input type="checkbox" name="saveForClient" checked> Also ' + esc(rname) + '’s address, if theirs is the same one</label>' : '') +
+          '</form><div class="inv-dim">Saved on the session itself, so the calendar, its travel and its invoice all use it. You can also correct it on the calendar.</div>';
         foot = qfButtons([['save', 'Save']]); break;
       }
       case 'MMM_UNRESOLVED': case 'MMM_REVIEW':
@@ -1474,7 +1493,7 @@
           out = await post('/issues/' + i.id + '/quick-fix'); break;
         case 'SESSION_MMM_UNRESOLVED': case 'SESSION_MMM_REVIEW': case 'SESSION_MMM_ASSUMED': case 'WORK_LOCATION_MMM_UNKNOWN':
           out = await post('/issues/' + i.id + '/quick-fix', { zone: v('zone') }); break;
-        case 'EVENT_NO_LOCATION':
+        case 'EVENT_NO_LOCATION': case 'TRAVEL_ROUTE_FAILED':
           out = await post('/issues/' + i.id + '/quick-fix', { address: v('address'),
             saveForClient: !!(f && f.elements.saveForClient && f.elements.saveForClient.checked) });
           break;
@@ -1492,6 +1511,12 @@
           out = await post('/issues/' + i.id + '/quick-fix', { decision: ans }); break;
         default:
           out = await post('/issues/' + i.id + '/quick-fix', { decision: ans });
+      }
+      // The answer did not fix this card's own item: say so and keep the card [ATTENTION-6].
+      if (out && out.stillMissing && out.stillMissing.indexOf(i.issue_type) >= 0) {
+        btn.disabled = false;
+        if (msg) msg.innerHTML = '<div class="inv-error">Not fixed yet — this is still missing. Check what you entered and save again.</div>';
+        return;
       }
       closeModal();
       if (q.host) { collapseAttn(); }
@@ -2689,8 +2714,11 @@
           setTimeout(function () { if (window.BlockReview && window.BlockReview.open) window.BlockReview.open(); }, 300);
           break;
         case 'refresh-draft': {
+          var refreshLabel = btn.textContent;
           btn.disabled = true; btn.textContent = 'Updating…';
-          var rj = await post('/invoices/' + id + '/regenerate', { background: true });
+          var rj;
+          try { rj = await post('/invoices/' + id + '/regenerate', { background: true }); }
+          catch (re1) { btn.textContent = refreshLabel || 'Update from calendar'; throw re1; }
           if (rj.job) watchJob(rj.job.jobId, null); else refreshDetail();
           break;
         }
@@ -2781,11 +2809,24 @@
         }
         case 'email-go': {
           var mf = document.getElementById('inv-mail-form');
+          // "Send it again" (below) is the only way resend is ever asked for: shown once the server says an
+          // earlier send did not finish (SEND_OUTCOME_UNKNOWN), after the owner has read that warning.
+          var resend = btn.getAttribute('data-resend') === '1';
           btn.disabled = true;
           try {
-            var mr = await post('/invoices/' + id + '/email', { to: mf.elements.to.value, subject: mf.elements.subject.value, body: mf.elements.body.value });
-            closeModal(); toast(mr.sent ? 'Invoice emailed' : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent', mr.sent ? undefined : 'warn'); refreshDetail();
-          } catch (e) { btn.disabled = false; document.getElementById('inv-mail-msg').innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+            var mail = { to: mf.elements.to.value, subject: mf.elements.subject.value, body: mf.elements.body.value };
+            if (resend) mail.resend = true;
+            var mr = await post('/invoices/' + id + '/email', mail);
+            closeModal(); toast(mr.sent ? (resend ? 'Invoice emailed again' : 'Invoice emailed') : 'Email is not configured', mr.sent ? mr.to : 'Nothing was sent', mr.sent ? undefined : 'warn'); refreshDetail();
+          } catch (e) {
+            btn.disabled = false;
+            var mm = document.getElementById('inv-mail-msg');
+            mm.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>';
+            if (e.code === 'SEND_OUTCOME_UNKNOWN') {
+              mm.innerHTML += '<div class="inv-warn">The payer may already have this email. Only send it again once you have checked. ' +
+                '<button class="btn btn-xs danger" data-inv="email-go" data-resend="1" data-id="' + esc(id) + '">Send it again</button></div>';
+            }
+          }
           break;
         }
         case 'sms-open': {
@@ -2943,8 +2984,11 @@
           break;
         }
         case 'reprocess': {
+          var label0 = btn.textContent;
           btn.disabled = true; btn.textContent = 'Reprocessing…';
-          var rp = await post('/issues/' + id + '/reprocess');
+          var rp;
+          try { rp = await post('/issues/' + id + '/reprocess'); }
+          catch (e) { btn.textContent = label0; throw e; }
           toast(rp.issueStatus === 'RESOLVED' ? 'Resolved' : 'Reprocessed', rp.issueStatus === 'OPEN' ? 'Still needs attention — check the record' : '');
           loadOverview(); go('attention'); break;
         }

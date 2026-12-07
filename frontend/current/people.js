@@ -237,7 +237,7 @@
       html += section('Role when they join', '<p>' + esc(ROLE_LABEL[p.role] || p.role) + '</p><p class="ppl-quiet">Set on the invite. Change it after they have created their account.</p>');
     } else {
       html += section('Account', accountBlock(p));
-      if (p.role !== 'owner' && p.role !== 'pre_employee' && !p.isMe) html += section('Employment', employmentBlock(p));
+      if (showsEmployment(p)) html += section('Employment', employmentBlock(p));
       if (CALENDAR_ROLES[p.role]) {
         html += section('Splose practitioner', sploseBlock(p));
         html += section('Outlook calendar', outlookBlock(p));
@@ -245,6 +245,7 @@
         html += section('Splose practitioner', '<p class="ppl-quiet">Available once their role is set to Therapist, Admin or Owner.</p>');
       }
       if (p.invite) html += section('Invitation', inviteBlock(p, false));
+      if (isInactive(p)) html += section('Unreviewed case notes', '<div id="ppl-leaver-notes"><p class="ppl-quiet">Loading…</p></div>');
       html += section('More', moreBlock(p));
     }
     html += '</div>';
@@ -260,6 +261,91 @@
     if (pracSel) pracSel.addEventListener('change', function () { var b = $('ppl-prac-save'); if (b) b.disabled = !pracSel.value || pracSel.value === String(p.splosePractitionerId || ''); });
     var first = panel.querySelector('button, select, input');
     if (first) first.focus();
+    if (p.kind !== 'invite' && isInactive(p)) loadLeaverNotes(p);
+  }
+
+  // ── A leaver's unreviewed case notes (owner decision ACCOUNTS-10) ──────────
+  // Suspended or deactivated author only: the owner approves, hands the draft
+  // to an active non-contractor therapist, or archives it. The backend is the
+  // enforcement (owner, same practice, author no longer active); this is the UI.
+  var LEAVER_REVIEW = { ai_generated: 'AI draft, not reviewed', review_required: 'Awaiting review' };
+  function loadLeaverNotes(p) {
+    var box = $('ppl-leaver-notes');
+    if (!box) return Promise.resolve();
+    return api('/api/admin/leaver-case-notes?userId=' + encodeURIComponent(p.id)).then(function (r) {
+      if (state.selectedId !== p.id || !$('ppl-leaver-notes')) return;
+      if (!r.ok) { box.innerHTML = '<p class="ppl-quiet">' + esc((r.data && r.data.error) || 'Could not load their case notes.') + '</p>'; return; }
+      renderLeaverNotes(p, r.data.drafts || [], r.data.assignees || []);
+    }).catch(function () {
+      if ($('ppl-leaver-notes')) box.innerHTML = '<p class="ppl-quiet">Could not reach the portal to load their case notes. Close and reopen to try again.</p>';
+    });
+  }
+  function renderLeaverNotes(p, drafts, assignees) {
+    var box = $('ppl-leaver-notes');
+    if (!box) return;
+    if (!drafts.length) { box.innerHTML = '<p class="ppl-quiet">No unreviewed case notes.</p>'; return; }
+    var opts = '<option value="">Hand to…</option>' + assignees.map(function (a) {
+      return '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>';
+    }).join('');
+    var html = '<p class="ppl-quiet">' + drafts.length + ' draft' + (drafts.length === 1 ? '' : 's') + ' waiting. Approve, hand to another therapist to finish, or archive.</p>';
+    drafts.forEach(function (d) {
+      var h = d.header || {};
+      html += '<div class="ppl-leaver-note" data-draft="' + esc(d.id) + '">' +
+        '<p><strong>' + esc(h.clientName || 'Client') + '</strong> · ' + esc(when(d.createdAt)) +
+        ' <span class="ppl-quiet">' + esc(LEAVER_REVIEW[d.reviewStatus] || d.reviewStatus) + '</span></p>' +
+        '<details><summary>Read the note</summary><div class="ppl-leaver-body">' + esc(d.noteBody) + '</div></details>' +
+        '<div class="ppl-actions">' +
+          '<button class="btn primary" type="button" data-leaver-act="approve">Approve</button>' +
+          '<button class="btn ppl-danger" type="button" data-leaver-act="archive">Archive</button>' +
+        '</div>' +
+        (assignees.length
+          ? '<div class="ppl-inline"><select aria-label="Therapist to hand this note to" data-leaver-to>' + opts + '</select>' +
+            '<button class="btn" type="button" data-leaver-act="reassign" disabled>Hand over</button></div>'
+          : '<p class="ppl-quiet">No active therapist can take this note (Contractors cannot).</p>') +
+        '</div>';
+    });
+    box.innerHTML = html;
+    box.querySelectorAll('.ppl-leaver-note').forEach(function (card) {
+      var sel = card.querySelector('[data-leaver-to]');
+      var hand = card.querySelector('[data-leaver-act="reassign"]');
+      if (sel && hand) sel.addEventListener('change', function () { hand.disabled = !sel.value; });
+      card.querySelectorAll('[data-leaver-act]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var d = drafts.find(function (x) { return x.id === card.getAttribute('data-draft'); });
+          leaverAct(btn.getAttribute('data-leaver-act'), p, d, btn, sel, assignees);
+        });
+      });
+    });
+  }
+  function leaverAct(kind, p, d, btn, sel, assignees) {
+    var original = btn.textContent;
+    var who = p.name || p.email;
+    var client = (d.header && d.header.clientName) || 'this client';
+    var to = sel && sel.value;
+    var toName = (assignees.find(function (a) { return a.id === to; }) || {}).name || 'them';
+    var ask = kind === 'approve' ? 'Approve ' + who + '\'s case note for ' + client + '? You become the reviewer of record.'
+      : kind === 'archive' ? 'Archive ' + who + '\'s case note for ' + client + '? It is recorded as not used.'
+      : 'Hand ' + who + '\'s case note for ' + client + ' to ' + toName + '? It becomes theirs to finish and review.';
+    if (kind === 'reassign' && !to) return Promise.resolve();
+    return confirmIt(ask, kind === 'archive' ? { danger: true } : undefined).then(function (yes) {
+      if (!yes) return;
+      busy(btn, true, 'Saving…');
+      return api('/api/admin/leaver-case-notes/' + encodeURIComponent(d.id) + '/' + kind, {
+        method: 'POST', body: kind === 'reassign' ? { toUserId: to } : {},
+      }).then(function (r) {
+        if (!r.ok) {
+          busy(btn, false, original);
+          toast((r.data && r.data.error) || 'Could not update the case note', true);
+          if (r.status === 409) return loadLeaverNotes(p);
+          return;
+        }
+        toast(kind === 'approve' ? 'Case note approved' : kind === 'archive' ? 'Case note archived' : 'Case note handed to ' + toName);
+        return loadLeaverNotes(p);
+      });
+    }).catch(function () {
+      busy(btn, false, original);
+      toast('Could not reach the portal — the change may not have been saved. Reload to check, then try again.', true);
+    });
   }
 
   function section(title, body) {
@@ -338,9 +424,22 @@
     return html;
   }
 
+  /** ACCOUNTS-12: only an active therapist can be switched to Contractor. A
+   *  non-therapist who is already a Contractor (set before the rule) still gets
+   *  the section, offering only the move to Full time. */
+  function canBeContractor(p) { return p.role === 'therapist' && p.accountStatus !== 'deactivated' && p.isActive !== false; }
+  function showsEmployment(p) {
+    if (p.kind !== 'user' || p.role === 'owner' || p.isMe) return false;
+    return canBeContractor(p) || p.employmentType === 'contractor';
+  }
+
   /** The Contractor / Full time switch (owner only): Contractor gets the Timesheets tab. */
   function employmentBlock(p) {
     var type = p.employmentType === 'contractor' ? 'contractor' : 'full_time';
+    if (!canBeContractor(p)) {
+      return '<p>Contractor</p><p class="ppl-quiet">Only an active therapist can be a Contractor. Move them to Full time to remove their Timesheets tab.</p>' +
+        '<div class="ppl-inline"><button type="button" class="btn" data-act="employment" data-type="full_time">Set to Full time</button></div>';
+    }
     var html = '<div class="ppl-inline" role="radiogroup" aria-label="Employment type">';
     [['contractor', 'Contractor'], ['full_time', 'Full time']].forEach(function (o) {
       html += '<button type="button" class="btn' + (o[0] === type ? ' primary' : '') + '" role="radio" aria-checked="' + (o[0] === type) + '"' +
@@ -363,7 +462,22 @@
   // ── Actions ────────────────────────────────────────────────────────────────
   function busy(btn, on, label) { if (!btn) return; btn.disabled = !!on; if (label) btn.textContent = label; }
 
+  // Every panel action ends in a visible outcome. A request that never gets
+  // an answer (offline, proxy reset) used to leave the button disabled on
+  // "Saving…" with no message (audit ACCOUNTS-8): now the button comes back
+  // and the owner is told the result is unknown, so they reload and check.
   function act(kind, p, btn) {
+    var original = btn ? btn.textContent : '';
+    var result;
+    try { result = actInner(kind, p, btn); } catch (e) { result = Promise.reject(e); }
+    if (!result || typeof result.then !== 'function') return result;
+    return result.catch(function () {
+      if (btn) busy(btn, false, original);
+      toast('Could not reach the portal — the change may not have been saved. Reload to check, then try again.', true);
+    });
+  }
+
+  function actInner(kind, p, btn) {
     var name = p.name || p.email;
     var done = function (msg) { if (msg) toast(msg); return load(); };
     var fail = function (r, fallback) { toast((r && r.data && r.data.error) || fallback, true); };
