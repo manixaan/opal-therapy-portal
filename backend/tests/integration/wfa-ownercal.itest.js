@@ -1093,3 +1093,166 @@ describe('DECISION OWNERCAL-7 GET /api/calendar/events/:id loads one event for t
     }
   });
 });
+
+// ═══ DECISIONS RETEST round 1 (auditor, 7 Dec 2026) — uncommitted probes ═══
+// Tests named "[BUG OWNERCAL-D1-n]" pin a defect found in this round and are
+// expected to FAIL until fixed.
+describe('OWNERCAL-D1 decisions retest (OWNERCAL-7 / OWNERCAL-8)', () => {
+  const PANEL_KEYS = ['id','title','start_time','end_time','location','event_type','source','outlook_id','splose_id','categories','custom_metadata','client_name','client_id','series_id','series_index','status','manual_location','is_manual_location_override'];
+  async function extras(w) {
+    w.pre = await person(w.app, 'pre_employee', w.A.id, { name: 'Pre Emp' });
+    w.roB = await person(w.app, 'read_only', w.B.id, { name: 'Read Only B' });
+    w.adminB = await person(w.app, 'admin', w.B.id, { name: 'Admin B' });
+    expect([w.pre.loginStatus, w.roB.loginStatus, w.adminB.loginStatus]).toEqual([200, 200, 200]);
+    return w;
+  }
+
+  test('D1-7a wrong roles / other practice refused without a leak; practice B sees its own; panel fields only', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await extras(await world());
+      for (const who of [w.pre, w.roB, w.adminB, w.ann, w.tb]) {
+        const r = await who.agent.get(`/api/calendar/events/${w.evHui.id}`);
+        const ok = who.user.role === 'pre_employee' ? [403, 404].includes(r.status) : r.status === 404;
+        expect({ role: who.user.role, status: r.status, ok }).toEqual({ role: who.user.role, status: r.status, ok: true });
+        expect(JSON.stringify(r.body)).not.toContain('Hers Only');
+      }
+      const roB = await w.roB.agent.get(`/api/calendar/events/${w.evB.id}`);
+      expect(roB.status).toBe(200); expect(roB.body.canEdit).toBe(false); expect(roB.body.calendar.userId).toBeUndefined();
+      const adB = await w.adminB.agent.get(`/api/calendar/events/${w.evB.id}`);
+      expect(adB.status).toBe(200); expect(adB.body.canEdit).toBe(true);
+      for (const who of [w.owner, w.admin, w.ro]) {
+        const a = await who.agent.get(`/api/calendar/events/${w.evHui.id}`);
+        for (const k of Object.keys(a.body.event)) expect(PANEL_KEYS).toContain(k);
+      }
+    }
+  });
+
+  test('D1-7b bad input never 500s or leaks SQL text', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      const bad = [`${id}%20`, `%20${id}`, `${id}x`, id.slice(0, 35), "'%20OR%201=1--", 'x'.repeat(5000), '%00', id.replace(/-/g, ''), '%7B%7D'];
+      for (const who of [w.owner, w.ro]) for (const b of bad) {
+        const r = await who.agent.get(`/api/calendar/events/${b}`);
+        expect({ b: b.slice(0, 40), s: r.status }).toEqual({ b: b.slice(0, 40), s: 404 });
+        expect(JSON.stringify(r.body)).not.toMatch(/syntax|uuid|postgres|relation/i);
+      }
+    }
+  });
+
+  test('D1-7c sequential double actions from the panel: cancel twice 200/409; notes twice both on her event; owner/admin never get a copy', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      expect((await w.owner.agent.post(`/api/events/${id}/cancel`).send({ note: 'one' })).status).toBe(200);
+      expect((await w.admin.agent.post(`/api/events/${id}/cancel`).send({ note: 'two' })).status).toBe(409);
+      expect((await w.owner.agent.get(`/api/calendar/events/${id}`)).body.event.status).toBe('cancelled');
+      const id2 = w.evAnn.id;
+      const ns = await Promise.all([
+        w.owner.agent.patch(`/api/events/${id2}/notes`).send({ notes: '<p>A</p>' }),
+        w.admin.agent.patch(`/api/events/${id2}/notes`).send({ notes: '<p>B</p>' }),
+      ]);
+      expect(ns.map(r => r.status)).toEqual([200, 200]);
+      const { rows: [row] } = await db.pool.query(`SELECT user_id FROM events WHERE id = $1`, [id2]);
+      expect(String(row.user_id)).toBe(String(w.ann.user.id));
+      const { rows: own } = await db.pool.query(`SELECT 1 FROM events WHERE user_id IN ($1,$2)`, [w.owner.user.id, w.admin.user.id]);
+      expect(own).toEqual([]);
+    }
+  });
+
+  test('[BUG OWNERCAL-D1-1] concurrent cancel (owner + admin, or a double click) is one 200 + one 409 and one audit row', async () => {
+    const seen = [];
+    for (let i = 0; i < REPEAT * 2; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      const rs = await Promise.all([w.owner, w.admin, w.owner, w.admin].map((who, k) =>
+        who.agent.post(`/api/events/${id}/cancel`).send({ note: 'n' + k })));
+      const { rows: aud } = await db.pool.query(`SELECT 1 FROM audit_logs WHERE action = 'calendar.event_cancelled' AND target_id = $1`, [String(id)]);
+      seen.push({ ok: rs.filter(r => r.status === 200).length, audits: aud.length });
+    }
+    console.log('D1-1 concurrent cancel', JSON.stringify(seen));
+    for (const x of seen) expect(x).toEqual({ ok: 1, audits: 1 });
+  }, 90000);
+
+  test('D1-7d delete from the panel: dryRun changes nothing, delete soft-deletes her event, reload 404, read_only/other practice refused', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await extras(await world());
+      const id = w.evHui.id;
+      expect((await w.ro.agent.delete(`/api/outlook/events/${id}`)).status).toBe(403);
+      expect((await w.adminB.agent.delete(`/api/outlook/events/${id}`)).status).toBe(404);
+      const dry = await w.owner.agent.delete(`/api/outlook/events/${id}?dryRun=1`);
+      expect(dry.status).toBe(200);
+      let { rows: [r0] } = await db.pool.query(`SELECT is_deleted FROM events WHERE id = $1`, [id]);
+      expect(r0.is_deleted).not.toBe(true);
+      expect((await w.owner.agent.delete(`/api/outlook/events/${id}`)).status).toBe(200);
+      ({ rows: [r0] } = await db.pool.query(`SELECT is_deleted, user_id FROM events WHERE id = $1`, [id]));
+      expect(r0.is_deleted).toBe(true);
+      expect(String(r0.user_id)).toBe(String(w.hui.user.id));
+      expect((await w.owner.agent.get(`/api/calendar/events/${id}`)).status).toBe(404);
+    }
+  });
+
+  test('[BUG OWNERCAL-D1-2] a second DELETE of an already-deleted event is 404 and writes no second audit row', async () => {
+    const seen = [];
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await world();
+      const id = w.evHui.id;
+      expect((await w.owner.agent.delete(`/api/outlook/events/${id}`)).status).toBe(200);
+      const second = await w.admin.agent.delete(`/api/outlook/events/${id}`);
+      const { rows: da } = await db.pool.query(`SELECT 1 FROM audit_logs WHERE target_id = $1 AND action = 'calendar.event_deleted'`, [String(id)]);
+      seen.push({ second: second.status, audits: da.length });
+    }
+    console.log('D1-2 second delete', JSON.stringify(seen));
+    for (const x of seen) expect(x).toEqual({ second: 404, audits: 1 });
+  });
+
+  test('D1-8 read_only extras: map-points own practice, read_only B sees only B, malformed date 400, pre_employee 403, repeated writes all 403, anon 401', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      const w = await extras(await world());
+      const mp = await w.ro.agent.get('/api/scheduler/map-points').query({ date: w.s.ymd });
+      expect(mp.status).toBe(200);
+      expect(JSON.stringify(mp.body)).not.toContain('B Therapist');
+      expect((await w.ro.agent.get('/api/scheduler/map-points').query({ date: 'nope' })).status).toBe(400);
+      expect((await w.ro.agent.get('/api/scheduler/availability').query({ date: 'nope' })).status).toBe(400);
+      const q = range(w.s);
+      const mB = await w.roB.agent.get('/api/calendar/master').query(q);
+      expect(mB.status).toBe(200);
+      expect(titlesOf(mB.body)).toEqual(['Client Appointment — Other Practice']);
+      const lB = await w.roB.agent.get('/api/therapists');
+      expect(lB.status).toBe(200);
+      expect(lB.body.profiles.map(p => p.id)).not.toContain(w.hui.tp.id);
+      expect((await w.roB.agent.get(`/api/therapists/${w.hui.tp.id}`)).status).toBe(404);
+      expect((await w.pre.agent.get('/api/calendar/master').query(q)).status).toBe(403);
+      expect((await w.pre.agent.get('/api/therapists')).status).toBe(403);
+      expect((await w.pre.agent.get('/api/scheduler/map-points').query({ date: w.s.ymd })).status).toBe(403);
+      const rs = await Promise.all([1, 2, 3].map(() => w.ro.agent.put(`/api/therapists/${w.hui.tp.id}`).send({ displayName: 'Dup' })));
+      expect(rs.map(r => r.status)).toEqual([403, 403, 403]);
+      const { rows: [tp] } = await db.pool.query(`SELECT display_name FROM therapist_profiles WHERE id = $1`, [w.hui.tp.id]);
+      expect(tp.display_name).toBe('Hui Hui');
+      expect((await request(SERVER).get('/api/calendar/master').query(q)).status).toBe(401);
+    }
+  });
+
+  test('[BUG OWNERCAL-D1-3] an impossible calendar date (2026-13-45) is a 400 on the scheduler GETs, not a 500', async () => {
+    const w = await world();
+    const seen = [];
+    for (let i = 0; i < REPEAT; i++) for (const who of [w.ro, w.owner]) for (const u of ['/api/scheduler/availability', '/api/scheduler/map-points']) {
+      const r = await who.agent.get(u).query({ date: '2026-13-45' });
+      expect(JSON.stringify(r.body)).not.toMatch(/syntax|postgres|out of range/i);
+      seen.push(`${who.user.role} ${u} ${r.status}`);
+    }
+    console.log('D1-3 impossible date', JSON.stringify(seen));
+    for (const x of seen) expect(x).toMatch(/ 400$/);
+  });
+
+  test('[REOPENED OWNERCAL-8] read_only has a visible way into the Master Scheduler (decision OWNERCAL-8; reaches the OWNERCAL-7 view-only panel)', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../../../frontend/current/mockup_v3.html'), 'utf8');
+    const at = html.indexOf('function initMasterCalendarAccess');
+    const fn = html.slice(at, at + 900);
+    // The sidebar link inside renderCalVis (the first occurrence is a booking toast's text).
+    const li = html.indexOf('All therapists (Master view)</button>');
+    const sidebar = html.slice(li - 400, li);
+    expect({ tabShownForReadOnly: /read_only/.test(fn), sidebarLinkForReadOnly: /read_only/.test(sidebar) })
+      .toEqual({ tabShownForReadOnly: true, sidebarLinkForReadOnly: true });
+  });
+});
