@@ -2768,12 +2768,12 @@ window.opIcon = function (name, size) {
     font-size: 9px; color: var(--muted); text-align: right;
     padding: 3px 8px 3px 0; text-transform: uppercase; letter-spacing: 0.4px;
     background: var(--panel-soft); border-bottom: 1px solid var(--border);
-    position: sticky; top: 30px; z-index: 19;
+    position: sticky; top: var(--cal-head-h, 50px); z-index: 19;
   }
   .allday-cell {
     border-left: 1px solid #f1ece4; border-bottom: 1px solid var(--border);
     background: var(--panel); padding: 1px 2px; min-width: 0;
-    position: sticky; top: 30px; z-index: 19;
+    position: sticky; top: var(--cal-head-h, 50px); z-index: 19;
   }
   .cal-grid.no-allday .allday-gutter, .cal-grid.no-allday .allday-cell { display: none; }
   .cal-grid.view-day .allday-gutter, .cal-grid.view-day .allday-cell { display: none; }
@@ -20558,6 +20558,100 @@ function clearAllDayChips() {
   if (grid) grid.classList.add('no-allday');
 }
 
+/* ── Multi-day events on every day they cover (7 Dec 2026) ────────────────
+   An event of 23 h or more is drawn as one all-day chip on the day it starts
+   (mergeEventsIntoDayData). A three-week "Out of office" must show on every
+   one of its days, in every week it covers, as Outlook does. The extra chips
+   are drawn the way drawMidnightContinuations draws the after-midnight part
+   of a late tile: NOT in SESSIONS (so travel, conflicts, billing and counts
+   never see a second copy), no data-outlook-tile (so the per-day redraw
+   ignores them), and a click opens the one real event. */
+// PURE — the dates (YYYY-MM-DD) a 23 h+ event covers, or null for anything
+// shorter. An Outlook all-day event is a floating date range: its stored
+// midnights are read as dates, end exclusive. Anything else covers the Perth
+// dates from its start to the instant before its end.
+function __allDaySpanDates(e) {
+  if (!e) return null;
+  const a = new Date(e.start_time).getTime(), b = new Date(e.end_time).getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b - a < 23 * 3600 * 1000) return null;
+  const perthYmd = (t) => new Date(t + 8 * 3600 * 1000).toISOString().slice(0, 10);   // Perth is UTC+8, no DST
+  const utcYmd = (t) => new Date(t).toISOString().slice(0, 10);
+  const first = e.outlook_is_all_day === true ? utcYmd(a) : perthYmd(a);
+  const last  = e.outlook_is_all_day === true ? utcYmd(b - 1) : perthYmd(b - 1);
+  const out = [];
+  const d = new Date(first + 'T00:00:00Z');
+  for (let i = 0; i < 400; i++) {             // a year and a bit — a runaway end never hangs the page
+    const k = d.toISOString().slice(0, 10);
+    if (k > last) break;
+    out.push(k);
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+// The all-day row sticks directly under the weekday headers, whose height
+// varies (location pickers, a leave tag). It used a fixed 30 px and slid under
+// the 50 px headers once the grid scrolled to working hours — so an all-day
+// chip was out of sight on a normal load. --cal-head-h follows the real height.
+function __watchCalHeadHeight(grid) {
+  const head = grid && grid.querySelector('.cal-head[data-day]');
+  if (!head || grid.__headWatched === head) return;
+  grid.__headWatched = head;
+  const set = () => { const h = Math.round(head.getBoundingClientRect().height); if (h > 0) grid.style.setProperty('--cal-head-h', h + 'px'); };
+  set();
+  if (typeof ResizeObserver === 'function') new ResizeObserver(set).observe(head);
+}
+function drawAllDayContinuations() {
+  const grid = document.getElementById('cal-grid');
+  if (!grid || typeof _weekDates === 'undefined') return;
+  __watchCalHeadHeight(grid);
+  grid.querySelectorAll('.allday-chip.ad-cont').forEach(el => el.remove());
+  const dayByDate = {};
+  Object.keys(_weekDates).forEach(k => { if (_weekDates[k]) dayByDate[_weekDates[k]] = k; });
+  const dates = Object.keys(dayByDate).sort();
+  if (!dates.length) return;
+  const weekFirst = dates[0], weekLast = dates[dates.length - 1];
+  const base = window.OUTLOOK_ONLY
+    ? (window.__outlookEventsCache || []).filter(e => e.source === 'outlook' && e.outlook_id)
+    : (window.__outlookEventsCache || []);
+  let drawn = 0;
+  base.forEach(e => {
+    if (!e || e.is_deleted) return;
+    const span = __allDaySpanDates(e);
+    if (!span || span.length < 2 || span[span.length - 1] < weekFirst || span[0] > weekLast) return;
+    // The start day already has the real chip when it is on screen.
+    const startDay = __perthDateStr(new Date(e.start_time));
+    const origId = sessionIdForEvent(e.id);
+    span.forEach(ymd => {
+      const day = dayByDate[ymd];
+      if (!day || ymd === startDay) return;
+      const cell = document.getElementById('allday-' + day);
+      if (!cell) return;
+      const el = document.createElement('div');
+      el.className = 'allday-chip ad-cont';
+      const type = e.event_type && e.event_type !== 'therapy' ? e.event_type : (e.event_type || 'outlook');
+      el.dataset.type = type;
+      el.dataset.contOf = origId || '';
+      el.textContent = e.title || '(No subject)';
+      el.title = (e.title || '') + ' · continues · click for details';
+      el.setAttribute('role', 'button');
+      el.tabIndex = 0;
+      const colour = (typeof resolveEventColour === 'function' && resolveEventColour(Array.isArray(e.categories) ? e.categories : []))
+        || (typeof colourForType === 'function' && colourForType(type));
+      if (colour && typeof applyCategoryColour === 'function') applyCategoryColour(el, colour);
+      const open = function () {
+        if (origId && SESSIONS[origId] && typeof openBlockDetail === 'function') openBlockDetail(origId);
+        else if (typeof openOffGridEventDetail === 'function') openOffGridEventDetail(e.id);
+      };
+      el.onclick = open;
+      el.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); } };
+      cell.appendChild(el);
+      drawn++;
+    });
+  });
+  grid.classList.toggle('no-allday', !grid.querySelector('.allday-chip'));
+  return drawn;
+}
+
 /**
  * Fetch synced Outlook events from backend, cache them, and render the
  * current Perth week. Subsequent week navigation reuses the cache.
@@ -21264,6 +21358,7 @@ function mergeEventsIntoDayData(eventsByDay, onlyDays) {
     }
   });
   if (typeof drawMidnightContinuations === 'function') drawMidnightContinuations();
+  if (typeof drawAllDayContinuations === 'function') drawAllDayContinuations();
 }
 
 // Initialize on page load
