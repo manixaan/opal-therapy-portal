@@ -830,11 +830,12 @@ describe.each(ROUNDS)('INVOICING bugs — round %i', () => {
     expect(nums).toEqual([`${prefix}9`, `${prefix}10`]);
   });
 
-  test('INVOICING-5: the "changed after finalisation" banner sends the owner to a Void & reissue button that is never shown', () => {
-    expect(FRONTEND).toMatch(/use <strong>Void &amp; reissue<\/strong> to correct it/);
-    // The act() handler exists (case 'reissue') but no button with data-inv="reissue" is rendered on the invoice page.
-    expect(caseBlock('reissue')).toMatch(/\/reissue'/);
-    expect(/data-inv="reissue"/.test(FRONTEND)).toBe(true);
+  test('INVOICING-5 (merged with main audit A12): the "changed after finalisation" banner names only buttons the page shows', () => {
+    // Main resolved this by pointing the banner at Void (its work goes back on a draft); there is no
+    // Void & reissue wording and no reissue button for the banner to promise.
+    expect(FRONTEND).toMatch(/<strong>Void<\/strong> it \(its work goes back on a draft/);
+    expect(FRONTEND).not.toMatch(/Void &amp; reissue|void & reissue/i);
+    expect(/data-inv="reissue"/.test(FRONTEND)).toBe(false);
   });
 
   test('INVOICING-6: a failed "Update from calendar" / "Reprocess" leaves the button reading "Updating…" / "Reprocessing…"', () => {
@@ -959,10 +960,9 @@ describe.each(ROUNDS)('INVOICING retest round 1 — round %i', () => {
     expect(got).toEqual([`${prefix}9`, `${prefix}10`, `${prefix}100`]);
   });
 
-  test('R1-5: Void & reissue shows only on a finalised invoice changed after finalisation, and reissue redrafts from the calendar', async () => {
-    // Page: the button is rendered only under `finalised && inv.source_changed_after_finalise`.
-    expect(RENDER).toMatch(/if \(finalised && inv\.source_changed_after_finalise\) actions\.push\('<button class="btn primary" data-inv="reissue"/);
-    expect((FRONTEND.match(/data-inv="reissue"/g) || []).length).toBe(1);
+  test('R1-5: no Void & reissue button on the page; the server reissue path still voids and redrafts from the calendar', async () => {
+    // Page: no Void & reissue button (main's A12 — the banner names Void). The server's reissue path stays correct.
+    expect((FRONTEND.match(/data-inv="reissue"/g) || []).length).toBe(0);
     // Server: a SENT invoice whose session grows is flagged; reissue voids it and drafts the new length.
     const { agent, inv, events } = await setup();
     await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`);

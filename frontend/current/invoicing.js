@@ -1067,9 +1067,6 @@
     }
     if (inv.status !== 'VOID') {
       actions.push('<button class="btn" data-inv="void" data-id="' + esc(inv.id) + '">Void</button>');
-      // The "changed after finalisation" banner below names Void & reissue: show it there (only there —
-      // otherwise the simple button set stands).
-      if (finalised && inv.source_changed_after_finalise) actions.push('<button class="btn primary" data-inv="reissue" data-id="' + esc(inv.id) + '" title="Void this invoice and draft a new one from the calendar as it is now">Void &amp; reissue</button>');
     }
     // Never offered for a number that has gone to a payer (the server refuses it too — audit A11).
     var everSent = !!(inv.sent_at || inv.sms_sent_at || Number(inv.email_send_count) > 0);

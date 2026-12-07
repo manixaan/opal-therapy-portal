@@ -42,7 +42,7 @@ describe('[ATTENTION-6] Needs attention quick-fix card', () => {
 
   test.each([1, 2, 3])('a required field of spaces only is refused before any request (round %i)', () => {
     const body = fnBody('saveQuickFix');
-    const blank = body.indexOf('el.required');
+    const blank = body.indexOf("querySelectorAll('[required]')");   // main's B1 check, same rule [ATTENTION-6]
     expect(blank).toBeGreaterThan(-1);
     expect(blank).toBeLessThan(body.indexOf('await put('));
     expect(blank).toBeLessThan(body.indexOf('btn.disabled = true'));
