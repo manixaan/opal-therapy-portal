@@ -1033,3 +1033,128 @@ describe.each(ROUNDS)('round %i — F1 full time with several open sheets', (rou
     expect(back.timesheets.map(t => t.id)).toEqual([a.id]);
   });
 });
+
+// ════════════════════════════════════════════════════════════════════════════
+// DECISIONS RETEST round 1 (auditor, 7 Dec 2026) — TIMESHEETS-3/4/5/7 driven
+// through wrong role, another practice, bad input and double submission.
+// Uncommitted auditor probes.
+describe.each(ROUNDS)('round %i — D1 decisions retest probes', (round) => {
+  const WEEK = WEEKS[round];
+  const tsNotes = async () => (await db.pool.query(
+    `SELECT user_id, type FROM user_notifications WHERE type LIKE 'timesheet\\_%' ORDER BY id`)).rows;
+  const cellOf = async lineId => (await db.pool.query(`SELECT hours::float8[] AS h FROM timesheet_lines WHERE id = $1`, [lineId])).rows[0].h;
+
+  test('D1 wrong role: admin / read_only / another therapist cannot approve, reject, unapprove, submit or edit; no notification', async () => {
+    const admin = await login(app, { role: 'admin', organisation_id: org.id });
+    const ro = await login(app, { role: 'read_only', organisation_id: org.id });
+    const bea = await login(app, { role: 'therapist', organisation_id: org.id });
+    await asContractor(bea.user.id);
+    const { id, lineId } = await submitted(WEEK, 3);
+    const before = (await tsNotes()).length;
+    for (const who of [admin, ro, bea, hui]) {
+      for (const a of ['approve', 'reject', 'unapprove']) {
+        expect((await who.agent.post(`/api/timesheets/${id}/${a}`).send({ comment: 'x' })).status).toBe(403);
+      }
+    }
+    for (const who of [admin, ro, bea]) {
+      expect([403, 404]).toContain((await who.agent.post(`/api/timesheets/${id}/revoke`)).status);
+      expect([403, 404]).toContain((await who.agent.post(`/api/timesheets/${id}/submit`)).status);
+      expect([403, 404]).toContain((await who.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/1`).send({ hours: 5 })).status);
+    }
+    expect((await statusOf(id)).status).toBe('pending');
+    expect(await cellOf(lineId)).toEqual([3, 0, 0, 0, 0, 0, 0]);
+    expect((await tsNotes()).length).toBe(before);
+  });
+
+  test('D1 another practice: its owner cannot see, approve or reject; no notification crosses; her therapist cannot touch the sheet', async () => {
+    const org2 = await seedOrganisation('Other D1');
+    const o2 = await login(app, { role: 'owner', organisation_id: org2.id });
+    const t2 = await login(app, { role: 'therapist', organisation_id: org2.id });
+    await asContractor(t2.user.id);
+    const { id, lineId } = await submitted(WEEK, 2);
+    expect((await o2.agent.get(`/api/timesheets/${id}`)).status).toBe(404);
+    for (const a of ['approve', 'reject', 'unapprove']) expect((await o2.agent.post(`/api/timesheets/${id}/${a}`).send({ comment: 'x' })).status).toBe(404);
+    expect((await t2.agent.post(`/api/timesheets/${id}/revoke`)).status).toBe(404);
+    expect((await t2.agent.put(`/api/timesheets/${id}/lines/${lineId}/days/0`).send({ hours: 9 })).status).toBe(404);
+    expect((await statusOf(id)).status).toBe('pending');
+    const notes = await tsNotes();
+    expect(notes.map(n => n.user_id)).toEqual([owner.user.id]);
+    const o2bell = (await o2.agent.get('/api/notifications').expect(200)).body.notifications.filter(n => String(n.type).startsWith('timesheet_'));
+    expect(o2bell).toHaveLength(0);
+  });
+
+  test('D1 bad input: hours / day / line / week / sheet id refused, nothing written, no 500', async () => {
+    const s = await openWeek(hui.agent, WEEK);
+    const a = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' })).body.lineId;
+    for (const hours of ['abc', -1, '-1', 25, '24.5', 'NaN', null, '', '1e1', {}, [], 'Infinity']) {
+      const r = await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/0`).send({ hours });
+      expect(r.status).toBe(400);
+    }
+    for (const day of ['7', '-1', 'x', '1.5']) {
+      expect((await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/${day}`).send({ hours: 1 })).status).toBe(400);
+    }
+    expect((await hui.agent.put(`/api/timesheets/${s.id}/lines/not-a-uuid/days/0`).send({ hours: 1 })).status).toBe(404);
+    expect((await hui.agent.post(`/api/timesheets/not-a-uuid/submit`)).status).toBe(404);
+    for (const d of ['2026-13-01', 'tomorrow', '', '2026-02-30']) {
+      const r = await hui.agent.get(`/api/timesheets/me/week?date=${encodeURIComponent(d)}`);
+      expect(r.status).toBeLessThan(500);
+    }
+    expect(await cellOf(a)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    // 0-hour sheet still refused after all the bad input
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).body.code).toBe('empty_timesheet');
+  });
+
+  test('D1 rounding at the cap: 12.004 + 12.004 is 24.00 shown and allowed; 12.005 + 12.005 is refused', async () => {
+    const s = await openWeek(hui.agent, WEEK);
+    const a = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' })).body.lineId;
+    const b = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Supervision' })).body.lineId;
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/0`).send({ hours: '12.004' }).expect(200);
+    const ok = await hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/0`).send({ hours: '12.004' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.timesheet.totals.days[0]).toBe(24);
+    await hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/1`).send({ hours: '12.005' }).expect(200);
+    const no = await hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/1`).send({ hours: '12.005' });
+    expect(no.status).toBe(400);
+    expect(no.body.code).toBe('day_over_24');
+    expect((await hui.agent.post(`/api/timesheets/${s.id}/submit`)).status).toBe(200);
+  });
+
+  test('D1 double submission: two concurrent submits → one 200, one 409; one audit, one notification', async () => {
+    const d = await draftWithAdmin(WEEK, 4);
+    const rs = await Promise.all([hui.agent.post(`/api/timesheets/${d.id}/submit`), hui.agent.post(`/api/timesheets/${d.id}/submit`)]);
+    expect(rs.map(r => r.status).sort()).toEqual([200, 409]);
+    expect((await auditActions(d.id)).filter(a => a.action === 'timesheet.submitted')).toHaveLength(1);
+    expect((await tsNotes()).filter(n => n.type === `timesheet_submit:${d.id}`)).toHaveLength(1);
+    // Double approve / reject race: one wins, one notification to her.
+    const ap = await Promise.all([owner.agent.post(`/api/timesheets/${d.id}/approve`), owner.agent.post(`/api/timesheets/${d.id}/reject`).send({ comment: 'r' })]);
+    expect(ap.map(r => r.status).sort()).toEqual([200, 409]);
+    expect((await tsNotes()).filter(n => n.user_id === hui.user.id)).toHaveLength(1);
+  });
+
+  test('D1 concurrent cell saves on two lines of one day cannot together pass 24 h', async () => {
+    const s = await openWeek(hui.agent, WEEK);
+    const a = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Admin' })).body.lineId;
+    const b = (await hui.agent.post(`/api/timesheets/${s.id}/lines`).send({ activity: 'Supervision' })).body.lineId;
+    const rs = await Promise.all([
+      hui.agent.put(`/api/timesheets/${s.id}/lines/${a}/days/3`).send({ hours: 13 }),
+      hui.agent.put(`/api/timesheets/${s.id}/lines/${b}/days/3`).send({ hours: 13 })]);
+    expect(rs.map(r => r.status).sort()).toEqual([200, 400]);
+    const { rows: [t] } = await db.pool.query(`SELECT SUM(hours[4])::float8 AS d FROM timesheet_lines WHERE timesheet_id = $1`, [s.id]);
+    expect(t.d).toBe(13);
+  });
+
+  test('D1 future week: next Monday refused even for Full time with access; the owner cannot submit or edit; stored future draft gives no notification', async () => {
+    const NEXT = plusDays(perthMonday(), 7);
+    const r = await hui.agent.get(`/api/timesheets/me/week?date=${NEXT}`);
+    expect(r.status).toBe(400);
+    const { rows: [t] } = await db.pool.query(
+      `INSERT INTO timesheets (organisation_id, user_id, week_start, status) VALUES ($1, $2, $3, 'draft') RETURNING id`, [org.id, hui.user.id, NEXT]);
+    await db.pool.query(`INSERT INTO timesheet_lines (timesheet_id, activity, source, hours) VALUES ($1, 'Admin', 'manual', '{2,0,0,0,0,0,0}')`, [t.id]);
+    expect((await hui.agent.post(`/api/timesheets/${t.id}/submit`)).status).toBe(400);
+    expect((await owner.agent.post(`/api/timesheets/${t.id}/submit`)).status).toBe(403);
+    expect((await statusOf(t.id)).status).toBe('draft');
+    expect(await tsNotes()).toHaveLength(0);
+    const list = (await hui.agent.get('/api/timesheets/me')).body;
+    expect(list.currentWeekStart).toBe(perthMonday());
+  });
+});
