@@ -78,37 +78,40 @@ async function recordDay(q, userId, day) {
     `SELECT 1 FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id JOIN events e ON e.id = l.calendar_event_id
       WHERE e.user_id = $1 AND l.component IN ('TRAVEL_LABOUR','TRAVEL_KM') AND l.line_status = 'ACTIVE'
         AND l.service_date = $2::date AND i.status NOT IN ('DRAFT','NEEDS_ATTENTION','VOID') LIMIT 1`, [userId, day.date]);
-  if (fin.length) return { date: day.date, status: 200, body: { kept: true, reason: 'invoiced' } };
+  if (fin.length) return { date: day.date, status: 200, body: { kept: true, reason: 'invoiced', legs: await storedLegsOf(q, userId, day.date) } };
   let frozen = null;   // a past day's stored legs, when it is being recomputed after an edit
   if (day.past) {
     // A past day keeps what was recorded — unless one of its events changed
     // since (a session moved, added or edited later): then it is recomputed
     // once, keeping the frozen minutes of every leg that still applies.
     const { rows: stored } = await q.query(
-      `SELECT origin_canon, destination_canon, origin, destination, minutes, source, recorded_at
+      `SELECT origin_canon, destination_canon, origin, destination, minutes, km, source, recorded_at
          FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2`, [userId, day.date]);
+    // Kept: the calendar adopts the server's frozen legs (fix12 G2-2), so an
+    // open calendar never shows its own figure beside a different invoice.
+    const keptBody = () => ({ kept: true, reason: 'past', legs: stored.map(legOut) });
     if (stored.length) {
       const at = stored.reduce((m, r) => (r.recorded_at > m ? r.recorded_at : m), stored[0].recorded_at);
       const { rows: changed } = await q.query(
         `SELECT 1 FROM events WHERE user_id = $1 AND updated_at > $3
             AND ((start_time AT TIME ZONE 'UTC') AT TIME ZONE '${TZ}')::date = $2::date LIMIT 1`, [userId, day.date, at]);
-      if (!changed.length) return { date: day.date, status: 200, body: { kept: true, reason: 'past' } };
+      if (!changed.length) return { date: day.date, status: 200, body: keptBody() };
       frozen = new Map(stored.map(r => [`${r.origin_canon}|${r.destination_canon}`, r]));
       for (const l of day.legs) {
         const f = frozen.get(`${l.originCanon}|${l.destinationCanon}`);
-        if (f) { l.minutes = Number(f.minutes); l.source = f.source; l.kept = true; }
+        if (f) { l.minutes = Number(f.minutes); l.km = f.km == null ? null : Number(f.km); l.source = f.source; l.kept = true; }
       }
       const same = day.legs.length === stored.length && day.legs.every(l => l.kept);
-      if (same) return { date: day.date, status: 200, body: { kept: true, reason: 'past' } };
+      if (same) return { date: day.date, status: 200, body: keptBody() };
     }
   }
   await q.query(`DELETE FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2`, [userId, day.date]);
   for (const l of day.legs) {
     await q.query(
-      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side, source)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side, source, km)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        ON CONFLICT (user_id, local_date, origin_canon, destination_canon) DO NOTHING`,
-      [userId, day.date, l.originCanon, l.destinationCanon, l.origin, l.destination, l.minutes, l.ownerEventId, l.side, l.source || 'calendar']);
+      [userId, day.date, l.originCanon, l.destinationCanon, l.origin, l.destination, l.minutes, l.ownerEventId, l.side, l.source || 'calendar', l.km == null ? null : l.km]);
   }
   if (frozen) {
     const { rows: [u] } = await q.query(`SELECT organisation_id FROM users WHERE id = $1`, [userId]);
@@ -122,6 +125,16 @@ async function recordDay(q, userId, day) {
   // Travel is divided across the whole day: every session's draft that day is recalculated.
   for (const id of owners) await q.query(`SELECT billing_flag_event_change_for($1, $2)`, [id, 'calendar travel minutes changed']);
   return { date: day.date, status: 200, body: { recorded: day.legs.length } };
+}
+
+/** What the calendar is told about a frozen leg (it draws minutes; km stay with billing). */
+function legOut(r) {
+  return { origin: r.origin, destination: r.destination, minutes: Number(r.minutes), source: r.source };
+}
+async function storedLegsOf(q, userId, date) {
+  const { rows } = await q.query(
+    `SELECT origin, destination, minutes, source FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2 ORDER BY recorded_at`, [userId, date]);
+  return rows.map(legOut);
 }
 
 /** Record up to 7 days for a user, each in its own transaction. */
@@ -147,19 +160,21 @@ async function recordDays(pool, userId, days, now = new Date()) {
   return { status: 200, body: { results } };
 }
 
-/** keys: [{ userId, date }]. Returns Map "<userId>|<date>" → Map "<originCanon>|<destCanon>" → minutes. */
+/** keys: [{ userId, date }]. Returns Map "<userId>|<date>" → Map "<originCanon>|<destCanon>" → minutes (its `.km` Map: the frozen km). */
 async function loadForDays(q, keys) {
   const out = new Map();
   if (!keys.length) return out;
   const { rows } = await q.query(
-    `SELECT user_id, to_char(local_date, 'YYYY-MM-DD') AS d, origin_canon, destination_canon, minutes
+    `SELECT user_id, to_char(local_date, 'YYYY-MM-DD') AS d, origin_canon, destination_canon, minutes, km
        FROM calendar_travel_legs
       WHERE (user_id, local_date) IN (SELECT * FROM unnest($1::uuid[], $2::date[]))`,
     [keys.map(k => k.userId), keys.map(k => k.date)]);
   for (const r of rows) {
     const k = `${r.user_id}|${r.d}`;
-    if (!out.has(k)) out.set(k, new Map());
+    if (!out.has(k)) { const m = new Map(); m.km = new Map(); out.set(k, m); }
     out.get(k).set(`${r.origin_canon}|${r.destination_canon}`, Number(r.minutes));
+    // The leg's frozen kilometres (migration 125), when invoicing has stored them.
+    if (r.km != null) out.get(k).km.set(`${r.origin_canon}|${r.destination_canon}`, Number(r.km));
   }
   return out;
 }
@@ -177,15 +192,17 @@ async function loadFrozen(q, userId, from, to, now = new Date()) {
       WHERE user_id = $1 AND local_date BETWEEN $2::date AND $3::date AND local_date < $4::date
       ORDER BY local_date, recorded_at`, [userId, from, to, today]);
   const out = {};
-  for (const r of rows) (out[r.d] = out[r.d] || []).push({ origin: r.origin, destination: r.destination, minutes: Number(r.minutes), source: r.source });
+  for (const r of rows) (out[r.d] = out[r.d] || []).push(legOut(r));
   return out;
 }
 
 /**
  * Freeze legs invoicing priced for a PAST day the calendar never recorded
- * (route lookup): stored once, never overwritten (ON CONFLICT DO NOTHING), so
- * every later run and the calendar read the same minutes. legs: [{ origin,
- * destination, minutes, ownerEventId, side }]. Returns how many were stored.
+ * (route lookup): stored once, never overwritten, so every later run and the
+ * calendar read the same minutes. legs: [{ origin, destination, minutes, km,
+ * ownerEventId, side }]. The kilometres are frozen with them (migration 125):
+ * a leg the calendar recorded (minutes, no km) takes its km once and keeps
+ * its minutes; a frozen km is never changed. Returns how many rows changed.
  */
 async function freezeLegs(q, userId, date, legs, now = new Date()) {
   if (!(date < perthDate(now))) return 0;              // on the day it is still live
@@ -193,13 +210,16 @@ async function freezeLegs(q, userId, date, legs, now = new Date()) {
   for (const l of legs) {
     const oc = canonAddr(l.origin), dc = canonAddr(l.destination);
     const minutes = Math.round(Number(l.minutes));
+    const km = l.km != null && Number.isFinite(Number(l.km)) && Number(l.km) >= 0 && Number(l.km) < 100000 ? Math.round(Number(l.km) * 100) / 100 : null;
     if (!oc || !dc || oc === dc || !(minutes > 0) || minutes > 1440) continue;
     const r = await q.query(
-      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side, source)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'invoicing')
-       ON CONFLICT (user_id, local_date, origin_canon, destination_canon) DO NOTHING`,
+      `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side, source, km)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'invoicing', $10)
+       ON CONFLICT (user_id, local_date, origin_canon, destination_canon)
+       DO UPDATE SET km = EXCLUDED.km WHERE calendar_travel_legs.km IS NULL AND EXCLUDED.km IS NOT NULL`,
       [userId, date, oc, dc, String(l.origin).slice(0, 300), String(l.destination).slice(0, 300), minutes,
-        UUID_RE.test(String(l.ownerEventId || '')) ? l.ownerEventId : null, l.side === 'before' || l.side === 'after' ? l.side : null]);
+        UUID_RE.test(String(l.ownerEventId || '')) ? l.ownerEventId : null, l.side === 'before' || l.side === 'after' ? l.side : null,
+        km]);
     n += r.rowCount || 0;
   }
   return n;
@@ -215,10 +235,17 @@ function plausible(calendarMinutes, lookupMinutes) {
   return c <= l * 2.5 + 20 && c >= l * 0.4 - 5;
 }
 
+/** The frozen kilometres of a leg (migration 125), or null. */
+function kmFor(dayMap, origin, destination) {
+  if (!dayMap || !dayMap.km) return null;
+  const v = dayMap.km.get(`${canonAddr(origin)}|${canonAddr(destination)}`);
+  return Number.isFinite(v) && v >= 0 ? v : null;
+}
+
 function minutesFor(dayMap, origin, destination) {
   if (!dayMap) return null;
   const v = dayMap.get(`${canonAddr(origin)}|${canonAddr(destination)}`);
   return Number.isInteger(v) && v > 0 ? v : null;
 }
 
-module.exports = { validateDay, recordDays, loadForDays, loadFrozen, freezeLegs, minutesFor, plausible, perthDate };
+module.exports = { validateDay, recordDays, loadForDays, loadFrozen, freezeLegs, minutesFor, kmFor, plausible, perthDate };

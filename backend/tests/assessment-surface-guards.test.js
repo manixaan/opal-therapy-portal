@@ -746,7 +746,7 @@ describe('changed assets are cache-busted', () => {
       // 80: the no-time note shrinks to "!" where it would cover a short tile's words;
       // a gap filled by other events says "no free slot".
       // 83: a trip home that does not fit says "No time to go home · needs N min" and a click goes direct.
-      ['travel.js', 86],
+      ['travel.js', 89],
       // 1: traffic alerts — a re-priced drive running into a client session.
       ['travel-alerts.js', 1], ['travel-alerts.css', 2],
       // 1: booking-route.js/.css are new — client location selector, the

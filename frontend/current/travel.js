@@ -430,27 +430,48 @@ function _frozenMinutes(day, from, to) {
   const v = m.get(canonAddr(from) + '|' + canonAddr(to));
   return Number.isInteger(v) && v > 0 ? v : null;
 }
+/* A past day's frozen legs can change after the calendar first read them —
+   invoicing freezes a leg the calendar never recorded (fix12 G2-2) — so a
+   day's copy is read again once it is older than FROZEN_TTL_MS when the day is
+   shown, at once when invoicing reports an update (refreshFrozenTravel), and
+   the server's own legs are adopted whenever it keeps them (PUT → kept). */
+const FROZEN_TTL_MS = 60 * 1000;
+/** Take a day's frozen legs; true when they differ from what was drawn. */
+function _adoptFrozen(dt, legs) {
+  const m = new Map();
+  (legs || []).forEach(l => m.set(canonAddr(l.origin) + '|' + canonAddr(l.destination), Number(l.minutes)));
+  const old = FROZEN_TRAVEL.byDate[dt];
+  const sig = mm => (mm ? [...mm.entries()].map(e => e.join('=')).sort().join(';') : '');
+  FROZEN_TRAVEL.loaded[dt] = Date.now();
+  FROZEN_TRAVEL.byDate[dt] = m;
+  return sig(old) !== sig(m);
+}
 function ensureFrozenTravel() {
   if (typeof fetch !== 'function' || FROZEN_TRAVEL.inflight) return;
+  const nowMs = Date.now();
   const dates = Object.keys((typeof DAY_DATES !== 'undefined' && DAY_DATES) || {})
-    .filter(d => travelDayIsPast(d)).map(d => DAY_DATES[d]).filter(dt => dt && !FROZEN_TRAVEL.loaded[dt]).sort();
+    .filter(d => travelDayIsPast(d)).map(d => DAY_DATES[d])
+    .filter(dt => dt && !(FROZEN_TRAVEL.loaded[dt] && nowMs - FROZEN_TRAVEL.loaded[dt] < FROZEN_TTL_MS)).sort();
   if (!dates.length) return;
   const from = dates[0], to = dates[dates.length - 1];
   FROZEN_TRAVEL.inflight = fetch('/api/travel/calendar-minutes?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to), { credentials: 'include' })
     .then(r => (r.ok ? r.json() : null))
     .then(j => {
       if (!j || !j.days) return;
-      dates.forEach(dt => {
-        FROZEN_TRAVEL.loaded[dt] = true;
-        const m = new Map();
-        (j.days[dt] || []).forEach(l => m.set(canonAddr(l.origin) + '|' + canonAddr(l.destination), Number(l.minutes)));
-        FROZEN_TRAVEL.byDate[dt] = m;
-      });
-      if (dates.some(dt => FROZEN_TRAVEL.byDate[dt].size) && typeof scheduleOverlayRefresh === 'function') scheduleOverlayRefresh();
+      let changed = false;
+      dates.forEach(dt => { if (_adoptFrozen(dt, j.days[dt])) changed = true; });
+      if (changed && typeof scheduleOverlayRefresh === 'function') scheduleOverlayRefresh();
     })
     .catch(() => {})
     .finally(() => { FROZEN_TRAVEL.inflight = null; });
 }
+/** Invoicing updated (it may have frozen a past day's legs): read the shown past days again. */
+function refreshFrozenTravel() {
+  FROZEN_TRAVEL.loaded = {};
+  if (FROZEN_TRAVEL.inflight) { FROZEN_TRAVEL.inflight.then(() => ensureFrozenTravel()); return; }
+  ensureFrozenTravel();
+}
+window.refreshFrozenTravel = refreshFrozenTravel;
 window.ensureFrozenTravel = ensureFrozenTravel;
 function travelAt(from, to, day, departMin) {
   // A past day: the frozen minutes, never live traffic.
@@ -3360,12 +3381,17 @@ function scheduleCalendarMinutes(day, segs) {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !Array.isArray(j.results)) return;
+      let adopted = false;
       j.results.forEach(x => {
         const d = due.find(q => q.payload.date === x.date);
         if (d && x.status !== 500) CAL_MINUTES.sent[x.date] = d.sig;   // refused or kept: final for this set
         // A past day the server just recomputed (an edit after the day): read its frozen legs again.
         if (x.status === 200 && x.body && x.body.recorded != null && FROZEN_TRAVEL.loaded[x.date]) delete FROZEN_TRAVEL.loaded[x.date];
+        // Kept (the day is frozen, or invoiced): the server's legs are the day's travel —
+        // drawn as they are, never the calendar's own figure beside a different invoice.
+        if (x.status === 200 && x.body && x.body.kept && Array.isArray(x.body.legs) && x.body.legs.length && _adoptFrozen(x.date, x.body.legs)) adopted = true;
       });
+      if (adopted && typeof scheduleOverlayRefresh === 'function') scheduleOverlayRefresh();
       ensureFrozenTravel();
     } catch (e) { /* offline: the next redraw sends it */ }
   }, CAL_MINUTES.delayMs);

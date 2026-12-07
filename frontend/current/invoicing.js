@@ -3148,6 +3148,10 @@
       }
     }
     var cal = document.getElementById('view-calendar');
+    // A run may have frozen a past day's travel: an open calendar reads it again (fix12 G2-2).
+    if (cal && cal.classList.contains('active') && typeof window.refreshFrozenTravel === 'function') {
+      try { window.refreshFrozenTravel(); } catch (_) { /* the calendar catches up on its next redraw */ }
+    }
     // On the Calendar only what needs the owner is said (owner, 7 Dec 2026): a draft
     // quietly following the calendar is routine, so no "Invoice updated" toast —
     // the red "no longer matches the calendar" warnings stay.
