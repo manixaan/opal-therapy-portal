@@ -163,15 +163,33 @@ function detectExternalChanges({ localEvents, sploseAppointments, pendingEventId
 }
 
 /**
- * Portal bookings that never reached Splose and have nothing queued: a client
- * session (client_id set, booked in the portal) with no splose_id and no live
- * queue row. Pure; the watcher feeds it rows and live queue event ids.
+ * Which events may be offered to Splose (SQL, for alias `a`): booked in the
+ * portal, or made in Outlook and then confirmed in Blocks to review as a
+ * direct client session (9 Dec 2026). A guessed block is not enough: it is
+ * held out of invoicing until someone confirms it, and out of Splose too.
+ */
+function sploseOfferableSql(a = 'e') {
+  return `(${a}.created_by_source = 'app' OR (${a}.created_by_source = 'outlook'
+    AND ${a}.custom_metadata->'booking'->>'group' = 'direct'
+    AND EXISTS (SELECT 1 FROM event_block_reviews br WHERE br.event_id = ${a}.id AND br.status = 'confirmed')))`;
+}
+
+/** PURE — the JS side of sploseOfferableSql for rows that carry `confirmed_outlook_session`. */
+function isSploseOfferable(ev) {
+  return !!ev && (ev.created_by_source === 'app' || (ev.created_by_source === 'outlook' && ev.confirmed_outlook_session === true));
+}
+
+/**
+ * Client sessions that never reached Splose and have nothing queued: a client
+ * session (client_id set, booked in the portal or a confirmed Outlook block)
+ * with no splose_id and no live queue row. Pure; the watcher feeds it rows and
+ * live queue event ids.
  */
 function detectUnlinked({ localEvents, pendingEventIds }) {
   const pending = pendingEventIds || new Set();
   return (localEvents || [])
     // An event the owner chose to ignore (080) is never offered again.
-    .filter(ev => ev && !ev.splose_id && ev.client_id && ev.created_by_source === 'app' && !ev.is_deleted && !ev.splose_sync_ignored_at && !pending.has(ev.id))
+    .filter(ev => ev && !ev.splose_id && ev.client_id && isSploseOfferable(ev) && !ev.is_deleted && !ev.splose_sync_ignored_at && !pending.has(ev.id))
     .map(ev => ({
       kind: 'unlinked', eventId: ev.id, userId: ev.user_id, practitionerId: null,
       // No Splose id exists yet; the local id keys the alert so it is recorded once.
@@ -625,12 +643,14 @@ function createWatcher(deps) {
       const alerts = detectExternalChanges({ localEvents: local, sploseAppointments: appts, pendingEventIds, now: t0, recentHours });
       // Portal bookings that never reached Splose and have nothing queued.
       const { rows: unlinkedRows } = await db.pool.query(
-        `SELECT id, user_id, title, start_time, end_time, client_id, created_by_source, is_deleted, splose_id, splose_sync_ignored_at FROM events
-          WHERE splose_id IS NULL AND client_id IS NOT NULL AND created_by_source = 'app'
-            AND (is_deleted IS NULL OR is_deleted = FALSE)
-            AND LOWER(COALESCE(status, '')) <> 'cancelled'
-            AND splose_sync_ignored_at IS NULL
-            AND start_time >= $1::timestamptz AND start_time <= $2::timestamptz`,
+        `SELECT e.id, e.user_id, e.title, e.start_time, e.end_time, e.client_id, e.created_by_source, e.is_deleted, e.splose_id, e.splose_sync_ignored_at,
+                (e.created_by_source = 'outlook') AS confirmed_outlook_session
+           FROM events e
+          WHERE e.splose_id IS NULL AND e.client_id IS NOT NULL AND ${sploseOfferableSql('e')}
+            AND (e.is_deleted IS NULL OR e.is_deleted = FALSE)
+            AND LOWER(COALESCE(e.status, '')) <> 'cancelled'
+            AND e.splose_sync_ignored_at IS NULL
+            AND e.start_time >= $1::timestamptz AND e.start_time <= $2::timestamptz`,
         [new Date(t0.getTime() - 1 * 86400000).toISOString(), new Date(t0.getTime() + windowDays * 86400000).toISOString()]
       );
       alerts.push(...detectUnlinked({ localEvents: unlinkedRows, pendingEventIds }));
@@ -817,6 +837,8 @@ module.exports = {
   summariseError,
   detectExternalChanges,
   detectUnlinked,
+  sploseOfferableSql,
+  isSploseOfferable,
   isCancelledAppointment,
   enqueueChange,
   listPending,

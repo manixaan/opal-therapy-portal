@@ -194,6 +194,33 @@ describe('unlinked bookings', () => {
   });
 });
 
+describe('Outlook blocks confirmed as client sessions (9 Dec 2026)', () => {
+  async function outlookBlock(userId, title, group, status, minutes = 0) {
+    const s = new Date(new Date(START).getTime() + minutes * 60000).toISOString();
+    const e = new Date(new Date(s).getTime() + 3600000).toISOString();
+    const ev = await db.pool.query(
+      `INSERT INTO events (user_id, title, start_time, end_time, event_type, client_id, created_by_source, source, outlook_id, custom_metadata)
+       VALUES ($1, $2, $3, $4, 'therapy', '41', 'outlook', 'outlook', $5, $6::jsonb) RETURNING id`,
+      [userId, title, s, e, 'olk-' + title, JSON.stringify({ booking: { kind: 'x', group, clientId: '41' } })]);
+    await db.pool.query(`INSERT INTO event_block_reviews (event_id, user_id, status) VALUES ($1, $2, $3)`, [ev.rows[0].id, userId, status]);
+    return ev.rows[0].id;
+  }
+
+  test('only a confirmed direct session is offered; guessed and non-client blocks stay out', async () => {
+    const app = buildApp();
+    const { agent, user } = await agentFor(app);
+    const confirmed = await outlookBlock(user.id, 'Therapy — Casey L', 'direct', 'confirmed', 0);
+    await outlookBlock(user.id, 'Therapy guess — Casey L', 'direct', 'guessed', 120);
+    await outlookBlock(user.id, 'Progress report — Casey L', 'report', 'confirmed', 240);
+    const watcher = require('../../splose-draft-sync').createWatcher({ db, sploseApi: require('../../splose-api'), now: () => new Date('2026-09-13T00:00:00Z') });
+    const run = await watcher.run();
+    expect(run.alerts).toBe(1);
+    const alerts = await agent.get('/api/splose-sync/alerts');
+    const offered = alerts.body.alerts.filter(x => x.kind === 'unlinked').map(x => x.eventId);
+    expect(offered).toEqual([confirmed]);
+  });
+});
+
 describe('queueing from the calendar routes', () => {
   test('a client booking queues a create; a move amends it; a delete discards it', async () => {
     const app = buildApp();

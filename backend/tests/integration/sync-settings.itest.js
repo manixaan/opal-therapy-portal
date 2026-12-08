@@ -332,6 +332,32 @@ describe('Sync now — no duplicates', () => {
     expect(mockSplose.createAppointment).not.toHaveBeenCalled();
   });
 
+  test('portal → Splose offers an Outlook block once confirmed as a client session, not while guessed (9 Dec 2026)', async () => {
+    const app = buildApp();
+    const { agent, user } = await agentFor(app);
+    const block = async (title, startTime, status, group = 'direct') => {
+      const ev = await db.pool.query(
+        `INSERT INTO events (user_id, title, start_time, end_time, event_type, client_id, created_by_source, source, outlook_id, custom_metadata)
+         VALUES ($1, $2, $3, $4, 'therapy', '41', 'outlook', 'outlook', $5, $6::jsonb) RETURNING id`,
+        [user.id, title, startTime, new Date(new Date(startTime).getTime() + 3600000).toISOString(), 'olk-' + title,
+          JSON.stringify({ booking: { kind: 'therapy', group, clientId: '41' } })]);
+      await db.pool.query(`INSERT INTO event_block_reviews (event_id, user_id, status) VALUES ($1, $2, $3)`, [ev.rows[0].id, user.id, status]);
+      return ev.rows[0].id;
+    };
+    const confirmed = await block('Therapy — Jane D', START, 'confirmed');
+    await block('Therapy guess — Jane D', later(3), 'guessed');
+    await block('Report — Jane D', later(5), 'confirmed', 'report');
+    mockDiary = [];
+    const plan = await agent.post('/api/sync-settings/portal_to_splose/plan');
+    expect(plan.status).toBe(200);
+    expect(plan.body.items.map(i => [i.key, i.action])).toEqual([['local:' + confirmed, 'create']]);
+    const apply = await agent.post('/api/sync-settings/portal_to_splose/apply').send({ decisions: plan.body.defaults });
+    expect(apply.body.done).toHaveLength(1);
+    const q = await db.pool.query(`SELECT event_id, action, status FROM splose_sync_queue WHERE user_id = $1`, [user.id]);
+    expect(q.rows).toEqual([{ event_id: confirmed, action: 'create', status: 'pending' }]);
+    expect(mockSplose.createAppointment).not.toHaveBeenCalled();
+  });
+
   test('a switched-off direction cannot be planned or applied', async () => {
     const app = buildApp();
     const { agent } = await agentFor(app);

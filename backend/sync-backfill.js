@@ -34,7 +34,7 @@
  */
 
 const prefsMod = require('./sync-preferences');
-const { isCancelledAppointment } = require('./splose-draft-sync');
+const { isCancelledAppointment, sploseOfferableSql } = require('./splose-draft-sync');
 const { classifyEventType } = require('./sync-utils');
 
 const DAY_MS = 86400000;
@@ -364,7 +364,7 @@ function createBackfill(deps) {
           `SELECT e.id, e.title, e.start_time, e.end_time, e.client_id, e.client_name, e.splose_id, e.is_deleted
              FROM events e
             WHERE e.user_id = $1 AND e.client_id IS NOT NULL AND e.splose_id IS NULL
-              AND e.created_by_source = 'app' AND (e.is_deleted IS NOT TRUE) AND e.splose_sync_ignored_at IS NULL
+              AND ${sploseOfferableSql('e')} AND (e.is_deleted IS NOT TRUE) AND e.splose_sync_ignored_at IS NULL
               AND e.start_time >= ($2::timestamptz AT TIME ZONE 'UTC') AND e.start_time < ($3::timestamptz AT TIME ZONE 'UTC')
               AND NOT EXISTS (SELECT 1 FROM splose_sync_queue q WHERE q.event_id = e.id AND q.status IN ('pending', 'publishing', 'failed'))`,
           [userId, win.from, win.to]).then(r => r.rows),

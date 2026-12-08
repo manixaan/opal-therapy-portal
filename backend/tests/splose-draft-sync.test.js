@@ -360,6 +360,24 @@ describe('detectUnlinked — portal bookings Splose never received', () => {
     ];
     expect(detectUnlinked({ localEvents: rows }).map(a => a.eventId)).toEqual(['a']);
   });
+
+  test('an Outlook block counts only once confirmed as a client session (9 Dec 2026)', () => {
+    const rows = [
+      { id: 'o1', user_id: 'u1', splose_id: null, client_id: '41', created_by_source: 'outlook', confirmed_outlook_session: true },
+      { id: 'o2', user_id: 'u1', splose_id: null, client_id: '41', created_by_source: 'outlook', confirmed_outlook_session: false },
+      { id: 'o3', user_id: 'u1', splose_id: null, client_id: '41', created_by_source: 'outlook' },
+      { id: 's1', user_id: 'u1', splose_id: null, client_id: '41', created_by_source: 'splose', confirmed_outlook_session: true },
+    ];
+    expect(detectUnlinked({ localEvents: rows }).map(a => a.eventId)).toEqual(['o1']);
+  });
+
+  test('sploseOfferableSql: portal bookings, or Outlook blocks confirmed as direct sessions', () => {
+    const { sploseOfferableSql } = require('../splose-draft-sync');
+    const sql = sploseOfferableSql('x');
+    expect(sql).toMatch(/x\.created_by_source = 'app'/);
+    expect(sql).toMatch(/x\.custom_metadata->'booking'->>'group' = 'direct'/);
+    expect(sql).toMatch(/br\.event_id = x\.id AND br\.status = 'confirmed'/);
+  });
 });
 
 describe('link / ignore safety in the queue (080)', () => {
