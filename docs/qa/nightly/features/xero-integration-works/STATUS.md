@@ -1,8 +1,8 @@
 # Xero Integration Works
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **tab-unproven** (re-confirmed 2026-12-07 by re-reading the guards and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05)
-- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no** — every commit in the window touches invoicing/billing/timesheets/calendar/owner-cal work, not this feature's located files (see "Commits in this window" below)
+- Evidence label: **tab-unproven** (re-confirmed 2026-12-08 by re-reading the guards and re-running the full test set fresh against commit `dbcedb8` — exact same 79/39 counts as 2026-12-07; unchanged since 2026-12-05)
+- Addressed this window (real window: `df80f88..dbcedb8`, 2 commits since the 2026-12-07 audit): **no** — both commits are invoicing/calendar-categorise work, not this feature's located files
 - Created (any located code): **yes**
 
 ## Located

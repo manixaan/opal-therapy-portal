@@ -1,8 +1,8 @@
 # Opa Mobile Companion
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **tab-unproven** (re-confirmed 2026-12-07 by re-reading the guards and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05; applied loosely, since there is no "tab" in this codebase for the mobile app — see Reason)
-- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **yes** — `c1eaa12` (online blocks are never travel stops, `mobile-calendar.js`), `ff735c7` (the phone's travel list skips online blocks too, `mobile-routes.js`), and a new admin feature added to `case-note-routes.js` tonight (`37c1211`/`59e2afa`: the owner can approve, reassign or archive a leaver's unreviewed mobile case-note drafts, `/api/admin/leaver-case-notes*`, dated "7 Dec 2026" in the file's own header comment).
+- Evidence label: **tab-unproven** (re-confirmed 2026-12-08 — unchanged since 2026-12-05; applied loosely, since there is no "tab" in this codebase for the mobile app — see Reason)
+- Addressed this window (real window: `df80f88..dbcedb8`, 2 commits since the 2026-12-07 audit): **no** — neither commit touches `mobile-routes.js`, `case-note-routes.js`, `mobile-calendar.js`, `mobile-event-edit.js` or `mobile-notes-owing.js`. The leaver-case-notes admin surface (`37c1211`/`59e2afa`) landed in the *previous* window (dated 7 Dec 2026) and was already reported then — still untested, still with no dedicated test file, tonight makes it one more night unaddressed.
 - Created (any located code): **yes** (backend API surface only)
 
 ## Located

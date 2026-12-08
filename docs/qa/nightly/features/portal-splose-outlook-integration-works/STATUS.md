@@ -1,8 +1,8 @@
 # Portal - Splose - Outlook | Integration Works
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **tab-unproven** (re-confirmed 2026-12-07 by re-reading the guards and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05, despite real changes landing in this window)
-- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **yes** — nine commits touch this subsystem's located files directly: `3f7adc2`/`b45f6c1` (Master Scheduler/read_only master-calendar access, `calendar-routes.js`), `7591783`/`6b05ad3` (owner/therapist cross-practice guard hardening, `calendar-routes.js`), `7dff44f` (calendar/therapist routes never leak DB error text, `calendar-routes.js`), `a2e8e22` (an owner/admin `?userId=` must be in their own practice, `splose-sync-routes.js`), `d51af2e`/`6d8759b` (Splose support-activity records, `splose-sync-routes.js`), `35fc53b` (travel frozen once its day has passed, `travel-sync-routes.js`). All are guard-tightening/correctness fixes to this subsystem, not feature regressions — see Tests.
+- Evidence label: **tab-unproven** (re-confirmed 2026-12-08 — unchanged since 2026-12-05)
+- Addressed this window (real window: `df80f88..dbcedb8`, 2 commits since the 2026-12-07 audit): **partially** — `dbcedb8` adds `PATCH /api/events/:dbId/categories` to the shared `backend/routes.js` (own events, or owner/admin same-practice; read-only refused; audited). This is a new, self-contained, correctly-guarded calendar feature ("right-click Categorise"), not a change to Splose/Outlook sync logic — it does not move this feature's evidence label. The prior night's nine-commit cross-practice-hardening series (`3f7adc2`/`b45f6c1`/`7591783`/`6b05ad3`/`7dff44f`/`a2e8e22`/`d51af2e`/`6d8759b`/`35fc53b`) landed in the *previous* window (2026-12-06→07) and was already re-verified then.
 - Created (any located code): **yes**
 
 ## Located

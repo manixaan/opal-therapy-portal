@@ -1,8 +1,8 @@
 # Report Templates
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **tab-unproven** (re-confirmed 2026-12-07 by re-reading the guards and re-running the tests fresh against commit `df80f88` — unchanged since 2026-12-05)
-- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no**
+- Evidence label: **tab-unproven** (re-confirmed 2026-12-08 by re-reading the guards and re-running the full test set fresh against commit `dbcedb8` — exact same 626/123 counts as 2026-12-07 [416+210 unit, 96+27 integration]; unchanged since 2026-12-05)
+- Addressed this window (real window: `df80f88..dbcedb8`, 2 commits since the 2026-12-07 audit): **no**
 - Created (any located code): **yes**
 
 ## Located

@@ -1,8 +1,8 @@
 # Professional Development
 
 - Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **needs-refinement** (re-confirmed 2026-12-07 — unchanged since 2026-12-05)
-- Addressed this window (real window: `9e4a09b..df80f88`, 133 commits since the 2026-12-06 audit): **no**
+- Evidence label: **needs-refinement** (re-confirmed 2026-12-08 — unchanged since 2026-12-05; ambiguity now unresolved for 5 nights)
+- Addressed this window (real window: `df80f88..dbcedb8`, 2 commits since the 2026-12-07 audit): **no**
 - Created (any located code): **yes** (two separate candidate subsystems — see Located)
 
 ## Located
