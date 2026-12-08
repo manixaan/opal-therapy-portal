@@ -85,8 +85,28 @@
     return true;
   }
 
+  // "Invoice now" toolbar shortcut: visible only when the Invoicing tab is (UI only —
+  // /api/invoicing/* enforces manage_billing server-side).
+  function invoicingAllowed() {
+    var t = window.NAV_ALLOWED_TABS;
+    if (Array.isArray(t) && t.length) return t.indexOf('invoicing') >= 0;
+    return typeof window.tabPermissionHeld === 'function' && !!window.APP_USER && window.tabPermissionHeld('invoicing');
+  }
+  function syncInvoiceNow() {
+    var b = document.getElementById('cal-invoice-now');
+    if (!b) return;
+    var show = invoicingAllowed();
+    if (b.hidden === show) b.hidden = !show;
+    if (!b.dataset.wired) {
+      b.dataset.wired = '1';
+      b.addEventListener('click', function () { if (typeof window.switchTab === 'function') window.switchTab('invoicing'); });
+    }
+  }
+
   function start() {
+    syncInvoiceNow();
     var obs = new MutationObserver(function (muts) {
+      syncInvoiceNow();
       for (var i = 0; i < muts.length; i++) {
         if (muts[i].type === 'childList' && !onlyOurs(muts[i])) { schedule(); return; }
       }

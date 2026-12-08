@@ -801,7 +801,7 @@ describe('changed assets are cache-busted', () => {
       // and settled (migration 086).
       ['block-review.js', 8], ['block-review.css', 5],
       // 1: calendar-bill-icon is new — billing-status icon on billable tiles.
-      ['calendar-bill-icon.js', 1], ['calendar-bill-icon.css', 1],
+      ['calendar-bill-icon.js', 2], ['calendar-bill-icon.css', 1],
       // 1: right-click › Categorise, Outlook-style, with categories joining the legend (7 Dec 2026).
       ['calendar-categorise.js', 1], ['calendar-categorise.css', 1],
       // 2: Opa chat streams — answers arrive over /api/opa/chat/stream as

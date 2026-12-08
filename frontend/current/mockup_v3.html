@@ -239,7 +239,7 @@
      guessed by the server and settled here (migration 086). -->
 <script src="/block-review.js?v=8" defer></script>
 <!-- Billing-status icon on billable calendar tiles (grey / orange / green). -->
-<script src="/calendar-bill-icon.js?v=1" defer></script>
+<script src="/calendar-bill-icon.js?v=2" defer></script>
 <script src="/calendar-categorise.js?v=1" defer></script>
 <!-- My Profile: leave, CPD, professional-development documents, credentials,
      work schedule and notification preferences. Deferred, so it runs after
@@ -5312,6 +5312,13 @@ window.opIcon = function (name, size) {
       <span class="week-label" id="week-label" data-help="cal-week-label">11–17 May, 2026</span>
 
       <div class="spacer"></div>
+
+      <!-- Invoice now — shortcut to the Invoicing tab; calendar-bill-icon.js
+           shows it only when the Invoicing tab itself is allowed (manage_billing). -->
+      <button type="button" class="cal-legend-btn cal-invoice-now" id="cal-invoice-now" hidden title="Go to Invoicing">
+        <svg viewBox="0 0 12 12" width="13" height="13" aria-hidden="true"><path d="M2.5 1h7v10l-1.2-.8-1.1.8-1.2-.8-1.2.8-1.1-.8-1.2.8z" fill="currentColor"/><path d="M4 4h4M4 6h4M4 8h2.5" stroke="var(--panel)" stroke-width=".9" stroke-linecap="round"/></svg>
+        Invoice now
+      </button>
 
       <!-- Legend toggle -->
       <div class="cal-legend-wrap" id="cal-legend-wrap" data-help="cal-legend">
