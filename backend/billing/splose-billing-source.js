@@ -27,7 +27,7 @@ const { recordAudit } = require('./billing-audit');
 
 let injected = null;
 /** Tests replace the Splose client; production uses ../splose-api. */
-function setSploseSource(source) { injected = source || null; }
+function setSploseSource(source) { injected = source || null; resetNumberCheck(); }
 function api() { return injected || require('../splose-api'); }
 
 function isConnected() {
@@ -369,18 +369,81 @@ async function recordSploseHigh(q, orgId, high) {
 }
 
 /**
- * Is this invoice number free in Splose? Reads Splose fresh.
+ * The invoice numbers Splose has used, kept per organisation so the number
+ * check at Finalise does not page Splose's whole invoice list every time
+ * (9 Dec 2026: ~2,000 invoices took 30 s per Finalise, rate-limited).
+ *
+ * The base is one complete list (the shared Splose copy, at most 10 minutes
+ * old, or one full read); every check then reads FRESH only the invoices
+ * Splose created after the newest one in the base (`id_gt`, Splose's own
+ * cursor — usually one short page). So a number Splose has just issued is
+ * still seen, as before. What a tail read cannot see — a number edited on an
+ * older Splose invoice — is bounded by rebuilding the base from a full read
+ * every NUMBER_BASE_MAX_AGE_MS; Splose issues no new invoices now (the
+ * portal is the only invoicer). A deleted Splose invoice stays "taken" until
+ * then: at worst an extra, audited renumber, never a duplicate number.
+ * Any read that fails or is incomplete → UNAVAILABLE, exactly as before.
+ */
+const NUMBER_BASE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const numberBases = new Map();   // orgId → { numbers:Set, maxId, at }
+const baseLoads = new Map();     // orgId → in-flight base read
+function resetNumberCheck() { numberBases.clear(); baseLoads.clear(); }
+
+function absorbInvoices(base, list) {
+  for (const i of list) {
+    if (i && i.invoiceNumber) base.numbers.add(i.invoiceNumber);
+    const id = Number(i && i.id);
+    if (Number.isFinite(id) && id > base.maxId) base.maxId = id;
+  }
+}
+
+/** A complete base for this organisation (fresh enough), or null when Splose cannot be read completely. */
+async function numberBase(orgId, { forceFresh = false } = {}) {
+  const have = numberBases.get(orgId);
+  if (!forceFresh && have && Date.now() - have.at < NUMBER_BASE_MAX_AGE_MS) return have;
+  if (baseLoads.has(orgId)) return baseLoads.get(orgId);
+  const load = (async () => {
+    // An expired base is rebuilt from a full fresh read; a first base may use the shared copy (the tail read covers anything newer).
+    const list = await api().getInvoices({}, have || forceFresh ? { fresh: true } : {});
+    if (!complete(list)) return null;
+    const base = { numbers: new Set(), maxId: 0, at: Date.now() };
+    absorbInvoices(base, list);
+    numberBases.set(orgId, base);
+    return base;
+  })();
+  baseLoads.set(orgId, load);
+  try { return await load; } finally { if (baseLoads.get(orgId) === load) baseLoads.delete(orgId); }
+}
+
+/**
+ * Is this invoice number free in Splose? The base list plus a fresh read of
+ * every invoice Splose made since it (see above).
  * @returns {Promise<{status:'NOT_CONNECTED'|'UNAVAILABLE'|'FREE'|'TAKEN', high?:number}>}
  */
 async function checkNumber(q, orgId, number, prefix) {
   if (!isConnected()) return { status: 'NOT_CONNECTED' };
-  let invoices;
-  try { invoices = await api().getInvoices({}, { fresh: true }); } catch (_) { return { status: 'UNAVAILABLE' }; }
-  if (!complete(invoices)) return { status: 'UNAVAILABLE' };
-  const numbers = invoices.map(i => i.invoiceNumber).filter(Boolean);
-  const high = highestNumber(numbers, prefix);
+  let base;
+  try {
+    base = await numberBase(orgId);
+    if (!base) return { status: 'UNAVAILABLE' };
+    const tail = await api().getInvoices({ id_gt: base.maxId }, { fresh: true });
+    if (!complete(tail)) return { status: 'UNAVAILABLE' };
+    absorbInvoices(base, tail);
+  } catch (_) { return { status: 'UNAVAILABLE' }; }
+  const high = highestNumber([...base.numbers], prefix);
   await recordSploseHigh(q, orgId, high);
-  return { status: numbers.includes(number) ? 'TAKEN' : 'FREE', high };
+  return { status: base.numbers.has(number) ? 'TAKEN' : 'FREE', high };
+}
+
+/**
+ * Read the base ahead of a Finalise (an open draft), so the first Finalise
+ * does not wait for it. Never throws; does nothing when a base is fresh.
+ */
+function warmNumberCheck(orgId) {
+  if (!isConnected()) return;
+  const have = numberBases.get(orgId);
+  if (have && Date.now() - have.at < NUMBER_BASE_MAX_AGE_MS) return;
+  numberBase(orgId).catch(() => {});
 }
 
 /** Splose's invoice list alone (the shared 10-minute copy unless fresh): { ok, list }. */
@@ -393,5 +456,5 @@ module.exports = {
   invoicedWork, issued, readInvoices,
   setSploseSource, isConnected, loadForRun, loadForClient, loadDirectorySource, managementFromFund, sploseProfileFill,
   fillProfile, needsFill, activitiesInRange, serviceLabel, baseItemCode, practitionerMap, highestNumber, recordSploseHigh,
-  checkNumber, localDate, latestInvoices,
+  checkNumber, warmNumberCheck, resetNumberCheck, localDate, latestInvoices,
 };

@@ -205,6 +205,8 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             to_char(i.period_start,'YYYY-MM-DD') AS period_start, to_char(i.period_end,'YYYY-MM-DD') AS period_end,
             i.total, i.amount_paid, (i.total - i.amount_paid) AS outstanding, i.status, i.sent_status, i.is_stale,
             i.payer_email, i.email_last_error, i.voided_at, i.void_reason,
+            (i.sent_at IS NOT NULL OR i.sms_sent_at IS NOT NULL OR COALESCE(i.email_send_count, 0) > 0
+              OR EXISTS (SELECT 1 FROM billing_audit_events a WHERE a.invoice_id = i.id AND a.action = 'invoice.sent')) AS ever_sent,
             (SELECT u.name FROM users u WHERE u.id = i.voided_by_user_id) AS voided_by_name,
             (SELECT r.invoice_number FROM invoices r WHERE r.reissue_of_invoice_id = i.id AND r.status <> 'VOID' ORDER BY r.created_at DESC LIMIT 1) AS replaced_by_number,
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,

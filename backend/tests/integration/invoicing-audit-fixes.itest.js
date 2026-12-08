@@ -947,8 +947,10 @@ describe('B1/B6/A12 — Needs attention fixes only close on a real answer; wordi
     const { rows: [it] } = await db.pool.query(`SELECT message FROM billing_issues WHERE issue_type = 'SOURCE_CHANGED_AFTER_FINALISE' AND status = 'OPEN'`);
     expect(it.message).toMatch(/Void it \(its work goes back on a draft/);
     expect(it.message).not.toMatch(/reissue/i);
+    // A marked-sent invoice can be reverted since 9 Dec 2026; a paid one is refused — never naming "reissue".
+    await db.pool.query(`UPDATE invoices SET amount_paid = total, status = 'PAID' WHERE id = $1`, [inv.id]);
     const rv = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({});
-    expect(rv.status).toBe(409);
+    expect([rv.status, rv.body.code]).toEqual([409, 'HAS_PAYMENTS']);
     expect(rv.body.error).not.toMatch(/reissue/i);
   });
 });

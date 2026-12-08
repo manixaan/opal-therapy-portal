@@ -222,7 +222,7 @@ describe('finalise ↔ revert, email with view link, exactly once', () => {
 
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
     expect((await iconStatus(agent, eventId)).status).toBe('finalised');
-    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body).toEqual({ status: 'DRAFT' });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body).toEqual({ status: 'DRAFT', wasSent: false });
     expect((await detail(agent, inv.id)).invoice.status).toBe('DRAFT');
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);   // a second final PDF is allowed
 
@@ -252,10 +252,11 @@ describe('finalise ↔ revert, email with view link, exactly once', () => {
     const d = (await detail(agent, inv.id)).invoice;
     expect(d).toMatchObject({ status: 'SENT', sent_status: 'SENT', sent_via: 'email', sent_to: 'pm@pm.test' });
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).body.code).toBe('ALREADY_SENT');
-    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('NOT_REVERTIBLE');
     expect((await agent.get('/api/invoicing/bulk-send/candidates')).body.invoices).toHaveLength(0);
     expect((await iconStatus(agent, eventId)).status).toBe('sent');
     expect((await audits(inv.id)).map(a => a.action)).toEqual(expect.arrayContaining(['invoice.finalised', 'invoice.reverted_to_draft', 'invoice.sent']));
+    // Revert after emailing (9 Dec 2026) is covered in full below ('revert after email, then email again').
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body).toEqual({ status: 'DRAFT', wasSent: true });
   });
 });
 
@@ -322,7 +323,10 @@ describe('manual payment overrides', () => {
       const { agent, inv } = await oneDraft();
       expect((await agent.post('/api/invoicing/invoices/send-batch').send({ ids: [inv.id] })).body.sent).toBe(1);
       await agent.post('/api/invoicing/xero/sync-payments');
-      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('NOT_REVERTIBLE');
+      // In Xero: Xero never reuses a voided number, so a sent invoice there is not reverted — and says why (9 Dec 2026).
+      const rx = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({});
+      expect([rx.status, rx.body.code]).toEqual([409, 'IN_XERO']);
+      expect(rx.body.error).toMatch(/Xero never reuses a voided invoice's number/);
       expect((await agent.post(`/api/invoicing/invoices/${inv.id}/mark-paid`).send({ reason: 'paid by cheque' })).body).toMatchObject({ status: 'PAID', override: true });
       await agent.post('/api/invoicing/xero/sync-payments');                 // Xero still says 0 → override stands
       expect((await detail(agent, inv.id)).invoice).toMatchObject({ status: 'PAID', payment_override: 'PAID' });
@@ -335,5 +339,168 @@ describe('manual payment overrides', () => {
       if (ENV.w === undefined) delete process.env.ENABLE_XERO_WRITE; else process.env.ENABLE_XERO_WRITE = ENV.w;
       if (ENV.p === undefined) delete process.env.ENABLE_XERO_INVOICE_PUSH; else process.env.ENABLE_XERO_INVOICE_PUSH = ENV.p;
     }
+  });
+});
+
+// ── Bulk actions + revert after email (9 Dec 2026) ─────────────────────────
+
+async function threeDrafts() {
+  const app = buildApp();
+  const org = await seedOrganisation();
+  const { agent, user } = await login(app, 'owner', org.id);
+  await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+  const pr = await practitioner(org.id, 'Bulk P', 'Base, Perth WA 6000', [day(0), day(1), day(2)]);
+  const ids = {};
+  for (const [k, n, d] of [['B1', 'Bulk One', 0], ['B2', 'Bulk Two', 1], ['B3', 'Bulk Three', 2]]) {
+    await profile(agent, k, planManaged(n, 1, `PM ${k}`));
+    await event(pr, { clientId: k, clientName: n, date: day(d), start: '09:00', minutes: 50, location: 'Base, Perth WA 6000' });
+  }
+  await run(agent, day(0), day(2));
+  for (const i of await invoices(agent)) ids[i.client_id] = i;
+  return { app, org, agent, user, ids };
+}
+const statusOf = async id => ((await db.pool.query(`SELECT status FROM invoices WHERE id = $1`, [id])).rows[0] || {}).status;
+
+describe('bulk Finalise / Delete / Void on the invoice list', () => {
+  test('guard: therapist and admin get 403; unauthenticated 401; nothing changes', async () => {
+    const { app, org, ids } = await threeDrafts();
+    const body = { action: 'finalise', ids: [ids.B1.id] };
+    for (const role of ['therapist', 'admin']) {
+      const { agent } = await login(app, role, org.id);
+      expect((await agent.post('/api/invoicing/invoices/bulk').send(body)).status).toBe(403);
+      expect((await agent.post('/api/invoicing/invoices/bulk').send({ ...body, action: 'delete' })).status).toBe(403);
+    }
+    expect((await request(app).post('/api/invoicing/invoices/bulk').send(body)).status).toBe(401);
+    expect(await statusOf(ids.B1.id)).toBe('DRAFT');
+  });
+
+  test('another organisation\'s invoice is "not found", never touched', async () => {
+    const { ids } = await threeDrafts();
+    const other = buildApp();
+    const org2 = await seedOrganisation();
+    const { agent: a2 } = await login(other, 'owner', org2.id);
+    const r = await a2.post('/api/invoicing/invoices/bulk').send({ action: 'delete', ids: [ids.B1.id] });
+    expect(r.body).toMatchObject({ done: 0, failed: 1, results: [{ id: ids.B1.id, ok: false, code: 'NOT_FOUND' }] });
+    expect(await statusOf(ids.B1.id)).toBe('DRAFT');
+  });
+
+  test('refuses a bad request: unknown action, no ids, a malformed id, too many, void without a reason', async () => {
+    const { agent, ids } = await threeDrafts();
+    const post = b => agent.post('/api/invoicing/invoices/bulk').send(b);
+    expect((await post({ action: 'pay', ids: [ids.B1.id] })).body.code).toBe('BAD_ACTION');
+    expect((await post({ action: 'constructor', ids: [ids.B1.id] })).status).toBe(400);
+    expect((await post({ action: 'finalise', ids: [] })).status).toBe(400);
+    expect((await post({ action: 'finalise', ids: ['not-a-uuid'] })).status).toBe(400);
+    const many = Array.from({ length: 101 }, (_, k) => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`);
+    expect((await post({ action: 'finalise', ids: many })).body.code).toBe('TOO_MANY');
+    expect((await post({ action: 'void', ids: [ids.B1.id] })).body.code).toBe('REASON_REQUIRED');
+    expect((await post({ action: 'void', ids: [ids.B1.id], reason: '   ' })).body.code).toBe('REASON_REQUIRED');
+  });
+
+  test('each invoice is judged by its own button\'s rules and reported; refusals leave the others alone', async () => {
+    const { agent, ids } = await threeDrafts();
+    const bulk = b => agent.post('/api/invoicing/invoices/bulk').send(b);
+    // Finalise two drafts.
+    const f = await bulk({ action: 'finalise', ids: [ids.B1.id, ids.B2.id] });
+    expect(f.status).toBe(200);
+    expect(f.body).toMatchObject({ action: 'finalise', done: 2, failed: 0 });
+    expect(f.body.results.map(r => [r.number, r.ok, r.status])).toEqual([[ids.B1.invoice_number, true, 'READY'], [ids.B2.invoice_number, true, 'READY']]);
+    for (const id of [ids.B1.id, ids.B2.id]) {
+      expect(await statusOf(id)).toBe('READY');
+      const { rows } = await db.pool.query(`SELECT 1 FROM invoice_documents WHERE invoice_id = $1 AND is_final`, [id]);
+      expect(rows).toHaveLength(1);
+    }
+    // Finalising a finalised invoice again is refused, as its own button would be.
+    const again = await bulk({ action: 'finalise', ids: [ids.B1.id] });
+    expect(again.body.results[0]).toMatchObject({ ok: false, code: 'INVOICE_LOCKED' });
+    // Delete: the finalised one is refused (Void it instead), the draft goes.
+    const d = await bulk({ action: 'delete', ids: [ids.B1.id, ids.B3.id] });
+    expect(d.body).toMatchObject({ done: 1, failed: 1 });
+    expect(d.body.results.find(r => r.id === ids.B1.id)).toMatchObject({ ok: false, code: 'INVOICE_LOCKED' });
+    expect(d.body.results.find(r => r.id === ids.B3.id)).toMatchObject({ ok: true, status: 'DELETED' });
+    expect(await statusOf(ids.B1.id)).toBe('READY');
+    expect(await statusOf(ids.B3.id)).toBeUndefined();
+    // Void both finalised ones with one reason; each is audited with it.
+    const v = await bulk({ action: 'void', ids: [ids.B1.id, ids.B2.id], reason: 'Wrong week' });
+    expect(v.body).toMatchObject({ done: 2, failed: 0 });
+    expect(await statusOf(ids.B1.id)).toBe('VOID');
+    expect(await statusOf(ids.B2.id)).toBe('VOID');
+    const { rows: va } = await db.pool.query(
+      `SELECT invoice_id, reason FROM billing_audit_events WHERE action = 'invoice.voided' AND invoice_id = ANY($1::uuid[])`, [[ids.B1.id, ids.B2.id]]);
+    expect(va.map(a => a.reason).sort()).toEqual(['Wrong week', 'Wrong week']);
+    // Voiding a void invoice again is refused, per invoice.
+    expect((await bulk({ action: 'void', ids: [ids.B1.id], reason: 'Again' })).body.results[0]).toMatchObject({ ok: false });
+    const { rows: da } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'invoice.draft_deleted' AND invoice_id = $1`, [ids.B3.id]);
+    expect(da).toHaveLength(1);
+  });
+
+  test('the list says which drafts were ever sent (bulk Delete is not offered for them)', async () => {
+    const { agent, ids } = await threeDrafts();
+    await agent.post(`/api/invoicing/invoices/${ids.B1.id}/finalise`);
+    await agent.post(`/api/invoicing/invoices/${ids.B1.id}/mark-sent`).send({ sentTo: 'pm@test' });
+    expect((await agent.post(`/api/invoicing/invoices/${ids.B1.id}/revert`).send({})).status).toBe(200);
+    const list = await invoices(agent);
+    expect(list.find(i => i.id === ids.B1.id)).toMatchObject({ status: 'DRAFT', ever_sent: true });
+    expect(list.find(i => i.id === ids.B2.id)).toMatchObject({ ever_sent: false });
+    const d = await agent.post('/api/invoicing/invoices/bulk').send({ action: 'delete', ids: [ids.B1.id] });
+    expect(d.body.results[0]).toMatchObject({ ok: false, code: 'ALREADY_SENT' });
+  });
+});
+
+describe('revert after email, then email again (9 Dec 2026)', () => {
+  test('a mistyped address: revert the emailed invoice, finalise, email the right address — same number, old link dead', async () => {
+    const { app, agent, inv } = await oneDraft({ email: 'alpah@pm.test' });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).body).toMatchObject({ sent: true, to: 'alpah@pm.test' });
+    const oldLink = /\/invoice\/view\/([A-Za-z0-9_-]+)/.exec(MAIL.sent[0].text)[1];
+    expect((await request(app).get(`/invoice/view/${oldLink}`)).status).toBe(200);
+
+    const rv = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({ reason: 'Wrong email address' });
+    expect(rv.status).toBe(200);
+    expect(rv.body).toEqual({ status: 'DRAFT', wasSent: true });
+    const d1 = (await detail(agent, inv.id)).invoice;
+    expect(d1).toMatchObject({ status: 'DRAFT', sent_status: 'NOT_SENT', sent_to: null, sent_via: null, invoice_number: inv.invoice_number });
+    expect((await request(app).get(`/invoice/view/${oldLink}`)).status).toBe(404);   // the mistyped message's link stops working
+    expect((await agent.delete(`/api/invoicing/invoices/${inv.id}`)).body.code).toBe('ALREADY_SENT');   // its number went out: never deleted
+    const { rows: [audit] } = await db.pool.query(
+      `SELECT reason, before_state, after_state FROM billing_audit_events WHERE invoice_id = $1 AND action = 'invoice.reverted_to_draft'`, [inv.id]);
+    expect(audit.reason).toBe('Wrong email address');
+    expect(audit.before_state).toMatchObject({ status: 'SENT', sentStatus: 'SENT', sentTo: 'alpah@pm.test', sentVia: 'email' });
+    expect(audit.after_state).toMatchObject({ status: 'DRAFT', wasSent: true });
+
+    // Fix the address on the draft, finalise, send — an ordinary send, no "resend" needed.
+    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ payerEmail: 'alpha@pm.test', reason: 'Fix mistyped address' })).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    const again = await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({});
+    expect(again.body).toMatchObject({ sent: true, to: 'alpha@pm.test' });
+    expect(MAIL.sent.map(m => m.to)).toEqual(['alpah@pm.test', 'alpha@pm.test']);
+    const d2 = (await detail(agent, inv.id)).invoice;
+    expect(d2).toMatchObject({ status: 'SENT', sent_status: 'SENT', sent_to: 'alpha@pm.test', sent_via: 'email', invoice_number: inv.invoice_number });
+    const newLink = /\/invoice\/view\/([A-Za-z0-9_-]+)/.exec(MAIL.sent[1].text)[1];
+    expect((await request(app).get(`/invoice/view/${newLink}`)).status).toBe(200);
+  });
+
+  test('refused, with the reason, when paid, when an earlier send did not finish, or when void', async () => {
+    const { agent, inv } = await oneDraft();
+    await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`);
+    // An email whose outcome is unknown (stale SENDING) may have gone: not reverted.
+    await db.pool.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW() - INTERVAL '11 minutes' WHERE id = $1`, [inv.id]);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('SEND_OUTCOME_UNKNOWN');
+    await db.pool.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW() WHERE id = $1`, [inv.id]);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('SEND_IN_PROGRESS');
+    await db.pool.query(`UPDATE invoices SET sent_status = 'NOT_SENT', email_attempted_at = NULL WHERE id = $1`, [inv.id]);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).body.sent).toBe(true);
+    // Paid (by hand here; from Xero the same): refused, saying why.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/mark-paid`).send({ reason: 'paid by cheque' })).status).toBe(200);
+    const paid = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({});
+    expect([paid.status, paid.body.code]).toEqual([409, 'HAS_PAYMENTS']);
+    expect(paid.body.error).toMatch(/has been paid/);
+    expect((await detail(agent, inv.id)).invoice.status).toBe('PAID');
+    // Payment cancelled, but a payment was recorded against it: still refused.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/cancel-payment`).send({ reason: 'bounced' })).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('HAS_PAYMENTS');
+    // Void: Restore, not Revert.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/void`).send({ reason: 'Not needed' })).status).toBe(200);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('NOT_REVERTIBLE');
   });
 });

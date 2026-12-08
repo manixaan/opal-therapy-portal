@@ -280,6 +280,8 @@ router.get('/api/invoicing/invoices/:id', uuidParam('id'), safe(async (req, res)
   if (!d) return res.status(404).json({ error: 'Invoice not found' });
   delete business.timezone;
   const undo = await Life.undoInfo(pool, orgId(req), req.params.id);
+  // An open draft is likely to be finalised next: read Splose's numbers now, in the background (9 Dec 2026).
+  if (Life.EDITABLE_STATUSES.includes(d.invoice.status)) warmSploseNumbers(orgId(req));
   res.json({ ...d, business, undo });
 }));
 
@@ -334,17 +336,75 @@ router.post('/api/invoicing/invoices/:id/finalise', uuidParam('id'), safe(async 
   res.json(await Life.finalise({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id }));
 }));
 
+function warmSploseNumbers(org) {
+  Settings.ensureSettings(pool, org)
+    .then(st => { if (st.sploseInvoiceCheck !== false) SB.warmNumberCheck(org); })
+    .catch(() => {});
+}
+
 // Voiding an invoice that is in Xero voids the Xero copy first; if Xero says no, nothing changes.
-async function voidInXeroFirst(req) {
+async function voidInXeroFirst(req, invoiceId = req.params.id) {
   // Everything Opal would refuse is refused before Xero is touched.
-  await Life.assertVoidable({ pool, orgId: orgId(req), invoiceId: req.params.id, reason: (req.body || {}).reason });
-  await XP.beforeVoid({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id });
+  await Life.assertVoidable({ pool, orgId: orgId(req), invoiceId, reason: (req.body || {}).reason });
+  await XP.beforeVoid({ pool, orgId: orgId(req), userId: req.user.id, invoiceId });
+}
+
+/** Void one invoice: Xero copy first, then Opal (the single Void button and bulk Void). */
+async function voidOne(req, invoiceId) {
+  await voidInXeroFirst(req, invoiceId);
+  return Life.voidInvoice({ pool, orgId: orgId(req), userId: req.user.id, invoiceId, reason: (req.body || {}).reason });
 }
 
 router.post('/api/invoicing/invoices/:id/void', uuidParam('id'), safe(async (req, res) => {
-  await voidInXeroFirst(req);
-  const r = await Life.voidInvoice({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, reason: (req.body || {}).reason });
+  const r = await voidOne(req, req.params.id);
   res.json({ status: r.status, notOnDraft: r.notOnDraft });
+}));
+
+/**
+ * Bulk actions on the invoice list (9 Dec 2026): Finalise, Delete or Void the
+ * ticked invoices, one at a time through the SAME code as the single-invoice
+ * buttons — each invoice is accepted or refused on its own, by exactly the
+ * rules its own button has, and every result is reported. An invoice that is
+ * refused leaves the others alone. One bulk action per organisation at a time.
+ */
+const BULK_ACTIONS = {
+  finalise: (req, id) => Life.finalise({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: id }).then(() => 'READY'),
+  delete: (req, id) => Life.withTx(pool, tx => QF.deleteDraft(tx, { orgId: orgId(req), userId: req.user.id, invoiceId: id })).then(() => 'DELETED'),
+  void: (req, id) => voidOne(req, id).then(r => r.status),
+};
+const BULK_MAX = 100;
+const bulkRunning = new Set();
+router.post('/api/invoicing/invoices/bulk', safe(async (req, res) => {
+  const b = req.body || {};
+  const run = Object.prototype.hasOwnProperty.call(BULK_ACTIONS, b.action) ? BULK_ACTIONS[b.action] : null;
+  if (!run) return res.status(400).json({ error: 'Choose Finalise, Delete or Void', code: 'BAD_ACTION' });
+  const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(String))] : [];
+  if (!ids.length || ids.some(id => !UUID_RE.test(id))) return res.status(400).json({ error: 'Choose at least one invoice' });
+  if (ids.length > BULK_MAX) return res.status(400).json({ error: `Choose at most ${BULK_MAX} invoices at a time`, code: 'TOO_MANY' });
+  if (b.action === 'void' && !(typeof b.reason === 'string' && b.reason.trim())) return res.status(400).json({ error: 'Give a reason for voiding', code: 'REASON_REQUIRED' });
+  const org = orgId(req);
+  if (bulkRunning.has(org)) return res.status(409).json({ error: 'Another bulk action is still running', code: 'BULK_RUNNING' });
+  bulkRunning.add(org);
+  const results = [];
+  try {
+    const { rows } = await pool.query(`SELECT id, invoice_number, client_name FROM invoices WHERE id = ANY($1::uuid[]) AND organisation_id = $2`, [ids, org]);
+    const known = new Map(rows.map(r => [r.id, r]));
+    for (const id of ids) {
+      const inv = known.get(id);
+      const base = { id, number: inv ? inv.invoice_number : null, client: inv ? inv.client_name : null };
+      if (!inv) { results.push({ ...base, ok: false, code: 'NOT_FOUND', message: 'Invoice not found' }); continue; }
+      try {
+        const status = await run(req, id);
+        results.push({ ...base, ok: true, status });
+      } catch (e) {
+        const own = (e && e.status && e.status < 500) || /^(XERO_|FINALISE_FAILED$)/.test(String((e && e.code) || ''));
+        if (!own) log.error('bulk invoice action failed', { action: b.action, error: e });
+        results.push({ ...base, ok: false, code: (e && e.code) || 'ERROR', message: own ? e.message : `Could not ${b.action} this invoice` });
+      }
+    }
+  } finally { bulkRunning.delete(org); }
+  const done = results.filter(r => r.ok).length;
+  res.json({ action: b.action, done, failed: results.length - done, results });
 }));
 
 // Restore a voided invoice as a draft (owner, 3 Dec 2026). Audited.

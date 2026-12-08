@@ -91,3 +91,69 @@ describe('support activities in range', () => {
     expect(run([act({ archived: true }), act({ deletedAt: 'x' }), act({ start: '2026-10-28T17:00:00.000Z', end: '2026-10-28T18:00:00.000Z' })])).toEqual([]);
   });
 });
+
+// Finalise's invoice-number check (9 Dec 2026): one base list, then only what Splose made since.
+describe('invoice number check — base list + fresh tail by id', () => {
+  const q = { query: jest.fn(async () => ({ rows: [] })) };
+  function fakeSplose(list, { failTail = false, incompleteTail = false } = {}) {
+    const calls = [];
+    const src = {
+      isConfigured: () => true,
+      async getInvoices(params = {}, opts = {}) {
+        calls.push({ params, fresh: !!opts.fresh });
+        if (params.id_gt != null) {
+          if (failTail) throw new Error('Splose down');
+          const tail = list.filter(i => i.id > params.id_gt);
+          if (incompleteTail) Object.defineProperty(tail, '_fetchComplete', { value: false });
+          return tail;
+        }
+        return list.slice();
+      },
+    };
+    SB.setSploseSource(src);
+    return { calls, src };
+  }
+  afterAll(() => SB.setSploseSource(null));
+
+  test('the whole list is read once; each later check reads fresh only ids above the newest it has', async () => {
+    const list = [{ id: 10, invoiceNumber: 'INV-0001' }, { id: 11, invoiceNumber: 'INV-0002' }];
+    const { calls } = fakeSplose(list);
+    expect(await SB.checkNumber(q, 'org-a', 'INV-0003', 'INV-')).toMatchObject({ status: 'FREE', high: 2 });
+    expect(calls).toEqual([{ params: {}, fresh: false }, { params: { id_gt: 11 }, fresh: true }]);
+    // Splose issues INV-0003 meanwhile: the fresh tail sees it, so the number is TAKEN — no full read again.
+    list.push({ id: 12, invoiceNumber: 'INV-0003' });
+    expect(await SB.checkNumber(q, 'org-a', 'INV-0003', 'INV-')).toMatchObject({ status: 'TAKEN', high: 3 });
+    expect(calls.slice(2)).toEqual([{ params: { id_gt: 11 }, fresh: true }]);
+    expect(await SB.checkNumber(q, 'org-a', 'INV-0004', 'INV-')).toMatchObject({ status: 'FREE' });
+    expect(calls.slice(3)).toEqual([{ params: { id_gt: 12 }, fresh: true }]);
+  });
+
+  test('a tail that fails or is incomplete is UNAVAILABLE, never FREE', async () => {
+    fakeSplose([{ id: 1, invoiceNumber: 'INV-0001' }], { failTail: true });
+    expect(await SB.checkNumber(q, 'org-b', 'INV-0002', 'INV-')).toEqual({ status: 'UNAVAILABLE' });
+    fakeSplose([{ id: 1, invoiceNumber: 'INV-0001' }], { incompleteTail: true });
+    expect(await SB.checkNumber(q, 'org-b', 'INV-0002', 'INV-')).toEqual({ status: 'UNAVAILABLE' });
+  });
+
+  test('an incomplete base is UNAVAILABLE and is not kept', async () => {
+    const list = [{ id: 1, invoiceNumber: 'INV-0001' }];
+    Object.defineProperty(list, '_fetchComplete', { value: false });
+    const { calls } = fakeSplose([]);
+    SB.setSploseSource({ isConfigured: () => true, getInvoices: async (p) => { calls.push(p); return p.id_gt != null ? [] : list; } });
+    expect(await SB.checkNumber(q, 'org-c', 'INV-0001', 'INV-')).toEqual({ status: 'UNAVAILABLE' });
+    expect(await SB.checkNumber(q, 'org-c', 'INV-0001', 'INV-')).toEqual({ status: 'UNAVAILABLE' });
+    expect(calls.filter(p => p.id_gt == null)).toHaveLength(2);   // read again, not cached
+  });
+
+  test('warming reads the base in the background; a new Splose source starts afresh', async () => {
+    const { calls } = fakeSplose([{ id: 5, invoiceNumber: 'INV-0005' }]);
+    SB.warmNumberCheck('org-d');
+    await new Promise(r => setImmediate(r));
+    expect(calls).toEqual([{ params: {}, fresh: false }]);
+    expect(await SB.checkNumber(q, 'org-d', 'INV-0005', 'INV-')).toMatchObject({ status: 'TAKEN' });
+    expect(calls.slice(1)).toEqual([{ params: { id_gt: 5 }, fresh: true }]);
+    const again = fakeSplose([]);
+    expect(await SB.checkNumber(q, 'org-d', 'INV-0005', 'INV-')).toMatchObject({ status: 'FREE' });
+    expect(again.calls[0]).toEqual({ params: {}, fresh: false });
+  });
+});

@@ -12,8 +12,8 @@
   var state = {
     section: 'invoices', overview: null, practitioners: [], filters: blankFilters(),
     invoiceId: null, tripId: null, tripTab: 'overview', settings: null,
-    // Send selected: every sendable row starts ticked; untick the ones to look into.
-    unticked: {}, listRows: [],
+    // Ticked invoices on the list (9 Dec 2026): nothing starts ticked; the bar acts on what is ticked.
+    selected: {}, listRows: [],
     // The list is paged (audit E2): page 0 again whenever a filter or the sort changes.
     listPage: 0, listKey: '',
   };
@@ -652,18 +652,94 @@
     if (!i.payer_email) return 'No payer email';
     return 'Not sendable (' + String(i.status || '').toLowerCase().replace('_', ' ') + ')';
   }
-  function selectedRows() { return state.listRows.filter(function (i) { return sendable(i) && !state.unticked[i.id]; }); }
+  /* Bulk actions (9 Dec 2026): each is offered only for the ticked invoices it is
+     valid for — the same rules as the invoice's own buttons (the server applies
+     them again, per invoice, and reports each one). */
+  var BULK = {
+    finalise: { label: 'Finalise', ok: function (i) { return i.status === 'DRAFT' && !(Number(i.blocking_issues) > 0) && !i.is_stale; },
+      none: 'Tick a draft that needs no attention' },
+    'delete': { label: 'Delete', ok: function (i) { return (i.status === 'DRAFT' || i.status === 'NEEDS_ATTENTION') && !i.ever_sent && !i.xero_state; },
+      none: 'Only drafts that have never been sent can be deleted' },
+    'void': { label: 'Void', ok: function (i) { return (i.status === 'READY' || i.status === 'SENT') && !(Number(i.amount_paid) > 0) && i.sent_status !== 'SENDING'; },
+      none: 'Only finalised or sent invoices with no payment can be voided' },
+  };
+  function selectable(i) { return i.status !== 'VOID'; }
+  function tickedRows() { return state.listRows.filter(function (i) { return selectable(i) && state.selected[i.id]; }); }
+  function selectedRows() { return tickedRows().filter(sendable); }
+  function bulkRows(kind) { return tickedRows().filter(BULK[kind].ok); }
   function renderSendBar() {
     var bar = document.getElementById('inv-send-bar');
     if (!bar) return;
-    var rows = selectedRows(), all = state.listRows.filter(sendable);
-    if (!all.length) { bar.hidden = true; return; }
-    bar.hidden = false;
-    var total = rows.reduce(function (a, i) { return a + Math.round(Number(i.total) * 100); }, 0) / 100;
-    bar.innerHTML = '<span><b>' + rows.length + '</b> of ' + all.length + ' ready to send ticked · ' + money(total.toFixed(2)) + '</span>' +
-      '<button type="button" class="btn primary" data-inv="send-selected"' + (rows.length ? '' : ' disabled') + '>Finalise &amp; send selected (' + rows.length + ')</button>';
+    var ticked = tickedRows(), all = state.listRows.filter(selectable);
     var head = document.getElementById('inv-sel-all');
-    if (head) { head.checked = rows.length === all.length; head.indeterminate = rows.length > 0 && rows.length < all.length; }
+    if (head) { head.checked = !!all.length && ticked.length === all.length; head.indeterminate = ticked.length > 0 && ticked.length < all.length; }
+    if (!ticked.length) { bar.hidden = true; return; }
+    bar.hidden = false;
+    var rows = selectedRows();
+    var total = ticked.reduce(function (a, i) { return a + Math.round(Number(i.total) * 100); }, 0) / 100;
+    var btn = function (kind) {
+      var n = bulkRows(kind).length;
+      return '<button type="button" class="btn' + (kind === 'delete' ? ' danger' : '') + '" data-inv="bulk-open" data-kind="' + kind + '"' +
+        (n ? '' : ' disabled title="' + esc(BULK[kind].none) + '"') + '>' + BULK[kind].label + ' (' + n + ')</button>';
+    };
+    bar.innerHTML = '<span><b>' + ticked.length + '</b> ticked · ' + money(total.toFixed(2)) + ' <button type="button" class="btn btn-xs" data-inv="bulk-clear">Clear</button></span>' +
+      '<span class="inv-bulk-actions">' + btn('finalise') + btn('void') + btn('delete') +
+      '<button type="button" class="btn primary" data-inv="send-selected"' + (rows.length ? '' : ' disabled title="Tick an unsent invoice that has a payer email"') + '>Finalise &amp; send (' + rows.length + ')</button></span>';
+  }
+
+  function openBulk(kind) {
+    var rows = bulkRows(kind), skipped = tickedRows().length - rows.length;
+    if (!rows.length) return;
+    var B = BULK[kind], n = rows.length, plural = n === 1 ? '' : 's';
+    var what = kind === 'finalise' ? 'Each one is finalised: its number and PDF are locked (Revert brings one back to a draft).'
+      : kind === 'delete' ? 'Each draft is removed for good (kept in the audit trail). Its sessions are drafted again next time drafts are made.'
+      : 'Each one is voided — and its Xero copy first, when it is in Xero. Its work is not re-drafted by itself.';
+    var body = '<p>' + what + '</p>' +
+      '<div class="inv-table-wrap" style="max-height:260px"><table class="inv-table"><thead><tr><th>Invoice #</th><th>Client</th><th>Status</th><th class="num">Amount</th></tr></thead><tbody>' +
+      rows.map(function (i) { return '<tr><td>' + esc(i.invoice_number) + '</td><td>' + esc(i.client_name || '—') + '</td><td>' + pill(i.display_status) + '</td><td class="num">' + money(i.total) + '</td></tr>'; }).join('') +
+      '</tbody></table></div>' +
+      (skipped ? '<p class="inv-note">' + skipped + ' other ticked invoice' + (skipped === 1 ? ' is' : 's are') + ' left alone (' + esc(B.label.toLowerCase()) + ' does not apply to ' + (skipped === 1 ? 'it' : 'them') + ').</p>' : '') +
+      (kind === 'void' ? '<form class="inv-form" onsubmit="return false"><label class="wide">Reason for voiding (recorded in the audit trail for each invoice)<textarea id="inv-bulk-reason" rows="2" required></textarea></label></form>' : '') +
+      '<div id="inv-bulk-result"></div>';
+    var bd = modal(B.label + ' ' + n + ' invoice' + plural, body,
+      '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn ' + (kind === 'delete' ? 'danger' : 'primary') + '" id="inv-bulk-go" data-inv="bulk-go" data-kind="' + kind + '">' + B.label + ' ' + n + ' invoice' + plural + '</button>', { wide: true });
+    bd.__ids = rows.map(function (i) { return i.id; });
+  }
+
+  async function runBulk(btn) {
+    var kind = btn.dataset.kind, bd = document.getElementById('inv-backdrop');
+    var ids = (bd && bd.__ids) || [], out = document.getElementById('inv-bulk-result');
+    var body = { action: kind, ids: ids };
+    if (kind === 'void') {
+      var why = ((document.getElementById('inv-bulk-reason') || {}).value || '').trim();
+      if (!why) { out.innerHTML = '<div class="inv-error" role="alert">Give a reason for voiding.</div>'; return; }
+      body.reason = why;
+    }
+    var label = btn.textContent;
+    btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = BULK[kind].label.replace(/e$/, '') + 'ing ' + ids.length + '…';
+    var cancel = bd.querySelector('footer [data-inv="close-modal"]');
+    if (cancel) cancel.disabled = true;
+    try {
+      // One invoice at a time on the server (finalise makes a PDF each): wait up to 10 minutes.
+      var r = await post('/invoices/bulk', body, 600000);
+      var done = { finalise: 'Finalised', 'delete': 'Deleted', 'void': 'Voided' }[kind];
+      out.innerHTML = '<div class="' + (r.failed ? 'inv-error' : 'inv-ok') + '" role="status">' + r.done + ' ' + done.toLowerCase() + (r.failed ? ', ' + r.failed + ' not' : '') + '.</div>' +
+        '<table class="inv-table"><tbody>' + r.results.map(function (x) {
+          return '<tr><td>' + esc(x.number || '') + '</td><td>' + esc(x.client || '') + '</td><td><span class="inv-pill ' + (x.ok ? 'READY' : 'NEEDS_ATTENTION') + '">' + (x.ok ? done : 'Not ' + done.toLowerCase()) + '</span></td><td>' + esc(x.ok ? '' : (x.message || '')) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+      var foot = document.getElementById('inv-modal-foot');
+      if (foot) foot.innerHTML = '<button class="btn primary" data-inv="close-modal">Done</button>';
+      r.results.forEach(function (x) { if (x.ok) { delete state.selected[x.id]; invalidateDetail(x.id); } });
+      loadOverview(); loadInvoiceList();
+    } catch (e) {
+      var noAnswer = e.status === 0 || e.status === 502 || e.status === 503 || e.status === 504;
+      out.innerHTML = '<div class="inv-error" role="alert">' + esc(noAnswer
+        ? 'The page stopped waiting for an answer, but the server may still be working through them. Close this and check the list in a minute before trying again.'
+        : e.message) + '</div>';
+      btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = label;
+      if (cancel) cancel.disabled = false;
+      if (noAnswer) { loadOverview(); loadInvoiceList(); }
+    }
   }
 
   function openSendSelected() {
@@ -712,7 +788,7 @@
         }).join('') + '</tbody></table>';
       var foot = document.getElementById('inv-modal-foot');
       if (foot) foot.innerHTML = '<button class="btn primary" data-inv="close-modal">Done</button>';
-      state.unticked = {};
+      (r.results || []).forEach(function (x) { if (x.outcome === 'sent') delete state.selected[x.id]; });
       loadOverview();
       loadInvoiceList();
     } catch (e) {
@@ -756,15 +832,15 @@
       }
       var f = state.filters;
       state.listRows = r.invoices;
-      el.innerHTML = '<div class="inv-table-wrap"><table class="inv-table"><thead><tr><th class="inv-sel"><input type="checkbox" id="inv-sel-all" aria-label="Tick every invoice ready to send"></th>' + COLS.map(function (c) {
+      el.innerHTML = '<div class="inv-table-wrap"><table class="inv-table"><thead><tr><th class="inv-sel"><input type="checkbox" id="inv-sel-all" aria-label="Tick every invoice on this page"></th>' + COLS.map(function (c) {
         var sorted = c[0] && f.sort === c[0];
         return '<th class="' + (c[2] || '') + (c[0] ? ' sortable' : '') + (sorted ? ' sorted' : '') + '"' + (c[0] ? ' data-inv="sort" data-sort="' + c[0] + '" tabindex="0" aria-sort="' + (sorted ? (f.dir === 'asc' ? 'ascending' : 'descending') : 'none') + '"' : '') + '>' + esc(c[1]) + (sorted ? (f.dir === 'asc' ? ' ▲' : ' ▼') : '') + '</th>';
       }).join('') + '</tr></thead><tbody>' + r.invoices.map(function (i) {
-        var can = sendable(i);
-        return '<tr class="clickable" data-inv="open" data-id="' + esc(i.id) + '">' +
+        var can = selectable(i);
+        return '<tr class="clickable' + (state.selected[i.id] && can ? ' inv-ticked' : '') + '" data-inv="open" data-id="' + esc(i.id) + '">' +
           '<td class="inv-sel">' + (can
-            ? '<input type="checkbox" class="inv-sel-row" data-id="' + esc(i.id) + '"' + (state.unticked[i.id] ? '' : ' checked') + ' aria-label="Send ' + esc(i.invoice_number) + '">'
-            : '<span class="inv-dim" title="' + esc(whyNotSendable(i)) + '" aria-label="' + esc(whyNotSendable(i)) + '">–</span>') + '</td>' +
+            ? '<input type="checkbox" class="inv-sel-row" data-id="' + esc(i.id) + '"' + (state.selected[i.id] ? ' checked' : '') + ' aria-label="Tick ' + esc(i.invoice_number) + '"' + (sendable(i) ? '' : ' title="' + esc(whyNotSendable(i)) + ' — can still be ticked for Finalise, Void or Delete"') + '>'
+            : '<span class="inv-dim" title="Voided" aria-label="Voided">–</span>') + '</td>' +
           '<td><button type="button" class="inv-link" data-inv="open" data-id="' + esc(i.id) + '">' + esc(i.invoice_number) + '</button>' + (i.is_stale || i.source_changed_after_finalise ? '<div class="inv-dim" title="A source calendar event changed">⚠ source changed</div>' : '') + '</td>' +
           '<td>' + (i.payer_name ? esc(i.payer_name) : '<span class="inv-pill NEEDS_ATTENTION">Recipient missing</span>') + '</td>' +
           '<td>' + esc(i.client_name || '—') + (i.ndis_number ? '<div class="inv-dim">NDIS ' + esc(i.ndis_number) + '</div>' : '') + '</td>' +
@@ -789,17 +865,18 @@
       (more ? 'Showing ' + from + '–' + to + ' of ' + r.total + ' invoices' : r.total + ' invoice' + (r.total === 1 ? '' : 's')) +
       (more ? ' <button type="button" class="btn btn-xs" data-inv="list-page" data-dir="-1"' + (state.listPage === 0 ? ' disabled' : '') + '>← Previous</button>' +
         '<button type="button" class="btn btn-xs" data-inv="list-page" data-dir="1"' + (to >= r.total ? ' disabled' : '') + '>Next →</button>' +
-        (selectedRows().length ? '<span>Send selected acts on this page only.</span>' : '') : '') + '</div>';
+        (tickedRows().length ? '<span>Ticked invoices: this page only.</span>' : '') : '') + '</div>';
   }
 
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (t && t.classList && t.classList.contains('inv-sel-row')) {
-      if (t.checked) delete state.unticked[t.dataset.id]; else state.unticked[t.dataset.id] = true;
+      if (t.checked) state.selected[t.dataset.id] = true; else delete state.selected[t.dataset.id];
+      var tr = t.closest('tr'); if (tr) tr.classList.toggle('inv-ticked', t.checked);
       renderSendBar();
     } else if (t && t.id === 'inv-sel-all') {
-      state.listRows.filter(sendable).forEach(function (i) { if (t.checked) delete state.unticked[i.id]; else state.unticked[i.id] = true; });
-      document.querySelectorAll('#inv-list .inv-sel-row').forEach(function (c) { c.checked = t.checked; });
+      state.listRows.filter(selectable).forEach(function (i) { if (t.checked) state.selected[i.id] = true; else delete state.selected[i.id]; });
+      document.querySelectorAll('#inv-list .inv-sel-row').forEach(function (c) { c.checked = t.checked; var tr = c.closest('tr'); if (tr) tr.classList.toggle('inv-ticked', t.checked); });
       renderSendBar();
     }
   });
@@ -1284,9 +1361,11 @@
       var wasSent = inv.sent_status === 'SENT' || inv.sms_status === 'SENT';
       // xero_held: pushed, in flight, or a failed copy that may have reached Xero (audit D1) — never reverted.
       var inXero = !!inv.xero_held || inv.xero_state === 'PUSHED' || inv.xero_state === 'PENDING';
-      if (inv.status === 'READY' && !wasSent && inv.sent_status !== 'SENDING' && inv.sms_status !== 'SENDING' && !inXero) {
-        actions.push('<button class="btn" data-inv="revert" data-id="' + esc(inv.id) + '" title="Back to draft so it can be edited (only before it is sent)">Revert</button>');
-      }
+      // Revert is offered on every finalised invoice, before AND after it is sent (9 Dec 2026). When it
+      // would break the accounting (paid, in Xero, being sent) the button says why instead of reverting.
+      var noRevert = revertBlockedWhy(inv, inXero);
+      actions.push('<button class="btn' + (noRevert ? ' inv-blocked' : '') + '" data-inv="revert" data-id="' + esc(inv.id) + '"' + (noRevert ? ' data-why="' + esc(noRevert) + '" aria-disabled="true"' : '') +
+        ' title="' + esc(noRevert || (wasSent ? 'Back to draft to correct it, then finalise and send it again (same invoice number)' : 'Back to draft so it can be edited')) + '">Revert</button>');
       var sentNote = wasSent ? 'Already sent ' + (inv.sent_via === 'sms' ? 'by SMS' : inv.sent_via === 'manual' ? '(marked sent)' : 'by email') + ' · ' + dt(inv.sms_status === 'SENT' && inv.sent_via === 'sms' ? inv.sms_sent_at : inv.sent_at) + (inv.sent_to ? ' · ' + inv.sent_to : '') : '';
       // A finalised, unsent invoice held by a blocking item is not sent until it is fixed (audit E102).
       var heldFinal = !wasSent && inv.status === 'READY' && inv.display_status === 'NEEDS_ATTENTION';
@@ -1382,6 +1461,16 @@
         if (state.invoiceId === id && document.body.contains(el) && JSON.stringify(fresh) !== JSON.stringify(cached)) renderInvoiceDetail(el, id, { quiet: true, data: fresh });
       }).catch(function () {});
     }
+  }
+
+  /* Why Revert would be refused (the server refuses the same, and says so too), or '' when it is allowed. */
+  function revertBlockedWhy(inv, inXero) {
+    if (inv.status === 'PAID' || inv.status === 'PART_PAID' || Number(inv.amount_paid) > 0 || inv.payment_override === 'PAID') {
+      return inv.invoice_number + ' has been paid' + (inv.status === 'PART_PAID' ? ' in part' : '') + ', so it cannot go back to a draft. Reverse the payment first (in Xero, or Cancel payment), or correct it with Void.';
+    }
+    if (inv.sent_status === 'SENDING' || inv.sms_status === 'SENDING') return 'This invoice is being sent, or an earlier send did not finish (it may have been emailed). Revert it once that is settled — check with the payer, then use Email invoice to resend it, or Void it.';
+    if (inXero) return inv.invoice_number + ' is (or may already be) in Xero. Xero never reuses a voided invoice\'s number, so a reverted copy could not go back to Xero under ' + inv.invoice_number + ' — it cannot be reverted. To correct it, Void it (Xero\'s copy is voided too); its work goes back on a draft.';
+    return '';
   }
 
   /* An invoice read that started before an action must never be shown after
@@ -2936,9 +3025,10 @@
         case 'qf-answer': await saveQuickFix(btn); break;
         case 'finalise': {
           if (!(await confirmIt('Finalise this invoice? Its amounts and PDF are locked once it is sent; until then Revert brings it back to a draft.'))) return;
-          // Finalising checks the number against Splose (a fresh read of its whole
-          // invoice list) and makes the final PDF, which can take a while: show it
-          // working, and hold the button so it is pressed once (6 Dec 2026).
+          // Finalising checks the number against Splose (only the invoices Splose made
+          // since its numbers were last read — 9 Dec 2026, was its whole list, ~30 s)
+          // and makes the final PDF: show it working, and hold the button so it is
+          // pressed once (6 Dec 2026).
           var finLabel = btn.textContent;
           btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Finalising…';
           toast('Finalising ' + (state.detail && state.detail.invoice ? state.detail.invoice.invoice_number : 'the invoice') + '…', 'Checking the number against Splose and making the final PDF');
@@ -2978,6 +3068,9 @@
           await post('/invoices/' + id + '/mark-sent', { sentTo: to || null }); toast('Marked as sent'); refreshDetail(); break;
         }
         case 'send-selected': openSendSelected(); break;
+        case 'bulk-open': openBulk(btn.dataset.kind); break;
+        case 'bulk-go': await runBulk(btn); break;
+        case 'bulk-clear': state.selected = {}; document.querySelectorAll('#inv-list .inv-sel-row').forEach(function (c) { c.checked = false; var tr = c.closest('tr'); if (tr) tr.classList.remove('inv-ticked'); }); renderSendBar(); break;
         case 'nf2f-resolve':
           if (window.Nf2f && typeof window.Nf2f.openResolve === 'function') window.Nf2f.openResolve(id);
           break;
@@ -3006,8 +3099,18 @@
         }
         case 'send-go': await sendSelected(btn); break;
         case 'revert': {
-          if (!(await confirmIt('Revert this invoice to a draft so it can be edited? It has not been sent; finalise it again when ready.'))) return;
-          await post('/invoices/' + id + '/revert', {}); toast('Back to draft'); refreshDetail(); break;
+          if (btn.dataset.why) {
+            modal('Revert is not available', '<p>' + esc(btn.dataset.why) + '</p>', '<button class="btn primary" data-inv="close-modal">OK</button>');
+            return;
+          }
+          var ri = state.detail && state.detail.invoice && state.detail.invoice.id === id ? state.detail.invoice : null;
+          var rSent = !!ri && (ri.sent_status === 'SENT' || ri.sms_status === 'SENT' || ri.status === 'SENT');
+          var rMsg = rSent
+            ? 'Revert ' + ri.invoice_number + ' to a draft? It has already been sent' + (ri.sent_to ? ' to ' + ri.sent_to : '') + ' — the view link in that message stops working. Correct it, finalise it and send it again: it keeps the number ' + ri.invoice_number + '.'
+            : 'Revert this invoice to a draft so it can be edited? It has not been sent; finalise it again when ready.';
+          if (!(await confirmIt(rMsg))) return;
+          await post('/invoices/' + id + '/revert', {});
+          toast('Back to draft', rSent ? 'Correct it, then Finalise and send it again' : undefined); refreshDetail(); break;
         }
         case 'email-open': {
           var ed = await get('/invoices/' + id + '/email-draft');
@@ -3428,7 +3531,7 @@
     if (e.target.closest && e.target.closest('.inv-attn-expand') && !e.target.closest('button[data-inv]')) return;
     var t = e.target.closest && e.target.closest('[data-inv]');
     if (t && (t.closest('#view-invoicing') || t.closest('#inv-backdrop') || t.closest('#inv-cal-billing'))) {
-      if (t.tagName === 'TR' && e.target.closest('button, a, select, input')) return;
+      if (t.tagName === 'TR' && e.target.closest('button, a, select, input, td.inv-sel')) return;
       e.preventDefault();
       // The list moves under the pointer when a fix is saved or a row leaves: the second click of a
       // double-click (or one straight after) never lands on another row's Dismiss (audit B301).

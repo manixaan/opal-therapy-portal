@@ -368,7 +368,7 @@ describe.each(ROUNDS)('W04 finalise — round %i', () => {
 });
 
 describe.each(ROUNDS)('W05 revert — round %i', () => {
-  test('READY → DRAFT once; double press refused; refused after send; reverted draft can be edited and finalised again', async () => {
+  test('READY → DRAFT once; double press refused; allowed after send; reverted draft can be edited and finalised again', async () => {
     const { agent, inv } = await setup();
     await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`);
     const [a, b] = await Promise.all([agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({}), agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})]);
@@ -380,8 +380,9 @@ describe.each(ROUNDS)('W05 revert — round %i', () => {
     expect(mockMail.sent).toHaveLength(0);
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).body.sent).toBe(true);
-    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('NOT_REVERTIBLE');
-    expect((await row(inv.id)).status).toBe('SENT');
+    // Revert after a send is allowed since 9 Dec 2026 (owner): back to a draft to correct and send again.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body).toEqual({ status: 'DRAFT', wasSent: true });
+    expect((await row(inv.id)).status).toBe('DRAFT');
   });
 });
 

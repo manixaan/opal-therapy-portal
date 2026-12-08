@@ -47,27 +47,59 @@ async function isInXero(q, invoiceId) {
 // ── Revert ────────────────────────────────────────────────────────────────
 
 /**
- * Chosen rule: revert is allowed only while the invoice has not left Opal —
- * READY, never emailed or texted (no send claimed, none counted), not copied to
- * Xero, and no money against it. Anything later is corrected with Void & reissue.
+ * Revert a finalised invoice to a draft — before it is sent, AND after it has
+ * been emailed / texted / marked sent (owner, 9 Dec 2026: e.g. a mistyped email
+ * address is fixed on the draft, then the invoice is finalised and sent again
+ * under the same number). Refused — always with the reason — when reverting
+ * would break the accounting:
+ *   • money against it (paid, part paid, a manual "paid", any recorded payment);
+ *   • a send still in flight;
+ *   • a copy in Xero (pushed, in flight, or a failed copy that may be there):
+ *     Xero never reuses a voided invoice's number, so the corrected invoice
+ *     could not be copied to Xero again under its number. Void is the way.
+ * A reverted invoice that had gone out keeps its email/SMS count and its
+ * "sent" audit event and when it was first sent (sent_at), so its number is
+ * never deleted (audit A11); the old view links stop working; the send state
+ * is cleared so it can be sent again (the next send records its own time).
  */
+function revertRefusal(inv) {
+  if (inv.status === 'PAID' || inv.status === 'PART_PAID' || M.toCents(inv.amount_paid) > 0 || inv.payment_override === 'PAID') {
+    return err(409, `${inv.invoice_number} has been paid${inv.status === 'PART_PAID' ? ' in part' : ''}, so it cannot go back to a draft. Reverse the payment first (in Xero, or Cancel payment), or correct it with Void.`, 'HAS_PAYMENTS');
+  }
+  if (inv.status === 'VOID') return err(409, 'A voided invoice is brought back with Restore, not Revert', 'NOT_REVERTIBLE');
+  if (inv.status === 'DRAFT' || inv.status === 'NEEDS_ATTENTION') return err(409, 'This invoice is already a draft', 'NOT_REVERTIBLE');
+  if (!['READY', 'SENT'].includes(inv.status)) return err(409, 'Only a finalised invoice can be reverted', 'NOT_REVERTIBLE');
+  const inFlight = inv.sent_status === 'SENDING' && inv.email_attempted_at && Date.now() - new Date(inv.email_attempted_at).getTime() < 10 * 60 * 1000;
+  if (inFlight || inv.sms_status === 'SENDING') return err(409, 'This invoice is being sent right now; revert it once that has finished', 'SEND_IN_PROGRESS');
+  // An email whose outcome is unknown may have gone without being recorded: never turned back into a draft
+  // (its number could then be deleted, audit A11). Resend it from Email invoice, or Void it.
+  if (inv.sent_status === 'SENDING') return err(409, 'An earlier send of this invoice did not finish, so it may already have been emailed. Check with the payer, then use Email invoice to resend it, or Void it.', 'SEND_OUTCOME_UNKNOWN');
+  return null;
+}
+
 async function revertToDraft({ pool, orgId, userId, invoiceId, reason }) {
   return Life().withTx(pool, async tx => {
     const { rows: [inv] } = await tx.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
     if (!inv) throw err(404, 'Invoice not found');
-    if (inv.status !== 'READY') throw err(409, 'Only a finalised invoice that has not been sent can be reverted', 'NOT_REVERTIBLE');
-    if (inv.sent_status !== 'NOT_SENT' && !(inv.sent_status === 'FAILED' && !inv.email_send_count)) throw err(409, 'This invoice has been sent, so it cannot go back to a draft. To correct it, Void it — its work goes back on a draft.', 'ALREADY_SENT');
-    if (inv.sms_status === 'SENT' || inv.sms_status === 'SENDING') throw err(409, 'This invoice has been sent by SMS, so it cannot go back to a draft. To correct it, Void it — its work goes back on a draft.', 'ALREADY_SENT');
-    if (M.toCents(inv.amount_paid) > 0) throw err(409, 'This invoice has payments against it', 'HAS_PAYMENTS');
-    if (await isInXero(tx, invoiceId)) throw err(409, 'This invoice is (or may already be) in Xero, so it cannot go back to a draft. To correct it, Void it — its work goes back on a draft.', 'IN_XERO');
+    const refusal = revertRefusal(inv);
+    if (refusal) throw refusal;
+    const { rows: [paid] } = await tx.query(`SELECT 1 FROM invoice_payments WHERE invoice_id = $1 LIMIT 1`, [invoiceId]);
+    if (paid) throw err(409, `${inv.invoice_number} has payments recorded against it, so it cannot go back to a draft. Correct it with Void.`, 'HAS_PAYMENTS');
+    if (await isInXero(tx, invoiceId)) {
+      throw err(409, `${inv.invoice_number} is (or may already be) in Xero. Xero never reuses a voided invoice's number, so a reverted copy could not go back to Xero under ${inv.invoice_number} — it cannot be reverted. To correct it, Void it (Xero's copy is voided too); its work goes back on a draft.`, 'IN_XERO');
+    }
+    const wasSent = inv.sent_status === 'SENT' || inv.sms_status === 'SENT' || inv.status === 'SENT' || !!inv.sent_at;
     await tx.query(`UPDATE invoices SET status = 'DRAFT', finalised_at = NULL, finalised_by_user_id = NULL, sent_status = 'NOT_SENT',
+                           sent_to = NULL, sent_via = NULL,
                            email_last_error = NULL, sms_status = 'NOT_SENT', sms_last_error = NULL, updated_at = NOW() WHERE id = $1`, [invoiceId]);
     await tx.query(`UPDATE invoice_view_links SET revoked_at = NOW() WHERE invoice_id = $1 AND revoked_at IS NULL`, [invoiceId]);
-    // The final PDF is kept as history (never sent) but is no longer "the" final: re-finalising stores a new one.
+    // The final PDF is kept as history but is no longer "the" final: re-finalising stores a new one.
     await tx.query(`UPDATE invoice_documents SET is_final = FALSE WHERE invoice_id = $1 AND is_final`, [invoiceId]);
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.reverted_to_draft', entityType: 'invoice', entityId: invoiceId, invoiceId,
-      before: { status: 'READY', finalisedAt: inv.finalised_at }, after: { status: 'DRAFT' }, reason: reason ? String(reason).slice(0, 500) : null });
-    return { status: 'DRAFT' };
+      before: { status: inv.status, finalisedAt: inv.finalised_at, sentStatus: inv.sent_status, sentAt: inv.sent_at, sentTo: inv.sent_to,
+        sentVia: inv.sent_via, smsStatus: inv.sms_status, emailSendCount: inv.email_send_count },
+      after: { status: 'DRAFT', wasSent }, reason: reason ? String(reason).slice(0, 500) : (wasSent ? 'Reverted after it was sent, to correct and send again' : null) });
+    return { status: 'DRAFT', wasSent };
   });
 }
 
@@ -274,6 +306,7 @@ async function unsentFinal(q, orgId) {
 }
 
 module.exports = {
+  revertRefusal,
   revertToDraft, createViewLink, resolveViewLink, revokeViewLinks, defaultEmail, renderEmail, emailDraft, LINK_TOKEN,
   setSmsProvider, smsEnabled, smsAvailable, sendSms, markPaid, cancelPayment, overrideStands, statusWord, unsentFinal,
   VIEW_LINK_DAYS,

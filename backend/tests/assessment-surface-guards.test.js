@@ -816,7 +816,7 @@ describe('changed assets are cache-busted', () => {
       // 5 (js): Complete invoicing counts non-face-to-face shares.
       // 87 (js) / 36 (css): "Invoicing starts from" line, split-screen fit, single red warning (7 Dec 2026 add-ons).
       // 88 (js) / 37 (css): Prepare selected period + list date filters. 89 / 38: instant calendar → invoice re-price, Completed animation (7 Dec 2026).
-      ['invoicing.js', 89], ['invoicing.css', 38], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      ['invoicing.js', 90], ['invoicing.css', 39], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],
