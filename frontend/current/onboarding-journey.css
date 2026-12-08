@@ -659,3 +659,21 @@ html:where([data-theme="dark"]) .oj-stage.is-active .oj-stage-n,
 html:where([data-theme="dark"]) .oj-step.is-active .oj-step-n,
 html:where([data-theme="dark"]) .oj-stepper-step.is-current .oj-stepper-n,
 html:where([data-theme="dark"]) .oj-stepper-step.is-attention .oj-stepper-n { color: var(--bg); }
+
+/* ── Email preview (Dec 2026): what the applicant receives, before it is sent ── */
+.oj-mp-backdrop { position: fixed; inset: 0; z-index: 2000; background: rgba(15, 23, 20, 0.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.oj-mp { background: var(--panel, #fff); color: var(--ink, #1a1a1a); border-radius: 12px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25); width: min(760px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; overflow: hidden; }
+.oj-mp-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px 6px; }
+.oj-mp-head h3 { margin: 0; font-size: 16px; }
+.oj-mp-x { border: 0; background: none; font-size: 22px; line-height: 1; cursor: pointer; color: inherit; padding: 4px 8px; border-radius: 6px; }
+.oj-mp-x:hover { background: rgba(0, 0, 0, 0.06); }
+.oj-mp-meta { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; padding: 4px 18px 10px; font-size: 13px; }
+.oj-mp-meta dt { font-weight: 600; opacity: 0.7; }
+.oj-mp-meta dd { margin: 0; overflow-wrap: anywhere; }
+.oj-mp .ob-note { margin: 0 18px 10px; }
+.oj-mp-tabs { display: flex; gap: 4px; padding: 0 18px; }
+.oj-mp-tabs button { border: 1px solid rgba(0, 0, 0, 0.12); border-bottom: 0; background: transparent; padding: 6px 12px; border-radius: 8px 8px 0 0; font-size: 13px; cursor: pointer; color: inherit; }
+.oj-mp-tabs button.is-on { background: #f4f6f5; font-weight: 600; color: #1a1a1a; }
+.oj-mp-frame { flex: 1 1 auto; min-height: 380px; width: calc(100% - 36px); margin: 0 18px; border: 1px solid rgba(0, 0, 0, 0.12); background: #f4f6f5; }
+.oj-mp-text { flex: 1 1 auto; min-height: 380px; margin: 0 18px; padding: 16px; overflow: auto; border: 1px solid rgba(0, 0, 0, 0.12); background: #fff; color: #1a1a1a; white-space: pre-wrap; font: 13px/1.5 ui-monospace, Menlo, monospace; }
+.oj-mp-actions { padding: 12px 18px 16px; justify-content: flex-end; }

@@ -1198,6 +1198,7 @@
             + btn('Create the Outlook draft', 'OnboardingJourney.createDraft()')
           : btn(drafted ? 'Create a fresh Outlook draft' : 'Create the Outlook draft with the letter attached', 'OnboardingJourney.createDraft()', 'oj-btn-primary')
             + btn('Open in my mail app instead', 'OnboardingJourney.openInMailApp(\'e\', \'' + jsq((d.letter && d.letter.pdfUrl) || (d.letter && d.letter.downloadUrl) || '') + '\')'))
+        + btn('Preview the email', 'OnboardingJourney.previewEmail(\'e\')')
         + btn('Save the wording', 'OnboardingJourney.saveEmail()')
         + btn('Reset to the template', 'OnboardingJourney.resetEmail()', 'oj-btn-quiet')
         + '</div>';
@@ -1749,6 +1750,7 @@
             + btn('Prepare the Outlook draft', 'OnboardingJourney.packCreateDraft()')
           : btn(drafted ? 'Prepare a fresh Outlook draft' : 'Prepare Onboarding Email — create the Outlook draft with the ZIP attached', 'OnboardingJourney.packCreateDraft()', 'oj-btn-primary')
             + btn('Open in my mail app instead', 'OnboardingJourney.openInMailApp(\'pe\', \'/api/onboarding/journey/records/' + jsq(r.id) + '/pack/zip\')'))
+        + btn('Preview the email', 'OnboardingJourney.previewEmail(\'pe\')')
         + btn('Save the wording', 'OnboardingJourney.packSaveEmail()')
         + btn('Reset to the template', 'OnboardingJourney.packResetEmail()', 'oj-btn-quiet')
         + '<a class="oj-btn" href="/api/onboarding/journey/records/' + esc(r.id) + '/pack/zip">Download the ZIP</a>'
@@ -2140,7 +2142,7 @@
       body += '<div class="oj-step is-active" id="oj-induction-email"><div class="oj-step-head"><span class="oj-step-n">✉</span><strong>Phase 3 email — to ' + esc(d.record.applicantEmail || '') + '</strong>' + (E.draftId ? '<span class="oj-chip is-you">Draft in Outlook</span>' : '') + '</div>'
         + '<div class="oj-field"><label for="oj-ie-subject">Subject</label><input id="oj-ie-subject" type="text" maxlength="250" value="' + esc(E.subject || '') + '"></div>'
         + '<div class="oj-field"><label for="oj-ie-body">Message</label>' + emailToolbar('oj-ie-body') + '<textarea id="oj-ie-body" rows="14" onkeydown="OnboardingJourney.emailKey(event)">' + esc(E.body || '') + '</textarea></div>'
-        + '<div class="oj-actions">' + (E.outlook && !E.outlook.available ? btn('Open in my mail app — with the ZIP downloaded', 'OnboardingJourney.openInMailApp(\'ie\', \'/api/onboarding/journey/records/' + jsq(d.record.id) + '/induction/zip\')', R.ready ? 'oj-btn-primary' : '') : '') + btn(E.draftId ? 'Prepare a fresh Outlook draft' : 'Prepare Phase 3 Email — create the Outlook draft with the pack attached', 'OnboardingJourney.packCreateDraft(\'induction\')', R.ready && !(E.outlook && !E.outlook.available) ? 'oj-btn-primary' : '') + btn('Save the wording', 'OnboardingJourney.packSaveEmail(\'induction\')') + btn('Reset to the template', 'OnboardingJourney.packResetEmail(\'induction\')', 'oj-btn-quiet') + '<a class="oj-btn" href="/api/onboarding/journey/records/' + esc(d.record.id) + '/induction/zip">Download the ZIP</a></div>'
+        + '<div class="oj-actions">' + (E.outlook && !E.outlook.available ? btn('Open in my mail app — with the ZIP downloaded', 'OnboardingJourney.openInMailApp(\'ie\', \'/api/onboarding/journey/records/' + jsq(d.record.id) + '/induction/zip\')', R.ready ? 'oj-btn-primary' : '') : '') + btn(E.draftId ? 'Prepare a fresh Outlook draft' : 'Prepare Phase 3 Email — create the Outlook draft with the pack attached', 'OnboardingJourney.packCreateDraft(\'induction\')', R.ready && !(E.outlook && !E.outlook.available) ? 'oj-btn-primary' : '') + btn('Preview the email', 'OnboardingJourney.previewEmail(\'ie\')') + btn('Save the wording', 'OnboardingJourney.packSaveEmail(\'induction\')') + btn('Reset to the template', 'OnboardingJourney.packResetEmail(\'induction\')', 'oj-btn-quiet') + '<a class="oj-btn" href="/api/onboarding/journey/records/' + esc(d.record.id) + '/induction/zip">Download the ZIP</a></div>'
         + (E.draftId ? '<div class="ob-note is-info"><strong>Your draft is in Outlook.</strong> Read it over and press Send there, then mark it as sent.<div class="oj-actions">' + (E.webLink ? '<a class="oj-btn oj-btn-primary" href="' + esc(E.webLink) + '" target="_blank" rel="noopener">Open the draft in Outlook</a>' : '') + btn('I have sent it — mark as sent', 'OnboardingJourney.packMarkSent(\'induction\')', 'oj-btn-primary') + '</div></div>'
           : '<div class="oj-actions oj-actions-sent">' + btn('Mark as sent — I sent it another way', 'OnboardingJourney.packMarkSent(\'induction\')') + '</div>')
         + '</div>';
@@ -2571,38 +2573,90 @@
    * message filled in. A browser cannot attach a file to a mailto: message,
    * so the downloaded file is dragged in — the note beside the button says so.
    */
-  function openInMailApp(prefix, attachmentUrl) {
-    var r = S.record && S.record.record; if (!r) return;
-    var sub = doc.getElementById('oj-' + prefix + '-subject'); var body = doc.getElementById('oj-' + prefix + '-body');
-    var subject = sub ? sub.value.trim() : ''; var raw = body ? body.value : ''; var text = stripEmailMarks(raw);
-    // A mailto: body is plain text only, so the bold/italic/underline marks are
-    // stripped from it. The formatted version goes on the clipboard instead:
-    // pasting into the mail body (Cmd+V) replaces the plain wording with it.
-    var formatted = /\*\*|__|\*/.test(raw) && copyFormattedEmail(raw);
+  function openInMailApp(prefix, attachmentUrl) { return previewEmail(prefix, 'mail', attachmentUrl); }
+  /** After the preview: the mail app gets the plain-text twin (signature included); the formatted email goes on the clipboard. */
+  function openInMailAppNow(prefix, attachmentUrl, preview) {
+    var r = S.record && S.record.record; if (!r || !preview) return;
+    var subject = preview.subject || ''; var text = preview.text || '';
+    // A mailto: body is plain text only. The formatted email (layout, logo and
+    // signature) goes on the clipboard: pasting it (Cmd+V) replaces the plain wording.
+    var formatted = copyFormattedEmail(preview.html, text);
     if (attachmentUrl) {
       var a = doc.createElement('a'); a.href = attachmentUrl; a.download = ''; a.style.display = 'none';
       doc.body.appendChild(a); a.click(); setTimeout(function () { a.remove(); }, 1000);
     }
     var href = 'mailto:' + encodeURIComponent(r.applicantEmail || '') + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(text);
     setTimeout(function () { global.location.href = href; }, attachmentUrl ? 400 : 0);
-    var hint = formatted ? ' The formatted message is on your clipboard — paste it over the plain wording (Cmd+V) to keep the bold and underline.' : '';
+    var hint = formatted ? ' The formatted email is on your clipboard — paste it over the plain wording (Cmd+V) to keep the layout, logo and signature.' : '';
     toast((attachmentUrl ? 'Your mail app is opening — attach the file that just downloaded, then send.' : 'Your mail app is opening.') + hint);
   }
 
-  /** Marks → HTML, mirroring what the Outlook draft renders. */
-  function emailMarksToHtml(text) {
-    var h = esc(String(text || ''));
-    h = h.replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
-      .replace(/__(?=\S)([\s\S]*?\S)__/g, '<u>$1</u>')
-      .replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g, '$1<em>$2</em>');
-    return h.split(/\n{2,}/).map(function (para) { return '<p>' + para.replace(/\n/g, '<br>') + '</p>'; }).join('');
+  // ── Email preview — what the applicant receives, before anything is sent ──
+  var PREVIEW_PATHS = { e: '/offer/email/preview', pe: '/pack/email/preview', ie: '/induction/email/preview' };
+  /**
+   * Ask the server to render the email exactly as it will go (layout, logo,
+   * signature, due date) and show it. `then` is what the confirm button does:
+   * 'draft' (Outlook draft), 'mail' (mail app) or nothing (look only). When the
+   * email is not addressed to the applicant by name, the send buttons are not
+   * offered — the server refuses the draft for the same reason.
+   */
+  async function previewEmail(prefix, then, attachmentUrl) {
+    if (!S.recordId || !PREVIEW_PATHS[prefix]) return;
+    var sub = doc.getElementById('oj-' + prefix + '-subject'); var body = doc.getElementById('oj-' + prefix + '-body');
+    var payload = { subject: sub ? sub.value.trim() : undefined, body: body ? body.value : undefined };
+    if (payload.subject !== undefined && !payload.subject) return toast('Give the email a subject.', true);
+    if (payload.body !== undefined && !payload.body.trim()) return toast('The email needs a message.', true);
+    var res = await api('/api/onboarding/journey/records/' + encodeURIComponent(S.recordId) + PREVIEW_PATHS[prefix], { method: 'POST', body: payload });
+    if (!res.ok || !res.preview) return toast(res.error || 'The preview could not be made.', true);
+    showEmailPreview(prefix, res.preview, then, attachmentUrl);
   }
+  function closeEmailPreview() { var m = doc.getElementById('oj-mail-preview'); if (m) m.remove(); doc.removeEventListener('keydown', previewKey); }
+  function previewKey(ev) { if (ev.key === 'Escape') closeEmailPreview(); }
+  function showEmailPreview(prefix, pv, then, attachmentUrl) {
+    closeEmailPreview();
+    var phase = prefix === 'ie' ? 'induction' : 'documentation';
+    var m = doc.createElement('div');
+    m.id = 'oj-mail-preview'; m.className = 'oj-mp-backdrop';
+    m.innerHTML = '<div class="oj-mp" role="dialog" aria-modal="true" aria-labelledby="oj-mp-title">'
+      + '<div class="oj-mp-head"><h3 id="oj-mp-title">Email preview</h3><button type="button" class="oj-mp-x" aria-label="Close the preview" onclick="OnboardingJourney.closeEmailPreview()">×</button></div>'
+      + '<dl class="oj-mp-meta"><dt>To</dt><dd>' + esc(pv.to || '—') + '</dd><dt>Subject</dt><dd>' + esc(pv.subject || '') + '</dd></dl>'
+      + (pv.sendable
+        ? '<div class="ob-note is-info oj-mp-ok">Addressed to the applicant by name. This is exactly what they will receive' + (prefix === 'e' ? ', with the Letter of Offer attached.' : ', with the ZIP attached.') + '</div>'
+        : '<div class="ob-note is-warn oj-mp-block" role="alert"><strong>This email cannot be sent yet.</strong> ' + esc((pv.check && pv.check.error) || 'It is not addressed to the applicant by name.') + '</div>')
+      + '<div class="oj-mp-tabs" role="tablist"><button type="button" role="tab" class="is-on" aria-selected="true" data-v="html">Email</button><button type="button" role="tab" aria-selected="false" data-v="text">Plain-text version</button></div>'
+      + '<iframe class="oj-mp-frame" title="Email preview" sandbox=""></iframe>'
+      + '<pre class="oj-mp-text" hidden></pre>'
+      + '<div class="oj-actions oj-mp-actions">'
+      + (pv.sendable && then === 'draft' ? btn(prefix === 'e' ? 'Create the Outlook draft' : 'Create the Outlook draft with the ZIP attached', '', 'oj-btn-primary oj-mp-go') : '')
+      + (pv.sendable && then === 'mail' ? btn('Open in my mail app', '', 'oj-btn-primary oj-mp-go') : '')
+      + btn(pv.sendable && then ? 'Back to editing' : 'Close', 'OnboardingJourney.closeEmailPreview()')
+      + '</div></div>';
+    doc.body.appendChild(m);
+    m.querySelector('.oj-mp-frame').srcdoc = '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}</style></head><body>' + pv.html + '</body></html>';
+    m.querySelector('.oj-mp-text').textContent = pv.text || '';
+    Array.prototype.forEach.call(m.querySelectorAll('.oj-mp-tabs button'), function (b) {
+      b.addEventListener('click', function () {
+        var txt = b.getAttribute('data-v') === 'text';
+        Array.prototype.forEach.call(m.querySelectorAll('.oj-mp-tabs button'), function (o) { o.classList.toggle('is-on', o === b); o.setAttribute('aria-selected', String(o === b)); });
+        m.querySelector('.oj-mp-frame').hidden = txt; m.querySelector('.oj-mp-text').hidden = !txt;
+      });
+    });
+    var go = m.querySelector('.oj-mp-go');
+    if (go) go.addEventListener('click', function () {
+      closeEmailPreview();
+      if (then === 'mail') return openInMailAppNow(prefix, attachmentUrl, pv);
+      return prefix === 'e' ? createDraftNow() : packCreateDraftNow(phase);
+    });
+    m.addEventListener('click', function (ev) { if (ev.target === m) closeEmailPreview(); });
+    doc.addEventListener('keydown', previewKey);
+    var focusEl = go || m.querySelector('.oj-mp-x'); if (focusEl) focusEl.focus();
+  }
+
   /** Puts the message on the clipboard as HTML + plain text. Returns true when it could. */
-  function copyFormattedEmail(raw) {
+  function copyFormattedEmail(html, plain) {
     try {
       var clip = global.navigator && global.navigator.clipboard;
       if (!clip || typeof global.ClipboardItem !== 'function') return false;
-      var html = emailMarksToHtml(raw), plain = stripEmailMarks(raw);
       clip.write([new global.ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([plain], { type: 'text/plain' }) })]).catch(function () {});
       return true;
     } catch (_) { return false; }
@@ -2613,9 +2667,7 @@
    * __underline__ — rendered when the Outlook draft is made. The toolbar
    * wraps (or unwraps) whatever is selected in the textarea.
    */
-  function stripEmailMarks(text) {
-    return String(text || '').replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '$1').replace(/__(?=\S)([\s\S]*?\S)__/g, '$1').replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g, '$1$2');
-  }
+
   function emailToolbar(textareaId) {
     var b = function (mark, label, title, cls) {
       return '<button type="button" class="oj-fmt-btn ' + cls + '" title="' + title + '" aria-label="' + title + '" onmousedown="event.preventDefault()" onclick="OnboardingJourney.emailMark(\'' + textareaId + '\', \'' + mark + '\')">' + label + '</button>';
@@ -2674,7 +2726,9 @@
   function saveEmail() { return act('/offer/email', readEmail(), 'Email wording saved.', 'PUT'); }
   function resetEmail() { return act('/offer/email/reset', {}, 'Email reset to the template.'); }
 
-  async function createDraft() {
+  /** Every send goes through the preview: the Owner sees exactly what the applicant receives first. */
+  function createDraft() { return previewEmail('e', 'draft'); }
+  async function createDraftNow() {
     var e = readEmail();
     if (e.subject !== undefined && !e.subject) return toast('Give the email a subject.', true);
     if (e.body !== undefined && !e.body.trim()) return toast('The email needs a message.', true);
@@ -2983,7 +3037,8 @@
   }
   function packSaveEmail(phase) { return packAct('/email', readPackEmail(phase), 'Email wording saved.', 'PUT', phase); }
   function packResetEmail(phase) { return packAct('/email/reset', {}, 'Email reset to the template.', 'POST', phase); }
-  async function packCreateDraft(phase) {
+  function packCreateDraft(phase) { return previewEmail(phase === 'induction' ? 'ie' : 'pe', 'draft'); }
+  async function packCreateDraftNow(phase) {
     var e = readPackEmail(phase);
     if (e.subject !== undefined && !e.subject) return toast('Give the email a subject.', true);
     if (e.body !== undefined && !e.body.trim()) return toast('The email needs a message.', true);
@@ -3261,7 +3316,7 @@
     editTerms: editTerms, cancelEdit: cancelEdit, saveTerms: saveTerms,
     openLetterEditor: openLetterEditor, openRecordLetterEditor: openRecordLetterEditor, discardRecordWording: discardRecordWording, saveLetterEditor: saveLetterEditor, resetLetterTemplate: resetLetterTemplate, letterFocus: letterFocus, letterCaret: letterCaret, letterKey: letterKey, letterPaste: letterPaste, letterInsert: letterInsert,
     packPreviewAttachment: packPreviewAttachment, packRemoveFileNow: packRemoveFileNow, packAttachToSection: packAttachToSection, packAddAttachments: packAddAttachments, packRemoveAttachment: packRemoveAttachment, packRenameAttachment: packRenameAttachment, packRenameFile: packRenameFile,
-    openInMailApp: openInMailApp,
+    openInMailApp: openInMailApp, previewEmail: previewEmail, closeEmailPreview: closeEmailPreview,
     previewLetter: previewLetter, previewSigned: previewSigned, uploadLetter: uploadLetter, uploadSigned: uploadSigned, discardLetter: discardLetter,
     saveEmail: saveEmail, resetEmail: resetEmail, createDraft: createDraft, markSent: markSent, unmarkSent: unmarkSent,
     verifyOffer: verifyOffer, declineOffer: declineOffer, withdrawOffer: withdrawOffer, skipOffer: skipOffer,

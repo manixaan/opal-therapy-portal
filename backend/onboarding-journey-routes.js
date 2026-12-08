@@ -48,6 +48,7 @@ const offerTemplate = require('./onboarding-offer-template');
 const practice = require('./onboarding-practice');
 const documentCheck = require('./onboarding-document-check');
 const graphMail = require('./graph-mail');
+const emailLayout = require('./onboarding-email-layout');
 const { auditOnboarding } = require('./onboarding-audit');
 const { requireAuth, requirePermission, hasPermission } = require('./permissions');
 const log = require('./logger').createLogger('onboarding-journey');
@@ -1081,6 +1082,29 @@ router.post('/api/onboarding/journey/records/:id/offer/email/reset', requirePerm
   res.json(await recordDetail(req, assignment));
 }));
 
+/** Email 1 exactly as the draft would carry it: this click's edits, else the saved wording, else the template. */
+async function offerEmailAsSent(req, assignment, offer) {
+  const profile = practice.practiceProfile(await odb.getOnboardingSettings());
+  const d = offerEmail.composeOfferEmail({ applicantName: assignment.applicant_name, positionTitle: assignment.job_title, signOff: profile.signOff });
+  const subject = str(req.body?.subject, 250) || offer.email_subject || d.subject;
+  const body = (typeof req.body?.body === 'string' && req.body.body.trim()) ? req.body.body.slice(0, 20000) : (offer.email_body || d.body);
+  return { subject, body, profile };
+}
+
+/**
+ * PREVIEW Email 1 — the HTML the applicant will receive (logo inline as a data
+ * URI instead of a Content-ID), its plain-text twin, and whether it may be
+ * sent. Nothing is saved or drafted.
+ */
+router.post('/api/onboarding/journey/records/:id/offer/email/preview', requirePermission('onboarding.assign'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const offer = await jdb.getCurrentOffer(assignment.id);
+  if (!offer) return notFound(res);
+  const { subject, body, profile } = await offerEmailAsSent(req, assignment, offer);
+  res.json({ preview: emailLayout.previewPayload({ to: assignment.applicant_email, subject, body, applicantName: assignment.applicant_name, practice: profile }) });
+}));
+
 /**
  * THE ONE BUTTON. Create the Outlook draft: Email 1 as it stands, the current
  * letter attached. Nothing is sent — the Owner reads it in Outlook and presses
@@ -1094,17 +1118,19 @@ router.post('/api/onboarding/journey/records/:id/offer/email/draft', requirePerm
     return res.status(409).json({ error: 'This offer has already been sent.', code: 'already_sent' });
   }
 
+  // The body may arrive edited with this click, or have been saved earlier.
+  const { subject, body, profile } = await offerEmailAsSent(req, assignment, offer);
+
+  // Always addressed to the applicant by name — never "[Name]", "Candidate" or blank.
+  const addressee = emailLayout.checkAddressee({ applicantName: assignment.applicant_name, body });
+  if (!addressee.ok) return res.status(422).json({ error: addressee.error, code: addressee.code });
+
   const reason = graphMail.unavailableReason(req.user);
   if (reason) return res.status(409).json({ error: reason, code: 'graph_unavailable' });
   const accessToken = await graphMail.getAccessToken(req.user);
   if (!accessToken) {
     return res.status(409).json({ error: 'Your Microsoft connection needs renewing. Reconnect Outlook in Settings and try again.', code: 'graph_no_token' });
   }
-
-  // The body may arrive edited with this click, or have been saved earlier.
-  const d = offerEmail.composeOfferEmail({ applicantName: assignment.applicant_name, positionTitle: assignment.job_title, signOff: practice.practiceProfile(await odb.getOnboardingSettings()).signOff });
-  const subject = str(req.body?.subject, 250) || offer.email_subject || d.subject;
-  const body = (typeof req.body?.body === 'string' && req.body.body.trim()) ? req.body.body.slice(0, 20000) : (offer.email_body || d.body);
 
   let letterOut;
   try {
@@ -1117,8 +1143,9 @@ router.post('/api/onboarding/journey/records/:id/offer/email/draft', requirePerm
     return res.status(413).json({ error: 'The letter is too large to attach through Outlook.', code: 'attachment_too_large' });
   }
 
+  const rendered = emailLayout.renderEmail({ body, practice: profile, logo: 'cid' });
   const draft = await graphMail.createDraft({
-    accessToken, to: assignment.applicant_email, subject, html: offerEmail.bodyToHtml(body),
+    accessToken, to: assignment.applicant_email, subject, html: rendered.html, inlineImages: rendered.inlineImages,
     attachment: letterOut.bytes, attachmentName: letterOut.fileName, attachmentMime: offerDocx.DOCX_MIME,
   });
 

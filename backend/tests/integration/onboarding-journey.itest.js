@@ -613,6 +613,75 @@ describe('Stage 1 → 2 — letter, Email 1, Outlook draft, signed copy, verific
   });
 });
 
+describe('Email 1 — previewed as sent, always addressed to the applicant by name (Dec 2026)', () => {
+  test('the preview is the sent email: layout, Admin Team signature, logo, plain-text twin', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    const base = `/api/onboarding/journey/records/${record.id}`;
+    const res = await agent.post(`${base}/offer/email/preview`).send({});
+    expect(res.status).toBe(200);
+    const pv = res.body.preview;
+    expect(pv).toMatchObject({ to: 'jane.smith@example.com', subject: 'Letter of Offer - Opal Therapy', sendable: true, check: { ok: true } });
+    expect(pv.html).toContain('Hi Jane,');
+    expect(pv.html).toContain('Opal Therapy Admin Team');
+    expect(pv.html).toMatch(/<img src="data:image\/png;base64,/);
+    expect(pv.text).toMatch(/^Hi Jane,/);
+    expect(pv.text).toContain('Kind regards,\n\nOpal Therapy Admin Team');
+    expect(pv.html).not.toContain('Director | Opal Therapy');
+
+    // The draft carries the same HTML, with the logo by Content-ID instead.
+    const createDraft = stubOutlook();
+    expect((await agent.post(`${base}/offer/email/draft`)).status).toBe(201);
+    const call = createDraft.mock.calls[0][0];
+    expect(call.html).toBe(pv.html.replace(/data:image\/png;base64,[A-Za-z0-9+/=]+/, 'cid:opal-therapy-logo'));
+    expect(call.inlineImages).toEqual([expect.objectContaining({ contentId: 'opal-therapy-logo', contentType: 'image/png' })]);
+  });
+
+  test('a greeting that is a placeholder or another name is refused by the server, and nothing reaches Outlook', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    const base = `/api/onboarding/journey/records/${record.id}`;
+    const createDraft = stubOutlook();
+    const ph = await agent.post(`${base}/offer/email/draft`).send({ subject: 'Letter of Offer', body: 'Hi [Name],\n\nWelcome aboard.' });
+    expect(ph.status).toBe(422);
+    expect(ph.body.code).toBe('greeting_placeholder');
+    expect(ph.body.error).toMatch(/\[Name\]/);
+    const other = await agent.post(`${base}/offer/email/draft`).send({ subject: 'Letter of Offer', body: 'Hi Candidate,\n\nWelcome aboard.' });
+    expect(other.status).toBe(422);
+    expect(other.body.code).toBe('greeting_name_mismatch');
+    const pv = await agent.post(`${base}/offer/email/preview`).send({ body: 'Dear {name},\n\nWelcome.' });
+    expect(pv.body.preview).toMatchObject({ sendable: false, check: { ok: false, code: 'greeting_placeholder' } });
+    expect(createDraft).not.toHaveBeenCalled();
+    expect((await agent.get(base)).body.offer.status).not.toBe('email_drafted');
+  });
+
+  test.each([
+    ['a placeholder name', 'Applicant', 'applicant_name_placeholder'],
+    ['an email address for a name', 'jane.smith@example.com', 'applicant_name_placeholder'],
+    ['TBC', 'TBC', 'applicant_name_placeholder'],
+    ['no name at all', '', 'applicant_name_missing'],
+  ])('a record with %s cannot be emailed', async (_, name, code) => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    await db.pool.query('UPDATE onboarding_assignments SET applicant_name = $2 WHERE id = $1', [record.id, name]);
+    const base = `/api/onboarding/journey/records/${record.id}`;
+    const createDraft = stubOutlook();
+    const res = await agent.post(`${base}/offer/email/draft`);
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe(code);
+    expect(res.body.error).toMatch(/name/i);
+    expect(createDraft).not.toHaveBeenCalled();
+    expect((await agent.post(`${base}/offer/email/preview`).send({})).body.preview.sendable).toBe(false);
+  });
+
+  test('the preview needs the assign permission', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    const viewer = await agentFor({ role: 'admin', email: 'viewer@example.com', permissions: ['onboarding.view'] });
+    expect((await viewer.agent.post(`/api/onboarding/journey/records/${record.id}/offer/email/preview`).send({})).status).toBe(403);
+  });
+});
+
 describe('Stage 3 — the induction checklist, portal access as a task, and completion', () => {
   async function toReadyToActivate(agent) {
     const { record } = await start(agent);

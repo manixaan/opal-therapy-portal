@@ -40,15 +40,16 @@ describe('validatePracticePatch — 400 with field messages, never a 500', () =>
   });
 });
 
-describe('the emails sign off as the configured signatory', () => {
+describe('the emails carry no personal sign-off — the layout signs as the Admin Team (Dec 2026)', () => {
   const signOff = 'Kim\nPractice Manager | Opal Therapy WA';
   test.each([
     ['offer', () => offerEmail.composeOfferEmail({ applicantName: 'Jo Bloggs', positionTitle: 'OT', signOff }).body],
     ['pack', () => packEmail.composePackEmail({ applicantName: 'Jo Bloggs', signOff }).body],
     ['induction', () => induction.composeInductionEmail({ applicantName: 'Jo Bloggs', signOff }).body],
   ])('%s', (_, body) => {
-    expect(body()).toMatch(/Kim\nPractice Manager \| Opal Therapy WA$/);
+    expect(body()).not.toContain('Practice Manager');
     expect(body()).not.toContain('Ann\nDirector');
+    expect(body()).not.toMatch(/Warmly,/);
   });
 });
 

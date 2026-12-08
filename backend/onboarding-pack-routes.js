@@ -34,6 +34,7 @@ const { PACK_SECTIONS } = pack;
 const placeholderPdf = require('./onboarding-placeholder-pdf');
 const packEmail = require('./onboarding-pack-email');
 const graphMail = require('./graph-mail');
+const emailLayout = require('./onboarding-email-layout');
 const { auditOnboarding } = require('./onboarding-audit');
 const { requireAuth, requirePermission, hasPermission } = require('./permissions');
 const log = require('./logger').createLogger('onboarding-pack');
@@ -788,6 +789,27 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
     await respond(req, res, assignment, 200, phase);
   }));
   
+  /** The pack email exactly as the draft would carry it, due date stamped from `now`. */
+  async function packEmailAsSent(req, assignment, phase, now) {
+    const E = P.email;
+    const dueAt = E.dueDateFrom(now);
+    const profile = require('./onboarding-practice').practiceProfile(await odb.getOnboardingSettings());
+    const signOff = profile.signOff;
+    const d = phase === 'induction' ? E.composeInductionEmail({ applicantName: assignment.applicant_name, sentAt: now, signOff }) : E.composePackEmail({ applicantName: assignment.applicant_name, sentAt: now, signOff });
+    const subject = str(req.body?.subject, 250) || assignment[C.subject] || d.subject;
+    const rawBody = (typeof req.body?.body === 'string' && req.body.body.trim()) ? req.body.body.slice(0, 20000) : (assignment[C.body] || d.body);
+    const body = E.restampDueDate(rawBody, assignment[C.dueAt], dueAt);
+    return { subject, body, dueAt, profile };
+  }
+
+  /** PREVIEW the pack email — what the applicant will receive, and whether it may be sent. Nothing is saved. */
+  router.post(`${BASE}/email/preview`, requirePermission('onboarding.assign'), safe(async (req, res) => {
+    const assignment = await loadRecord(req);
+    if (!assignment) return notFound(res);
+    const { subject, body, profile } = await packEmailAsSent(req, assignment, phase, new Date());
+    res.json({ preview: emailLayout.previewPayload({ to: assignment.applicant_email, subject, body, applicantName: assignment.applicant_name, practice: profile }) });
+  }));
+
   /**
    * PREPARE ONBOARDING EMAIL → the Outlook draft. Builds the ZIP from the
    * items as they stand, stores it, fixes the due date (today + 7) into the
@@ -804,19 +826,17 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
       if (!readiness.ready) return res.status(409).json({ error: 'Phase 3 is not ready.', code: 'not_ready', blockers: readiness.blockers, readiness });
     }
   
+    const now = new Date();
+    const { subject, body, dueAt, profile } = await packEmailAsSent(req, assignment, phase, now);
+
+    // Always addressed to the applicant by name — never "[Name]", "Candidate" or blank.
+    const addressee = emailLayout.checkAddressee({ applicantName: assignment.applicant_name, body });
+    if (!addressee.ok) return res.status(422).json({ error: addressee.error, code: addressee.code });
+
     const reason = graphMail.unavailableReason(req.user);
     if (reason) return res.status(409).json({ error: reason, code: 'graph_unavailable' });
     const accessToken = await graphMail.getAccessToken(req.user);
     if (!accessToken) return res.status(409).json({ error: 'Your Microsoft connection needs renewing. Reconnect Outlook in Settings and try again.', code: 'graph_no_token' });
-  
-    const now = new Date();
-    const E = P.email;
-    const dueAt = E.dueDateFrom(now);
-    const signOff = require('./onboarding-practice').practiceProfile(await odb.getOnboardingSettings()).signOff;
-    const d = phase === 'induction' ? E.composeInductionEmail({ applicantName: assignment.applicant_name, sentAt: now, signOff }) : E.composePackEmail({ applicantName: assignment.applicant_name, sentAt: now, signOff });
-    const subject = str(req.body?.subject, 250) || assignment[C.subject] || d.subject;
-    const rawBody = (typeof req.body?.body === 'string' && req.body.body.trim()) ? req.body.body.slice(0, 20000) : (assignment[C.body] || d.body);
-    const body = E.restampDueDate(rawBody, assignment[C.dueAt], dueAt);
   
     const missing = await missingFilesFor(assignment, phase);
     if (missing.length) return res.status(409).json({ error: `Attach a file for every document before sending: ${missing.join(', ')}.`, code: 'missing_files', missing });
@@ -835,8 +855,9 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
       manifest: built.manifest, omissions: built.omissions, fileName: built.fileName, buffer: built.buffer, generatedBy: req.user.id,
     });
   
+    const rendered = emailLayout.renderEmail({ body, practice: profile, logo: 'cid' });
     const draft = await graphMail.createDraft({
-      accessToken, to: assignment.applicant_email, subject, html: packEmail.bodyToHtml(body),
+      accessToken, to: assignment.applicant_email, subject, html: rendered.html, inlineImages: rendered.inlineImages,
       attachment: built.buffer, attachmentName: built.fileName, attachmentMime: 'application/zip',
     });
     await wdb.recordDispatch({

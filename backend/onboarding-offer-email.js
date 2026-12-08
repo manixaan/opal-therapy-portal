@@ -22,11 +22,7 @@ Please take some time to read through the letter and feel free to reach out if y
 
 Once we receive your signed Letter of Offer, we'll move on to the next stage of the process and send through your onboarding documentation which will include your official contract of employment, followed by your Opal Therapy induction documentation to help prepare you for your commencement.
 
-We are very excited about the possibility of welcoming you to the Opal Therapy team!
-
-Warmly,
-Ann
-Director | Opal Therapy`;
+We are very excited about the possibility of welcoming you to the Opal Therapy team!`;
 
 const { applySignOff } = require('./onboarding-practice');
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || 'there';

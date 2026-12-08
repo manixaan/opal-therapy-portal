@@ -25,11 +25,7 @@ Please follow the instructions provided in the pack to activate or access each a
 
 Please take the time to read the internal documentation carefully, as it outlines the professional standards, responsibilities and processes that apply during your employment with Opal Therapy. If you have any questions, cannot access an account, or require clarification about any document, please contact us as soon as possible.
 
-Once your internal induction documentation has been completed, we'll confirm any remaining orientation, training and commencement arrangements with you.
-
-Warmly,
-Ann
-Director | Opal Therapy`;
+Once your internal induction documentation has been completed, we'll confirm any remaining orientation, training and commencement arrangements with you.`;
 
 const RETURN_DAYS = 7;
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || 'there';

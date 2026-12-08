@@ -195,7 +195,7 @@ describe('Email 2', () => {
 
   test('an edited body keeps the Owner\'s words but the date follows the day it is drafted', () => {
     const old = email.composePackEmail({ applicantName: 'Jane', sentAt: new Date('2026-09-03T02:00:00Z') });
-    const edited = old.body.replace('Warmly,', 'Kind regards,');
+    const edited = `${old.body}\n\nKind regards,`;
     const restamped = email.restampDueDate(edited, old.dueAt, new Date('2026-09-12T02:00:00Z'));
     expect(restamped).toContain('Kind regards,');
     expect(restamped).toContain('by 12/09/2026.');

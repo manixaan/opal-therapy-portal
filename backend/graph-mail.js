@@ -140,7 +140,7 @@ async function getAccessToken(user) {
  * @returns {Promise<{ok:true, id:string, webLink:string}|{ok:false, reason:string, code:string}>}
  */
 async function createDraft({
-  accessToken, to, subject, html, attachment, attachmentName, attachmentMime,
+  accessToken, to, subject, html, attachment, attachmentName, attachmentMime, inlineImages,
 }) {
   if (!accessToken) return { ok: false, code: 'no_token', reason: 'No Microsoft access token' };
 
@@ -167,6 +167,19 @@ async function createDraft({
       contentType: attachmentMime || 'application/zip',
       contentBytes: attachment.toString('base64'),
     }];
+  }
+
+  // Pictures the HTML shows by Content-ID (the onboarding emails' logo). Inline,
+  // so Outlook and Gmail display them without a "download pictures" prompt.
+  if (Array.isArray(inlineImages) && inlineImages.length) {
+    body.attachments = (body.attachments || []).concat(inlineImages.map((img) => ({
+      '@odata.type': '#microsoft.graph.fileAttachment',
+      name: String(img.name || 'image.png').slice(0, 200),
+      contentType: img.contentType || 'image/png',
+      contentBytes: Buffer.from(img.bytes).toString('base64'),
+      contentId: String(img.contentId),
+      isInline: true,
+    })));
   }
 
   try {

@@ -152,7 +152,7 @@ describe('Email 1', () => {
     expect(e.body.startsWith('Hi Jane,')).toBe(true);
     expect(e.body).toContain('offer you the position of Occupational Therapist with Opal Therapy!');
     expect(e.body).toContain('within 48 hours');
-    expect(e.body.trim().endsWith('Director | Opal Therapy')).toBe(true);
+    expect(e.body.trim().endsWith('welcoming you to the Opal Therapy team!')).toBe(true);
     expect(e.body).not.toMatch(/\[Name\]|\[Position Role\]/);
   });
 

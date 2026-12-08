@@ -10,7 +10,8 @@
  *
  * Oct 2026 (owner decision 1): the email no longer asks for a tax summary, bank
  * details or identity copies by email — those are collected in the portal.
- * The sign-off is the practice signatory from onboarding settings.
+ * Dec 2026: no personal sign-off in the body — onboarding-email-layout.js closes
+ * every applicant email with the Opal Therapy Admin Team signature and logo.
  */
 
 const SUBJECT = 'Onboarding Documentation Pack - Opal Therapy';
@@ -42,11 +43,7 @@ Before returning the pack, please check that all required fields, dates, signatu
 
 Once we've received and reviewed your completed onboarding documentation, we'll move on to the Opal Therapy company induction stage to help prepare you for your commencement.
 
-We look forward to welcoming you to the Opal Therapy team!
-
-Warmly,
-Ann
-Director | Opal Therapy`;
+We look forward to welcoming you to the Opal Therapy team!`;
 
 const RETURN_DAYS = 7;
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || 'there';
