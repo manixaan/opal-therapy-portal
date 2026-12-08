@@ -794,6 +794,28 @@ async function setLegNotDriven(seg, notDriven) {
   }
 }
 /* Right-click on a travel leg: the calendar's own context menu, travel items. */
+/* Invoicing split screen (9 Dec 2026): the client sessions a drive is billed
+   with, for right-click → Open invoice. The day's travel is billed per client on
+   that client's invoice (billing/travel-billing.js), and a drive counts for a
+   client when one end is their session — so the drive into a client (start /
+   between) opens theirs first, then the client it left (between / end). One
+   entry per client; travel blocks, cancelled and non-client blocks never bill
+   a drive. Pure: SESSIONS is passed in. */
+function _legInvoiceTargets(seg, sessions) {
+  if (!seg || !sessions) return [];
+  const isClient = s => !!s && !!s.dbId && !!(s.patientId || s.clientId) && !s.cancelled && !isTravelBlock(s);
+  const out = [], seen = new Set();
+  [seg.toSessionId, seg.fromSessionId].forEach(id => {
+    const s = id != null ? sessions[id] : null;
+    if (!isClient(s)) return;
+    const key = String(s.patientId || s.clientId);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ sessionId: id, name: _legClientName(s.patientName || s.clientName || s.title) || 'client' });
+  });
+  return out;
+}
+
 function showTravelLegMenu(x, y, seg) {
   if (typeof closeCalContextMenu === 'function') closeCalContextMenu();
   const owner = seg.ownerSessionId && window.SESSIONS ? window.SESSIONS[seg.ownerSessionId] : null;
@@ -809,6 +831,14 @@ function showTravelLegMenu(x, y, seg) {
     menu.appendChild(it);
   };
   item('Travel details', () => openTravelPanel(seg));
+  // Split screen only: the invoice this drive is billed on. A left click keeps
+  // opening the travel details (owner, 9 Dec 2026).
+  if (window.InvoicingSplit && window.InvoicingSplit.active()) {
+    const targets = _legInvoiceTargets(seg, window.SESSIONS);
+    if (!targets.length) item('Open invoice', () => showToast('Not on an invoice', 'This drive does not join a client session, so it is not billed.', 'warn'));
+    targets.forEach(t => item(targets.length > 1 ? 'Open invoice — ' + t.name : 'Open invoice',
+      () => window.InvoicingSplit.onEventClick(t.sessionId, { travel: true })));
+  }
   if (owner && owner.dbId) {
     if (seg.skipped) item('Drive this after all', () => setLegNotDriven(seg, false));
     else item('Not driving this — remove the drive', () => setLegNotDriven(seg, true), true);
