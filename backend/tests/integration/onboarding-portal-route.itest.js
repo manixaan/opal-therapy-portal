@@ -439,7 +439,11 @@ describe('the practice\'s details are settings the Owner edits, used everywhere'
     expect(ok.status).toBe(200);
     const { record } = await start(owner);
     const rec = await owner.get(`/api/onboarding/journey/records/${record.id}`);
-    expect(rec.body.email.body).toMatch(/Kim\nPractice Manager \| Opal Therapy$/);
+    // 9 Dec 2026: Email 1 closes with the shared Opal Therapy Admin Team
+    // signature (added at send), not a personal sign-off; the signatory
+    // settings still sign the Letter of Offer below.
+    expect(rec.body.email.body).not.toMatch(/Kim\nPractice Manager/);
+    expect(rec.body.email.body).toMatch(/^Hi Dana,/);
     const letter = await owner.get(`/api/onboarding/journey/records/${record.id}/offer/letter/download`).buffer(true).parse((res, cb) => { const c = []; res.on('data', (d) => c.push(d)); res.on('end', () => cb(null, Buffer.concat(c))); });
     const xml = await (await require('jszip').loadAsync(letter.body)).file('word/document.xml').async('string');
     expect(xml).toContain('Kim Lee');
