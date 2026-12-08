@@ -687,7 +687,13 @@
         var live = list.filter(function (k) { return !k.archived; });
         if (live.length <= 1) { sel.closest('.ssp-field').hidden = true; return; }
         sel.innerHTML = '<option value="">Choose a case…</option>' + live.map(function (k) {
-          return '<option value="' + esc(k.id) + '">' + esc(k.name || k.title || ('Case #' + k.id)) + (k.status ? ' · ' + esc(k.status) : '') + '</option>';
+          // Splose's case number (e.g. 0108) is what people see in Splose; the id is internal.
+          var label = k.caseNumber ? 'Case ' + k.caseNumber : (k.name || k.title || 'Case (no number)');
+          var bits = [];
+          if (k.isOpen === false) bits.push('closed');
+          if (k.trackType) bits.push(k.trackType);
+          if (k.expiryDate) bits.push('expires ' + String(k.expiryDate).slice(0, 10));
+          return '<option value="' + esc(k.id) + '">' + esc(label + (bits.length ? ' · ' + bits.join(' · ') : '')) + '</option>';
         }).join('');
         sel.closest('.ssp-field').hidden = false;
       });
