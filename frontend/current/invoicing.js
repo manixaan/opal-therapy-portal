@@ -2501,7 +2501,7 @@
     if (el) renderInvoiceDetail(el, id, opts).then(function () {
       // Drawn straight from memory (no skeleton in between): fade it up all the same.
       if (!(opts && opts.quiet) && !hadSkel && el.firstElementChild !== before && !el.querySelector(':scope > .inv-enter')) enter(el.children);
-      split.afterInvoice(id, opts && opts.eventId);
+      split.afterInvoice(id, opts && opts.eventId, opts && opts.travel ? { travel: true } : undefined);
     }).catch(function (e) { denied(el, e); });
     if (!split.active()) window.scrollTo(0, 0);
   }
@@ -2515,7 +2515,7 @@
      tab change ends it. The calendar is the real one: everything else on it
      works as usual. */
   var split = (function () {
-    var on = false, pickedEvent = null;
+    var on = false, pickedEvent = null, pickedTravel = false;   // pickedTravel: picked from a travel leg's right-click (9 Dec 2026)
     function calView() { return document.getElementById('view-calendar'); }
     function canOpen() { return window.innerWidth >= 1100 && !!calView() && !!document.getElementById('view-invoicing'); }
     function active() { return on; }
@@ -2677,7 +2677,7 @@
     }
     /* Select an event on the calendar: its week first if it is in another one. */
     function selectEvent(eventId, date) {
-      pickedEvent = String(eventId);
+      pickedEvent = String(eventId); pickedTravel = false;
       var hit = sessionFor(eventId);
       if (!hit && date && showWeekOf(date)) hit = sessionFor(eventId);
       if (!hit) {
@@ -2708,13 +2708,17 @@
       var first = document.querySelector('#inv-section .inv-attn-row.picked');
       if (first) try { first.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) { first.scrollIntoView(); }
     }
-    /* A calendar click: open the invoice that carries this event. True = handled (no side panel). */
-    function onEventClick(sessionId) {
+    /* A calendar click: open the invoice that carries this event. True = handled (no side panel).
+       o.travel (9 Dec 2026): from a travel leg's right-click → Open invoice — the
+       client session the drive is billed against; its provider-travel line is
+       highlighted rather than the session line. */
+    function onEventClick(sessionId, o) {
       var s = window.SESSIONS && window.SESSIONS[sessionId];
       if (!s || !s.dbId) return false;
       var eventId = String(s.dbId);
+      var travel = !!(o && o.travel);
       mark({ id: sessionId, s: s });
-      pickedEvent = eventId;
+      pickedEvent = eventId; pickedTravel = travel;
       // From Needs attention: show this event's items, not an invoice.
       if (state.section === 'attention') { markAttention(); return true; }
       get('/invoices?eventId=' + encodeURIComponent(eventId)).then(function (r) {
@@ -2724,7 +2728,7 @@
           state.invoiceId = null;
           var el = section();
           var name = esc((typeof window.sessionDrawerTitle === 'function' ? window.sessionDrawerTitle(s) : s.title) || 'This event');
-          if (el) el.innerHTML = '<div class="inv-panel inv-empty" id="inv-split-none"><b>' + name + '</b> is not on an invoice.' +
+          if (el) el.innerHTML = '<div class="inv-panel inv-empty" id="inv-split-none">' + (travel ? 'This drive is not on an invoice yet: <b>' + name + '</b>, the session it is billed with, is not on one.' : '<b>' + name + '</b> is not on an invoice.') +
             '<div id="inv-split-why" class="inv-dim" style="margin:6px 0">Checking why…</div>' +
             ' <button type="button" class="btn btn-xs" data-inv="split-details" data-session="' + esc(sessionId) + '">Open event details</button>' +
             ' <button type="button" class="btn btn-xs" data-inv="back">← All invoices</button></div>';
@@ -2744,7 +2748,7 @@
         if (list.length > 4) { fail('Could not find its invoice', 'The server did not filter by event — restart it, then click the event again.'); return; }
         // Prefer an open draft, then the latest.
         var pick = list.find(function (i) { return i.status === 'DRAFT' || i.status === 'NEEDS_ATTENTION'; }) || list[0];
-        openInvoice(pick.id, { eventId: eventId, quiet: true });
+        openInvoice(pick.id, { eventId: eventId, quiet: true, travel: travel });
         if (list.length > 1) toast('On ' + list.length + ' invoices', list.map(function (i) { return i.invoice_number; }).join(', '));
       }).catch(function (e) { fail('Could not find its invoice', e.message || ''); });
       return true;
@@ -2752,6 +2756,7 @@
     /* An invoice opened while split: highlight the line, select its event. */
     function afterInvoice(invoiceId, eventId, o) {
       if (!on) return;
+      if (eventId && ((o && o.travel) || (pickedTravel && pickedEvent === String(eventId)))) { markTravel(eventId, o); return; }
       var lines = (state.detail && state.detail.invoice && state.detail.invoice.id === invoiceId ? state.detail.lines : []) || [];
       var withEvent = lines.filter(function (l) { return l.calendar_event_id && l.line_status !== 'VOIDED'; });
       var target = eventId ? withEvent.find(function (l) { return String(l.calendar_event_id) === String(eventId); }) : withEvent[0];
@@ -2772,6 +2777,27 @@
         if (first) try { first.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) { first.scrollIntoView(); }
       }
       if (!eventId) selectEvent(target.calendar_event_id, target.event_start ? isoLocalDate(target.event_start) : target.service_date);
+    }
+    /* Open invoice from a travel leg: highlight the provider-travel line whose
+       drives touch this session (its Source rows link the session's event);
+       failing that, the invoice's travel lines; none → say the drive is not on it. */
+    function markTravel(eventId, o) {
+      document.querySelectorAll('#inv-section tr.inv-line-pick').forEach(function (x) { x.classList.remove('inv-line-pick'); });
+      var ev = String(eventId).replace(/["\\]/g, '');
+      var rows = Array.prototype.slice.call(document.querySelectorAll('#inv-section tr.inv-line-travel_labour'));
+      var mine = rows.filter(function (tr) { return tr.querySelector('[data-inv="open-event"][data-event="' + ev + '"]'); });
+      var hit = mine.length ? mine : rows;
+      if (!hit.length) {
+        if (!document.getElementById('inv-split-mismatch')) {
+          var sec = section(), warn = document.createElement('div');
+          warn.id = 'inv-split-mismatch'; warn.className = 'inv-note';
+          warn.textContent = 'This drive is not on this invoice yet — it has no provider-travel line. Travel is billed once the day is ready; see Needs attention.';
+          if (sec) sec.insertBefore(warn, sec.firstChild);
+        }
+        return;
+      }
+      hit.forEach(function (tr) { tr.classList.add('inv-line-pick'); });
+      if (!(o && o.quiet)) try { hit[0].scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) { hit[0].scrollIntoView(); }
     }
     function isoLocalDate(ts) {
       var d = new Date(ts); if (isNaN(d)) return null;
