@@ -504,3 +504,48 @@ describe('revert after email, then email again (9 Dec 2026)', () => {
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('NOT_REVERTIBLE');
   });
 });
+
+describe('Email again — a sent invoice in Xero to a corrected address (9 Dec 2026)', () => {
+  test('same number and Xero copy; recorded as sent to the new address; a therapist is refused', async () => {
+    const ENV = { w: process.env.ENABLE_XERO_WRITE, p: process.env.ENABLE_XERO_INVOICE_PUSH };
+    process.env.ENABLE_XERO_WRITE = 'true'; process.env.ENABLE_XERO_INVOICE_PUSH = 'true';
+    const X = { invoices: [], creates: 0 };
+    XP.setClient({
+      tenant: async () => 'tenant-1',
+      findInvoiceByNumber: async (_o, n) => X.invoices.filter(i => i.InvoiceNumber === n),
+      getInvoices: async (_o, ids) => X.invoices.filter(i => ids.includes(i.InvoiceID)),
+      findContacts: async (_o, name) => (name === 'Alpha PM' ? [{ ContactID: 'c-alpha', Name: 'Alpha PM', ContactStatus: 'ACTIVE' }] : []),
+      createContact: async () => { throw new Error('no'); },
+      createInvoice: async (_o, p) => {
+        X.creates++;
+        const total = p.LineItems.reduce((a, l) => a + Math.round(l.LineAmount * 100), 0) / 100;
+        const inv = { InvoiceID: 'x-' + (X.invoices.length + 1), InvoiceNumber: p.InvoiceNumber, Status: p.Status, Total: total.toFixed(2), AmountPaid: 0, Contact: { ContactID: 'c-alpha' } };
+        X.invoices.push(inv); return inv;
+      },
+      voidInvoice: async () => null,
+    });
+    try {
+      const { app, org, agent, inv } = await oneDraft({ email: 'alpah@pm.test' });
+      expect((await agent.post('/api/invoicing/invoices/send-batch').send({ ids: [inv.id] })).body.sent).toBe(1);
+      expect(X.creates).toBe(1);
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.error).toMatch(/use Email again/);
+      // Without "resend" a second email is refused (sent exactly once unless asked).
+      expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({ to: 'alpha@pm.test' })).body.code).toBe('ALREADY_SENT');
+      const { agent: th } = await login(app, 'therapist', org.id);
+      expect((await th.post(`/api/invoicing/invoices/${inv.id}/email`).send({ to: 'x@pm.test', resend: true })).status).toBe(403);
+
+      const r = await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({ to: 'alpha@pm.test', resend: true });
+      expect(r.body).toEqual({ sent: true, to: 'alpha@pm.test' });
+      expect(MAIL.sent.map(m => m.to)).toEqual(['alpah@pm.test', 'alpha@pm.test']);
+      expect(MAIL.sent[1].attachments[0].filename).toBe(MAIL.sent[0].attachments[0].filename);
+      expect(X.creates).toBe(1);   // Xero's copy is the same one: nothing new, nothing voided
+      const d = (await detail(agent, inv.id)).invoice;
+      expect(d).toMatchObject({ status: 'SENT', sent_status: 'SENT', sent_to: 'alpha@pm.test', invoice_number: inv.invoice_number, xero_state: 'PUSHED', email_send_count: 2 });
+      expect((await audits(inv.id)).filter(a => a.action === 'invoice.sent')).toHaveLength(2);
+    } finally {
+      XP.setClient(null);
+      if (ENV.w === undefined) delete process.env.ENABLE_XERO_WRITE; else process.env.ENABLE_XERO_WRITE = ENV.w;
+      if (ENV.p === undefined) delete process.env.ENABLE_XERO_INVOICE_PUSH; else process.env.ENABLE_XERO_INVOICE_PUSH = ENV.p;
+    }
+  });
+});

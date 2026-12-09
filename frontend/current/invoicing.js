@@ -1371,7 +1371,11 @@
       var heldFinal = !wasSent && inv.status === 'READY' && inv.display_status === 'NEEDS_ATTENTION';
       var dis = wasSent ? ' disabled aria-disabled="true" title="' + esc(sentNote) + '"'
         : heldFinal ? ' disabled aria-disabled="true" title="Fix the items below first, then send"' : '';
-      actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '>' + MAIL_ICON + '' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');
+      // Email again (9 Dec 2026): a sent, unpaid invoice goes again — same number and PDF — e.g. to a corrected
+      // address. Nothing about the invoice or its Xero copy changes; the new address is recorded as where it went.
+      var canResend = wasSent && (inv.status === 'SENT' || inv.status === 'PART_PAID') && inv.sent_status !== 'SENDING';
+      if (canResend) actions.push('<button class="btn inv-outline" data-inv="email-open" data-resend="1" data-id="' + esc(inv.id) + '" title="Send this invoice again, e.g. to a corrected email address">' + MAIL_ICON + 'Email again</button>');
+      else actions.push('<button class="btn inv-outline" data-inv="email-open" data-id="' + esc(inv.id) + '"' + dis + '>' + MAIL_ICON + '' + (wasSent ? 'Already sent' : 'Email invoice') + '</button>');
       actions.push('<button class="btn inv-outline" data-inv="sms-open" data-id="' + esc(inv.id) + '"' + dis + '>' + SMS_ICON + '' + (wasSent ? 'Already sent' : 'Send SMS') + '</button>');
       if (wasSent) actions.push('<span class="inv-sent-note">' + esc(sentNote) + '</span>');
       else if (heldFinal) actions.push('<span class="inv-sent-note">Fix the items below first</span>');
@@ -1469,7 +1473,7 @@
       return inv.invoice_number + ' has been paid' + (inv.status === 'PART_PAID' ? ' in part' : '') + ', so it cannot go back to a draft. Reverse the payment first (in Xero, or Cancel payment), or correct it with Void.';
     }
     if (inv.sent_status === 'SENDING' || inv.sms_status === 'SENDING') return 'This invoice is being sent, or an earlier send did not finish (it may have been emailed). Revert it once that is settled — check with the payer, then use Email invoice to resend it, or Void it.';
-    if (inXero) return inv.invoice_number + ' is (or may already be) in Xero. Xero never reuses a voided invoice\'s number, so a reverted copy could not go back to Xero under ' + inv.invoice_number + ' — it cannot be reverted. To correct it, Void it (Xero\'s copy is voided too); its work goes back on a draft.';
+    if (inXero) return inv.invoice_number + ' is (or may already be) in Xero. Xero never reuses a voided invoice\'s number, so a reverted copy could not go back to Xero under ' + inv.invoice_number + ' — it cannot be reverted. To send it to a corrected address, use Email again. To change the invoice, Void it (Xero\'s copy is voided too); its work goes back on a draft.';
     return '';
   }
 
@@ -3140,11 +3144,16 @@
         }
         case 'email-open': {
           var ed = await get('/invoices/' + id + '/email-draft');
-          modal('Email invoice', '<form class="inv-form" id="inv-mail-form"><label class="wide">To<input name="to" type="email" value="' + esc(ed.to) + '"></label>' +
+          var again = btn.getAttribute('data-resend') === '1';
+          var di = again && state.detail && state.detail.invoice && state.detail.invoice.id === id ? state.detail.invoice : null;
+          var prior = di ? 'It was sent ' + (di.sent_via === 'sms' ? 'by SMS' : di.sent_via === 'manual' ? '(marked sent)' : 'by email') + (di.sent_to ? ' to <b>' + esc(di.sent_to) + '</b>' : '') + (di.sent_at ? ' on ' + dt(di.sent_at) : '') + '. ' : '';
+          modal(again ? 'Email again' : 'Email invoice', (again ? '<div class="inv-warn">' + prior + 'The same invoice — same number, amounts and PDF — is emailed again to the address below, with a new view link. Nothing on the invoice or in Xero changes. To change the invoice itself, use Revert (or Void when it is in Xero).</div>' : '') +
+            '<form class="inv-form" id="inv-mail-form"><label class="wide">To<input name="to" type="email" value="' + esc(ed.to) + '"></label>' +
             '<label class="wide">Subject<input name="subject" value="' + esc(ed.subject) + '"></label>' +
             '<label class="wide">Message<textarea name="body" rows="12">' + esc(ed.body) + '</textarea></label></form>' +
-            '<div class="inv-note">' + esc(ed.linkPlaceholder) + ' becomes the invoice\'s view link. The PDF is attached. It is sent once.</div><div id="inv-mail-msg"></div>',
-            '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="email-go" data-id="' + esc(id) + '">Send email</button>', { wide: true });
+            '<div class="inv-note">' + esc(ed.linkPlaceholder) + ' becomes the invoice\'s view link. The PDF is attached.' + (again ? '' : ' It is sent once.') + '</div><div id="inv-mail-msg"></div>',
+            '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="email-go" data-id="' + esc(id) + '"' + (again ? ' data-resend="1"' : '') + '>' + (again ? 'Send again' : 'Send email') + '</button>', { wide: true });
+          if (again) { var toIn = document.querySelector('#inv-mail-form input[name="to"]'); if (toIn) { toIn.focus(); toIn.select(); } }
           break;
         }
         case 'email-go': {

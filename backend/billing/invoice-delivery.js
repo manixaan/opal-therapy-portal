@@ -86,7 +86,7 @@ async function revertToDraft({ pool, orgId, userId, invoiceId, reason }) {
     const { rows: [paid] } = await tx.query(`SELECT 1 FROM invoice_payments WHERE invoice_id = $1 LIMIT 1`, [invoiceId]);
     if (paid) throw err(409, `${inv.invoice_number} has payments recorded against it, so it cannot go back to a draft. Correct it with Void.`, 'HAS_PAYMENTS');
     if (await isInXero(tx, invoiceId)) {
-      throw err(409, `${inv.invoice_number} is (or may already be) in Xero. Xero never reuses a voided invoice's number, so a reverted copy could not go back to Xero under ${inv.invoice_number} — it cannot be reverted. To correct it, Void it (Xero's copy is voided too); its work goes back on a draft.`, 'IN_XERO');
+      throw err(409, `${inv.invoice_number} is (or may already be) in Xero. Xero never reuses a voided invoice's number, so a reverted copy could not go back to Xero under ${inv.invoice_number} — it cannot be reverted. To send it to a corrected address, use Email again. To change the invoice, Void it (Xero's copy is voided too); its work goes back on a draft.`, 'IN_XERO');
     }
     const wasSent = inv.sent_status === 'SENT' || inv.sms_status === 'SENT' || inv.status === 'SENT' || !!inv.sent_at;
     await tx.query(`UPDATE invoices SET status = 'DRAFT', finalised_at = NULL, finalised_by_user_id = NULL, sent_status = 'NOT_SENT',
