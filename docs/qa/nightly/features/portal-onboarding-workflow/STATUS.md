@@ -1,35 +1,63 @@
-# Portal Onboarding Workflow
+# Portal Onboarding Workflow — status
 
-- Tracker stage: **idea** · Tracker environment: **none**
-- Evidence label: **needs-refinement** (re-confirmed 2026-12-08 — unchanged since 2026-12-05)
-- Addressed this window (real window: `df80f88..dbcedb8`, 2 commits since the 2026-12-07 audit): **no**
-- Created (any located code): **yes**
+**Tracker stage:** idea · **Environment:** none
+**Evidence label:** tab-unproven
+**Created:** yes — all three stages have working backend code
+**Addressed this window:** yes — Stage 1's offer emails changed 2026-12-09 and 2026-12-03
 
-## Located
+## Located files
 
-- Stage 1 (Letter of Offer): `backend/onboarding-offer-letter.js`, `onboarding-offer-docx.js`, `onboarding-offer-pdf.js`, `onboarding-offer-email.js`, `onboarding-offer-template.js`; routes in `onboarding-journey-routes.js` (`requireAuth` + `requirePermission('onboarding.view'/'onboarding.assign')`). Frontend: `frontend/current/onboarding-journey.js`.
-- Stage 2 (documentation + SharePoint + dynamic contract): `onboarding-pack-routes.js`, `onboarding-package-docs-routes.js` (`requireAuth` + `requirePermission('onboarding.manage_packages')`), `onboarding-pack-db.js`, `onboarding-pack.js`. Dynamic contract: `onboarding-contract-docx.js` — confirmed it imports `onboarding-offer-docx` and calls `buildScalars({...})` to read the Stage-1 offer terms (remuneration etc.) automatically, exactly as asked. **SharePoint storage: still not found anywhere in the codebase** — re-searched tonight (`grep -rli sharepoint backend/*.js`); the only two hits are `resource-library-routes.js`'s metaphorical comment ("a SharePoint-style document library") and `outlook-embed.js`'s CSP allow-list entry for Outlook's own embedded SharePoint content, neither of which wires onboarding documents to real SharePoint. This matches the unchecked checklist item "Finalise the onboarding documents and store them in SharePoint."
-- Stage 3: no explanation/checklist recorded in the tracker, but `backend/onboarding-journey.js` already implements a third stage in code (`projectPortalInduction()`/`projectInduction()`, the induction stage of the same three-stage projection) — the same code underlying the Inductions feature. Built, but undocumented in the tracker.
-- `onboarding-employee-routes.js:292` → `requireAuth` only, but header comment documents it as strictly self-scoped to `req.user.id` — self-scoped by design, not a missing guard. All `onboarding.*` permission keys are legitimately defined as delegated, non-default permissions in `backend/permissions.js`.
+Stage 1 — Letter of Offer:
+- `backend/onboarding-journey-routes.js` (preview/download/download.pdf, email draft/preview/mark-sent, verify/decline/withdraw/skip)
+- `backend/onboarding-offer-docx.js`, `onboarding-offer-pdf.js`, `onboarding-offer-template.js`, `onboarding-offer-letter.js`, `onboarding-offer-email.js`
 
-## Tests
+Stage 2 — documents / contract:
+- `backend/onboarding-pack-routes.js`, `onboarding-pack.js`, `onboarding-pack-db.js`
+- `backend/onboarding-package-docs-routes.js` (per-package document upload/replace/remove/reorder/history — the "default categories" surface)
+- `backend/onboarding-contract-docx.js` (generates "Contract of Employment.docx")
 
-- Unit (8 files — onboarding-contract-docx, onboarding-journey-frontend-guards, onboarding-journey, onboarding-offer-docx, onboarding-offer-pdf, onboarding-offer-template, onboarding-pack, onboarding-workflow-guards): **199/199 pass**.
-- Integration (`DB_NAME=therapy_scheduler_audit`, 3 files — onboarding-journey, onboarding-pack, onboarding-workflow): **116/116 pass**.
-- This is a representative slice targeted at Stage 1/2/3 specifically (prior nights ran the fuller onboarding-* set — 27 unit files/653-654 tests, 10 integration files/218 tests — also all passing, bar one unit file that can't run in this sandbox without `npm install`, an environment gap not a code defect). Tonight's narrower re-run is consistent with that broader result.
-- `node --check` on all onboarding-offer/contract/journey + route files: clean. No TODO/FIXME.
+Stage 3 — the tracker leaves this stage's own description blank. The closest code match:
+- `backend/onboarding-induction.js` — "Phase 3 — readiness, Email 3, and completion" (pure logic, driven from `onboarding-journey-routes.js`; not a separate router)
+
+Frontend: `frontend/current/mockup_v3.html:4675` `<!-- ============ ONBOARDING TAB ============ -->` (the admin "Edit Onboarding" surface). No standalone admin-journey JS file was found beyond that tab block.
+
+Not found: SharePoint document storage (no `sharepoint` string anywhere in the Stage 2 files — resource-library-routes.js and outlook-embed.js have it, onboarding does not) and the "read the Letter of Offer and auto-fill remuneration into the contract" dynamic-contract behaviour Stage 2 describes.
+
+## Guard check
+
+Every located router mounts `requireAuth` on its prefix plus a per-route `requirePermission(...)`/`requireAnyPermission(...)`: `onboarding-journey-routes.js:473` (`router.use('/api/onboarding/journey', requireAuth)`, every route below it carries `onboarding.view`/`onboarding.assign`/`onboarding.activate`), `onboarding-package-docs-routes.js:55` likewise. No unguarded endpoint found in this scope.
+
+## Tests run (backend/)
+
+Unit — all pass:
+- `onboarding-journey.test.js` 26/26
+- `onboarding-journey-frontend-guards.test.js` 54/54
+- `onboarding-offer-docx.test.js` 11/11
+- `onboarding-offer-pdf.test.js` 7/7
+- `onboarding-offer-template.test.js` 4/4
+- `onboarding-pack.test.js` 9/9
+- `onboarding-contract-docx.test.js` 7/7
+- `onboarding-frontend-guards.test.js` 49/49
+- `onboarding-workflow-guards.test.js` 81/81
+- `onboarding-security.test.js` 42/42
+
+Integration — all pass (`DB_NAME=therapy_scheduler_audit_onb DB_PASSWORD=audit`):
+- `onboarding-journey.itest.js` 33/33
+- `onboarding-induction.itest.js` 2/2
+
+Browser/E2E: **none that cover this admin surface.** `e2e/tests/portal.spec.js` only waits for the `/onboarding` URL as part of login routing; it never opens the journey board. `docs/qa/BROWSER_QA_RESULTS.md` flow C ("Onboarding/profile chain", dated 2026-08-01, ✅ 7/7) covers the *employee* self-onboarding wizard only — not the HR-side Letter of Offer / Stage 2 / Stage 3 admin flow this tracker card is actually about.
 
 ## Open tasks from the tracker
 
-All three tasks (Stage 1, Stage 2, stage 3) are `todo`. Per-task nuance:
-- **Stage 1**: built + tested, never browser-checked (tab-unproven in substance). `docs/qa/BROWSER_QA_RESULTS.md` row C covers general onboarding login flow but not the Letter of Offer editable-preview/send flow specifically.
-- **Stage 2**: document-pack/categories UI and the dynamic-contract piece are built + tested; SharePoint storage is a genuine, specific, still-open gap.
-- **Stage 3**: code exists (the induction stage of the journey projection) but the tracker card has no description at all — a real open question for a human, not a code defect.
+All three tracker tasks (`Stage 1`, `Stage 2`, `stage 3`) are status `todo`. Stage 2's own checklist still has "Finalise onboarding documents and store them in SharePoint" and "Decide: agree which parts of the employee contract are fixed vs dynamic" open and unchecked. `stage 3` has no written explanation in the tracker at all.
 
-## Commits in this window touching it
+## Commits in the window (since 2026-11-25) touching this subsystem
 
-None. The 133 commits since the 2026-12-06 audit (`9e4a09b..df80f88`) are overwhelmingly invoicing/billing/timesheets/calendar/owner-cal work unrelated to this feature.
+- `5bcac10` 2026-12-09 test(onboarding): Email 1 closes with the Admin Team signature, not the signatory
+- `9781691` 2026-12-09 feat(onboarding): professional applicant emails — Admin Team signature + logo, preview before sending, name guard
 
-## Reason
+Both are Stage 1 email wording changes; Stage 2 and Stage 3 code did not change in this window.
 
-Stage 1's Letter of Offer is built and tested but has never been browser-checked. Stage 2's dynamic employee-contract piece genuinely works and reads the Letter of Offer data as asked, but SharePoint storage for the finalised documents is not built. Stage 3 has no written description in the tracker even though the code already has a distinct, working concept for it.
+## Disagreement
+
+None under the strict definition — the tracker stage is `idea`, the lowest possible stage, so it cannot overstate what the evidence shows. Worth flagging anyway: Stage 1 and Stage 2 are both far more built and tested than "idea" suggests, and Stage 3 has no tracker description at all despite having working, tested code behind it.

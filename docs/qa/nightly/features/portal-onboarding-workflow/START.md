@@ -1,66 +1,54 @@
-/opal-feature
+/opal-critical
 
-**Idea**: Portal Onboarding Workflow
+**Idea:** Portal Onboarding Workflow
 
-**Why**: (not yet written in the tracker)
+**Why:** (not yet written in the tracker)
 
-**Who uses it**: (not yet written in the tracker)
+**Who uses it:** (not yet written in the tracker)
 
-**What they see**: (not yet written in the tracker)
+**What they see:** (not yet written in the tracker)
 
-**What should happen**: (not yet written in the tracker)
+**What should happen:** (not yet written in the tracker)
 
-**Outcome**: (not yet written in the tracker)
+**Outcome:** (not yet written in the tracker)
 
-(No decisions recorded.)
-
-**Stage 1 notes** (verbatim): "will have the letter of offer as the key
-requirement... when you download it when you preview it either as a PDF
-or as a document it should all look the same... if you want to edit it on
-the portal itself you should be able to edit and you should be able to
-view the exact same copy... there are some buttons where if you click send
-it allows you to send the email with the attached document --- simplify
-this to high-level concepts"
-
-**Stage 2 notes** (verbatim, condensed): "documents in stage 2 need to be
-finalised and uploaded both to the sharepoint and the portal... Check the
-workflow from stage 1 to 2 if the buttons all work... I want this
-[employee contract] to also be quite dynamic similar to how we've done the
-LOO... it needs to dynamically read the letter offer and fill in those
-categories like remuneration... --- simplify this to high-level concepts"
-
-**stage 3**: no notes recorded.
+No decisions are recorded on this feature card. (A decision is recorded on
+the Stage 2 *task* instead — see "Start here" below.)
 
 ## Where it lives today
 
-Stage 1 is built, guarded and tested (`backend/onboarding-offer-*.js`)
-but `tab-unproven` — no browser or E2E check has ever exercised the
-Journey board/offer-letter UI. Stage 2's dynamic-contract piece is proven in code
-(`onboarding-contract-docx.js`) but SharePoint storage genuinely does not
-exist yet. Stage 3's bare task title has no written description, though
-the codebase already has its own distinct "Stage 3: Internal Induction &
-Access" concept in `onboarding-journey.js`.
+- **Stage 1 (Letter of Offer):** built and tested — `backend/onboarding-journey-routes.js`
+  plus `onboarding-offer-{docx,pdf,template,letter,email}.js`. Preview/download/PDF,
+  email draft/preview/mark-sent, verify/decline/withdraw/skip all exist and pass.
+- **Stage 2 (documents/contract):** built and tested for storage-in-portal and
+  `Contract of Employment.docx` generation — `onboarding-pack-routes.js`,
+  `onboarding-package-docs-routes.js`, `onboarding-contract-docx.js`. SharePoint
+  storage and the dynamic (LOO-fed) contract are **not built**.
+- **stage 3:** the tracker never says what this covers. The nearest code is
+  `onboarding-induction.js` — induction readiness, Email 3, and completion.
+- **Admin UI:** `frontend/current/mockup_v3.html:4675`, the "ONBOARDING TAB" block.
 
 ## Start here
 
-1. For Stage 2's real gap: open `onboarding-package-docs-routes.js` and
-   decide (with the person who wrote the task) whether SharePoint upload
-   is still wanted now that the dynamic contract already works from the
-   portal — the tracker's own `next_action` asks this.
-2. For "stage 3": ask whoever wrote the card what it was meant to cover,
-   and compare against `onboarding-journey.js`'s existing
-   `STAGE3_STATUSES` concept — it may already be built under a different
-   name.
-3. Run `tests/integration/onboarding-induction.itest.js` (not yet run in
-   this audit) to confirm Stage 3's existing code is actually tested.
+1. Open `frontend/current/mockup_v3.html` at the ONBOARDING TAB block and walk
+   the journey board as an admin: create a record, generate the Letter of Offer,
+   mark it sent, verify it, generate the Stage 2 contract. Nothing has ever
+   checked this in a real browser.
+2. Decide, with Anthony: does Stage 2 still need SharePoint storage, or does
+   "under the portal's default categories" (already built) satisfy it?
+3. Write down what `stage 3` is actually meant to cover — the tracker card for
+   it is empty; `onboarding-induction.js`'s readiness/Email-3/completion logic
+   is the best current guess.
+4. If the walkthrough holds up, add an E2E spec (copy the shape of
+   `e2e/tests/portal.spec.js`) that drives the journey board end to end, so
+   this stops being `tab-unproven` on every future audit.
 
 ## Done means
 
-For the SharePoint decision: a written decision in the tracker (keep or
-drop), then if kept, a passing extension of
-`tests/onboarding-package-docs.test.js` covering the upload. For Stage 3:
-clarity on what the card means, then `npx jest --config
-jest.integration.config.js tests/integration/onboarding-induction.itest.js
---runInBand` passing.
+A new Playwright spec under `e2e/tests/` drives the Letter of Offer and Stage 2
+contract flow end to end and passes, moving this feature from `tab-unproven` to
+`proven`. Until then, `onboarding-journey.itest.js` (33/33) and
+`onboarding-journey-frontend-guards.test.js` (54/54) are the strongest existing
+evidence the API side works.
 
 Tracker: 32b768b1-8bf3-40a6-9669-a8908922aa21
