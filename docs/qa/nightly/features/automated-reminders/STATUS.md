@@ -2,7 +2,10 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **needs-refinement**
-Addressed this window (since 2026-11-25): yes (Therapist Snapshot half only)
+Addressed this window (real window `dbcedb8..5bcac10`, since the 2026-12-08
+audit): no — correction: first written using a wrong 14-day lookback; none
+of tonight's 8 real commits touch `snapshot-routes.js`, `billing/snapshot-hours.js`
+or `frontend/current/reports.js`.
 Created at all: yes (Therapist Snapshot half only)
 
 ## Reason
@@ -60,7 +63,10 @@ No test exists for client appointment reminders (nothing to test).
 - "Therapist Snapshot" — todo overall; 1 of 2 sub-items under "review the
   snapshot" done; the minimise-animation item is explicitly not done.
 
-## Commits in the window touching this
+## Commits in the real window (since the 2026-12-08 audit)
+
+None touch this subsystem. The commits below were found with an incorrect
+14-day lookback and predate the real window (they are not "this window"):
 
 - `7c63bf8` feat(snapshot): weekly billable hours come from invoicing's own plan
 - `da06824` fix(snapshot): round minutes, Not billed on the right base, real client counts

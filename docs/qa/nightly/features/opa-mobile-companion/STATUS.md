@@ -3,7 +3,7 @@
 - Tracker stage: idea · Tracker environment: none
 - Evidence label: **tab-unproven**
 - Created (any located code): yes
-- Addressed in this change window (since 2026-11-25): yes
+- Addressed in this change window (since the last audit's commit `dbcedb8`, i.e. tonight's real window): no — correction: this folder was first written using a wrong 14-day lookback (see the brief's technical detail for why); the real window is the 8 commits since the 2026-12-08 audit, none of which touch this subsystem's files.
 
 ## Located files
 
@@ -60,7 +60,16 @@
   test device; the task is testing/verification only, not building.
 - "Calendar View" — status `todo`, no further detail recorded.
 
-## Commits in the window (since 2026-11-25) touching this subsystem
+## Commits in the real window (`dbcedb8..5bcac10`, since the 2026-12-08 audit) touching this subsystem
+
+None. The 8 commits since the last audit are onboarding emails, invoicing and
+Splose-sync work — none touch `mobile-routes.js`, `mobile-calendar.js`,
+`mobile-event-edit.js`, `mobile-notes-owing.js`, `case-note-routes.js` or
+`clinical-note-provider.js`.
+
+The commits listed below were found using an incorrect 14-day lookback
+(a mistake in this investigation's own instructions, not in the code) and
+are kept here only as background — they are not "this window":
 
 - `37c1211` feat(accounts): owner approves, reassigns or archives a leaver's unreviewed case notes [ACCOUNTS-10]
 - `59e2afa` fix(accounts): an approved case note is final unless edited — a second review is refused 409 [ACCOUNTS-11]

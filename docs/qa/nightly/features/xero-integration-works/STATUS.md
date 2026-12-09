@@ -4,7 +4,9 @@
 - Tracker environment: none
 - Evidence label: **tab-unproven**
 - Created (any code found): yes
-- Addressed in this change window (since 2026-11-25): yes
+- Addressed in this change window (real window `dbcedb8..5bcac10`, since the
+  2026-12-08 audit): no — correction: first written using a wrong 14-day
+  lookback; see "Recency" below.
 
 ## Located files
 
@@ -45,7 +47,10 @@ Not run (out of scope for a nightly spot-check, not required to classify this fe
 
 ## Recency
 
-Changed in this window:
+None of tonight's real 8-commit window (`dbcedb8..5bcac10`, since the
+2026-12-08 audit) touches `accounting-routes.js`, `xero-api.js` or any
+`xero-payroll-*.js` file. The two commits below were found using an
+incorrect 14-day lookback and predate the real window:
 - `3d63d14` fix(xero): request granular OAuth scopes — new Xero apps reject accounting.transactions / reports.read
 - `d33d845` feat(invoicing): invoice lifecycle — … Xero precedence, calendar status …
 
