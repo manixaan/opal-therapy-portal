@@ -4,9 +4,8 @@
 - Tracker environment: none
 - Evidence label: **tab-unproven**
 - Created (any code found): yes
-- Addressed in this change window (real window `dbcedb8..5bcac10`, since the
-  2026-12-08 audit): no — correction: first written using a wrong 14-day
-  lookback; see "Recency" below.
+- Addressed in this change window (`5bcac10..5bcac10`, since the 2026-12-09
+  audit — **zero commits**, nothing has landed on `develop` overnight): no
 
 ## Located files
 
@@ -27,43 +26,45 @@ Payroll Automation:
 - Every `accounting-routes.js` route uses `ownerOnly = [requireAuth, requireRole('owner')]`, except the Xero OAuth callback (`/api/accounting/xero/callback`), which is `requireAuth` only — correct, since it only completes a redirect handshake and does not expose data.
 - Every `onboarding-payroll-routes.js` route sits behind `requireAuth` (router-level) plus `requirePermission('onboarding.payroll')` — the delegated onboarding permission CLAUDE.md flags as owner-default-only, applied per-route rather than role-only. No defect.
 
-## Tests run
+## Tests run tonight
 
-Unit (`backend/`, no DB):
-- `tests/xero-payroll-api.test.js` — pass
-- `tests/xero-payroll-mapping.test.js` — pass
-- `tests/xero-payroll-sync.test.js` — pass
-- `tests/xero-scopes.test.js` — pass
-- `tests/onboarding-payroll.test.js` — pass
-- (all 5 suites, 59 tests, passed together)
+Unit (`backend/`, no DB) — 7 files, 77 tests, all pass:
+`finance-routes.test.js`, `finance-flags.test.js`, `xero-payroll-api.test.js`,
+`xero-payroll-mapping.test.js`, `xero-payroll-sync.test.js`,
+`xero-scopes.test.js`, `event-billing-status-routes.test.js`.
 
-Integration (`DB_NAME=therapy_scheduler_audit_xero`, Xero HTTP layer mocked in both files — no live Xero credentials used):
-- `tests/integration/accounting-routes.itest.js` — pass (11 tests; owner-only RBAC, candidate lifecycle, OAuth session isolation)
-- `tests/integration/onboarding-payroll-xero.itest.js` — pass (8 tests; employee→owner→sync happy path and negative permission/role cases)
+Integration (`DB_NAME=therapy_scheduler_audit_a`, Xero HTTP layer mocked
+throughout — no live Xero credentials used) — 4 files, 39 tests, all pass:
+`accounting-phase2.itest.js`, `accounting-routes.itest.js`,
+`finance-routes.itest.js`, `onboarding-payroll-xero.itest.js`. This is a
+wider sweep than the 2026-12-09 run (which covered 5 unit / 2 integration
+files); every additional file picked up tonight also passes.
 
-Not run (out of scope for a nightly spot-check, not required to classify this feature): `accounting-phase2.itest.js`, `wfa-accounts.itest.js`, `account-access-hardening.itest.js`.
-
-`node --check` passed on all 8 located backend files. No TODO/FIXME in any of them.
+Not run: `wfa-accounts.itest.js`, `account-access-hardening.itest.js` (out
+of scope for a nightly spot-check).
 
 ## Recency
 
-None of tonight's real 8-commit window (`dbcedb8..5bcac10`, since the
-2026-12-08 audit) touches `accounting-routes.js`, `xero-api.js` or any
-`xero-payroll-*.js` file. The two commits below were found using an
-incorrect 14-day lookback and predate the real window:
-- `3d63d14` fix(xero): request granular OAuth scopes — new Xero apps reject accounting.transactions / reports.read
-- `d33d845` feat(invoicing): invoice lifecycle — … Xero precedence, calendar status …
-
-Both commits mention Xero but are invoicing/OAuth-scope fixes, not the Finance dashboard or payroll pages themselves.
+Zero commits in the real window — `origin/develop` HEAD is still `5bcac10`,
+identical to what the 2026-12-09 audit already examined. None of the files
+above have changed since that audit.
 
 ## Tab evidence
 
-No E2E spec and no browser QA record exercises the **Finance** tab. `docs/qa/BROWSER_QA_RESULTS.md` is dated **2026-08-01** (over 4 months old) and its one relevant row ("H — Accounting extraction status") tests the older, separate **Accounting** tab only — confirmed by reading the row directly, not by trusting the tracker's own claim of this. `e2e/tests/portal.spec.js` has two negative tests ("Accounting is invisible and inaccessible" / "read-only sees no Accounting and cannot write") against the Accounting tab, again not Finance. Nothing in either file mentions "Finance" or "payroll-setup" at all.
+No E2E spec and no browser QA record exercises the **Finance** tab.
+`docs/qa/BROWSER_QA_RESULTS.md` is dated **2026-08-01** (over 4 months old)
+and its one relevant row ("H — Accounting extraction status") tests the
+older, separate **Accounting** tab only. `e2e/tests/portal.spec.js` has two
+negative tests against the Accounting tab, again not Finance. Unchanged
+from the 2026-12-09 finding.
 
 ## Disagreement
 
-None — tracker stage is `idea`, the lowest possible stage, so it cannot overstate the evidence. Worth flagging separately (not a disagreement by the strict rule): the evidence is well beyond `idea` for both sub-pieces.
+None — tracker stage is `idea`, the lowest possible stage, so it cannot
+overstate the evidence. Worth flagging separately (not a disagreement by
+the strict rule): the evidence is well beyond `idea` for both sub-pieces.
 
-## Note on tracker's own claude_update text
+## Continuity note
 
-The tracker already held a `claude_update`/`next_action` for this feature reading almost like prior audit output. It was treated as unverified data, not fact, and re-checked from the code/tests directly; the independent check above happens to confirm its substance (guards, tests, and the 4-month-old Accounting-only browser check) but was not copied from it.
+Unchanged from the 2026-12-09 audit in every respect except a broader test
+sweep (all newly-included files pass). No regression, no new finding.
