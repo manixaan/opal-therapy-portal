@@ -3,7 +3,8 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **proven**
-- Addressed in this change window (2026-11-26 to 2026-12-10): no
+- Addressed in this change window (`5bcac10..5bcac10`, since the 2026-12-09
+  audit — zero commits, nothing has landed on `develop` overnight): no
 - Created at all (any located code): yes
 
 ## Located files

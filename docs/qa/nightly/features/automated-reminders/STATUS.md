@@ -1,81 +1,81 @@
 # Automated Reminders
 
-Tracker stage: idea · Tracker environment: none
-Evidence label: **needs-refinement**
-Addressed this window (real window `dbcedb8..5bcac10`, since the 2026-12-08
-audit): no — correction: first written using a wrong 14-day lookback; none
-of tonight's 8 real commits touch `snapshot-routes.js`, `billing/snapshot-hours.js`
-or `frontend/current/reports.js`.
-Created at all: yes (Therapist Snapshot half only)
+This card bundles two unrelated tasks with very different states. The
+header label below reflects the more-built one (Therapist Snapshot); see
+the per-task breakdown for the other.
 
-## Reason
+- Tracker stage: idea
+- Tracker environment: none
+- Evidence label: **tab-unproven** (driven by Therapist Snapshot; the
+  appointment-reminder task is separately **untouched** — see below)
+- Addressed in this change window (`5bcac10..5bcac10`, since the 2026-12-09
+  audit — **zero commits**, nothing has landed on `develop` overnight): no,
+  for either task — see "Recency" below for the two older Snapshot commits
+  a wider lookback turns up
+- Created at all (any located code): yes, for Snapshot only
 
-This tracker card bundles two unrelated pieces of work:
+## Task 1 — Therapist Snapshot (tab-unproven)
 
-- **Therapist Snapshot** — built, guarded, and tested. One open checklist
-  item ("add animation minimising window towards the top right hand side")
-  is still unchecked in the tracker, and nothing proves the panel in a real
-  browser. That open task is what keeps the label at `needs-refinement`
-  rather than `proven`.
-- **Automated Client Appt Reminders** (24hr SMS/email reminder with a
-  confirm step) — no code anywhere in the backend or frontend. This half is
-  `untouched`.
+### Located files
+- Routes: `backend/snapshot-routes.js` (self-scoped by design — the file's
+  own header states "every read and write filters WHERE user_id =
+  req.user.id... NO cross-user access for ANY role")
+- Frontend: `frontend/current/reports.js` — "Daily & Weekly Snapshot"
+  module (panel shell, metrics, Snapshot Day V2 reminder/task list), opened
+  from the header icon (`data-help="header-report"`, `mockup_v3.html:4552`)
 
-## Located files
+### Guard check
+`router.use('/api/snapshot', requireAuth)` only, no further role check —
+correct per the self-scoped-by-design exception (verified: every query
+filters by `req.user.id`; a foreign row 404s).
 
-- `backend/snapshot-routes.js` — personal reminders/tasks + billable-hours
-  endpoint, mounted at `/api/snapshot` in `backend/server.js:614`.
-- `backend/billing/snapshot-hours.js` — weekly billable-hours calculation
-  referenced by the above.
-- `frontend/current/reports.js` — the "Daily & Weekly Snapshot" report
-  panel (`openReportPanel`), calling `/api/snapshot/billable-hours`,
-  `/api/snapshot/reminders`, `/api/snapshot/tasks`. Opened from the header
-  button in `mockup_v3.html` (search "Daily & Weekly Snapshot").
-- No file anywhere named or related to client appointment reminders (SMS or
-  email). Searched all of `backend/*.js` for "reminder" — every hit is
-  staff-credential, onboarding, or mobile-push reminders, none are
-  client-appointment reminders.
-- No "minimise"/"minimize" text anywhere in `reports.js` or its CSS — the
-  open checklist item has not been started.
+### Tests
+- Unit: `tests/snapshot-hours.test.js` — 5 passed
+- Integration (`DB_NAME=therapy_scheduler_audit_c`):
+  `snapshot.itest.js`, `snapshot-billable-hours.itest.js` — 9 passed
 
-## Guard check
+### Minimise-animation checklist item
+The tracker's checklist still shows "Add animation minimising window
+towards the top right hand side" as **not done** (only "Create minimise
+function on snapshot" is checked). The code disagrees: `closeReportPanel()`
+in `reports.js` already runs a "genie" scale-and-fade animation
+(`reportPanelGenie`) that shrinks the panel toward its anchor — the header
+report icon — exactly the minimise-to-the-header-icon behaviour the
+checklist describes. **Worth a person re-checking that checklist item
+rather than building it again.**
 
-`backend/snapshot-routes.js:30` — `router.use('/api/snapshot', requireAuth)`
-only, no role/permission middleware. This matches the documented exception:
-the file's header comment explicitly states every read/write is scoped to
-`WHERE user_id = req.user.id`, with no cross-user access for any role
-including owner/admin. **Self-scoped by design, not broken.**
+### Browser/E2E coverage
+None. No entry in `docs/qa/BROWSER_QA_RESULTS.md` and no spec in
+`e2e/tests/` mentions the snapshot/report panel. This is why the label is
+`tab-unproven` rather than `proven`: the backend is guarded and tested, but
+nothing proves the panel actually renders and works for a user.
 
-## Tests
+### Recency
+`origin/develop` HEAD is still `5bcac10`, unchanged since the 2026-12-09
+audit, so the real window is zero commits. A wider lookback over
+`backend/snapshot-routes.js` turns up two older commits — `da06824`
+(round minutes, "Not billed" base, real client counts) and `7c63bf8`
+(weekly billable hours from invoicing's own plan) — both of which predate
+last night's audit and are not new tonight.
 
-| Test | Type | Result |
-|---|---|---|
-| `tests/snapshot-hours.test.js` | unit | pass (5/5) |
-| `tests/integration/snapshot.itest.js` | integration | pass |
-| `tests/integration/snapshot-billable-hours.itest.js` | integration | pass |
+## Task 2 — Automated Client Appt Reminders (untouched)
 
-No test exists for client appointment reminders (nothing to test).
+### Located files
+None. Searched `backend/*.js` for "reminder", "sms", "twilio",
+"appointment confirm" — the only reminder-shaped code found is
+`backend/credential-reminder.js`, an unrelated internal nudge to finish
+onboarding credentials, not a client-facing appointment reminder. No
+scheduler, no outbound SMS/email provider, no confirm-step endpoint exists.
 
-## Open tasks from the tracker
+### Tests
+None exist; none apply.
 
-- "Automated Client Appt Reminders" — todo, all 7 checklist groups open,
-  starting with the channel decision (SMS vs email).
-- "Therapist Snapshot" — todo overall; 1 of 2 sub-items under "review the
-  snapshot" done; the minimise-animation item is explicitly not done.
-
-## Commits in the real window (since the 2026-12-08 audit)
-
-None touch this subsystem. The commits below were found with an incorrect
-14-day lookback and predate the real window (they are not "this window"):
-
-- `7c63bf8` feat(snapshot): weekly billable hours come from invoicing's own plan
-- `da06824` fix(snapshot): round minutes, Not billed on the right base, real client counts
-- `f6601f3` fix(reports): drop Smart Recommendations, action buttons and Free gaps from the snapshot
-- `b6ce0fe` fix(reports): remove idle gaps from the snapshot, fix missing spaces
-- `5e972ee` feat(reports): missing addresses become a step-through fix exercise
+### Recency
+No commits in the window — nothing to be recent about.
 
 ## Disagreement
 
-None — tracker stage is `idea`, the lowest stage, so it cannot overstate the
-evidence. If anything the stage understates how built-and-tested the
-Snapshot half already is.
+The tracker stage `idea` undersells Snapshot (which is built, guarded and
+unit/integration-tested) and correctly reflects the reminder task (which
+has no code at all). Net: no overstatement to flag at the card level, but
+the two tasks should probably not share one evidence label going forward.
