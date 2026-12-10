@@ -2,9 +2,12 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **tab-unproven**
-Addressed in change window (since 2026-11-26): yes, extensively — by far the
-most-changed subsystem in this audit (149 commits touching the located
-files in the 14-day window)
+Addressed in this change window (`5bcac10..5bcac10`, since the 2026-12-09
+audit — **zero commits**, nothing has landed on `develop` overnight): no.
+(A 14-day lookback over the located files turns up 149 historical commits —
+by far the most-changed subsystem in the repository's recent past — but
+every one of them predates last night's audit and was already accounted
+for there; see "Recency" below.)
 Created (any located code): yes, extensively
 
 ## Located files
@@ -54,17 +57,21 @@ were not exercised this pass.
 
 ## Recency
 
-149 commits touched the located files in the 2026-11-26–2026-12-10 window —
-by theme: the **Categorise action** and instant calendar→invoice updates
-(`dbcedb8`), **Cancel vs Delete** as a separate action (`f4ca62b`,
-29 Nov), **event-type swap + early intervention in place** (`76ce07e`,
-7 Dec), the Outlook **push sweep with backoff** (`7da9717`), **travel frozen
-once the day has passed** (`35fc53b`), **Master Scheduler /
-owner-calendar** viewing another therapist's calendar (`3f7adc2`,
-`b45f6c1`), and several `OWNERCAL-*`/`ACCOUNTS-*` fixes to cross-practice
-and cross-user data leaks in the calendar/Splose routes. This confirms the
-tracker's own description of this as the most actively developed part of
-the portal right now.
+The real window since the 2026-12-09 audit is zero commits (`origin/develop`
+HEAD is unchanged at `5bcac10`). Widening the lookback to 14 days for
+historical context turns up 149 commits touching the located files, by
+theme: the **Categorise action** and instant calendar→invoice updates
+(`dbcedb8` — already the newest commit the 2026-12-09 audit examined),
+**Cancel vs Delete** as a separate action (`f4ca62b`, 29 Nov),
+**event-type swap + early intervention in place** (`76ce07e`, 7 Dec), the
+Outlook **push sweep with backoff** (`7da9717`), **travel frozen once the
+day has passed** (`35fc53b`), **Master Scheduler / owner-calendar**
+viewing another therapist's calendar (`3f7adc2`, `b45f6c1`), and several
+`OWNERCAL-*`/`ACCOUNTS-*` fixes to cross-practice and cross-user data leaks
+in the calendar/Splose routes. Every one of these predates last night's
+audit (none are new tonight); they confirm the tracker's own description
+of this as the most actively developed part of the portal recently, not a
+claim about tonight specifically.
 
 ## Disagreement
 

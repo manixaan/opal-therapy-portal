@@ -1,43 +1,55 @@
 /opal-critical
 
-**Idea:** Opa Mobile Companion
+## Idea
 
-**Why:** (not yet written in the tracker)
+Opa Mobile Companion
 
-**Who uses it:** (not yet written in the tracker)
+## Why
 
-**What they see:** (not yet written in the tracker)
+(not yet written in the tracker)
 
-**What should happen:** (not yet written in the tracker)
+## Who uses it
 
-**Outcome:** (not yet written in the tracker)
+(not yet written in the tracker)
 
-**Decisions:** (none recorded)
+## What they see
+
+(not yet written in the tracker)
+
+## What should happen
+
+(not yet written in the tracker)
+
+## Outcome
+
+(not yet written in the tracker)
+
+## Decisions
+
+(none recorded)
 
 ## Where it lives today
 
-Backend only: `backend/mobile-routes.js`, `backend/mobile-calendar.js`,
-`backend/mobile-event-edit.js`, `backend/mobile-notes-owing.js`,
-`backend/case-note-routes.js`, `backend/clinical-note-provider.js` (AI case-note
-generation, registered in `backend/ai/ai-policy.js`, routed through
-`backend/ai/ai-gateway.js`). All of it is guarded, unit- and integration-tested and
-passing tonight. The mobile app's own screens are not in this repository.
+The backend API only: `backend/mobile-routes.js`, `case-note-routes.js`,
+`opa-routes.js`, `clinical-note-provider.js` (AI via the single gateway).
+275 passing unit tests, 55 passing integration tests. The mobile app's own
+screens are not in this repository — find where that source lives before
+any UI work.
 
 ## Start here
 
-Confirm where the Opa Mobile Companion app's actual source lives (a separate repo or
-project) before anything else — this backend cannot prove the on-device experience
-works. Once found, walk through case noting end to end on the test device: open the
-dictation icon, record a note, confirm the generated draft lands correctly against the
-right client/appointment in the portal (check it via `backend/case-note-routes.js`'s
-`/api/mobile/case-note-drafts`). Do the same for the calendar/travel icon. Log the
-walkthrough as a real browser/device QA entry in `docs/qa/BROWSER_QA_RESULTS.md` so a
-future audit can see it.
+First find the Opa Mobile Companion app's own source (a separate repo or
+project, since it isn't here). Then, on the test device, walk through case
+noting end to end — dictate, review the names check, generate the AI
+draft, save — and the Calendar View with travel navigation. Log the result
+in `docs/qa/BROWSER_QA_RESULTS.md`, the same pattern used for the other
+browser-QA entries in this audit.
 
 ## Done means
 
-A recorded device walkthrough (or, if the app gains an automated UI test harness, a
-passing E2E spec) covering case-note dictation and the calendar view — moving this
-feature from `tab-unproven` to `proven`.
+A browser/device QA entry or an E2E/app-level test exercising case noting
+and calendar view moves this from `tab-unproven` to `proven`; the backend
+side already passes (`backend/tests/case-note-routes.test.js`,
+`backend/tests/integration/case-note-workspace.itest.js`).
 
 Tracker: e786d774-43bf-4a8b-826d-94bcb97a9613

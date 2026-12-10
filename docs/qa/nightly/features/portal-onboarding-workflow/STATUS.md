@@ -2,7 +2,8 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **tab-unproven**
-Addressed in change window (since 2026-11-26): yes (one commit)
+Addressed in this change window (`5bcac10..5bcac10`, since the 2026-12-09
+audit — **zero commits**, nothing has landed on `develop` overnight): no
 Created (any located code): yes, extensively
 
 ## Located files
@@ -55,10 +56,13 @@ payroll, returns, security, catalogue etc. — not directly on Stage 1/2.
 
 ## Recency
 
-One commit in the 2026-11-26–2026-12-10 window touched onboarding files:
-`9781691 feat(onboarding): professional applicant emails — Admin Team
-signature + logo, preview before sending, name guard`. Unrelated to the
-Stage 1/2 document-rendering work audited above.
+`origin/develop` HEAD is still `5bcac10` — identical to what the 2026-12-09
+audit already examined, so the real window is zero commits. The commit
+`9781691` (professional applicant emails — Admin Team signature + logo,
+preview before sending, name guard) found during this pass predates that
+window; it was already accounted for in the 2026-12-09 brief's "what
+changed" section and is unrelated to the Stage 1/2 document-rendering work
+audited above regardless.
 
 ## Disagreement — two, both important
 
