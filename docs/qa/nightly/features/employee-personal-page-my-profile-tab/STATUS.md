@@ -2,7 +2,7 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **built-untested**
-Addressed this window (since 2026-11-25): No
+Addressed this window (since last audit 2026-12-09): No — no commits touched these files
 Created (any located code): Yes
 
 ## Located files
@@ -26,11 +26,12 @@ style/consistency finding, not a security defect.
 ## Tests
 | Test | Type | Result |
 |---|---|---|
-| `onboarding-security.test.js` | unit | pass (confirms `/api/profile/leave` is correctly excluded from the pre-employee path allowlist — a boundary test, not a workflow test) |
-| `security.test.js` | unit | pass |
-| `credential-surface-guards.test.js` | unit | pass |
-| `integration/documents.itest.js` | integration | pass (5 tests) |
-| `integration/credential-scans.itest.js` | integration | pass (20 tests) |
+| `onboarding-security.test.js` | unit | pass, re-verified tonight (confirms `/api/profile/leave` is correctly excluded from the pre-employee path allowlist — a boundary test, not a workflow test) |
+| `security.test.js` | unit | pass, re-verified tonight |
+| `credential-surface-guards.test.js` | unit | pass, re-verified tonight |
+| `credential-extraction.test.js` | unit | pass, re-verified tonight |
+| `integration/documents.itest.js` | integration | pass, re-verified tonight |
+| `integration/credential-scans.itest.js` | integration | pass, re-verified tonight |
 | leave submit→approve/reject workflow | — | **none** — no unit or integration test calls `/api/profile/leave/:id/approve`, `/reject`, or exercises a full submit cycle |
 | CPD submit→approve/reject workflow | — | **none** — same gap for `/api/profile/cpd/:id/approve`/`/reject` |
 | `/api/profile/notification-prefs` | — | **none** |

@@ -2,7 +2,7 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **built-untested**
-Addressed this window (since 2026-11-25): No
+Addressed this window (since last audit 2026-12-09): No — no commits touched these files
 Created (any located code): Yes
 
 ## Ambiguity — read this first
@@ -48,7 +48,7 @@ middleware).
 ## Tests
 | Test | Type | Result |
 |---|---|---|
-| `tests/integration/resource-hub-r2.itest.js` | integration | pass (part of a 7-suite, 168-test run tonight, all green) |
+| `tests/integration/resource-hub-r2.itest.js` | integration | pass, re-verified tonight (run alongside documents.itest.js + credential-scans.itest.js, 58 tests total, all green) |
 | My Profile CPD approve/reject | — | none (see other folder) |
 
 The R2 CPD/PD-catalogue code is tested; the My Profile CPD code is not.

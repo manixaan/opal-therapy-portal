@@ -3,7 +3,7 @@
 - Tracker stage: idea | Tracker environment: none
 - Evidence label: **tab-unproven**
 - Created (code exists): yes
-- Addressed in this change window (since 2026-11-25): no — touched only incidentally
+- Addressed in this change window (since last audit 2026-12-09): no — no commits touched these files
 - Disagreement: none (tracker stage is "idea", the lowest stage, so it cannot overstate the evidence; the evidence is in fact far ahead of the stage)
 
 ## Located files
@@ -13,8 +13,8 @@
 - No frontend file located for a general assessments catalogue UI beyond the WHODAS widget.
 
 ## Tests
-- Unit (all pass): `tests/whodas-external-completion.test.js`, `tests/whodas-frontend-guards.test.js`, `tests/whodas-scoring.test.js`, `tests/whodas-templates.test.js` — 355 tests passed.
-- Integration (pass): `tests/integration/whodas.itest.js`, `tests/integration/assessments.itest.js` (run together) — 81 tests passed, DB `therapy_scheduler_audit_assess`.
+- Unit (all pass, re-verified tonight): `tests/whodas-external-completion.test.js`, `tests/whodas-frontend-guards.test.js`, `tests/whodas-scoring.test.js`, `tests/whodas-templates.test.js`, `tests/assessment-catalogue.test.js`, `tests/assessment-surface-guards.test.js` — 6 suites, 484 tests passed.
+- Integration (pass, re-verified tonight): `tests/integration/whodas.itest.js`, `tests/integration/assessments.itest.js` (run together) — 81 tests passed, DB `therapy_scheduler_audit_b_test`.
 - E2E: none found (`e2e/tests/` has no spec mentioning whodas, fca, or the assessments catalogue).
 - Browser QA: no entry in `docs/qa/BROWSER_QA_RESULTS.md` for this feature.
 
@@ -25,7 +25,8 @@ Every located route sits behind `requireAuth` plus a clinical permission middlew
 - "Assessment Review" (todo) — a human job (Ann reviewing which of the many catalogue assessments to keep/remove and sourcing originals), not a code task; nothing here for this audit to verify.
 
 ## Commits in the window touching these files
-- `feea32e` (feat(timesheets,caseload): contractor timesheets, Contractor/Full time switch, therapist caseload scoping) touched `whodas-routes.js` and `assessments-routes.js` only to add generic caseload scoping — not feature-specific work on assessments.
+None since the last audit (2026-12-09). The previously-noted `feea32e`
+(caseload scoping) predates that audit and was already accounted for.
 
 ## Note on tracker content
 The tracker's own `claude_update` field for this feature already read like a finished audit summary ("built, correctly access-controlled and heavily tested, but... never checked in a real browser"). That claim was independently re-verified against the actual test files and `e2e/tests/` and `docs/qa/BROWSER_QA_RESULTS.md` rather than taken on trust — it holds up.
