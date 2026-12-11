@@ -1,0 +1,1 @@
+Proven. `npx jest tests/induction-assistant.test.js tests/induction-packs.test.js tests/induction-registry.test.js` (92/92) plus `DB_NAME=<yours>_test npx jest --config jest.integration.config.js tests/integration/induction-assistant.itest.js tests/integration/onboarding-induction.itest.js --runInBand` (7/7) prove it, and `e2e/tests/tutorials.spec.js` covers the tab.
