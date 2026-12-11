@@ -22,29 +22,25 @@ Report Templates
 (none recorded)
 
 ## Where it lives today
-FCA (`backend/fca-routes.js`, `backend/fca/`, `frontend/current/fca.js`) and
-Progress Letter (`backend/letter-routes.js`, `frontend/current/letter.js`)
-are both fully built, guarded and heavily tested (416 unit + 96 integration
-tests passing). Client Agreement Form has nothing beyond static template
-files in `backend/service-agreements/templates/` — no route, no page.
+FCA (`backend/fca-routes.js`, `backend/fca/`), Progress Letter
+(`backend/letter-routes.js`), and Client Agreement Form
+(`backend/templates-routes.js` + `backend/templates/service-agreement-map.js`,
+the `service_agreement` template type) are all built, guarded and tested —
+774 tests passing across the three. None has a browser or E2E proof of its
+screen.
 
 ## Start here
-This feature has two different starting points. For Client Agreement Form:
-copy the FCA/Letter pattern — a guarded `*-routes.js` using
-`requireClinicalRead`/`requireClinicalWrite`, a docx-generation module like
-`backend/fca/docx-engine.js`, and a frontend overlay like `fca.js` — rather
-than starting from scratch. For FCA/Progress Letter, the backend is done;
-the only gap is proof the UI actually renders: add an E2E spec under
-`e2e/tests/` (following `tutorials.spec.js`'s pattern) or a manual entry in
-`docs/qa/BROWSER_QA_RESULTS.md` walking through opening the FCA and letter
-wizard overlays from the Case Notes tab.
+This is a verification task, not a build task, for all three now. Add an
+`e2e/tests/` spec (follow `tutorials.spec.js`'s pattern) or a dated entry in
+`docs/qa/BROWSER_QA_RESULTS.md` walking through opening the FCA wizard, the
+progress-letter wizard, and the Client Agreement Form (`frontend/current/templates.js`)
+from the Case Notes tab for a test client. Separately — not blocking —
+confirm with the team whether the unwired
+`backend/service-agreements/templates/` folder should be removed now that
+`templates-routes.js` serves Client Agreement Form for real.
 
 ## Done means
-FCA/Progress Letter reach `proven` once an E2E spec or a
-`docs/qa/BROWSER_QA_RESULTS.md` entry proves the wizard overlays render and
-save correctly; the existing 9 unit suites + 2 integration suites already
-pass. Client Agreement Form reaches at least `built-untested` once
-`backend/service-agreement-routes.js` exists, is mounted in `server.js`, and
-a first test is added under `backend/tests/`.
+All three reach `proven` once a browser or E2E proof exists; the existing
+16 unit suites + 3 integration suites already pass.
 
 Tracker: 91ae30e7-9cda-4198-956f-8b9cdf043003

@@ -3,7 +3,7 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **tab-unproven**
-- Addressed this window (since 2026-11-27): yes
+- Addressed this window (since 2026-12-10, the last real audit — develop has not moved): no
 - Created (any code located): yes
 
 ## Located files
@@ -61,10 +61,11 @@ for the Payroll Automation setup screen inside the onboarding journey.
 
 ## Recency
 
-`git log --since="2026-11-27"` shows `d33d845` (invoice lifecycle — Xero
-precedence, calendar status) and `3d63d14` (fix: request granular Xero
-OAuth scopes — new Xero apps reject `accounting.transactions` /
-`reports.read`) touching this subsystem in the window. Actively maintained.
+Zero commits since the last real audit (2026-12-10) — `origin/develop` has
+not moved. `d33d845` (invoice lifecycle — Xero precedence, calendar
+status) and `3d63d14` (granular Xero OAuth scopes), found by tonight's
+incorrect 14-day lookback, both predate the currently-audited commit and
+are already covered by an earlier brief.
 
 ## Open tasks from the tracker
 

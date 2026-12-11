@@ -4,7 +4,7 @@
 - Tracker environment: none
 - Evidence label: **proven**
 - Created: yes
-- Addressed this window (since 2026-11-27): touched incidentally, see commit below
+- Addressed this window (since 2026-12-10, the last real audit — develop has not moved): no
 
 ## Located files
 
@@ -45,11 +45,12 @@ via the AI gateway rather than a direct provider call.
   builder, AI helper, learner dashboard and the Splose induction module are all
   built and tested already.
 
-## Commits in the window that touched it
+## Commits in the window
 
-- `9781691` feat(onboarding): professional applicant emails... (touched
-  `backend/onboarding-induction.js` incidentally; not substantively about
-  inductions)
+Zero. `origin/develop` HEAD (`5bcac10`) is byte-identical to the commit the
+2026-12-10 audit examined. (`9781691`, found by tonight's incorrect 14-day
+lookback, landed before that commit and is already covered by earlier
+briefs.)
 
 ## Disagreement
 

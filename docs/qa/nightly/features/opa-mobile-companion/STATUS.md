@@ -3,7 +3,7 @@
 Tracker stage: idea
 Tracker environment: none
 Evidence label: tab-unproven
-Addressed this window (since 2026-11-27): yes
+Addressed this window (since 2026-12-10, the last real audit — develop has not moved): no
 Created (any code located): yes — backend only
 
 ## Located files
@@ -29,8 +29,11 @@ Created (any code located): yes — backend only
 - Case Noting — todo (testing/verification only; no code change intended per the task notes)
 - Calendar View — todo
 
-## Commits in window (since 2026-11-27)
-5 commits touched the located backend files (`mobile-routes.js`, `case-note-routes.js`, etc.) in the last 14 days.
+## Commits in window
+Zero. `origin/develop` HEAD (`5bcac10`) is byte-identical to the commit the
+2026-12-10 audit examined — nothing has landed since. (5 commits touched
+these files in the 14 days before that, already covered by earlier briefs
+on `origin/claude/nightly-audit`.)
 
 ## Disagreement
 Tracker stage is "idea". The backend this feature depends on — case-note drafting with an AI clinical pathway, mobile today/calendar/travel, voice notes — is fully built, guarded, and covered by 207 passing tests. That is far more than "idea" suggests. What genuinely cannot move past "idea" from here is the on-device app itself: its code is not in this repository, so nothing here can confirm dictation accuracy, the AI summary's clinical-pathway compliance in practice, or the Maps navigation hand-off. That is a structural gap (wrong repository), not a missing test.

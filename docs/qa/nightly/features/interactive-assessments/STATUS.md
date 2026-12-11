@@ -5,7 +5,7 @@
 - Evidence label: **tab-unproven**
 - Created: yes — WHODAS 2.0 is fully implemented; every other listed
   instrument is deliberately registered as source-required, not implemented
-- Addressed this window (since 2026-11-27): yes, minimally (test-only)
+- Addressed this window (since 2026-12-10, the last real audit — develop has not moved): no
 
 ## Located files
 
@@ -50,10 +50,10 @@ real permission middleware, not bare `requireAuth` — no gap found.
 
 ## Commits in the window
 
-`feea32e` (3 Dec 2026, contractor timesheets/caseload scoping) added 10
-lines each to `tests/integration/assessments.itest.js` and
-`tests/integration/whodas.itest.js` for caseload-guard coverage. No
-substantive change to the assessment catalogue itself in the window.
+Zero. `origin/develop` HEAD (`5bcac10`) is byte-identical to the commit the
+2026-12-10 audit examined. (`feea32e`, 3 Dec 2026, found by tonight's
+incorrect 14-day lookback, landed well before that commit and is already
+covered by an earlier brief.)
 
 ## Disagreement
 

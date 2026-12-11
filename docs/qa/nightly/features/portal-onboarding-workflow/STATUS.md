@@ -2,9 +2,9 @@
 
 - Tracker stage: idea
 - Tracker environment: none
-- Evidence label: **needs-refinement**
+- Evidence label: **tab-unproven**
 - Created: yes
-- Addressed this window (since 2026-11-27): touched incidentally, see commit below
+- Addressed this window (since 2026-12-10, the last real audit — develop has not moved): no
 
 ## Located files
 
@@ -38,7 +38,9 @@ Every `/api/onboarding/journey/...` route located sits behind
 
 ## Open tasks from the tracker
 
-- Stage 1 (Letter of Offer) — `todo`. Fully built and tested server-side.
+- Stage 1 (Letter of Offer) — `todo`. Fully built and tested server-side; the
+  tracker's own checklist for this stage (editable preview, identical
+  preview/PDF/doc rendering, send-by-email) is already satisfied in code.
 - Stage 2 (SharePoint storage, Edit Onboarding categories, dynamic contract) —
   `todo`. The dynamic employee contract piece is built and tested. **No real
   SharePoint API integration was found** — only a CSP allowlist entry for
@@ -46,17 +48,24 @@ Every `/api/onboarding/journey/...` route located sits behind
   stylistic comment elsewhere, no actual write-path into SharePoint.
 - Stage 3 — `todo`, no explanation recorded in the tracker; cannot be assessed.
 
-## Commits in the window that touched it
+## Commits in the window
 
-- `9781691` feat(onboarding): professional applicant emails — Admin Team signature +
-  logo, preview before sending, name guard (touches onboarding email, not the
-  Letter of Offer / contract routes directly)
+Zero. `origin/develop` HEAD (`5bcac10`) is byte-identical to the commit the
+2026-12-10 audit examined. (`9781691`, the onboarding-email signature
+commit found by tonight's incorrect 14-day lookback, landed before that
+commit and is already covered by earlier briefs on
+`origin/claude/nightly-audit`.)
 
 ## Disagreement
 
 The tracker stage is `idea` and every task is `todo`, but Stage 1 (Letter of
 Offer) and the dynamic-contract part of Stage 2 are fully built, guarded and
-tested — the tracker undersells that part. The genuine gaps that keep this at
-`needs-refinement` rather than `proven`: no SharePoint write-path was found, the
-admin journey board (where a person manages offers/contracts) has no browser QA
-entry, and Stage 3 has no recorded scope to check against.
+tested — the tracker undersells that part significantly. This is a
+verification gap more than a build gap: the real work left is confirming
+the SharePoint-storage intent (nothing calls a SharePoint API today), a
+current browser check of the admin journey board (where a person manages
+offers/contracts — never checked), and getting Stage 3's scope written
+down. Labelled `tab-unproven` rather than `needs-refinement` because the
+code for what the tracker actually describes (Letter of Offer, dynamic
+contract) is complete and tested; what remains is proof, a decision, and
+an undefined third stage, not missing implementation.
