@@ -1,0 +1,1 @@
+Proven. `DB_NAME=<yours>_test npx jest --config jest.integration.config.js tests/integration/resource-hub-r2.itest.js --runInBand` (33/33) plus `npx jest tests/resource-hub-badge-guards.test.js tests/resource-hub-final.test.js` (77/77) prove it, backed by `docs/qa/BROWSER_QA_RESULTS.md` row G/J.
