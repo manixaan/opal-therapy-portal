@@ -432,11 +432,44 @@ describe('4. travel frozen once its day has passed', () => {
     const pr = await perthPractitioner(org.id, [today]);
     const a = await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: today, start: '09:00', location: W1 });
     const leg = m => ({ origin: BASE_PERTH, destination: W1, minutes: m, ownerEventId: a, side: 'before' });
-    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: [leg(20)] }]);
-    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: [leg(26)] }]);
+    // Before the drive arrives (12 Dec 2026: a leg freezes on arrival, not at midnight).
+    const early = new Date(`${today}T00:30:00+08:00`);
+    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: [leg(20)] }], early);
+    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: [leg(26)] }], early);
     expect((await storedLegs(pr.id, today)).map(l => l.minutes)).toEqual([26]);
-    expect(await CTM.freezeLegs(db.pool, pr.id, today, [leg(40)])).toBe(0);
-    expect(await CTM.loadFrozen(db.pool, pr.id, today, today)).toEqual({});
+    expect(await CTM.freezeLegs(db.pool, pr.id, today, [leg(40)], early)).toBe(0);
+    expect(await CTM.loadFrozen(db.pool, pr.id, today, today, early)).toEqual({});
+  });
+
+  test('today: a drive already arrived keeps its minutes; drives still ahead stay live (owner, 12 Dec 2026)', async () => {
+    const org = await seedOrganisation();
+    const today = CTM.perthDate(new Date());
+    const pr = await perthPractitioner(org.id, [today]);
+    const a = await session_(pr, { clientId: 'm1', clientName: 'Mia Metro', date: today, start: '09:00', location: W1 });
+    const b = await session_(pr, { clientId: 'm2', clientName: 'Max Metro', date: today, start: '15:00', location: W2 });
+    const legs = (m1, m2, m3) => [
+      { origin: BASE_PERTH, destination: W1, minutes: m1, ownerEventId: a, side: 'before' },   // arrives 09:00
+      { origin: W1, destination: W2, minutes: m2, ownerEventId: b, side: 'before' },           // arrives 15:00
+      { origin: W2, destination: BASE_PERTH, minutes: m3, ownerEventId: b, side: 'after' },    // arrives 16:00 + drive
+    ];
+    const noon = new Date(`${today}T12:00:00+08:00`);
+    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: legs(20, 30, 40) }], noon);
+    const r = await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: legs(26, 36, 46) }], noon);
+    expect(r.body.results[0]).toMatchObject({ status: 200, body: { recorded: 3, arrived: 1 } });
+    const byDest = Object.fromEntries((await storedLegs(pr.id, today)).map(l => [l.destination, l.minutes]));
+    expect(byDest).toEqual({ [W1]: 20, [W2]: 36, [BASE_PERTH]: 46 });
+    // The calendar is told only the arrived drive.
+    expect(await CTM.loadFrozen(db.pool, pr.id, today, today, noon)).toEqual({
+      [today]: [expect.objectContaining({ origin: BASE_PERTH, destination: W1, minutes: 20 })] });
+    // Late in the evening every drive has arrived: all hold.
+    const late = new Date(`${today}T23:00:00+08:00`);
+    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: legs(50, 50, 50) }], late);
+    expect((await storedLegs(pr.id, today)).map(l => l.minutes).sort()).toEqual([20, 36, 46]);
+    // The stop moved into the evening: its drive has not arrived any more, so it is live again.
+    await db.pool.query(`UPDATE events SET start_time = start_time + INTERVAL '6 hours', end_time = end_time + INTERVAL '6 hours' WHERE id = $1`, [b]);
+    await CTM.recordDays(db.pool, pr.id, [{ date: today, legs: legs(50, 41, 42) }], new Date(`${today}T19:00:00+08:00`));
+    const after = Object.fromEntries((await storedLegs(pr.id, today)).map(l => [l.destination, l.minutes]));
+    expect(after).toEqual({ [W1]: 20, [W2]: 41, [BASE_PERTH]: 42 });
   });
 });
 

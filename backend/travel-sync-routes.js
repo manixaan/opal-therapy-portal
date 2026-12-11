@@ -40,7 +40,9 @@ router.put('/api/travel/calendar-minutes', async (req, res) => {
 /* GET /api/travel/calendar-minutes?from=YYYY-MM-DD&to=YYYY-MM-DD — the frozen
    legs of the caller's own PAST days (owner, 6 Dec 2026: travel is fixed once
    its day has passed). The calendar draws a past day with these minutes, so
-   it shows exactly what is invoiced. At most 42 days; today and later are live. */
+   it shows exactly what is invoiced. Today's legs already driven are returned
+   too (owner, 12 Dec 2026: frozen on arrival). At most 42 days; the rest of
+   today and later days are live. */
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 router.get('/api/travel/calendar-minutes', async (req, res) => {
   try {

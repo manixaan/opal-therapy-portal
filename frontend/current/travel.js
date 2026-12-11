@@ -424,7 +424,7 @@ function _legDepartureIso(day, departMin) {
 const FROZEN_TRAVEL = { byDate: {}, loaded: {}, inflight: null };
 function _frozenMinutes(day, from, to) {
   const date = (typeof DAY_DATES !== 'undefined' && DAY_DATES) ? DAY_DATES[day] : null;
-  if (!date || !from || !to || !travelDayIsPast(day)) return null;
+  if (!date || !from || !to || !travelDayHasFrozen(day)) return null;
   const m = FROZEN_TRAVEL.byDate[date];
   if (!m) return null;
   const v = m.get(canonAddr(from) + '|' + canonAddr(to));
@@ -450,7 +450,7 @@ function ensureFrozenTravel() {
   if (typeof fetch !== 'function' || FROZEN_TRAVEL.inflight) return;
   const nowMs = Date.now();
   const dates = Object.keys((typeof DAY_DATES !== 'undefined' && DAY_DATES) || {})
-    .filter(d => travelDayIsPast(d)).map(d => DAY_DATES[d])
+    .filter(d => travelDayHasFrozen(d)).map(d => DAY_DATES[d])
     .filter(dt => dt && !(FROZEN_TRAVEL.loaded[dt] && nowMs - FROZEN_TRAVEL.loaded[dt] < FROZEN_TTL_MS)).sort();
   if (!dates.length) return;
   const from = dates[0], to = dates[dates.length - 1];
@@ -2932,7 +2932,7 @@ function refreshDayOverlays(day) {
   // A leg being dragged in this column: redraw when it is let go, or the
   // drag (and its save) is lost under the redraw (audit T-11).
   if (TRAVEL_DRAG.leg && col.contains(TRAVEL_DRAG.leg)) { TRAVEL_DRAG.pendingRefresh = true; return; }
-  if (travelDayIsPast(day)) ensureFrozenTravel();      // a past day draws its frozen minutes
+  if (travelDayHasFrozen(day)) ensureFrozenTravel();   // past days and today's driven legs draw their frozen minutes
   const segs = computeDayTravelSegments(day);
   _renderDayLegs(col, segs);
   decorateTravelBadges(day, segs);
@@ -3286,6 +3286,14 @@ function travelDayIsPast(day) {
   const date = (typeof DAY_DATES !== 'undefined' && DAY_DATES) ? DAY_DATES[day] : null;
   if (!date) return false;
   return date < new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Perth' }).format(new Date());
+}
+/* A past day is frozen whole; today holds the legs already driven (owner,
+   12 Dec 2026: a drive is fixed once its arrival has passed — the server
+   decides which, GET /api/travel/calendar-minutes returns only those). */
+function travelDayHasFrozen(day) {
+  const date = (typeof DAY_DATES !== 'undefined' && DAY_DATES) ? DAY_DATES[day] : null;
+  if (!date) return false;
+  return date <= new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Perth' }).format(new Date());
 }
 /* Days waiting to be sent share one debounce: a week's redraw becomes one
    batch request instead of one PUT per day (T-08). The latest legs for a day

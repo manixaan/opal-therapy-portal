@@ -307,9 +307,25 @@ describe('browser and billing build the same legs for the same day (T-04)', () =
     expect(c.fetch.mock.calls[0][0]).toBe(`/api/travel/calendar-minutes?from=${DATE}&to=${DATE}`);
     const mins = c.computeDayTravelSegments('mon').filter(x => x.kind !== 'gap' && x.travelMin > 0).map(x => x.travelMin);
     expect(mins).toEqual([41, 52, 40]);              // frozen, frozen, and a leg never frozen stays as priced
-    // The same day as "today" is live again.
-    vm.runInContext('travelDayIsPast = function () { return false; };', c);
+    // The same day as a later day is live again. (Today holds only the legs the
+    // server reports as already driven — owner, 12 Dec 2026 — so a day with no
+    // frozen legs at all is the future.)
+    vm.runInContext('travelDayHasFrozen = function () { return false; };', c);
     expect(c.computeDayTravelSegments('mon').filter(x => x.kind !== 'gap' && x.travelMin > 0).map(x => x.travelMin)).toEqual([25, 30, 40]);
+  });
+
+  test('today draws the legs already driven at their frozen minutes; the rest stay live (owner, 12 Dec 2026)', async () => {
+    const c = loadBrowser('home-1');
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Perth' }).format(new Date());
+    c.DAY_DATES = { mon: today };
+    const day = { events: [A({ id: 'a', at: '09:00', to: '10:00', address: OSBORNE }), A({ id: 'b', at: '11:00', to: '12:00', address: JOONDALUP })] };
+    for (const f of day.events) c.SESSIONS[f.id] = toBrowserSession(f);
+    // The server returns only the first drive: it has arrived.
+    c.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ days: { [today]: [{ origin: HOME.addr, destination: OSBORNE, minutes: 41 }] } }) }));
+    c.ensureFrozenTravel();
+    await vm.runInContext('FROZEN_TRAVEL.inflight', c);
+    expect(c.fetch.mock.calls[0][0]).toBe(`/api/travel/calendar-minutes?from=${today}&to=${today}`);
+    expect(c.computeDayTravelSegments('mon').filter(x => x.kind !== 'gap' && x.travelMin > 0).map(x => x.travelMin)).toEqual([41, 30, 40]);
   });
 
   test('fix12 G2-2: an open calendar takes legs invoicing froze later, and adopts the server\'s legs when its PUT is kept', async () => {

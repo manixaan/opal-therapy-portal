@@ -12,7 +12,12 @@
  *
  * Rules (fail-closed):
  *   • a leg must belong to one of the user's own live events on that date;
- *   • today or later: the day's set replaces what was stored (live traffic);
+ *   • today or later: the day's set replaces what was stored (live traffic) —
+ *     except a leg already driven: once its arrival has passed (a leg into a
+ *     stop arrives at the stop's start; a leg after a stop at its end plus the
+ *     drive) it keeps its stored minutes and km, like a past day (owner,
+ *     12 Dec 2026). A leg with no side, or whose stop is later moved into the
+ *     future, stays live;
  *   • a past day is FROZEN (owner, 6 Dec 2026; migration 116): written only
  *     when nothing is stored for it yet, so a later redraw (with different
  *     traffic) never changes billed minutes. When one of its events was edited
@@ -37,6 +42,11 @@ const MAX_DAYS = 7, MAX_LEGS = 40, BACK_DAYS = 60, AHEAD_DAYS = 14;
 function perthDate(d) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 }
+/* SQL: the leg `l` has been driven by $N (its owner event `e`, joined). No side → never. */
+const arrivedSql = (nowParam) => `(COALESCE(e.is_deleted, FALSE) = FALSE AND CASE l.side
+    WHEN 'before' THEN (e.start_time AT TIME ZONE 'UTC')
+    WHEN 'after'  THEN (e.end_time AT TIME ZONE 'UTC') + l.minutes * INTERVAL '1 minute' END <= ${nowParam}::timestamptz)`;
+
 function text(v, max) { return typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : ''; }
 
 /** PURE — validate one day. Returns { ok, date, legs } or { ok:false, error }. */
@@ -66,7 +76,7 @@ function validateDay(body, now = new Date()) {
   return { ok: true, date, legs, past: date < today };
 }
 
-async function recordDay(q, userId, day) {
+async function recordDay(q, userId, day, now = new Date()) {
   const owners = [...new Set(day.legs.map(l => l.ownerEventId))];
   if (owners.length) {
     const { rows } = await q.query(
@@ -80,6 +90,18 @@ async function recordDay(q, userId, day) {
         AND l.service_date = $2::date AND i.status NOT IN ('DRAFT','NEEDS_ATTENTION','VOID') LIMIT 1`, [userId, day.date]);
   if (fin.length) return { date: day.date, status: 200, body: { kept: true, reason: 'invoiced', legs: await storedLegsOf(q, userId, day.date) } };
   let frozen = null;   // a past day's stored legs, when it is being recomputed after an edit
+  let arrived = 0;     // today: legs already driven, kept at their stored minutes
+  if (!day.past) {
+    const { rows: done } = await q.query(
+      `SELECT l.origin_canon, l.destination_canon, l.minutes, l.km, l.source
+         FROM calendar_travel_legs l JOIN events e ON e.id = l.owner_event_id
+        WHERE l.user_id = $1 AND l.local_date = $2 AND ${arrivedSql('$3')}`, [userId, day.date, now.toISOString()]);
+    const held = new Map(done.map(r => [`${r.origin_canon}|${r.destination_canon}`, r]));
+    for (const l of day.legs) {
+      const f = held.get(`${l.originCanon}|${l.destinationCanon}`);
+      if (f) { l.minutes = Number(f.minutes); l.km = f.km == null ? null : Number(f.km); l.source = f.source; arrived += 1; }
+    }
+  }
   if (day.past) {
     // A past day keeps what was recorded — unless one of its events changed
     // since (a session moved, added or edited later): then it is recomputed
@@ -124,7 +146,7 @@ async function recordDay(q, userId, day) {
   }
   // Travel is divided across the whole day: every session's draft that day is recalculated.
   for (const id of owners) await q.query(`SELECT billing_flag_event_change_for($1, $2)`, [id, 'calendar travel minutes changed']);
-  return { date: day.date, status: 200, body: { recorded: day.legs.length } };
+  return { date: day.date, status: 200, body: arrived ? { recorded: day.legs.length, arrived } : { recorded: day.legs.length } };
 }
 
 /** What the calendar is told about a frozen leg (it draws minutes; km stay with billing). */
@@ -148,7 +170,7 @@ async function recordDays(pool, userId, days, now = new Date()) {
     try {
       await client.query('BEGIN');
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`ctl:${userId}:${v.date}`]);
-      const r = await recordDay(client, userId, v);
+      const r = await recordDay(client, userId, v, now);
       await client.query(r.status === 200 ? 'COMMIT' : 'ROLLBACK');
       results.push(r);
     } catch (e) {
@@ -181,16 +203,18 @@ async function loadForDays(q, keys) {
 
 /**
  * The frozen legs of a user's PAST days in [from, to] — what the calendar
- * shows for a day once it has ended (owner, 6 Dec 2026). Today and later are
+ * shows for a day once it has ended (owner, 6 Dec 2026) — plus today's legs
+ * already driven (owner, 12 Dec 2026). The rest of today and later days are
  * live and not returned. Returns { 'YYYY-MM-DD': [{ origin, destination, minutes, source }] }.
  */
 async function loadFrozen(q, userId, from, to, now = new Date()) {
   const today = perthDate(now);
   const { rows } = await q.query(
-    `SELECT to_char(local_date, 'YYYY-MM-DD') AS d, origin, destination, minutes, source
-       FROM calendar_travel_legs
-      WHERE user_id = $1 AND local_date BETWEEN $2::date AND $3::date AND local_date < $4::date
-      ORDER BY local_date, recorded_at`, [userId, from, to, today]);
+    `SELECT to_char(l.local_date, 'YYYY-MM-DD') AS d, l.origin, l.destination, l.minutes, l.source
+       FROM calendar_travel_legs l LEFT JOIN events e ON e.id = l.owner_event_id
+      WHERE l.user_id = $1 AND l.local_date BETWEEN $2::date AND $3::date
+        AND (l.local_date < $4::date OR (l.local_date = $4::date AND ${arrivedSql('$5')}))
+      ORDER BY l.local_date, l.recorded_at`, [userId, from, to, today, now.toISOString()]);
   const out = {};
   for (const r of rows) (out[r.d] = out[r.d] || []).push(legOut(r));
   return out;
