@@ -1,49 +1,54 @@
-# Nightly tracker audit — 12 December 2026
+# Nightly tracker audit — 13 December 2026
 
 ## 1. Status line
 
-**RAN** — 2026-12-12, 18:10 UTC. Commit audited: `5bcac10` (branch `develop`).
-13 features in the tracker, all checked.
+**RAN** — 2026-12-13, 18:10–18:46 UTC. Commit audited: `5bcac10` (branch
+`develop`). 13 features in the tracker, all checked.
 
-**Last audit: 2026-12-11, at the same commit (`5bcac10`).** Nothing has
-landed on `develop` since then — the real change window is **zero commits**.
-This session's bootstrap checked out a fresh `origin/develop` and so could
-not see `docs/qa/nightly/` on the never-merged `claude/nightly-audit`
-branch; it treated tonight as a first run and used a 14-day lookback
-instead of the true zero-commit window. That mistake is corrected here and
-in every feature folder — see §7. Last night's own brief flagged that the
-same mistake happened on 2026-12-10 too, so this is now a three-night streak
-of the same bootstrap bug; it needs a real fix, not another nightly
-correction.
+**Last audit: 2026-12-12, at the same commit (`5bcac10`).** Nothing has
+landed on `develop` since then — the real change window is, again, **zero
+commits**. This is the **fourth consecutive night** this has happened
+(2026-12-10, 11, 12, 13), and the **fourth consecutive night** this
+session's bootstrap checked out a fresh `origin/develop` and so could not
+see `docs/qa/nightly/` on the never-merged `claude/nightly-audit` branch on
+its own — it was caught and corrected before committing, the same way the
+three nights before it were (see §7 for why, and the still-unapplied fix).
+
+Today is Sunday UTC, so the **weekly deep run** also executed: the complete
+unit suite (6,547 tests) and the complete integration suite (2,237 tests).
+Both suites found exactly one failing file each, and both failures are
+assessed as artefacts of this sandbox, not app regressions — see §7 for the
+full reasoning. No other suite, targeted or complete, found anything new.
 
 | proven | tab-unproven | built-untested | needs-refinement | broken | untouched |
 |---|---|---|---|---|---|
 | 2 | 6 | 2 | 0 | 0 | 3 |
 
-Unchanged from 2026-12-11 — this is a quiet-night re-verification of
-unchanged code, not a review of new work. Every one of tonight's 13
-evidence labels was independently re-derived (fresh locate, guard-check and
-targeted test run) and matches last night's label exactly. No guard was
-found missing, no test failed, and no code errored on a syntax check.
+Unchanged from 2026-12-12. Every one of tonight's 13 evidence labels was
+independently re-derived (fresh locate, guard-check and targeted test run,
+by four parallel verification workers each given their own isolated test
+database) and matches last night's label exactly. No guard was found
+missing, and no targeted test for any of the 13 features failed.
 
 ## 2. Do this first
 
-Nothing is broken, and nothing in the tracker claims more than the code
-proves — every one of tonight's thirteen cards still sits at the tracker's
-earliest stage, "idea", even where the code is already built and tested. So
-there are no overclaiming cards to flag. The five items below are the ones
-where solid, tested backend code exists but nobody has actually looked at the
-screen in a browser recently — the highest-value gap tonight, because a
-passing test suite cannot tell you the page renders.
+Nothing is broken, and nothing in the tracker overclaims relative to the
+evidence — all 13 cards still sit at the tracker's earliest stage, "idea,"
+even where the code is already built and tested, which understates rather
+than overstates reality. So there are no overclaiming cards to flag, for
+the fourth night running. The five items below are unchanged from the last
+two nights: solid, tested backend code with nobody having actually looked
+at the screen in a browser recently.
 
 1. **Calendar / booking (Portal–Splose–Outlook sync).** Scheduling, travel
-   time, and the two-way Splose match are built and pass well over 200 tests,
-   but the only browser check on record predates this area's heaviest recent
-   rework by more than four months.
-2. **Onboarding — admin journey board.** The Letter of Offer and the dynamic
-   employee contract are built and fully tested, but the admin-facing journey
-   board itself has never been checked in a browser, and the planned
-   SharePoint write-path doesn't exist yet.
+   time, and the two-way Splose match are built and pass 827 unit + 172
+   integration tests, but the only browser check on record is dated
+   2026-08-01 — now 4.5 months stale, predating this subsystem's heaviest
+   recent rework.
+2. **Onboarding — admin journey board.** The Letter of Offer and the
+   dynamic employee contract are built and fully tested, but the
+   admin-facing journey board itself has never been checked in a browser,
+   and the planned SharePoint write-path doesn't exist yet.
 3. **Mobile Case Noting pilot.** The dictation → AI summary → save-to-portal
    backend is built, properly secured, and fully tested, but the on-device
    screens live in a separate app this audit cannot see — someone needs to
@@ -61,18 +66,18 @@ passing test suite cannot tell you the page renders.
 | Feature | Tracker stage | Evidence label | Reason | Tests run |
 |---|---|---|---|---|
 | Portal Onboarding Workflow | idea | tab-unproven | Letter of Offer + contract built & tested; journey board + SharePoint path unproven | 118 unit + 59 integration, all pass |
-| Automated Reminders | idea | untouched | Client-reminder send never started; bundled Snapshot sub-task already built | Snapshot: 5 unit + 9 integration, all pass |
-| Professional Development | idea | built-untested | Two CPD systems; Resource Hub's tested, My Profile's has zero test coverage | Resource Hub: 33 integration pass; My Profile CPD: none |
+| Automated Reminders | idea | untouched (reminders) / tab-unproven (Snapshot) | Client-reminder send never started; bundled Snapshot sub-task already built | 5 unit + 9 integration, all pass |
+| Professional Development | idea | built-untested | Two CPD systems; Resource Hub's tested, My Profile's has zero test coverage | Resource Hub: 123 unit + 33 integration pass; My Profile CPD: none |
 | Report Templates | idea | tab-unproven | FCA/Letter/Agreement Form built & tested; never opened in a browser | 626 unit + 123 integration, all pass |
-| Portal–Splose–Outlook Integration | idea | tab-unproven | Scheduling/sync built & tested; only browser proof is 4+ months stale | 210 unit + 72 integration, all pass |
+| Portal–Splose–Outlook Integration | idea | tab-unproven | Scheduling/sync built & tested; only browser proof is 4.5 months stale | 827 unit + 172 integration, all pass |
 | Xero Integration Works | idea | tab-unproven | Finance/payroll backend built & tested; dashboard & payroll screen unproven | 79 unit + 39 integration, all pass |
-| Update Opal Docs Register | idea | untouched | Confirmed non-coding SharePoint/Excel task — nothing to locate | none applicable |
-| Password Master Document | idea | untouched | Confirmed OneDrive-document task — nothing to locate | none applicable |
+| Update Opal Docs Register | idea | untouched | Confirmed non-coding SharePoint/Excel task — re-checked, still nothing to locate | none applicable |
+| Password Master Document | idea | untouched | Confirmed OneDrive-document task — re-checked, still nothing to locate | none applicable |
 | Interactive Assessments | idea | tab-unproven | WHODAS 2.0 built & tested; catalogue never opened in a browser | 399 unit + 81 integration, all pass |
-| Employee Personal Page (My Profile) | idea | built-untested | Documents/credentials tested; leave/CPD approval has zero tests | 81 unit + 25 integration pass (none cover approval) |
+| Employee Personal Page (My Profile) | idea | built-untested | Documents/credentials tested; leave/CPD approval has zero tests | 70 unit + 25 integration pass (none cover approval) |
 | Inductions | idea | **proven** | Builder, AI helper, learner/Splose dashboards built, tested, E2E-proven | 271 unit + 68 integration pass; `tutorials.spec.js` |
 | Clinical resources | idea | **proven** | Resource Hub & clinical pipeline built, tested, browser-proven | 398 unit + 168 integration pass; E2E + QA log |
-| Opa Mobile Companion | idea | tab-unproven | Case-noting/calendar backend built & tested; on-device pilot unproven | 170 unit + 3 integration, all pass |
+| Opa Mobile Companion | idea | tab-unproven | Case-noting/calendar backend built & tested; on-device pilot unproven | 190 unit + 34 integration, all pass |
 
 ## 4. Prompts for the morning
 
@@ -82,10 +87,11 @@ passing test suite cannot tell you the page renders.
 Walk through booking a session, confirming travel time, triggering the
 "changes saved but not synced" indicator, and checking the Splose two-way
 match, as a therapist on staging. Located files: backend/splose-sync-routes.js,
-sync-settings-routes.js, splose-draft-sync.js, outlook-oauth.js,
-frontend/current/splose-sync.js, sync-settings.js, travel.js. Log a fresh,
-dated entry in docs/qa/BROWSER_QA_RESULTS.md. Done means: that log entry
-exists and is dated this week.
+sync-settings-routes.js, splose-link-routes.js, travel-sync-routes.js,
+travel-routes.js, calendar-routes.js, block-review-routes.js,
+outlook-oauth.js, frontend/current/splose-sync.js, sync-settings.js,
+travel.js. Log a fresh, dated entry in docs/qa/BROWSER_QA_RESULTS.md.
+Done means: that log entry exists and is dated this week.
 ```
 
 **2. Onboarding admin journey board**
@@ -131,11 +137,17 @@ docs/qa/BROWSER_QA_RESULTS.md.
 
 ## 5. Ideas without a start
 
-No feature folder is new tonight — all 13 already existed from prior nights
-(see §1 and §7; this session's bootstrap just couldn't see them at first).
-Every `STATUS.md` was rewritten tonight as usual, from an independent
-re-check; none of the 13 evidence labels changed from 2026-12-11, and no
-`START.md` changed in substance.
+No feature folder is new tonight — all 13 already existed from prior nights.
+Every `STATUS.md` was rewritten tonight from an independent re-check (fresh
+locate, guard-check, and test run by one of four parallel workers); none of
+the 13 evidence labels changed from 2026-12-12. One `START.md`
+(`portal-splose-outlook-integration-works`) was updated in substance
+tonight — not because the label changed, but because tonight's independent
+re-locate found three route files (`travel-routes.js`, `calendar-routes.js`,
+`block-review-routes.js`) that previous nights' "Where it lives today" list
+had missed, and the test counts it cites (58 unit suites / 827 tests, 16
+integration suites / 172 tests) are larger than previously recorded as a
+result. No other `START.md` changed in substance.
 
 Two folders have a `START.md` that is not a coding starting point at all,
 because the idea itself isn't portal code (unchanged from previous nights):
@@ -148,102 +160,88 @@ because the idea itself isn't portal code (unchanged from previous nights):
 
 ## 6. What changed since last audit
 
-**Nothing.** Last audit was 2026-12-11 at commit `5bcac10`; tonight's audit
-is also at `5bcac10`. Zero commits have landed on `develop` since then.
+**Nothing.** Last audit was 2026-12-12 at commit `5bcac10`; tonight's audit
+is also at `5bcac10`. Zero commits have landed on `develop` since then —
+confirmed directly tonight (`git log 5bcac10..origin/develop -- backend
+frontend/current` returns nothing), not inferred after the fact.
 
-The analysis below used a 14-day lookback (2026-11-28 to 2026-12-12, 237
-commits touching `backend/` or `frontend/current/`) because tonight's
-session believed — wrongly, see §1/§7 — that no prior audit existed. It is
-kept here as useful background on what has landed recently, but none of it
-is "since last audit": all 237 commits predate or are part of the code both
-last night's and tonight's audit already examined.
-
-**By subsystem, grouped (background, not new-since-last-night):**
-- **Invoicing & billing** — by far the largest share of the window: invoice
-  lifecycle (revert, bulk send, manual paid/cancel), the G1–G4 "addons" fix
-  series, split-screen invoicing, travel/km handling, calendar billing-status
-  icons, "Needs attention" fixes. **No tracker feature covers this area at
-  all** — it is under active, heavy development with no card tracking it.
-- **Calendar** — drag-to-create, multi-day event spans, event panel fixes,
-  cancel-vs-delete. Ties into the Splose/Outlook card's "Multi Calendar
-  Rules" task.
-- **Splose sync** — draft sync, activity sync, case-chooser display fix.
-  Ties into Portal–Splose–Outlook Integration Works.
-- **Onboarding** — professional-applicant emails, onboarding pack/journey
-  routes. Ties into Portal Onboarding Workflow, and incidentally touched
-  `onboarding-induction.js` (Inductions).
-- **Xero** — one fix, requesting granular OAuth scopes. Ties into Xero
-  Integration Works.
-- **Outlook** — a title-guard fix for cancelled sessions. Ties into
-  Portal–Splose–Outlook Integration Works.
-
-No commits in the window touched Clinical resources, Report Templates (until
-one scoping commit, see below), Interactive Assessments (same), Employee
-Personal Page, Professional Development, Automated Reminders, or Opa Mobile
-Companion's case-noting path, other than the single caseload-scoping commit
-`feea32e` which touched `fca-routes.js`, `letter-routes.js`,
-`templates-routes.js`, `whodas-routes.js`, and `assessments-routes.js`
-together, and three commits (`37c1211`, `59e2afa`, `ff735c7`) touching the
-mobile case-noting backend.
-
-**Flag for the team:** the Invoicing & Billing subsystem has had ~150+ of
-this window's 237 commits and no tracker card. If this audit should be
-checking it nightly too, it needs a feature card; right now it is invisible
-to this process.
+For background on what landed in the preceding weeks, see
+`docs/qa/nightly/2026-12-12.md` §6 (a 14-day/237-commit summary by
+subsystem) — nothing in it is "since last audit," and nothing about it has
+changed since last night. The standing flag from that summary still
+applies: **the Invoicing & Billing subsystem has had the large majority of
+recent development activity and has no tracker feature at all** — it is
+invisible to this nightly process unless someone adds a card for it.
 
 ## 7. Technical detail
 
-**Recurring bootstrap bug — needs a real fix.** This session's bootstrap
-instructions (from the scheduled task, not from `PROMPT.md` itself) ran
-`git fetch origin develop` then `git checkout -B nightly-audit-work
-origin/develop` before reading `PROMPT.md`. Because the nightly audit's
-output lives only on the never-merged `claude/nightly-audit` branch (the
-PR is never merged, per the hard limits), checking out a fresh `develop`
-makes `docs/qa/nightly/` look empty, so Setup step 5 ("note the last audit
-date") finds nothing and the session wrongly treats every night as a first
-run with a 14-day lookback. 2026-12-11's brief reports hitting this same
-bug and self-correcting it after the fact ("this session made the same
-mistake as every night before it"); today's run is now a known third
-occurrence (2026-12-10, 2026-12-11, 2026-12-12). This time it was caught
-and corrected before commit (see §1, §5, §6, and the correction note added
-to the top of every feature's `STATUS.md`) by fetching
-`origin/claude/nightly-audit` directly and comparing commit hashes, rather
-than trusting the `develop`-only checkout. **Recommended real fix:** the
-scheduled task's bootstrap should check out (or at least fetch and diff
-against) `origin/claude/nightly-audit`'s `docs/qa/nightly/` tree — not
-`origin/develop` — before Setup step 5 runs, or step 5 itself should
-explicitly fetch that branch rather than assuming the current working tree
-has the prior history. All 27 historical dated briefs (2026-11-15 through
-2026-12-11) were restored into this commit from `origin/claude/nightly-audit`
-so they are not lost to the force-push in §Deliver.
+**Recurring bootstrap bug — now a fourth consecutive occurrence, still not
+fixed.** The scheduled task that runs this audit (not `PROMPT.md` itself)
+hard-codes `git fetch origin develop` then `git checkout -B
+nightly-audit-work origin/develop` before `PROMPT.md`'s Setup step 5 ("note
+the last audit date") ever runs. Because this audit's own output lives only
+on the never-merged `claude/nightly-audit` branch (the pull request is never
+merged, per the hard limits), a fresh `develop` checkout makes
+`docs/qa/nightly/` look empty every single night, and step 5 wrongly
+concludes it's a first run. This happened on 2026-12-10, 11, 12, and again
+tonight. Each night it has been caught and corrected before committing by
+fetching `origin/claude/nightly-audit` directly and diffing commit hashes
+rather than trusting the fresh checkout — including tonight, where this
+session fetched and restored the real `docs/qa/nightly/` tree from that
+branch before doing anything else. **This session cannot fix its own
+scheduled-task bootstrap** — that prompt lives in the trigger configuration
+(`trig_01S41Nn6sk6e6PBg2GhijRaa`), not in this repository, so a human needs
+to either (a) change the trigger's stored bootstrap step to check out or at
+least fetch `origin/claude/nightly-audit` before Setup step 5, or (b) merge
+`claude/nightly-audit`'s `docs/qa/nightly/` history into `develop` so a
+fresh checkout actually has it. Recommending this for a fourth time.
 
-**Setup.** PostgreSQL was found stopped and was started
-(`service postgresql start`) before any test ran. `backend/node_modules`
-was already present. Tracker snapshot pulled via
-`NODE_USE_ENV_PROXY=1 SUPABASE_URL=$SUPABASE_URL node
+**Setup.** `backend/node_modules` and PostgreSQL were already in place
+(verified, not started/installed by this session). Tracker snapshot pulled
+via `NODE_USE_ENV_PROXY=1 SUPABASE_URL=$SUPABASE_URL node
 ../scripts/nightly-audit/fetch-tracker.mjs /tmp/tracker.json` — 13 features,
 19 tasks.
 
-**Verification work was split across four parallel sub-agents**, each taking
-3–4 features through the full locate → guard-check → targeted-test →
-classify → compare sequence and writing their own `STATUS.md`/`START.md`
-files. No complete suite (`npm test`, `npm run test:integration`,
-`npm run test:e2e:local`) was run anywhere — today is Saturday UTC, not the
-Sunday weekly deep-run night.
+**Verification work was split across four parallel sub-agents**, each
+taking 3–4 features through the full locate → guard-check → targeted-test →
+classify → compare sequence and rewriting their own `STATUS.md` files. Each
+worker used its own isolated integration-test database
+(`therapy_scheduler_auditA_test` through `..._auditD_test`, per
+2026-12-12's recommendation) and no cross-run collisions occurred this time.
 
-**Concurrency caveat.** PROMPT.md's example integration command hard-codes
-`DB_NAME=therapy_scheduler_audit`. Running that literally from four parallel
-sub-agents at once caused at least one observed spurious integration-test
-failure (a 401 from a cross-run truncate colliding with another sub-agent's
-test, on `resource-hub-r2.itest.js`) that cleared cleanly on an immediate,
-isolated re-run. Two sub-agents worked around this by suffixing their own
-`DB_NAME` (e.g. `therapy_scheduler_auditg2`, `..._g3`); all integration
-results reported above are the clean, isolated re-run results, not the first
-colliding run. **Recommendation for future nightly runs:** either run
-verification serially, or give each parallel worker its own `DB_NAME` suffix
-from the start, rather than the shared literal name in the PROMPT.md example.
+**Weekly deep run (today is Sunday UTC).** Ran `npm test` (complete unit
+suite) and `DB_PASSWORD=audit npm run test:integration` (complete
+integration suite) once each, as required on Sundays only:
 
-**Other things noted, not escalated:**
+- Unit: **260 suites passed, 1 failed, 261 total; 6,534 tests passed, 1
+  failed, 12 skipped, 6,547 total.** The one failure is in
+  `tests/onboarding-document-reader.test.js`, which cannot resolve the
+  `@tesseract.js-data/eng` package even though it is declared in
+  `package.json`/`package-lock.json`. This looks like a missing optional
+  OCR-language-data package in this sandbox's `node_modules` rather than a
+  code defect — it is not escalated to `broken` for the Portal Onboarding
+  Workflow feature it belongs to, but a human should confirm this passes on
+  a real install (it is not something this audit can install itself; `npm
+  ci`/`npm install` are off-limits here).
+- Integration: **108 suites passed, 1 failed, 109 total; 2,236 tests
+  passed, 1 failed, 2,237 total.** The one failure is
+  `tests/integration/readonly-and-hardening.itest.js`, test "D-6/D-7:
+  storage failure behaviour... write failure → 5xx with NO orphaned row" —
+  it `chmod`s a directory to `0o755` to simulate a storage write failure and
+  expects a 5xx, but gets `201`. This sandbox's Node process runs as `root`
+  (confirmed with `id`), and Unix permission bits don't restrict root, so
+  the test's failure-injection technique can't actually block the write
+  here. This reads as a sandbox-environment limitation, not a real app
+  defect — but this audit did not have a non-root user available to confirm
+  that by re-running the test as one, so it is reported plainly rather than
+  waved away; a human should re-check it on CI or staging, where the
+  process does not run as root.
+
+No other complete-suite failure, and no targeted test for any of the 13
+tracker features failed tonight.
+
+**Other things noted, not escalated (carried forward from 2026-12-12,
+re-checked tonight and still true):**
 - Automated Reminders' tracker checklist ticks "Create minimise function on
   snapshot" as done, but no minimise control exists in
   `frontend/current/reports.js` or its modal markup — only a close button.
@@ -259,11 +257,10 @@ from the start, rather than the shared literal name in the PROMPT.md example.
 features posted, 0 already posted tonight, brief posted`.
 
 **Open questions for the team:**
-- The nightly audit's bootstrap needs a real fix so it stops losing its own
-  history every night (see the recurring-bug note above) — worth a short
-  task to change the scheduled task's bootstrap or `PROMPT.md` Setup step.
-- Should Invoicing & Billing get its own tracker card, given the volume of
-  work already landing there?
-- For Password Master Document: should this become an in-portal credential
-  vault (CRITICAL-level, since it would store login secrets), or stay a
-  OneDrive document indefinitely?
+1. Should the scheduled task's bootstrap be fixed per the note above, so a
+   fifth consecutive night of this doesn't happen?
+2. Should Invoicing & Billing get a tracker card, given it's the busiest
+   area of the codebase and currently has none?
+3. Password Master Document and Update Opal Docs Register: both ready for a
+   human decision on whether either becomes in-portal work (the former would
+   then be CRITICAL-level, as a credential vault).
