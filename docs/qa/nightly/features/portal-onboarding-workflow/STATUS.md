@@ -54,10 +54,20 @@ about — nobody has opened that board in a browser and confirmed it works.
 This matches the finding independently reached the night before
 (2026-12-14) — re-verified tonight, not taken on faith.
 
+## Also not located (confirmed tonight after merging in 2026-12-14's finding)
+
+**No SharePoint write-path.** `grep -i sharepoint backend/onboarding-*.js`
+returns nothing. Stage 2's own task text asks for final documents to be
+stored "in both SharePoint and the portal" — only the portal side exists
+in code.
+
 ## Open tasks from the tracker
 
 - Stage 1 (Letter of Offer) — todo
-- Stage 2 (final documents + dynamic employee contract) — todo
+- Stage 2 (final documents + dynamic employee contract) — todo. The
+  dynamic-contract part is built and tested (`onboarding-contract-docx.js`
+  reads the Letter of Offer's own computed remuneration); the SharePoint
+  storage part is not built at all (see above).
 - stage 3 — todo, no description recorded
 
 ## Disagreement

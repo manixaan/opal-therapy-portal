@@ -263,11 +263,30 @@ to plain `tab-unproven`, consistent with the prior night's conclusion.
 Every other label this session reached independently matched the prior
 night's, which is some confidence they're not both wrong in the same way.
 
-**The write-back to the tracker (§ below) was posted once, after these
-corrections, with the right labels — not posted twice with wrong-then-right
-content.** The branch was then rebuilt correctly: this session's
-genuinely-fresh files (all 13 `STATUS.md`/`START.md`, the dated brief,
-`LATEST.md`, `features/README.md`) were merged with the real
+**Merging in the real history also surfaced three more precise findings
+from the 2026-12-14 session that this session's independent re-check
+hadn't found, and has now verified and folded in:**
+
+1. "Professional Development" actually covers **two separate, unrelated
+   CPD systems** — My Profile CPD (untested approval gate, as above) and
+   Resource Hub CPD (`backend/resource-hub-r2-routes.js`'s `cpd_eligible`/
+   `cpd_hours` fields on learning resources, which **is** fully tested).
+   Confirmed in source tonight. See that feature's `STATUS.md`.
+2. `canApprove()` in `backend/profile-routes.js` is `user?.role === 'owner'`
+   — literally **owner-only**, not "owner/admin" as this session's first
+   pass said. Confirmed by reading the source. Doesn't change any label,
+   just the precision of who the untested gate is meant to stop.
+3. Portal Onboarding Workflow's Stage 2 asks for final documents to be
+   stored "in both SharePoint and the portal" — **no SharePoint write-path
+   exists in code at all** (`grep -i sharepoint backend/onboarding-*.js`
+   returns nothing). Confirmed tonight; added to that feature's
+   `STATUS.md` as an explicit gap.
+
+The write-back to the tracker (§ below) was posted **twice** tonight — see
+that section for exactly what that means for the tracker's activity feed.
+The branch was then rebuilt correctly: this session's genuinely-fresh
+files (all 13 `STATUS.md`/`START.md`, the dated brief, `LATEST.md`,
+`features/README.md`) were merged with the real
 `origin/claude/nightly-audit` history via `git merge`, keeping tonight's
 content for every path both sides touched and letting all 30 prior dated
 briefs come in untouched. No history was lost.

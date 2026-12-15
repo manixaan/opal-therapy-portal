@@ -10,10 +10,12 @@
 
 ## Located files
 
-- `backend/profile-routes.js` — `requireAuth` on every route; owner/admin
-  approve actions (leave, CPD, credential verify) are gated by an inline
-  `canApprove(req.user)` helper rather than a `requireRole` middleware —
-  the code looks correct by inspection, but see below for why that alone
+- `backend/profile-routes.js` — `requireAuth` on every route; approve
+  actions (leave, CPD, credential verify) are gated by an inline
+  `canApprove(req.user)` helper rather than a `requireRole` middleware.
+  **Precision check tonight:** `canApprove()` is `user?.role === 'owner'`
+  — literally owner-only; an admin does not pass this gate either. The
+  code looks correct by inspection, but see below for why that alone
   isn't enough to call it proven.
 - `frontend/current/profile.js`; PROFILE TAB banner (`mockup_v3.html:4701`)
 
