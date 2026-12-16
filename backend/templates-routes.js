@@ -225,6 +225,7 @@ async function loadState(req, row, { fresh = false } = {}) {
   // Attachments ride on the state so compose, export and the serialiser all
   // see the same list without a second lookup.
   state.appendices = await appendices.listAppendices(row.id);
+  state.headings = await catalogue.readHeadings(template);
   return state;
 }
 
@@ -325,6 +326,67 @@ function sectionsDescriptor(template, row, hasAppendices = false) {
   return templateRows;
 }
 
+/**
+ * The whole outline the document prints: every section AND every subheading
+ * inside it, in reading order, with this document's own names, sizes, order
+ * and removals applied. Null for templates that do not offer it.
+ */
+function outlineDescriptor(template, row, sections, headings) {
+  if (!sections || !headings) return null;
+  const stored = (row.sections && row.sections.outline) || {};
+  const titles = stored.titles || {};
+  const levels = stored.levels || {};
+  const removed = new Set(stored.removed || []);
+  const rank = new Map((stored.order || []).map((k, i) => [k, i]));
+  const sectionByTag = new Map(sections.map((s) => [s.tag, s]));
+  const headingByKey = new Map(headings.map((h) => [h.key, h]));
+  const customs = sections.filter((s) => s.custom);
+
+  const rowFor = (key) => {
+    const h = headingByKey.get(key);
+    const s = sectionByTag.get(key);
+    const defaultTitle = h ? h.title : s.title;
+    const base = s || {
+      tag: key, label: h.title, description: '', parent: h.parent, custom: false, required: false,
+      included: !removed.has(key), headingLevel: levels[key] || null,
+    };
+    return {
+      ...base,
+      kind: s ? 'section' : 'heading',
+      title: titles[key] || defaultTitle,
+      defaultTitle,
+      defaultLevel: h ? h.level : s.defaultLevel,
+    };
+  };
+
+  const out = [];
+  (function walk(parent) {
+    // The master's own sequence of what sits directly inside `parent`.
+    const keys = headings
+      .filter((h) => (h.own ? (sectionByTag.get(h.key) || {}).parent || null : h.parent) === parent
+        && (!h.own || sectionByTag.has(h.key)))
+      .map((h) => h.key);
+    let ordered;
+    if (parent !== null && rank.size) {
+      const slots = keys.filter((k) => rank.has(k)).sort((a, b) => rank.get(a) - rank.get(b));
+      ordered = keys.map((k) => (rank.has(k) ? slots.shift() : k));
+    } else {
+      // No combined order stored: sections trade places with sections only,
+      // exactly as the composer does it. `sections` already carries that order.
+      const slots = sections.filter((s) => keys.includes(s.tag)).map((s) => s.tag);
+      ordered = keys.map((k) => (sectionByTag.has(k) ? slots.shift() : k));
+    }
+    for (const key of ordered) {
+      out.push(rowFor(key));
+      if (sectionByTag.has(key)) walk(key);
+    }
+    if (parent !== null && parent === customAnchorParent(template)) {
+      out.push(...customs.map((c) => ({ ...c, kind: 'section', defaultTitle: c.title })));
+    }
+  }(null));
+  return out;
+}
+
 /** The wire shape of a document instance. */
 function serialiseDocument(state) {
   const { template, row, scalarData, scalarSources, missingFields } = state;
@@ -359,6 +421,7 @@ function serialiseDocument(state) {
     // Present only for templates whose structure the editor may shape; null
     // elsewhere so the frontend renders no section panel.
     sections,
+    outline: outlineDescriptor(template, row, sections, state.headings),
     // Whether this template prints attached PDFs in an Appendices section.
     appendicesSupported: Boolean(template.appendices),
     // Supporting material attached to this document, in appendix order.
@@ -367,6 +430,7 @@ function serialiseDocument(state) {
     // Where clinician-created sections render: the section that hosts the
     // master's custom anchor. Supplied by the server so the frontend never
     // carries a binding identifier of its own.
+    appendixParent: template.appendices ? appendices.APPENDICES_SECTION_TAG : null,
     customParent: template.sectionCatalogue ? customAnchorParent(template) : null,
   };
 }
@@ -381,7 +445,7 @@ function serialiseDocument(state) {
  *
  * @returns {{ ok: true, value: object|null } | { ok: false, error, message }}
  */
-function validateSections(template, body) {
+function validateSections(template, body, headings = null) {
   if (body === null) return { ok: true, value: null };   // back to the default
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: 'invalid_sections', message: 'Sections must be an object.' };
@@ -485,6 +549,41 @@ function validateSections(template, body) {
     }
   }
 
+  // The subheading outline. Same rule as sections: an unknown heading is a
+  // 400 with the reason, never quietly dropped.
+  let outline = null;
+  if (body.outline !== undefined) {
+    const raw = body.outline;
+    const isMap = (v) => v && typeof v === 'object' && !Array.isArray(v);
+    if (!headings || !isMap(raw)) {
+      return { ok: false, error: 'invalid_sections', message: 'This template has no editable headings.' };
+    }
+    const byKey = new Map(headings.map((h) => [h.key, h]));
+    const asked = [
+      ...(Array.isArray(raw.order) ? raw.order : []), ...(Array.isArray(raw.removed) ? raw.removed : []),
+      ...Object.keys(isMap(raw.titles) ? raw.titles : {}), ...Object.keys(isMap(raw.levels) ? raw.levels : {}),
+    ];
+    const unknown = asked.find((k) => !byKey.has(k));
+    if (unknown !== undefined) {
+      return { ok: false, error: 'unknown_heading', message: `This template has no heading named ${String(unknown).slice(0, 80)}.` };
+    }
+    const unique = (v) => [...new Set(Array.isArray(v) ? v : [])];
+    outline = {
+      order: unique(raw.order), removed: unique(raw.removed).filter((k) => !byKey.get(k).own), titles: {}, levels: {},
+    };
+    for (const [k, v] of Object.entries(isMap(raw.titles) ? raw.titles : {})) {
+      const title = str(v, cat.MAX_CUSTOM_TITLE_CHARS);
+      if (title && title !== byKey.get(k).title) outline.titles[k] = title;   // blank = the master's wording
+    }
+    for (const [k, v] of Object.entries(isMap(raw.levels) ? raw.levels : {})) {
+      if (v === null) continue;
+      if (![1, 2, 3].includes(Number(v))) {
+        return { ok: false, error: 'invalid_sections', message: 'Heading level must be 1, 2 or 3.' };
+      }
+      outline.levels[k] = Number(v);
+    }
+  }
+
   // A field the client did not send stays null here; the PATCH handler keeps
   // the stored value for it, so saving a heading level cannot silently reset
   // the section selection (and vice versa).
@@ -495,8 +594,37 @@ function validateSections(template, body) {
       order: order.tags,
       custom: body.custom !== undefined ? custom : null,
       levels: body.levels !== undefined ? levels : null,
+      outline,
     },
   };
+}
+
+/**
+ * The sections a request asks for, laid over what the document already holds.
+ * One function for the save and the draft preview, so a draft can only ever
+ * show what a save would store.
+ */
+async function mergeSections(template, row, body) {
+  const checked = validateSections(template, body, await catalogue.readHeadings(template));
+  if (!checked.ok) return checked;
+  if (checked.value === null) return { ok: true, sections: null };   // back to the master's default
+  // Field-wise merge: an omitted field keeps what the document already
+  // holds, so one panel's save cannot reset another's.
+  const prior = (row.sections && typeof row.sections === 'object') ? row.sections : {};
+  const allTags = template.sectionCatalogue.SECTIONS.map((s) => s.tag);
+  // The master's own default selection — a section that starts removed
+  // (a fifth goal slot) must not appear because only the order changed.
+  const defaultTags = template.sectionCatalogue.SECTIONS
+    .filter((s) => s.defaultSelected !== false).map((s) => s.tag);
+  const sections = {
+    selected: checked.value.selected ?? prior.selected ?? defaultTags,
+    order: checked.value.order ?? prior.order ?? allTags,
+    custom: checked.value.custom ?? prior.custom ?? [],
+    levels: checked.value.levels ?? prior.levels ?? {},
+  };
+  const outline = checked.value.outline ?? prior.outline;
+  if (outline) sections.outline = outline;
+  return { ok: true, sections };
 }
 
 // ── Catalogue ────────────────────────────────────────────────────────────────
@@ -673,28 +801,9 @@ router.patch('/api/templates/documents/:id', requireTemplateWrite, safe(async (r
   // exists to tell the user, not to be the only guard.
   let sections = row.sections || null;
   if (req.body?.sections !== undefined) {
-    const checked = validateSections(template, req.body.sections);
-    if (!checked.ok) {
-      return res.status(400).json({ error: checked.error, message: checked.message });
-    }
-    if (checked.value === null) {
-      sections = null;                            // back to the master's default
-    } else {
-      // Field-wise merge: an omitted field keeps what the document already
-      // holds, so one panel's save cannot reset another's.
-      const prior = (row.sections && typeof row.sections === 'object') ? row.sections : {};
-      const allTags = template.sectionCatalogue.SECTIONS.map((s) => s.tag);
-      // The master's own default selection — a section that starts removed
-      // (a fifth goal slot) must not appear because only the order changed.
-      const defaultTags = template.sectionCatalogue.SECTIONS
-        .filter((s) => s.defaultSelected !== false).map((s) => s.tag);
-      sections = {
-        selected: checked.value.selected ?? prior.selected ?? defaultTags,
-        order: checked.value.order ?? prior.order ?? allTags,
-        custom: checked.value.custom ?? prior.custom ?? [],
-        levels: checked.value.levels ?? prior.levels ?? {},
-      };
-    }
+    const merged = await mergeSections(template, row, req.body.sections);
+    if (!merged.ok) return res.status(400).json({ error: merged.error, message: merged.message });
+    sections = merged.sections;
   }
 
   // Write ONLY the columns this request carried. Two saves can overlap — the
@@ -802,6 +911,11 @@ router.post('/api/templates/documents/:id/preview.docx', requireTemplateWrite, s
     const merged = mergeFieldValues(template, row.field_values, req.body.fieldValues);
     if (!merged.ok) return res.status(merged.status).json(merged.body);
     draft = { ...row, field_values: merged.values };
+  }
+  if (req.body?.sections !== undefined) {
+    const merged = await mergeSections(template, row, req.body.sections);
+    if (!merged.ok) return res.status(400).json({ error: merged.error, message: merged.message });
+    draft = { ...draft, sections: merged.sections };
   }
   return sendPreview(req, res, draft);
 }));

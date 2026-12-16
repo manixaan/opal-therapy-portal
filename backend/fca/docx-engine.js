@@ -96,6 +96,7 @@
  */
 
 const JSZip = require('jszip');
+const { indexHeadings, applyOutline } = require('./heading-outline');
 const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
 
 const {
@@ -999,6 +1000,10 @@ async function composeDocx({ templateBuffer, manifest, options = FCA_OPTIONS }) 
 
   const docDoc = parts.get('word/document.xml');
 
+  // Subheadings are identified by the master's own wording, so they are found
+  // before any pass below can change it.
+  const headingIndex = manifest.outline ? indexHeadings(docDoc) : null;
+
   // ── Optional-line cleanup, BEFORE anything is populated ───────────────────
   // A tag listed here takes its whole paragraph with it, label and all, when
   // its value is absent OR when the therapist has excluded it — a naked "CC:"
@@ -1053,6 +1058,7 @@ async function composeDocx({ templateBuffer, manifest, options = FCA_OPTIONS }) 
     if (s && s.tag && Number.isFinite(s.headingLevel)) levelByTag.set(s.tag, s.headingLevel);
   }
   const restyledHeadings = applyHeadingLevels(docDoc, levelByTag, warnings);
+  if (headingIndex) applyOutline(headingIndex, manifest.outline);
 
   // ── Scalars, across every part that carries controls ──────────────────────
   // Deliberately BEFORE the TOC rebuild: the cover-page title is a heading

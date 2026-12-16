@@ -34,8 +34,11 @@
 
 const fs = require('fs');
 const path = require('path');
+const JSZip = require('jszip');
+const { DOMParser } = require('@xmldom/xmldom');
 
 const fcaMap = require('../fca/template-map');
+const { indexHeadings } = require('../fca/heading-outline');
 const letterMap = require('../fca/letter-template-map');
 const saMap = require('./service-agreement-map');
 const supportLetterMap = require('./support-letter-map');
@@ -255,6 +258,7 @@ const TEMPLATES = [
     // shape before export: preview, drop a section, restore it, reorder
     // among siblings. Nothing is required here — see the catalogue's note.
     sectionCatalogue: TEMPLATE_FCA_SECTION_CATALOGUE,
+    headingOutline: true,
     customAnchorParent: 'OPAL_SECTION_ASSESSMENT_RESULTS',
     appendices: true,
     filenameStem: 'Functional-Capacity-Assessment',
@@ -283,6 +287,25 @@ function readMaster(template) {
   const key = template.file;
   if (!masterCache.has(key)) masterCache.set(key, fs.readFileSync(key));
   return masterCache.get(key);
+}
+
+/**
+ * Every heading the master prints inside its sections, or null for a template
+ * whose headings the editor does not offer. Read from the master itself, so
+ * the editor's outline cannot list a heading the document does not have.
+ */
+const headingCache = new Map();
+async function readHeadings(template) {
+  if (!template.headingOutline) return null;
+  if (!headingCache.has(template.file)) {
+    headingCache.set(template.file, (async () => {
+      const zip = await JSZip.loadAsync(readMaster(template));
+      const xml = await zip.file('word/document.xml').async('string');
+      return indexHeadings(new DOMParser().parseFromString(xml, 'text/xml'))
+        .map(({ key, parent, title, level, own }) => ({ key, parent, title, level, own }));
+    })());
+  }
+  return headingCache.get(template.file);
 }
 
 // ── The portal's view of a template's fields ─────────────────────────────────
@@ -332,6 +355,7 @@ module.exports = {
   TEMPLATE_IDS,
   getTemplate,
   readMaster,
+  readHeadings,
   fieldSpec,
   listTemplates,
   groupFor,

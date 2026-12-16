@@ -826,7 +826,7 @@ describe('changed assets are cache-busted', () => {
       // drag-to-reorder, multi-article A4 pagination fix. css 5: the
       // stepper and outline styles.
       // 8: the toast wrapper forwards kind; failures pass 'warn' (10 Oct 2026).
-      ['templates.js', 10], ['templates.css', 9],
+      ['templates.js', 11], ['templates.css', 10],
       // 1: day / night mode — theme.js stamps data-theme before first paint
       // (auto follows the clock), theme.css re-values the shell tokens.
       // css 5: month chips take the category colour by night too (14 Nov 2026).

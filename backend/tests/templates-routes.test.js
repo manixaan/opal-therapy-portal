@@ -444,6 +444,57 @@ describe('a document instance cannot be used to write arbitrary content', () => 
     expect(stored.levels).toEqual({ OPAL_SECTION_DOMAIN_MOBILITY: 1 });
   });
 
+  test('the outline lists every subheading, with this document’s own names, sizes and order', async () => {
+    const agent = await loginAs(THERAPIST);
+    const info = 'OPAL_SECTION_PARTICIPANT_INFORMATION';
+    const goals = `${info}/participant-goals`;
+    const background = `${info}/background-information`;
+    const outline = {
+      order: [goals, background], removed: [`${info}/mainstream-supports`],
+      titles: { [goals]: 'What matters to me' }, levels: { [goals]: 3 },
+    };
+    db.pool.query
+      .mockResolvedValueOnce({ rows: [ROW], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [{ ...ROW, sections: { outline } }], rowCount: 1 });
+    const res = await agent.patch(`/api/templates/documents/${DOC_ID}`).send({ sections: { outline } });
+    expect(res.status).toBe(200);
+    const update = db.pool.query.mock.calls.find((c) => /UPDATE template_documents/i.test(c[0]));
+    expect(JSON.parse(update[1][1]).outline).toEqual(outline);
+
+    const rows = res.body.document.outline;
+    const at = (tag) => rows.findIndex((r) => r.tag === tag);
+    expect(at(goals)).toBeGreaterThan(at(info));
+    expect(at(goals)).toBeLessThan(at(background));
+    expect(rows[at(goals)]).toMatchObject({
+      kind: 'heading', parent: info, title: 'What matters to me', defaultTitle: 'Participant Goals',
+      headingLevel: 3, defaultLevel: 2, included: true,
+    });
+    expect(rows[at(`${info}/mainstream-supports`)].included).toBe(false);
+    expect(rows.some((r) => r.title === 'Falls risk')).toBe(true);
+  });
+
+  test('an unknown heading or size is refused, in a save and in a draft preview', async () => {
+    const agent = await loginAs(THERAPIST);
+    const bads = [
+      [{ outline: { order: ['X/none'] } }, 'unknown_heading'],
+      [{ outline: { titles: { 'X/none': 'Hello' } } }, 'unknown_heading'],
+      [{ outline: { levels: { OPAL_SECTION_REFERRAL_INFORMATION: 9 } } }, 'invalid_sections'],
+      [{ outline: 'nope' }, 'invalid_sections'],
+    ];
+    for (const [sections, code] of bads) {
+      for (const call of [
+        () => agent.patch(`/api/templates/documents/${DOC_ID}`),
+        () => agent.post(`/api/templates/documents/${DOC_ID}/preview.docx`),
+      ]) {
+        db.pool.query.mockReset();
+        db.pool.query.mockResolvedValue({ rows: [ROW], rowCount: 1 });
+        const res = await call().send({ sections });
+        expect([JSON.stringify(sections), res.status, res.body.error]).toEqual([JSON.stringify(sections), 400, code]);
+        expect(db.pool.query.mock.calls.filter((c) => /UPDATE/i.test(c[0]))).toHaveLength(0);
+      }
+    }
+  });
+
   test('a legitimate tag is accepted and stored parameterised', async () => {
     const agent = await loginAs(THERAPIST);
     db.pool.query

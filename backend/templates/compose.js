@@ -200,6 +200,7 @@ async function composePortalDocx(state) {
       sections: structure.sections,
       excludedTags: [],
       dependentRows: structure.dependentRows,
+      outline: template.headingOutline ? ((row.sections && row.sections.outline) || null) : null,
     },
     options: {
       controlParts: template.controlParts,
