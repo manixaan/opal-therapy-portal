@@ -235,20 +235,6 @@
         },
         {
           "type": "quiz",
-          "title": "Knowledge check: tailoring the report",
-          "quiz": {
-            "question": "Your participant has a mainly intellectual disability and walks without difficulty. How much of the report goes on mobility?",
-            "options": [
-              "As much as every other domain, to be thorough",
-              "Little, as mobility may not be affected, so do not spend long on it",
-              "None, and do not mention mobility at all"
-            ],
-            "correctIndex": 1,
-            "explain": "Tailor the report to the participant: focus on the areas where the disability has a functional impact."
-          }
-        },
-        {
-          "type": "quiz",
           "title": "Knowledge check: relevance",
           "quiz": {
             "question": "You found a piece of information with no functional implication for the disability. What do you do?",
