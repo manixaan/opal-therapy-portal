@@ -206,20 +206,6 @@
           "body": "The NDIS planner will most likely never meet the participant. **Your report is all they have.**\n\nOur reports describe what the participant is like and what their day-to-day life involves. Use specific assessments and observations, and give really specific examples of how the participant functions.\n\nFor example, if they have difficulties with memory, do not just write “has memory difficulties”. Show how it affects their day-to-day life: “Their sister reports that they left the stove on twice in the past fortnight, so someone now stays with them while they cook.”\n\nIf a sentence could be about anyone, rewrite it so it could only be about this participant."
         },
         {
-          "type": "quiz",
-          "title": "Knowledge check: effective statements",
-          "quiz": {
-            "question": "Which kind of statement helps the NDIS planner understand the participant?",
-            "options": [
-              "A general statement that the participant finds things hard",
-              "Sourced detail and functional observations of their day-to-day life",
-              "A long list of diagnoses with no description"
-            ],
-            "correctIndex": 1,
-            "explain": "After reading the report, the NDIS planner should understand how this person presents."
-          }
-        },
-        {
           "type": "screenshot",
           "title": "Honest reporting",
           "image": { "src": "/assets/tutorials/writing-an-fca-report/honest.svg", "alt": "Say when a participant is independent, then show remaining needs; never invent or exaggerate." },
