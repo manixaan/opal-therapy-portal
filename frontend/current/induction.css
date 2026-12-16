@@ -6,6 +6,9 @@
 
 /* ── Overlay layer ── */
 #ind-layer { position: fixed; inset: 0; z-index: 10050; pointer-events: none; }
+/* Opening: nothing shows until the first step is complete, then all at once. */
+#ind-layer.ind-waiting { visibility: hidden; }
+#ind-layer.ind-waiting * { transition: none; }
 
 .ind-shade {
   position: fixed;
@@ -185,48 +188,70 @@
   .ind-shade, .ind-ring, .ind-bar > span, .ind-btn { transition: none; }
 }
 
-/* ── Reader card: steps with nothing to spotlight (intro, page, picture,
-   quiz, warning, a fallback) open large and centred, sized for reading ── */
+/* ── Reader: steps with nothing to spotlight (intro, page, picture, quiz,
+   warning, a fallback) fill the screen. The header and the buttons hold the
+   same place on every step; only the middle changes, and it scrolls by
+   itself when a step is long. Width comes from positionOverlay, which leaves
+   room for the workshop dock and the assistant. ── */
 .ind-card.ind-card-reader {
-  width: min(880px, calc(100vw - 48px));
-  max-height: calc(100vh - 48px);
-  padding: 0 36px 26px;
-  border-radius: 20px;
+  display: flex; flex-direction: column;
+  height: 100vh; height: 100dvh; max-height: none;
+  padding: 0; border: 0; border-radius: 0; box-shadow: none; overflow: hidden;
 }
-.ind-card-reader .ind-head { padding: 22px 0 12px; }
+.ind-card.ind-card-reader:focus { outline: none; }
+.ind-card-reader .ind-head { position: relative; flex: none; padding: 18px 40px 14px; }
+.ind-card-reader .ind-head-meta { padding-right: 52px; }
 .ind-card-reader .ind-module { font-size: 13px; }
 .ind-card-reader .ind-counter { font-size: 14px; }
-.ind-card-reader .ind-x { top: 16px; right: -16px; width: 40px; height: 40px; font-size: 26px; }
+.ind-card-reader .ind-x { top: 8px; right: 30px; width: 40px; height: 40px; font-size: 26px; }
 .ind-card-reader .ind-bar { height: 6px; border-radius: 3px; margin-top: 12px; }
-.ind-card-reader .ind-flag { font-size: 14.5px; padding: 9px 14px; }
-.ind-card-reader .ind-title { font-size: 28px; line-height: 1.25; margin: 18px 0 10px; letter-spacing: -.01em; }
-.ind-card-reader .ind-body { font-size: 17.5px; line-height: 1.7; color: var(--ink, #17322d); }
-.ind-card-reader .ind-body p { margin: 12px 0; }
-.ind-card-reader .ind-fig { margin: 14px 0 8px; }
-.ind-card-reader .ind-fig img { width: 100%; max-height: 54vh; object-fit: contain; border-radius: 14px; }
+.ind-card-reader .ind-main { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; padding: 12px 40px; }
+/* margin:auto centres a short step and still lets a long one scroll from its top. */
+.ind-card-reader .ind-main-in { margin: auto; width: 100%; max-width: 1080px; }
+.ind-card-reader .ind-main-in.has-fig { max-width: none; }
+.ind-card-reader .ind-flag { font-size: 15px; padding: 9px 14px; }
+.ind-card-reader .ind-title { font-size: 34px; line-height: 1.2; margin: 14px 0 14px; letter-spacing: -.01em; }
+.ind-card-reader .ind-body { font-size: 20px; line-height: 1.65; color: var(--ink, #17322d); }
+.ind-card-reader .ind-body p { margin: 14px 0; }
+.ind-card-reader .ind-fig { margin: 0; }
+.ind-card-reader .ind-fig img { width: 100%; height: auto; max-height: calc(100vh - 210px); object-fit: contain; border-radius: 14px; }
 .ind-card-reader .ind-quiz { padding: 16px 18px 12px; margin-top: 16px; border-radius: 14px; }
-.ind-card-reader .ind-quiz legend { font-size: 19px; line-height: 1.45; padding: 0 6px; }
+.ind-card-reader .ind-quiz legend { font-size: 20px; line-height: 1.45; padding: 0 6px; }
 .ind-card-reader .ind-q-opt {
   gap: 12px; padding: 12px 14px; margin: 8px 0; border-radius: 12px;
   border: 1.5px solid var(--border, #dfe7e5);
 }
-.ind-card-reader .ind-q-opt label { font-size: 17px; line-height: 1.45; flex: 1; }
+.ind-card-reader .ind-q-opt label { font-size: 18px; line-height: 1.45; flex: 1; }
 .ind-card-reader .ind-q-opt input { width: 18px; height: 18px; margin-top: 3px; }
 .ind-card-reader .ind-q-explain {
-  font-size: 16.5px; line-height: 1.55; padding: 12px 16px; border-radius: 12px;
+  font-size: 17px; line-height: 1.55; padding: 12px 16px; border-radius: 12px;
   color: var(--ink, #17322d); border-left: 5px solid;
 }
 .ind-card-reader .ind-q-explain.ok { background: rgba(20, 152, 138, .14); border-left-color: #14988a; }
 .ind-card-reader .ind-q-explain.no { background: rgba(217, 97, 78, .14); border-left-color: #d9614e; }
-.ind-card-reader .ind-ack-statement { font-size: 17px; line-height: 1.6; }
-.ind-card-reader .ind-ack-check { font-size: 16px; }
-.ind-card-reader .ind-foot { margin-top: 22px; }
+.ind-card-reader .ind-ack-statement { font-size: 18px; line-height: 1.6; }
+.ind-card-reader .ind-ack-check { font-size: 17px; }
+.ind-card-reader .ind-foot { flex: none; margin: 0; padding: 16px 40px 20px; border-top: 1px solid var(--border, #dfe7e5); }
 .ind-card-reader .ind-btn { font-size: 16px; padding: 12px 24px; border-radius: 12px; }
+/* Wide screens: the picture and its words side by side, using the width. */
+@media (min-width: 1000px) {
+  .ind-card-reader .ind-main-in.has-fig {
+    display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 44px; align-items: center;
+  }
+  .ind-card-reader .has-fig .ind-title { font-size: 30px; margin-top: 0; }
+  .ind-card-reader .has-fig .ind-body { font-size: 18px; line-height: 1.6; }
+  .ind-card-reader .has-fig .ind-body p { margin: 11px 0; }
+}
+@media (max-width: 999px) {
+  .ind-card-reader .ind-fig img { max-height: 46vh; }
+}
 @media (max-width: 640px) {
-  .ind-card.ind-card-reader { width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 0 18px 18px; }
-  .ind-card-reader .ind-x { right: -6px; }
-  .ind-card-reader .ind-title { font-size: 22px; }
-  .ind-card-reader .ind-body { font-size: 16px; }
+  .ind-card-reader .ind-head { padding: 12px 18px 10px; }
+  .ind-card-reader .ind-x { top: 2px; right: 8px; }
+  .ind-card-reader .ind-main { padding: 8px 18px; }
+  .ind-card-reader .ind-foot { padding: 12px 18px 16px; }
+  .ind-card-reader .ind-title { font-size: 24px; }
+  .ind-card-reader .ind-body { font-size: 17px; }
 }
 
 /* ── Night mode ──────────────────────────────────────────────────────────

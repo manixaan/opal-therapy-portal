@@ -178,11 +178,6 @@
   function toast(title, msg, kind) {
     if (typeof global.showToast === 'function') global.showToast(title, msg || '', kind);
   }
-  function reducedMotion() {
-    try { return global.matchMedia('(prefers-reduced-motion: reduce)').matches; }
-    catch (e) { return false; }
-  }
-
   async function api(path, opts) {
     opts = opts || {};
     var init = { method: opts.method || 'GET', credentials: 'include', headers: {} };
@@ -443,6 +438,8 @@
     clickHandler: null, // advance-on-click listener to detach
     lastFocus: null,    // element to restore focus to on close
     preview: false,     // preview run: full walkthrough, nothing persisted
+    pending: 0,         // the step being prepared; 0 once it is on screen
+    shown: -1,          // index of the step the card currently shows
   };
 
   // ── Overlay DOM ───────────────────────────────────────────────────────────
@@ -454,6 +451,8 @@
     if (host) return host;
     host = doc.createElement('div');
     host.id = 'ind-layer';
+    // Unseen until the first step is complete — an empty box never shows.
+    host.className = 'ind-waiting';
     host.innerHTML =
       '<div class="ind-shade" data-ind-shade="0"></div>' +
       '<div class="ind-shade" data-ind-shade="1"></div>' +
@@ -468,6 +467,40 @@
   function removeLayer() {
     var host = layer();
     if (host) host.parentNode.removeChild(host);
+  }
+
+  // ── Pictures ──────────────────────────────────────────────────────────────
+  //
+  // A step is painted only once its picture is decoded, so the card arrives
+  // whole instead of growing when the picture lands. Every picture in the
+  // walkthrough is fetched when it opens, so moving on rarely waits at all.
+
+  var PICTURE_WAIT_MS = 4000;
+  var pictures = {};       // src → { img, ready: Promise }
+
+  function picture(src) {
+    if (pictures[src]) return pictures[src];
+    var img = new Image();
+    img.src = src;
+    var loaded = img.decode ? img.decode() : new Promise(function (done, fail) { img.onload = done; img.onerror = fail; });
+    var entry = { img: img };
+    entry.ready = loaded.then(null, function () { delete pictures[src]; }); // broken: the card says so itself
+    pictures[src] = entry;
+    return entry;
+  }
+
+  function pictureReady(step) {
+    if (!step || !step.image || !step.image.src) return Promise.resolve();
+    return Promise.race([
+      picture(step.image.src).ready,
+      new Promise(function (done) { setTimeout(done, PICTURE_WAIT_MS); }),
+    ]);
+  }
+
+  /** The picture's own proportions, so its space is held whatever happens. */
+  function pictureSize(src) {
+    var p = pictures[src];
+    return p && p.img.naturalWidth ? ' width="' + p.img.naturalWidth + '" height="' + p.img.naturalHeight + '"' : '';
   }
 
   // ── Rendering ─────────────────────────────────────────────────────────────
@@ -497,6 +530,27 @@
       '<span style="width:' + Math.round((S.idx + 1) / S.steps.length * 100) + '%"></span></div>' +
       '</header>';
 
+    // Everything between the header and the buttons scrolls on its own, so
+    // both stay put from one step to the next.
+    var hasPicture = (step.type === 'screenshot' || S.fallback) && step.image && step.image.src;
+    html += '<div class="ind-main"><div class="ind-main-in' + (hasPicture ? ' has-fig' : '') + '">';
+
+    if (hasPicture) {
+      // The image is also a link to itself: dense screenshots (the Splose
+      // lessons especially) deserve a full-size view, and a new tab keeps the
+      // walkthrough's place intact.
+      html += '<figure class="ind-fig">' +
+        '<a class="ind-fig-link" href="' + indEsc(step.image.src) + '" target="_blank" rel="noopener" ' +
+        'aria-label="Open the full-size screenshot in a new tab">' +
+        '<img src="' + indEsc(step.image.src) + '" alt="' + indEsc(step.image.alt || '') + '" decoding="sync"' + pictureSize(step.image.src) + ' ' +
+        'onerror="this.closest(\'figure\').classList.add(\'ind-fig-broken\');' +
+        'var a=this.closest(\'a\');if(a){a.removeAttribute(\'href\');a.tabIndex=-1;}">' +
+        '</a>' +
+        '<figcaption class="ind-fig-fallback">The picture for this step could not load — the description still applies.</figcaption>' +
+        '</figure>';
+    }
+    html += '<div class="ind-copy">';
+
     if (step.type === 'warning') {
       html += '<div class="ind-flag ind-flag-warn">Take care</div>';
     } else if (S.fallback) {
@@ -504,21 +558,6 @@
     }
 
     html += '<h2 id="ind-title" class="ind-title">' + indEsc(step.title || '') + '</h2>';
-
-    if ((step.type === 'screenshot' || S.fallback) && step.image && step.image.src) {
-      // The image is also a link to itself: dense screenshots (the Splose
-      // lessons especially) deserve a full-size view, and a new tab keeps the
-      // walkthrough's place intact.
-      html += '<figure class="ind-fig">' +
-        '<a class="ind-fig-link" href="' + indEsc(step.image.src) + '" target="_blank" rel="noopener" ' +
-        'aria-label="Open the full-size screenshot in a new tab">' +
-        '<img src="' + indEsc(step.image.src) + '" alt="' + indEsc(step.image.alt || '') + '" loading="lazy" ' +
-        'onerror="this.closest(\'figure\').classList.add(\'ind-fig-broken\');' +
-        'var a=this.closest(\'a\');if(a){a.removeAttribute(\'href\');a.tabIndex=-1;}">' +
-        '</a>' +
-        '<figcaption class="ind-fig-fallback">The picture for this step could not load — the description below still applies.</figcaption>' +
-        '</figure>';
-    }
 
     html += '<div id="ind-body" class="ind-body">' + indFormat(step.body || '') + '</div>';
 
@@ -558,6 +597,7 @@
     }
 
     // Footer
+    html += '</div></div></div>';
     html += '<footer class="ind-foot">';
     html += '<button type="button" class="ind-btn ind-btn-quiet" onclick="OpalInduction.prev()"' + (isFirst ? ' disabled' : '') + '>Back</button>';
     html += '<span class="ind-foot-spring"></span>';
@@ -578,7 +618,15 @@
     }
     html += '</footer>';
 
+    // Re-drawing the step being read (an answer picked, say) keeps its place.
+    var was = card.querySelector('.ind-main');
+    var top = was && S.shown === S.idx ? was.scrollTop : 0;
     card.innerHTML = html;
+    S.shown = S.idx;
+    var main = card.querySelector('.ind-main');
+    if (top) main.scrollTop = top;
+    var verdict = q.checked && main.querySelector('.ind-q-explain');
+    if (verdict) verdict.scrollIntoView({ block: 'nearest' });
   }
 
   function positionOverlay() {
@@ -630,9 +678,10 @@
 
     if (card) {
       // A step with nothing to point at is read, not glanced at beside a
-      // control: it opens as the large centred reader card. Set before
-      // measuring, so a spotlit step is placed at its own compact size.
+      // control: it opens as the reader, filling the screen. The same frame
+      // every time, so nothing shifts between steps. Set before measuring, so a spotlit step is placed at its own compact size.
       card.classList.toggle('ind-card-reader', !hole);
+      card.style.width = hole ? '' : vw + 'px';
       var cw = card.offsetWidth || 380, ch = card.offsetHeight || 240;
       if (hole) {
         var pos = indPlaceCard(
@@ -641,11 +690,9 @@
         );
         card.style.top = pos.top + 'px';
         card.style.left = pos.left + 'px';
-        card.style.transform = '';
       } else {
-        card.style.top = '50%';
-        card.style.left = Math.round(vw / 2) + 'px';
-        card.style.transform = 'translate(-50%,-50%)';
+        card.style.top = '0px';
+        card.style.left = '0px';
       }
     }
   }
@@ -654,10 +701,13 @@
   // re-rendering under the overlay replaces the anchored element).
   var repositionScheduled = false;
   function scheduleReposition() {
-    if (!S.active || repositionScheduled) return;
+    // While the next step is being prepared the one on screen stays exactly
+    // as it is — re-laying it out with the next step's rules was a jump.
+    if (!S.active || S.pending || repositionScheduled) return;
     repositionScheduled = true;
     requestAnimationFrame(function () {
       repositionScheduled = false;
+      if (!S.active || S.pending) return;
       var step = S.steps[S.idx];
       if (step && step.target && (!S.el || !doc.contains(S.el))) {
         var el = resolveEl(step.target);
@@ -708,10 +758,12 @@
 
   // ── Step lifecycle ────────────────────────────────────────────────────────
 
+  var turns = 0;
   async function showStep(idx, direction) {
     if (!S.active) return;
     S.idx = Math.max(0, Math.min(idx, S.steps.length - 1));
     var step = S.steps[S.idx];
+    var turn = S.pending = ++turns;
     S.el = null;
     S.fallback = false;
     detachAdvanceClick();
@@ -743,11 +795,21 @@
       }
     }
 
-    if (!S.active) return; // closed while waiting
+    if (step.type === 'screenshot' || S.fallback) await pictureReady(step);
+    if (!S.active || S.pending !== turn) return; // closed or moved on while waiting
 
-    // 4. Paint.
+    // 4. Bring the control into view first, then paint: the card appears
+    //    once, where it will stay, rather than chasing a scrolling page.
+    if (S.el) {
+      // Centre, not 'nearest': nearest parks a control at the very top edge,
+      // under the sticky app header, where the learner cannot see it.
+      try { S.el.scrollIntoView({ behavior: 'auto', block: 'center' }); } catch (e) { /* ok */ }
+    }
+    S.pending = 0;
     renderCard();
     positionOverlay();
+    var host = layer();
+    if (host) host.classList.remove('ind-waiting');
     // The workshop dock follows the player: which step, and whether its
     // anchor actually resolved — the honest signal that a target has drifted.
     try {
@@ -756,12 +818,6 @@
         target: step.target || null, resolved: !!(S.el && !S.fallback),
       } }));
     } catch (e) { /* old browser */ }
-    if (S.el && !S.fallback) {
-      // Centre, not 'nearest': nearest parks a control at the very top edge,
-      // under the sticky app header, where the learner cannot see it.
-      try { S.el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' }); } catch (e) { /* ok */ }
-      setTimeout(positionOverlay, reducedMotion() ? 0 : 320);
-    }
     attachAdvanceClick(step);
 
     // 5. Focus the card so keyboard users land on the controls.
@@ -787,13 +843,13 @@
   }
 
   function next() {
-    if (!S.active) return;
+    if (!S.active || S.pending) return;
     if (blocked()) return;
     if (S.idx >= S.steps.length - 1) return finish();
     showStep(S.idx + 1, 1);
   }
   function prev() {
-    if (!S.active) return;
+    if (!S.active || S.pending) return;
     if (S.idx > 0) showStep(S.idx - 1, -1);
   }
 
@@ -851,6 +907,9 @@
       resumeAt = Math.max(0, Math.min(Math.round(opts.at), steps.length - 1));
     }
 
+    S.pending = 0;
+    S.shown = -1;
+    steps.forEach(function (s) { if (s.image && s.image.src) picture(s.image.src); });
     ensureLayer();
     watchDom(true);
     doc.body.classList.add('ind-open');

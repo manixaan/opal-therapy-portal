@@ -5,6 +5,9 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 #rh2-root { max-width: 1060px; }
+/* An induction, read or being built, uses the whole screen. */
+#rh2-root:has(.rh2-learn-player), #rh2-root:has(.rh2-cb-bar),
+.acct-page:has(.rh2-learn-player), .acct-page:has(.rh2-cb-bar) { max-width: none; }
 
 .rh2-page { display: flex; flex-direction: column; gap: 18px; padding-bottom: 32px; }
 
