@@ -9,15 +9,15 @@
  * asserted by tests/fca-docx-engine.test.js against the shipped template, so
  * this file cannot silently drift from the document.
  *
- * VERIFIED TEMPLATE FACTS (fca-v1.docx, sha256 417cf13b…2d3254 — re-hashed
+ * VERIFIED TEMPLATE FACTS (fca-v1.docx, sha256 c92409b2…fbcb3b — re-hashed
  * 17 Sep 2026 after removing the preferred-name, pronouns and two NDIS-goal
  * controls plus the "Assessment purpose and scope" and "Consent and
  * information sharing" prompts; the header now carries the full name, and
- * physical sizes follow the Anti-Bribery and Corruption Standard PDF: Arial 11pt body on 1.25 lines, 14pt H1, 9pt tables and footer, 1in side margins; the logo sits in the running header band; 18 Sep 2026: document-control page removed with its reviewer/status rows moved into the Professional Declaration, all page-break-before flags dropped, contents list re-tabbed to the 1in column; 20 Sep 2026: 9 blank lines end the cover (12 fit; 36 was a misread that left page 2 empty) so Contents starts on page 2 with no page break; label/value tables moved to the new 'OPAL – Details Table' gallery style — dark first column with white text, no header row — and body text colour moved into the document defaults so a table style's white is never overridden; the duplicate TOC1–3 styles merged into single ones under Word's own 'toc N' names)
- *   53 unique w:tag content controls, 71 occurrences in total.
- *   25 of them are section/anchor controls, 28 are scalar (text) controls.
+ * physical sizes follow the Anti-Bribery and Corruption Standard PDF: Arial 11pt body on 1.25 lines, 14pt H1, 9pt tables and footer, 1in side margins; the logo sits in the running header band; 18 Sep 2026: document-control page removed with its reviewer/status rows moved into the Professional Declaration, all page-break-before flags dropped, contents list re-tabbed to the 1in column; 20 Sep 2026: 9 blank lines end the cover (12 fit; 36 was a misread that left page 2 empty) so Contents starts on page 2 with no page break; label/value tables moved to the new 'OPAL – Details Table' gallery style — dark first column with white text, no header row — and body text colour moved into the document defaults so a table style's white is never overridden; the duplicate TOC1–3 styles merged into single ones under Word's own 'toc N' names; 16 Dec 2026: Primary Disability and Other Conditions rows removed from the Participant Details table)
+ *   51 unique w:tag content controls, 69 occurrences in total.
+ *   25 of them are section/anchor controls, 26 are scalar (text) controls.
  *   11 scalar tags repeat, up to 4 times (OPAL_THERAPIST_FULL_NAME).
- *   Parts carrying controls: word/document.xml (68), word/header6.xml (2:
+ *   Parts carrying controls: word/document.xml (66), word/header6.xml (2:
  *   OPAL_CLIENT_FULL_NAME, OPAL_CLIENT_NDIS_NUMBER), word/footer6.xml
  *   (1: OPAL_REPORT_DOCUMENT_ID).
  *   Optional controls are NESTED inside required parents — the five assessment
@@ -205,8 +205,11 @@ const SCALAR_TAGS = [
 
   // ── Participant: durable facts the client profile owns ───────────────────
   { tag: 'OPAL_CLIENT_DATE_OF_BIRTH', label: 'Date of birth', layer: 'client_profile', profileField: 'date_of_birth', isDate: true, occurrences: 1 },
-  { tag: 'OPAL_CLIENT_PRIMARY_DISABILITY', label: 'Primary disability', layer: 'client_profile', profileField: 'primary_disability', occurrences: 1 },
-  { tag: 'OPAL_CLIENT_OTHER_CONDITIONS', label: 'Other conditions', layer: 'client_profile', profileField: 'other_conditions', occurrences: 1 },
+  // The next two keep their input fields and profile storage but have no
+  // control in the document (rows removed from Participant Details, 16 Dec
+  // 2026). The report covers both in its written sections.
+  { tag: 'OPAL_CLIENT_PRIMARY_DISABILITY', label: 'Primary disability', layer: 'client_profile', profileField: 'primary_disability', occurrences: 0 },
+  { tag: 'OPAL_CLIENT_OTHER_CONDITIONS', label: 'Other conditions', layer: 'client_profile', profileField: 'other_conditions', occurrences: 0 },
   { tag: 'OPAL_CLIENT_NOMINEE_DETAILS', label: 'Nominee or guardian', layer: 'client_profile', profileField: 'nominee_details', occurrences: 1 },
   { tag: 'OPAL_CLIENT_SUPPORT_COORDINATOR_DETAILS', label: 'Support coordinator', layer: 'client_profile', profileField: 'support_coordinator_details', occurrences: 1 },
   { tag: 'OPAL_CLIENT_REFERRER_DETAILS', label: 'Referrer', layer: 'client_profile', profileField: 'referrer_details', occurrences: 1,
@@ -254,6 +257,9 @@ const SCALAR_TAGS = [
 
 const SCALAR_BY_TAG = new Map(SCALAR_TAGS.map((s) => [s.tag, s]));
 const SCALAR_TAG_LIST = SCALAR_TAGS.map((s) => s.tag);
+
+/** Fields the portal still collects but the document no longer prints. */
+const UNPRINTED_TAGS = SCALAR_TAGS.filter((s) => s.occurrences === 0).map((s) => s.tag);
 
 // ── Layer-derived tag sets ──────────────────────────────────────────────────
 const SPLOSE_AUTHORITATIVE_TAGS = SCALAR_TAGS.filter((s) => s.layer === 'splose').map((s) => s.tag);
@@ -407,6 +413,7 @@ module.exports = {
   SCALAR_TAGS,
   SCALAR_BY_TAG,
   SCALAR_TAG_LIST,
+  UNPRINTED_TAGS,
   SPLOSE_AUTHORITATIVE_TAGS,
   PORTAL_TAGS,
   SERVER_TAGS,

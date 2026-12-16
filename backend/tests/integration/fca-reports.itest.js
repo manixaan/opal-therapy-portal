@@ -264,8 +264,8 @@ describe('cross-client leakage', () => {
     const org = await seedOrganisation('Org A');
     const { agent } = await agentFor('therapist', { organisation_id: org.id });
 
-    await agent.put(`/api/fca/clients/${CLIENT_X.id}/profile`).send({ primaryDisability: 'XPREF' });
-    await agent.put(`/api/fca/clients/${CLIENT_Y.id}/profile`).send({ primaryDisability: 'YPREF' });
+    await agent.put(`/api/fca/clients/${CLIENT_X.id}/profile`).send({ referrerDetails: 'XPREF' });
+    await agent.put(`/api/fca/clients/${CLIENT_Y.id}/profile`).send({ referrerDetails: 'YPREF' });
 
     const dx = await createDraft(agent, CLIENT_X.id);
     const dy = await createDraft(agent, CLIENT_Y.id);
@@ -750,7 +750,9 @@ describe('composition and generation', () => {
     const gen = await agent.post(`/api/fca/drafts/${draft.id}/generate`);
 
     expect(gen.body.missingFields.length).toBeGreaterThan(0);
-    expect(gen.body.missingFields).toContain('OPAL_CLIENT_OTHER_CONDITIONS');
+    expect(gen.body.missingFields).toContain('OPAL_CLIENT_REFERRER_DETAILS');
+    // Not printed in the document, so never reported as a leftover placeholder.
+    expect(gen.body.missingFields).not.toContain('OPAL_CLIENT_OTHER_CONDITIONS');
     expect(gen.body.warnings.join(' ')).toMatch(/had no data/);
 
     const dl = await agent.get(`/api/fca/documents/${gen.body.documentId}/download`)
@@ -764,7 +766,7 @@ describe('composition and generation', () => {
     expect(body).not.toMatch(/>null</);
     expect(body).not.toMatch(/>undefined</);
     // The control survives so the gap is visible to the therapist.
-    expect(body).toContain('OPAL_CLIENT_OTHER_CONDITIONS');
+    expect(body).toContain('OPAL_CLIENT_REFERRER_DETAILS');
   });
 
   test('excludedFields round-trips through PATCH and is frozen into the snapshot', async () => {

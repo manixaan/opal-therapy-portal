@@ -295,6 +295,7 @@ async function composeDraft(req, row, { frozen = false } = {}) {
     excludedFields,
     manifest,
     missingFields,
+    unprintedFields: templateMap.UNPRINTED_TAGS,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     generatedAt: row.generated_at,

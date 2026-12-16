@@ -251,7 +251,8 @@ function resolveScalars({
 
     scalarData[tag] = value === null ? null : String(value);
     scalarSources[tag] = source;
-    if (source === 'missing') missingFields.push(tag);
+    // A field the document never prints cannot leave a placeholder behind.
+    if (source === 'missing' && meta.occurrences !== 0) missingFields.push(tag);
   }
 
   return { scalarData, scalarSources, missingFields };

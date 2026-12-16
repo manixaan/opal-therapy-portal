@@ -280,9 +280,9 @@ describe('NDIS plan and goals', () => {
 // ── Missing is flagged, never fabricated ─────────────────────────────────────
 
 describe('missing data', () => {
-  test('with nothing but Splose, every non-Splose tag is flagged missing', () => {
+  test('with nothing but Splose, every other printed tag is flagged missing', () => {
     const { scalarData, scalarSources, missingFields } = resolveScalars({ splose: SPLOSE });
-    expect(missingFields.length).toBe(28 - 5);
+    expect(missingFields.length).toBe(28 - 5 - tm.UNPRINTED_TAGS.length);
     for (const tag of tm.SPLOSE_AUTHORITATIVE_TAGS) expect(scalarSources[tag]).toBe('splose');
     for (const tag of missingFields) expect(scalarData[tag]).toBeNull();
   });
@@ -295,7 +295,7 @@ describe('missing data', () => {
   });
 
   test('blank, whitespace and null are all absent', () => {
-    const { scalarSources } = resolveScalars({
+    const { scalarSources, missingFields } = resolveScalars({
       splose: { ...SPLOSE, email: '   ', mobilePhone: '' },
       profile: { ...PROFILE, primary_disability: '  ' },
       overrides: { OPAL_REPORT_REVIEWER_NAME: '   ' },
@@ -305,6 +305,8 @@ describe('missing data', () => {
     expect(scalarSources.OPAL_CLIENT_PHONE).toBe('missing');
     expect(scalarSources.OPAL_CLIENT_PRIMARY_DISABILITY).toBe('missing');
     expect(scalarSources.OPAL_REPORT_REVIEWER_NAME).toBe('missing');
+    // Still blank, but not outstanding: the document has no place for it.
+    expect(missingFields).toEqual(['OPAL_CLIENT_EMAIL', 'OPAL_CLIENT_PHONE', 'OPAL_REPORT_REVIEWER_NAME']);
   });
 
   test('an unknown tag is never invented into the output', () => {
