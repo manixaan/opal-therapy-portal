@@ -75,3 +75,6 @@ playwright-report/
 
 # Content-seed sync state (per machine, see backend/scripts/content-seed.js)
 backend/.content-seed-state.json
+
+# Local staging copy: exported bundle, generated keys, synthetic files
+.local-staging/

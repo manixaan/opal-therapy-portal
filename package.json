@@ -5,6 +5,7 @@
   "scripts": {
     "setup": "node scripts/dev-setup.js",
     "start": "node backend/server.js",
+    "local:staging": "node scripts/local-staging/index.js",
     "dev": "npm --prefix backend run dev",
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed",
