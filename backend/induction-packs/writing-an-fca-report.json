@@ -203,7 +203,7 @@
           "type": "screenshot",
           "title": "Describing daily life",
           "image": { "src": "/assets/tutorials/writing-an-fca-report/planner-picture.svg", "alt": "A vague statement next to a sourced report built from named sources and functional observations." },
-          "body": "The NDIS planner will most likely never meet the participant. **Your report is all they have.**\n\nOur reports describe what the participant is like and what their day-to-day life involves. Use sourced detail and functional observations. Do not use vague or general statements."
+          "body": "The NDIS planner will most likely never meet the participant. **Your report is all they have.**\n\nOur reports describe what the participant is like and what their day-to-day life involves. Use specific assessments and observations, and give really specific examples of how the participant functions.\n\nFor example, if they have difficulties with memory, do not just write “has memory difficulties”. Show how it affects their day-to-day life: “Their sister reports that they left the stove on twice in the past fortnight, so someone now stays with them while they cook.”\n\nIf a sentence could be about anyone, rewrite it so it could only be about this participant."
         },
         {
           "type": "quiz",
