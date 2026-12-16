@@ -341,3 +341,10 @@ html:where([data-theme="dark"]) .tpl-preview-host { background: var(--panel-soft
 .tpl-preview-host p[class*="tpl-docx-render_opal–recommendation"] {
   padding-left: 12pt;
 }
+
+/* The contents page's dotted leaders. docx-preview draws them half a second
+   late, on elements the editor has already copied; this draws them at once. */
+.tpl-preview-host p[class*="tpl-docx-render_toc"] { display: flex; align-items: baseline; }
+.tpl-preview-host p[class*="tpl-docx-render_toc"] > span:has(> .tpl-docx-render-tab-stop) {
+  flex: 1; margin: 0 4px; border-bottom: 1px dotted currentColor;
+}
