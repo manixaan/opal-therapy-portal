@@ -167,22 +167,22 @@ describe('fca-v1.docx template facts', () => {
     footer6 = parts['word/footer6.xml'];
   });
 
-  test('carries 47 unique controls across 65 occurrences', () => {
+  test('carries 44 unique controls across 59 occurrences', () => {
     const all = new Map();
     for (const xml of [doc, header6, footer6]) {
       for (const [tag, n] of tagCounts(xml)) all.set(tag, (all.get(tag) || 0) + n);
     }
-    expect(all.size).toBe(47);
-    expect([...all.values()].reduce((a, b) => a + b, 0)).toBe(65);
+    expect(all.size).toBe(44);
+    expect([...all.values()].reduce((a, b) => a + b, 0)).toBe(59);
   });
 
-  test('splits into 25 section-or-anchor and 22 scalar controls', () => {
+  test('splits into 25 section-or-anchor and 19 scalar controls', () => {
     // Discovered from the template, never hard-coded from a count elsewhere.
     const tags = [...tagCounts(doc).keys()];
     const sectionish = tags.filter((t) => t.startsWith('OPAL_SECTION_') || t.startsWith('OPAL_ANCHOR_'));
     expect(sectionish.length).toBe(25);
     expect(tm.SECTIONS.length + 1).toBe(sectionish.length);
-    expect(tm.SCALAR_TAG_LIST.length - tm.UNPRINTED_TAGS.length).toBe(22);
+    expect(tm.SCALAR_TAG_LIST.length - tm.UNPRINTED_TAGS.length).toBe(19);
   });
 
   test('the client tag count is discovered, not assumed', () => {
@@ -218,11 +218,22 @@ describe('fca-v1.docx template facts', () => {
     expect(section).not.toContain('<w:tbl>');
   });
 
+  test('Professional Declaration ends at its signature table, Contact row included', () => {
+    const start = doc.indexOf('OPAL_SECTION_PROFESSIONAL_DECLARATION');
+    const section = doc.slice(start, doc.indexOf('OPAL_SECTION_APPENDICES', start));
+    expect(section).toContain('I confirm that this Functional Assessment Report');
+    expect((section.match(/<w:tbl>/g) || []).length).toBe(1);
+    expect(section.split('>Contact<').length - 1).toBe(1);
+    expect(section).toContain('OPAL_THERAPIST_PHONE');
+    expect(section).not.toMatch(/For further information regarding this report|Review and status/);
+  });
+
   test('fields with no control in the document are known by name', () => {
     expect(tm.UNPRINTED_TAGS).toEqual([
       'OPAL_CLIENT_PRIMARY_DISABILITY', 'OPAL_CLIENT_OTHER_CONDITIONS',
       'OPAL_CLIENT_NOMINEE_DETAILS', 'OPAL_CLIENT_SUPPORT_COORDINATOR_DETAILS',
-      'OPAL_CLIENT_REFERRER_DETAILS', 'OPAL_REPORT_AUTHORISED_RECIPIENTS',
+      'OPAL_CLIENT_REFERRER_DETAILS', 'OPAL_REPORT_STATUS',
+      'OPAL_REPORT_REVIEWER_NAME', 'OPAL_REPORT_REVIEWER_ROLE', 'OPAL_REPORT_AUTHORISED_RECIPIENTS',
     ]);
   });
 
@@ -240,10 +251,10 @@ describe('fca-v1.docx template facts', () => {
     for (const meta of tm.SCALAR_TAGS) {
       expect([meta.tag, all.get(meta.tag) || 0]).toEqual([meta.tag, meta.occurrences]);
     }
-    // 11 scalar tags repeat, the most repeated 4 times.
+    // 11 scalar tags repeat, the most repeated 3 times.
     const repeats = tm.SCALAR_TAGS.filter((s) => s.occurrences > 1);
     expect(repeats.length).toBe(11);
-    expect(Math.max(...repeats.map((s) => s.occurrences))).toBe(4);
+    expect(Math.max(...repeats.map((s) => s.occurrences))).toBe(3);
   });
 
   test('the Word list styles (bullet and numbered) are body-sized at 11pt', async () => {
@@ -324,10 +335,10 @@ describe('scalar population', () => {
     const buffer = await generateFcaDocx({ templateBuffer, manifest: fullManifest() });
     const parts = await partsOf(buffer);
 
-    // A repeated tag: 4 occurrences, all populated, none left as placeholder.
+    // A repeated tag: 3 occurrences, all populated, none left as placeholder.
     const therapistName = 'VAL_OPAL_THERAPIST_FULL_NAME';
     const bodyHits = parts['word/document.xml'].split(therapistName).length - 1;
-    expect(bodyHits).toBe(4);
+    expect(bodyHits).toBe(3);
 
     // header6 — the part a body-only implementation would ship blank.
     expect(parts['word/header6.xml']).toContain('VAL_OPAL_CLIENT_FULL_NAME');
@@ -343,7 +354,7 @@ describe('scalar population', () => {
     // The NDIS number is not in a heading: 3 occurrences, 1 of them in header6.
     expect(parts['word/document.xml'].split('VAL_OPAL_CLIENT_NDIS_NUMBER').length - 1).toBe(2);
 
-    expect(buffer.fcaStats.scalarsWritten).toBe(40); // 65 − 25 section/anchor controls
+    expect(buffer.fcaStats.scalarsWritten).toBe(34); // 59 − 25 section/anchor controls
   });
 
   test('a null value leaves the template placeholder and never prints "null"', async () => {
@@ -412,32 +423,32 @@ describe('excluded scalars', () => {
   test('an excluded control is EMPTY — no value, and no "[PORTAL" placeholder', async () => {
     const buffer = await generateFcaDocx({
       templateBuffer,
-      manifest: fullManifest({ excludedTags: ['OPAL_REPORT_REVIEWER_NAME'] }),
+      manifest: fullManifest({ excludedTags: ['OPAL_CLIENT_EMAIL'] }),
     });
     const body = (await partsOf(buffer))['word/document.xml'];
 
-    const sdt = sdtByTag(body, 'OPAL_REPORT_REVIEWER_NAME');
+    const sdt = sdtByTag(body, 'OPAL_CLIENT_EMAIL');
     // The control is still there — the therapist can type into it in Word.
     expect(sdt).toBeTruthy();
     expect(sdtText(sdt)).toBe('');
     // And it carries neither the resolved value nor the template placeholder.
-    expect(sdtText(sdt)).not.toContain('VAL_OPAL_REPORT_REVIEWER_NAME');
+    expect(sdtText(sdt)).not.toContain('VAL_OPAL_CLIENT_EMAIL');
     expect(sdtText(sdt)).not.toContain('[PORTAL');
-    expect(body).not.toContain('[PORTAL — REVIEWER NAME]');
+    expect(body).not.toContain('[PORTAL — CLIENT EMAIL]');
   });
 
   test('exclusion beats a resolved value — the therapist has the last word', async () => {
     const body = (await partsOf(await generateFcaDocx({
       templateBuffer,
       manifest: fullManifest({
-        scalarData: { OPAL_REPORT_REVIEWER_ROLE: 'A real value that must not ship' },
-        excludedTags: ['OPAL_REPORT_REVIEWER_ROLE'],
+        scalarData: { OPAL_CLIENT_PHONE: 'A real value that must not ship' },
+        excludedTags: ['OPAL_CLIENT_PHONE'],
       }),
     })))['word/document.xml'];
 
     expect(body).not.toContain('A real value that must not ship');
-    expect(body).not.toContain('[PORTAL — REVIEWER ROLE]');
-    expect(sdtText(sdtByTag(body, 'OPAL_REPORT_REVIEWER_ROLE'))).toBe('');
+    expect(body).not.toContain('[PORTAL — CLIENT PHONE]');
+    expect(sdtText(sdtByTag(body, 'OPAL_CLIENT_PHONE'))).toBe('');
   });
 
   test('EVERY occurrence of an excluded tag is emptied, in every part', async () => {
@@ -462,10 +473,10 @@ describe('excluded scalars', () => {
   test('excluding one field changes nothing about any other', async () => {
     const body = (await partsOf(await generateFcaDocx({
       templateBuffer,
-      manifest: fullManifest({ excludedTags: ['OPAL_REPORT_REVIEWER_NAME'] }),
+      manifest: fullManifest({ excludedTags: ['OPAL_CLIENT_EMAIL'] }),
     })))['word/document.xml'];
 
-    expect(body).toContain('VAL_OPAL_REPORT_REVIEWER_ROLE');
+    expect(body).toContain('VAL_OPAL_CLIENT_PHONE');
     expect(body).toContain('VAL_OPAL_CLIENT_FULL_NAME');
     expect(body).toContain('VAL_OPAL_THERAPIST_FULL_NAME');
   });
@@ -476,24 +487,24 @@ describe('excluded scalars', () => {
     const body = (await partsOf(await generateFcaDocx({
       templateBuffer,
       manifest: fullManifest({
-        scalarData: { OPAL_REPORT_REVIEWER_NAME: null, OPAL_REPORT_REVIEWER_ROLE: null },
-        excludedTags: ['OPAL_REPORT_REVIEWER_ROLE'],
+        scalarData: { OPAL_CLIENT_EMAIL: null, OPAL_CLIENT_PHONE: null },
+        excludedTags: ['OPAL_CLIENT_PHONE'],
       }),
     })))['word/document.xml'];
 
-    expect(body).toContain('[PORTAL — REVIEWER NAME]');       // blank: placeholder kept
-    expect(body).not.toContain('[PORTAL — REVIEWER ROLE]');   // excluded: nothing at all
-    expect(sdtText(sdtByTag(body, 'OPAL_REPORT_REVIEWER_NAME'))).toContain('[PORTAL');
-    expect(sdtText(sdtByTag(body, 'OPAL_REPORT_REVIEWER_ROLE'))).toBe('');
+    expect(body).toContain('[PORTAL — CLIENT EMAIL]');       // blank: placeholder kept
+    expect(body).not.toContain('[PORTAL — CLIENT PHONE]');   // excluded: nothing at all
+    expect(sdtText(sdtByTag(body, 'OPAL_CLIENT_EMAIL'))).toContain('[PORTAL');
+    expect(sdtText(sdtByTag(body, 'OPAL_CLIENT_PHONE'))).toBe('');
   });
 
   test('an excluded control no longer shows Word its own placeholder', async () => {
     const body = (await partsOf(await generateFcaDocx({
       templateBuffer,
-      manifest: fullManifest({ excludedTags: ['OPAL_REPORT_REVIEWER_NAME'] }),
+      manifest: fullManifest({ excludedTags: ['OPAL_CLIENT_EMAIL'] }),
     })))['word/document.xml'];
 
-    const sdt = sdtByTag(body, 'OPAL_REPORT_REVIEWER_NAME');
+    const sdt = sdtByTag(body, 'OPAL_CLIENT_EMAIL');
     const pr = Array.from(sdt.childNodes).find((n) => n.nodeName === 'w:sdtPr');
     expect(Array.from(pr.childNodes).some((n) => n.nodeName === 'w:showingPlcHdr')).toBe(false);
   });
@@ -501,7 +512,7 @@ describe('excluded scalars', () => {
   test('the package stays valid and the stats say what happened', async () => {
     const buffer = await generateFcaDocx({
       templateBuffer,
-      manifest: fullManifest({ excludedTags: ['OPAL_REPORT_REVIEWER_NAME', 'OPAL_REPORT_STATUS'] }),
+      manifest: fullManifest({ excludedTags: ['OPAL_CLIENT_EMAIL', 'OPAL_CLIENT_ADDRESS'] }),
     });
     const parts = await partsOf(buffer);
     assertStructurallySound(parts['word/document.xml'], 'word/document.xml');
@@ -509,9 +520,9 @@ describe('excluded scalars', () => {
     // The FCA template declares no optional-line tags, so every exclusion here
     // is an emptied control and no paragraph is removed.
     expect(buffer.fcaStats.excludedTags.sort())
-      .toEqual(['OPAL_REPORT_REVIEWER_NAME', 'OPAL_REPORT_STATUS']);
+      .toEqual(['OPAL_CLIENT_ADDRESS', 'OPAL_CLIENT_EMAIL']);
     expect(buffer.fcaStats.excludedAsEmptyControl.sort())
-      .toEqual(['OPAL_REPORT_REVIEWER_NAME', 'OPAL_REPORT_STATUS']);
+      .toEqual(['OPAL_CLIENT_ADDRESS', 'OPAL_CLIENT_EMAIL']);
     expect(buffer.fcaStats.excludedAsRemovedLine).toEqual([]);
     expect(buffer.fcaStats.removedParagraphs).toEqual([]);
   });
@@ -846,7 +857,7 @@ describe('acceptance scenario: five sections out, one custom section in', () => 
     const parts = await partsOf(buffer);
     // 2 body controls; the cover-page heading stays out of the contents list.
     expect(body.split('Jane Sample').length - 1).toBe(2);
-    expect(body.split('Sam Therapist').length - 1).toBe(4);
+    expect(body.split('Sam Therapist').length - 1).toBe(3);
     expect(parts['word/header6.xml']).toContain('Jane Sample');
     expect(parts['word/header6.xml']).toContain('430000001');
     expect(parts['word/footer6.xml']).toContain('FCA-0001');

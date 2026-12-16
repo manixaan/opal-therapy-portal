@@ -9,15 +9,15 @@
  * asserted by tests/fca-docx-engine.test.js against the shipped template, so
  * this file cannot silently drift from the document.
  *
- * VERIFIED TEMPLATE FACTS (fca-v1.docx, sha256 6b00bae9…f0b985 — re-hashed
+ * VERIFIED TEMPLATE FACTS (fca-v1.docx, sha256 a978b9a3…4afb1a — re-hashed
  * 17 Sep 2026 after removing the preferred-name, pronouns and two NDIS-goal
  * controls plus the "Assessment purpose and scope" and "Consent and
  * information sharing" prompts; the header now carries the full name, and
- * physical sizes follow the Anti-Bribery and Corruption Standard PDF: Arial 11pt body on 1.25 lines, 14pt H1, 9pt tables and footer, 1in side margins; the logo sits in the running header band; 18 Sep 2026: document-control page removed with its reviewer/status rows moved into the Professional Declaration, all page-break-before flags dropped, contents list re-tabbed to the 1in column; 20 Sep 2026: 9 blank lines end the cover (12 fit; 36 was a misread that left page 2 empty) so Contents starts on page 2 with no page break; label/value tables moved to the new 'OPAL – Details Table' gallery style — dark first column with white text, no header row — and body text colour moved into the document defaults so a table style's white is never overridden; the duplicate TOC1–3 styles merged into single ones under Word's own 'toc N' names; 16 Dec 2026: Primary Disability and Other Conditions rows removed from the Participant Details table, and the recipients table and both subheadings removed from Referral Information, and the Assessment synthesis table removed)
- *   47 unique w:tag content controls, 65 occurrences in total.
- *   25 of them are section/anchor controls, 22 are scalar (text) controls.
- *   11 scalar tags repeat, up to 4 times (OPAL_THERAPIST_FULL_NAME).
- *   Parts carrying controls: word/document.xml (62), word/header6.xml (2:
+ * physical sizes follow the Anti-Bribery and Corruption Standard PDF: Arial 11pt body on 1.25 lines, 14pt H1, 9pt tables and footer, 1in side margins; the logo sits in the running header band; 18 Sep 2026: document-control page removed with its reviewer/status rows moved into the Professional Declaration, all page-break-before flags dropped, contents list re-tabbed to the 1in column; 20 Sep 2026: 9 blank lines end the cover (12 fit; 36 was a misread that left page 2 empty) so Contents starts on page 2 with no page break; label/value tables moved to the new 'OPAL – Details Table' gallery style — dark first column with white text, no header row — and body text colour moved into the document defaults so a table style's white is never overridden; the duplicate TOC1–3 styles merged into single ones under Word's own 'toc N' names; 16 Dec 2026: Primary Disability and Other Conditions rows removed from the Participant Details table, and the recipients table and both subheadings removed from Referral Information, the Assessment synthesis table removed, and the Contact and Review and status blocks removed from the Professional Declaration)
+ *   44 unique w:tag content controls, 59 occurrences in total.
+ *   25 of them are section/anchor controls, 19 are scalar (text) controls.
+ *   11 scalar tags repeat, up to 3 times.
+ *   Parts carrying controls: word/document.xml (56), word/header6.xml (2:
  *   OPAL_CLIENT_FULL_NAME, OPAL_CLIENT_NDIS_NUMBER), word/footer6.xml
  *   (1: OPAL_REPORT_DOCUMENT_ID).
  *   Optional controls are NESTED inside required parents — the five assessment
@@ -222,10 +222,10 @@ const SCALAR_TAGS = [
   // still stored on the plan and rendered by other templates via `goal:N`.
 
   // ── Assessor: portal-sourced ─────────────────────────────────────────────
-  { tag: 'OPAL_THERAPIST_FULL_NAME', label: 'Assessor name', layer: 'portal', field: 'therapistName', occurrences: 4 },
+  { tag: 'OPAL_THERAPIST_FULL_NAME', label: 'Assessor name', layer: 'portal', field: 'therapistName', occurrences: 3 },
   { tag: 'OPAL_THERAPIST_CREDENTIALS', label: 'Assessor credentials', layer: 'portal', field: 'therapistRoleTitle', occurrences: 3 },
-  { tag: 'OPAL_THERAPIST_EMAIL', label: 'Assessor email', layer: 'portal', field: 'therapistEmail', occurrences: 3 },
-  { tag: 'OPAL_THERAPIST_PHONE', label: 'Assessor phone', layer: 'portal', field: 'therapistPhone', occurrences: 3 },
+  { tag: 'OPAL_THERAPIST_EMAIL', label: 'Assessor email', layer: 'portal', field: 'therapistEmail', occurrences: 2 },
+  { tag: 'OPAL_THERAPIST_PHONE', label: 'Assessor phone', layer: 'portal', field: 'therapistPhone', occurrences: 2 },
   { tag: 'OPAL_THERAPIST_ORGANISATION', label: 'Organisation', layer: 'portal', field: 'organisationName', occurrences: 2 },
   { tag: 'OPAL_THERAPIST_AHPRA_NUMBER', label: 'AHPRA number', layer: 'portal', field: 'ahpraNumber', occurrences: 2,
     note: 'Read from an active credentials row whose type or name mentions AHPRA. MISSING when no such credential exists.' },
@@ -240,7 +240,7 @@ const SCALAR_TAGS = [
   { tag: 'OPAL_REPORT_DOCUMENT_ID', label: 'Document ID', layer: 'server', field: 'documentReference', occurrences: 1, parts: ['word/footer6.xml'],
     note: 'Issued once, when the draft is created, and persisted. Regenerating a report never renumbers it.' },
   { tag: 'OPAL_REPORT_DATE', label: 'Report date', layer: 'server', field: 'reportDate', isDate: true, occurrences: 2 },
-  { tag: 'OPAL_REPORT_STATUS', label: 'Report status', layer: 'server', field: 'reportStatus', occurrences: 1 },
+  { tag: 'OPAL_REPORT_STATUS', label: 'Report status', layer: 'server', field: 'reportStatus', occurrences: 0 },
 
   // ── Report control: report-specific, therapist-supplied ──────────────────
   // Deliberately NOT auto-issued. Each of these is a fact about the world that
@@ -248,9 +248,9 @@ const SCALAR_TAGS = [
   // clinical document is worse than a visible gap.
   { tag: 'OPAL_REPORT_ISSUE_DATE', label: 'Issue date', layer: 'report', isDate: true, occurrences: 1,
     note: 'The date the report is ISSUED to the participant is a real event that has not happened yet. It is never today\'s date by default.' },
-  { tag: 'OPAL_REPORT_REVIEWER_NAME', label: 'Reviewer name', layer: 'report', occurrences: 1,
+  { tag: 'OPAL_REPORT_REVIEWER_NAME', label: 'Reviewer name', layer: 'report', occurrences: 0,
     note: 'A second clinician who reviewed the report. Never the author, and never assumed.' },
-  { tag: 'OPAL_REPORT_REVIEWER_ROLE', label: 'Reviewer role', layer: 'report', occurrences: 1 },
+  { tag: 'OPAL_REPORT_REVIEWER_ROLE', label: 'Reviewer role', layer: 'report', occurrences: 0 },
   { tag: 'OPAL_REPORT_AUTHORISED_RECIPIENTS', label: 'Authorised recipients', layer: 'report', occurrences: 0,
     note: 'Who the participant has consented to receive this report. Only a human knows this.' },
 ];

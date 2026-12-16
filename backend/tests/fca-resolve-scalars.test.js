@@ -306,7 +306,7 @@ describe('missing data', () => {
     expect(scalarSources.OPAL_CLIENT_PRIMARY_DISABILITY).toBe('missing');
     expect(scalarSources.OPAL_REPORT_REVIEWER_NAME).toBe('missing');
     // Still blank, but not outstanding: the document has no place for it.
-    expect(missingFields).toEqual(['OPAL_CLIENT_EMAIL', 'OPAL_CLIENT_PHONE', 'OPAL_REPORT_REVIEWER_NAME']);
+    expect(missingFields).toEqual(['OPAL_CLIENT_EMAIL', 'OPAL_CLIENT_PHONE']);
   });
 
   test('an unknown tag is never invented into the output', () => {
@@ -502,11 +502,11 @@ describe('server-issued document control', () => {
       expect(scalarSources[tag]).toBe('server');
       expect(missingFields).not.toContain(tag);
     }
-    // And the real-world facts are still outstanding.
+    // And the issue date is still outstanding.
     expect(missingFields).toContain('OPAL_REPORT_ISSUE_DATE');
-    expect(missingFields).toContain('OPAL_REPORT_REVIEWER_NAME');
-    expect(missingFields).toContain('OPAL_REPORT_REVIEWER_ROLE');
-    // Blank too, but the document does not print it.
+    // Blank too, but the document does not print them.
+    expect(missingFields).not.toContain('OPAL_REPORT_REVIEWER_NAME');
+    expect(missingFields).not.toContain('OPAL_REPORT_REVIEWER_ROLE');
     expect(missingFields).not.toContain('OPAL_REPORT_AUTHORISED_RECIPIENTS');
   });
 });

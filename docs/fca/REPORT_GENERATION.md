@@ -106,18 +106,18 @@ manifest = {
 }
 ```
 
-### Verified template facts (`fca-v1.docx`, sha256 `6b00bae9…f0b985`)
+### Verified template facts (`fca-v1.docx`, sha256 `a978b9a3…4afb1a`)
 
 Asserted by `backend/tests/fca-docx-engine.test.js` against the shipped file, so
 none of this can silently drift.
 
-- **47** unique `w:tag` content controls across **65** occurrences
-- **25** section-or-anchor controls, **22** scalar controls
-- Primary disability, other conditions, referrer, nominee, support coordinator
-  and authorised recipients are still collected and saved, but have **no control** in the document (`UNPRINTED_TAGS`)
+- **44** unique `w:tag` content controls across **59** occurrences
+- **25** section-or-anchor controls, **19** scalar controls
+- Primary disability, other conditions, referrer, nominee, support coordinator,
+  report status, reviewer and authorised recipients are still collected and saved, but have **no control** in the document (`UNPRINTED_TAGS`)
 - **8** unique `OPAL_CLIENT_*` tags — discovered dynamically, never hard-coded
-- **11** scalar tags repeat, the most (`OPAL_THERAPIST_FULL_NAME`) **4** times
-- Parts carrying controls: `word/document.xml` (62), `word/header6.xml` (2 —
+- **11** scalar tags repeat, at most **3** times
+- Parts carrying controls: `word/document.xml` (56), `word/header6.xml` (2 —
   `OPAL_CLIENT_FULL_NAME`, `OPAL_CLIENT_NDIS_NUMBER`), `word/footer6.xml`
   (1 — `OPAL_REPORT_DOCUMENT_ID`). **A body-only implementation ships blank
   headers**, so parts are walked generically.
@@ -254,28 +254,28 @@ strings `null` and `undefined` can never reach the page.
 | 4 | `OPAL_CLIENT_EMAIL` | 1 | Splose-authoritative | splose.email | rejected — `splose_authoritative` |
 | 5 | `OPAL_CLIENT_PHONE` | 1 | Splose-authoritative | splose.mobilePhone | rejected — `splose_authoritative` |
 | 6 | `OPAL_CLIENT_DATE_OF_BIRTH` | 1 | Client profile | fca_client_profiles.date_of_birth | eligible |
-| 7 | `OPAL_CLIENT_PRIMARY_DISABILITY` | 1 | Client profile | fca_client_profiles.primary_disability | eligible |
-| 8 | `OPAL_CLIENT_OTHER_CONDITIONS` | 1 | Client profile | fca_client_profiles.other_conditions | eligible |
-| 9 | `OPAL_CLIENT_NOMINEE_DETAILS` | 1 | Client profile | fca_client_profiles.nominee_details | eligible |
-| 10 | `OPAL_CLIENT_SUPPORT_COORDINATOR_DETAILS` | 1 | Client profile | fca_client_profiles.support_coordinator_details | eligible |
-| 11 | `OPAL_CLIENT_REFERRER_DETAILS` | 1 | Client profile | fca_client_profiles.referrer_details | eligible |
+| 7 | `OPAL_CLIENT_PRIMARY_DISABILITY` | 0 | Client profile | fca_client_profiles.primary_disability | eligible |
+| 8 | `OPAL_CLIENT_OTHER_CONDITIONS` | 0 | Client profile | fca_client_profiles.other_conditions | eligible |
+| 9 | `OPAL_CLIENT_NOMINEE_DETAILS` | 0 | Client profile | fca_client_profiles.nominee_details | eligible |
+| 10 | `OPAL_CLIENT_SUPPORT_COORDINATOR_DETAILS` | 0 | Client profile | fca_client_profiles.support_coordinator_details | eligible |
+| 11 | `OPAL_CLIENT_REFERRER_DETAILS` | 0 | Client profile | fca_client_profiles.referrer_details | eligible |
 | 12 | `OPAL_CLIENT_NDIS_PLAN_START` | 1 | Client profile | current plan.plan_start | eligible |
 | 13 | `OPAL_CLIENT_NDIS_PLAN_END` | 1 | Client profile | current plan.plan_end | eligible |
-| 14 | `OPAL_THERAPIST_FULL_NAME` | 4 | Portal (this DB) | portal.therapistName | rejected — `not_client_data` |
+| 14 | `OPAL_THERAPIST_FULL_NAME` | 3 | Portal (this DB) | portal.therapistName | rejected — `not_client_data` |
 | 15 | `OPAL_THERAPIST_CREDENTIALS` | 3 | Portal (this DB) | portal.therapistRoleTitle | rejected — `not_client_data` |
-| 16 | `OPAL_THERAPIST_EMAIL` | 3 | Portal (this DB) | portal.therapistEmail | rejected — `not_client_data` |
-| 17 | `OPAL_THERAPIST_PHONE` | 3 | Portal (this DB) | portal.therapistPhone | rejected — `not_client_data` |
+| 16 | `OPAL_THERAPIST_EMAIL` | 2 | Portal (this DB) | portal.therapistEmail | rejected — `not_client_data` |
+| 17 | `OPAL_THERAPIST_PHONE` | 2 | Portal (this DB) | portal.therapistPhone | rejected — `not_client_data` |
 | 18 | `OPAL_THERAPIST_ORGANISATION` | 2 | Portal (this DB) | portal.organisationName | rejected — `not_client_data` |
 | 19 | `OPAL_THERAPIST_AHPRA_NUMBER` | 2 | Portal (this DB) | portal.ahpraNumber | rejected — `not_client_data` |
 | 20 | `OPAL_THERAPIST_QUALIFICATIONS` | 2 | Report-specific | report override only | rejected — `report_specific` |
 | 21 | `OPAL_THERAPIST_PROVIDER_NUMBER` | 2 | Report-specific | report override only | rejected — `report_specific` |
 | 22 | `OPAL_REPORT_DOCUMENT_ID` | 1 | Opal-issued | `FCA-{uuid8}`, at creation | rejected — `server_issued` |
 | 23 | `OPAL_REPORT_DATE` | 2 | Opal-issued | creation date, dd/mm/yyyy | rejected — `server_issued` |
-| 24 | `OPAL_REPORT_STATUS` | 1 | Opal-issued | `Draft` | rejected — `server_issued` |
+| 24 | `OPAL_REPORT_STATUS` | 0 | Opal-issued | `Draft` | rejected — `server_issued` |
 | 25 | `OPAL_REPORT_ISSUE_DATE` | 1 | Report-specific | report override only | rejected — `report_specific` |
-| 26 | `OPAL_REPORT_REVIEWER_NAME` | 1 | Report-specific | report override only | rejected — `report_specific` |
-| 27 | `OPAL_REPORT_REVIEWER_ROLE` | 1 | Report-specific | report override only | rejected — `report_specific` |
-| 28 | `OPAL_REPORT_AUTHORISED_RECIPIENTS` | 1 | Report-specific | report override only | rejected — `report_specific` |
+| 26 | `OPAL_REPORT_REVIEWER_NAME` | 0 | Report-specific | report override only | rejected — `report_specific` |
+| 27 | `OPAL_REPORT_REVIEWER_ROLE` | 0 | Report-specific | report override only | rejected — `report_specific` |
+| 28 | `OPAL_REPORT_AUTHORISED_RECIPIENTS` | 0 | Report-specific | report override only | rejected — `report_specific` |
 
 The 25 section-or-anchor controls are listed in `template-map.js` (`SECTIONS`
 plus `OPAL_ANCHOR_CUSTOM_SECTIONS`); 7 are required and 17 optional.

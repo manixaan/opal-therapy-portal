@@ -434,9 +434,9 @@ describe('four-layer precedence through the API', () => {
     ]) {
       expect([tag, draft.manifest.scalarData[tag]]).toEqual([tag, null]);
       expect([tag, draft.manifest.scalarSources[tag]]).toEqual([tag, 'missing']);
-      // Recipients are still collected but not printed, so never outstanding.
+      // Reviewer and recipients are collected but not printed, so never outstanding.
       expect([tag, draft.missingFields.includes(tag)])
-        .toEqual([tag, tag !== 'OPAL_REPORT_AUTHORISED_RECIPIENTS']);
+        .toEqual([tag, tag === 'OPAL_REPORT_ISSUE_DATE']);
     }
   });
 
@@ -834,7 +834,7 @@ describe('composition and generation', () => {
 
     // One auto-issued field and one genuinely missing one.
     await agent.patch(`/api/fca/drafts/${draft.id}`).send({
-      excludedFields: ['OPAL_REPORT_DOCUMENT_ID', 'OPAL_REPORT_REVIEWER_NAME'],
+      excludedFields: ['OPAL_REPORT_DOCUMENT_ID', 'OPAL_CLIENT_DATE_OF_BIRTH'],
     });
     const gen = await agent.post(`/api/fca/drafts/${draft.id}/generate`);
     expect(gen.status).toBe(200);
@@ -851,18 +851,18 @@ describe('composition and generation', () => {
 
     // Neither the value nor the template's own placeholder.
     expect(body).not.toContain('[PORTAL — REPORT ID]');
-    expect(body).not.toContain('[PORTAL — REVIEWER NAME]');
+    expect(body).not.toContain('[PORTAL — DATE OF BIRTH]');
     expect(footer).not.toContain('[PORTAL — REPORT ID]');
     expect(footer).not.toContain(`FCA-${draft.id.slice(0, 8).toUpperCase()}`);
     // But the controls survive, so the therapist can still type in Word.
-    expect(body).toContain('OPAL_REPORT_REVIEWER_NAME');
+    expect(body).toContain('OPAL_CLIENT_DATE_OF_BIRTH');
     expect(footer).toContain('OPAL_REPORT_DOCUMENT_ID');
 
     // A field that is merely missing keeps its prompt — the distinction holds.
-    expect(body).toContain('[PORTAL — REVIEWER ROLE]');
+    expect(body).toContain('[PORTAL — REPORT ISSUE DATE]');
 
     // The generate response separates a decision from an omission.
-    expect(gen.body.missingFields).toContain('OPAL_REPORT_REVIEWER_ROLE');
+    expect(gen.body.missingFields).toContain('OPAL_REPORT_ISSUE_DATE');
     expect(gen.body.warnings.join(' ')).toMatch(/excluded/);
   });
 
