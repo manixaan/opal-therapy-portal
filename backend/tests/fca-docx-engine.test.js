@@ -211,6 +211,13 @@ describe('fca-v1.docx template facts', () => {
     expect(section).toContain('is required now.]');
   });
 
+  test('Assessment synthesis is written text with no score table', () => {
+    const start = doc.lastIndexOf('<w:t>Assessment synthesis</w:t>');
+    const section = doc.slice(start, doc.indexOf('OPAL_SECTION_ASSESSMENT_RESULTS', start));
+    expect(section).toContain('[Integrate the assessment findings rather than listing scores in isolation.');
+    expect(section).not.toContain('<w:tbl>');
+  });
+
   test('fields with no control in the document are known by name', () => {
     expect(tm.UNPRINTED_TAGS).toEqual([
       'OPAL_CLIENT_PRIMARY_DISABILITY', 'OPAL_CLIENT_OTHER_CONDITIONS',

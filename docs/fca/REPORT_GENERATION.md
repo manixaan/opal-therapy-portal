@@ -106,7 +106,7 @@ manifest = {
 }
 ```
 
-### Verified template facts (`fca-v1.docx`, sha256 `fbb43f98…d71a3b`)
+### Verified template facts (`fca-v1.docx`, sha256 `6b00bae9…f0b985`)
 
 Asserted by `backend/tests/fca-docx-engine.test.js` against the shipped file, so
 none of this can silently drift.
