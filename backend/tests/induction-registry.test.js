@@ -288,6 +288,12 @@ describe('indFormat', () => {
     expect(engine.indFormat('One **two**\n\nThree'))
       .toBe('<p>One <strong>two</strong></p><p>Three</p>');
   });
+  test('http(s) links open in a new tab; anything else stays text', () => {
+    expect(engine.indFormat('See [the page](https://example.test/a?b=1&c=2).'))
+      .toBe('<p>See <a href="https://example.test/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">the page</a>.</p>');
+    expect(engine.indFormat('[x](javascript:alert(1))')).not.toContain('<a');
+    expect(engine.indFormat('[x](https://example.test/"onclick="alert(1))')).not.toContain('"onclick');
+  });
   test('single newlines become line breaks', () => {
     expect(engine.indFormat('a\nb')).toBe('<p>a<br>b</p>');
   });

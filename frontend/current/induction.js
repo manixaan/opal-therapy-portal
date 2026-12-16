@@ -30,12 +30,16 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  /** Escape-first mini formatter: **bold** + blank-line paragraphs only. */
+  /** Escape-first mini formatter: **bold**, [text](https://…) links (http/https
+   *  only, same rule as the Resource Hub) and blank-line paragraphs. */
   function indFormat(text) {
     if (!text) return '';
     var paras = indEsc(String(text).replace(/\r\n?/g, '\n')).split(/\n{2,}/);
     return paras.map(function (p) {
-      return '<p>' + p.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      return '<p>' + p
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+          '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
         .replace(/\n/g, '<br>') + '</p>';
     }).join('');
   }
