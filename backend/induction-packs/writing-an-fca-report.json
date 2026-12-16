@@ -285,16 +285,6 @@
           "body": "• Inconsistent information across the report\n• Repeating information, which makes a long report hard to read\n• Including information with no link to the disability\n• Using an assessment and then not referring back to it\n• Not naming where information came from\n\nKeep the report concise and to the point."
         },
         {
-          "type": "quiz",
-          "title": "Knowledge check: common mistakes",
-          "quiz": {
-            "question": "The same background paragraph appears in three sections of your draft. What is the problem?",
-            "options": ["Repetition makes a long report hard to read", "It is acceptable, as repetition shows consistency", "It needs a fourth copy in the summary"],
-            "correctIndex": 0,
-            "explain": "Keep the report concise and to the point."
-          }
-        },
-        {
           "type": "complete",
           "title": "Summary: linking recommendations",
           "body": "**Link each support to a need, to reasonable and necessary criteria and to a goal**, and state the risk of no support honestly.\n\nReturn to your induction to continue with the next module: building an FCA in the portal."
