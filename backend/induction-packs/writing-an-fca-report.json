@@ -281,22 +281,12 @@
         {
           "type": "screenshot",
           "title": "Mistakes to avoid",
-          "image": { "src": "/assets/tutorials/writing-an-fca-report/mistakes.svg", "alt": "Six mistakes to avoid in an FCA report." },
-          "body": "• Inconsistent information across the report\n• Repeating information, which makes a long report hard to read\n• Including information with no link to the disability\n• Using an assessment and then not referring back to it\n• Not naming where information came from\n• Inventing or exaggerating information\n\nKeep the report concise and to the point."
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/mistakes.svg", "alt": "Five mistakes to avoid in an FCA report." },
+          "body": "• Inconsistent information across the report\n• Repeating information, which makes a long report hard to read\n• Including information with no link to the disability\n• Using an assessment and then not referring back to it\n• Not naming where information came from\n\nKeep the report concise and to the point."
         },
         {
           "type": "quiz",
-          "title": "Knowledge check: common mistakes (1 of 2)",
-          "quiz": {
-            "question": "Your draft includes a standardised assessment in the method section, but the results are never mentioned again. What is wrong?",
-            "options": ["Nothing, as it was listed", "The assessment is never referred back to", "It should have been in the appendix only"],
-            "correctIndex": 1,
-            "explain": "Refer to each assessment by name throughout the report. Do not use an assessment without a purpose."
-          }
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: common mistakes (2 of 2)",
+          "title": "Knowledge check: common mistakes",
           "quiz": {
             "question": "The same background paragraph appears in three sections of your draft. What is the problem?",
             "options": ["Repetition makes a long report hard to read", "It is acceptable, as repetition shows consistency", "It needs a fourth copy in the summary"],
