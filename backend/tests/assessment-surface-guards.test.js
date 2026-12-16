@@ -670,8 +670,8 @@ describe('changed assets are cache-busted', () => {
       // and a sign-here recorded against the published wording. Neither can
       // be paged, arrowed or skipped past. The CSS carries the quoted
       // statement and its tick.
-      // 13: step text can carry a [text](https://…) link.
-      ['induction.js', 13], ['induction.css', 5],
+      // 13/6: step text can carry a [text](https://…) link.
+      ['induction.js', 13], ['induction.css', 6],
       // 1: the walkthrough workshop — the shelf, the author dock, the block
       // palette and the live target picker (docs/INDUCTION_WORKSHOP.md).
       // 2: the palette offers Page, Checkpoint and Sign here, and the editor

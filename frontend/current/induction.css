@@ -69,6 +69,7 @@
 .ind-title { font-size: 16px; font-weight: 700; margin: 10px 0 4px; }
 .ind-body { font-size: 13px; line-height: 1.55; color: var(--ink-soft, #3d5a54); }
 .ind-body p { margin: 6px 0; }
+.ind-body a { color: var(--accent, #0f7c6c); text-decoration: underline; }
 
 .ind-fig { margin: 10px 0 4px; }
 .ind-fig img {
