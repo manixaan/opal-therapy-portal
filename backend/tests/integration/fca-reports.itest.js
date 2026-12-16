@@ -264,8 +264,8 @@ describe('cross-client leakage', () => {
     const org = await seedOrganisation('Org A');
     const { agent } = await agentFor('therapist', { organisation_id: org.id });
 
-    await agent.put(`/api/fca/clients/${CLIENT_X.id}/profile`).send({ referrerDetails: 'XPREF' });
-    await agent.put(`/api/fca/clients/${CLIENT_Y.id}/profile`).send({ referrerDetails: 'YPREF' });
+    await agent.put(`/api/fca/clients/${CLIENT_X.id}/profile`).send({ dateOfBirth: '1981-02-03' });
+    await agent.put(`/api/fca/clients/${CLIENT_Y.id}/profile`).send({ dateOfBirth: '1992-04-05' });
 
     const dx = await createDraft(agent, CLIENT_X.id);
     const dy = await createDraft(agent, CLIENT_Y.id);
@@ -291,18 +291,18 @@ describe('cross-client leakage', () => {
 
     expect(docX.body).toContain('Xavier Ex');
     expect(docX.header).toContain('Xavier Ex');
-    expect(docX.body).toContain('XPREF');
+    expect(docX.body).toContain('03/02/1981');
     expect(docY.body).toContain('Yvonne Why');
     expect(docY.header).toContain('Yvonne Why');
-    expect(docY.body).toContain('YPREF');
+    expect(docY.body).toContain('05/04/1992');
 
     expect(docY.body).not.toContain('Xavier Ex');
     expect(docY.body).not.toContain(CLIENT_X.ndisNumber);
     expect(docY.header).not.toContain('Xavier Ex');
-    expect(docY.body).not.toContain('XPREF');
+    expect(docY.body).not.toContain('03/02/1981');
     expect(docX.body).not.toContain('Yvonne Why');
     expect(docX.header).not.toContain('Yvonne Why');
-    expect(docX.body).not.toContain('YPREF');
+    expect(docX.body).not.toContain('05/04/1992');
   });
 
   test('a save-back for client X does not reach client Y', async () => {
@@ -364,7 +364,7 @@ describe('four-layer precedence through the API', () => {
     // Missing, flagged not fabricated
     expect(scalarSources.OPAL_CLIENT_NOMINEE_DETAILS).toBe('missing');
     expect(scalarData.OPAL_CLIENT_NOMINEE_DETAILS).toBeNull();
-    expect(patched.body.draft.missingFields).toContain('OPAL_CLIENT_NOMINEE_DETAILS');
+    expect(patched.body.draft.missingFields).toContain('OPAL_CLIENT_DATE_OF_BIRTH');
   });
 
   test('the snapshot is frozen at generate and never re-resolved', async () => {
@@ -434,7 +434,9 @@ describe('four-layer precedence through the API', () => {
     ]) {
       expect([tag, draft.manifest.scalarData[tag]]).toEqual([tag, null]);
       expect([tag, draft.manifest.scalarSources[tag]]).toEqual([tag, 'missing']);
-      expect(draft.missingFields).toContain(tag);
+      // Recipients are still collected but not printed, so never outstanding.
+      expect([tag, draft.missingFields.includes(tag)])
+        .toEqual([tag, tag !== 'OPAL_REPORT_AUTHORISED_RECIPIENTS']);
     }
   });
 
@@ -750,7 +752,7 @@ describe('composition and generation', () => {
     const gen = await agent.post(`/api/fca/drafts/${draft.id}/generate`);
 
     expect(gen.body.missingFields.length).toBeGreaterThan(0);
-    expect(gen.body.missingFields).toContain('OPAL_CLIENT_REFERRER_DETAILS');
+    expect(gen.body.missingFields).toContain('OPAL_CLIENT_DATE_OF_BIRTH');
     // Not printed in the document, so never reported as a leftover placeholder.
     expect(gen.body.missingFields).not.toContain('OPAL_CLIENT_OTHER_CONDITIONS');
     expect(gen.body.warnings.join(' ')).toMatch(/had no data/);
@@ -766,7 +768,7 @@ describe('composition and generation', () => {
     expect(body).not.toMatch(/>null</);
     expect(body).not.toMatch(/>undefined</);
     // The control survives so the gap is visible to the therapist.
-    expect(body).toContain('OPAL_CLIENT_REFERRER_DETAILS');
+    expect(body).toContain('OPAL_CLIENT_DATE_OF_BIRTH');
   });
 
   test('excludedFields round-trips through PATCH and is frozen into the snapshot', async () => {

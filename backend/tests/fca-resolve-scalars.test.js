@@ -502,11 +502,12 @@ describe('server-issued document control', () => {
       expect(scalarSources[tag]).toBe('server');
       expect(missingFields).not.toContain(tag);
     }
-    // And the four real-world facts are still outstanding.
+    // And the real-world facts are still outstanding.
     expect(missingFields).toContain('OPAL_REPORT_ISSUE_DATE');
     expect(missingFields).toContain('OPAL_REPORT_REVIEWER_NAME');
     expect(missingFields).toContain('OPAL_REPORT_REVIEWER_ROLE');
-    expect(missingFields).toContain('OPAL_REPORT_AUTHORISED_RECIPIENTS');
+    // Blank too, but the document does not print it.
+    expect(missingFields).not.toContain('OPAL_REPORT_AUTHORISED_RECIPIENTS');
   });
 });
 

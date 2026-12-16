@@ -106,18 +106,18 @@ manifest = {
 }
 ```
 
-### Verified template facts (`fca-v1.docx`, sha256 `c92409b2…fbcb3b`)
+### Verified template facts (`fca-v1.docx`, sha256 `fbb43f98…d71a3b`)
 
 Asserted by `backend/tests/fca-docx-engine.test.js` against the shipped file, so
 none of this can silently drift.
 
-- **51** unique `w:tag` content controls across **69** occurrences
-- **25** section-or-anchor controls, **26** scalar controls
-- `OPAL_CLIENT_PRIMARY_DISABILITY` and `OPAL_CLIENT_OTHER_CONDITIONS` are still
-  collected and saved, but have **no control** in the document (`UNPRINTED_TAGS`)
-- **11** unique `OPAL_CLIENT_*` tags — discovered dynamically, never hard-coded
+- **47** unique `w:tag` content controls across **65** occurrences
+- **25** section-or-anchor controls, **22** scalar controls
+- Primary disability, other conditions, referrer, nominee, support coordinator
+  and authorised recipients are still collected and saved, but have **no control** in the document (`UNPRINTED_TAGS`)
+- **8** unique `OPAL_CLIENT_*` tags — discovered dynamically, never hard-coded
 - **11** scalar tags repeat, the most (`OPAL_THERAPIST_FULL_NAME`) **4** times
-- Parts carrying controls: `word/document.xml` (66), `word/header6.xml` (2 —
+- Parts carrying controls: `word/document.xml` (62), `word/header6.xml` (2 —
   `OPAL_CLIENT_FULL_NAME`, `OPAL_CLIENT_NDIS_NUMBER`), `word/footer6.xml`
   (1 — `OPAL_REPORT_DOCUMENT_ID`). **A body-only implementation ships blank
   headers**, so parts are walked generically.

@@ -193,7 +193,7 @@ describe('the download carries no page breaks; the preview starts each section o
     }
     const tables = (await documentXml(templateBuffer)).match(/<w:tbl>.*?<\/w:tbl>/gs);
     const detailTables = tables.filter((t) => t.includes('<w:tblStyle w:val="OPAL–DetailsTable"/>'));
-    expect(detailTables).toHaveLength(5);
+    expect(detailTables).toHaveLength(4);
     for (const t of detailTables) {
       expect(t).toContain('w:firstRow="0"');
       // the first row's value cell is pale like any other — never the dark header fill
