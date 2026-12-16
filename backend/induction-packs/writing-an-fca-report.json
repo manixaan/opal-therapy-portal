@@ -246,16 +246,6 @@
           "body": "**Pick the assessments that will really show the NDIS what the participant’s support needs are.** This choice is important. Base it on the disability and on what you need to show the NDIS planner, and do not use an assessment without a purpose.\n\nIdeally, a report has two to three formal assessments. Do not include more than that.\n\nRefer to each assessment **by name** throughout the report.\n\nFor your first reports, your clinical supervisor will help you decide which assessments suit each participant."
         },
         {
-          "type": "quiz",
-          "title": "Knowledge check: choosing assessments",
-          "quiz": {
-            "question": "The participant's informal carer is burning out. Where should your assessment focus?",
-            "options": ["Mobility", "Carer burden", "Nowhere, as it is not about the participant"],
-            "correctIndex": 1,
-            "explain": "Informal carer burnout calls for a focus on carer burden."
-          }
-        },
-        {
           "type": "page",
           "title": "Where to find assessments",
           "body": "Many standardised assessments can be used, depending on the disability.\n\nThe **NDIS website** lists the general assessments the NDIS typically expects to see. Search for types of disability evidence.\n\nMany assessment PDFs are in the **Resource Hub**. Others are accessed through sites such as **Q Global**. All clinicians have access to Q Global."
