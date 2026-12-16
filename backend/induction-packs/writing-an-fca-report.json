@@ -200,20 +200,6 @@
           "body": "The report looks at how the participant functions across the main NDIS domains:\n• Mobility\n• Cognition\n• Communication\n• Self-care and domestic ADL\n• Social interaction"
         },
         {
-          "type": "quiz",
-          "title": "Knowledge check: purpose of the report",
-          "quiz": {
-            "question": "What does your FCA report need to show the NDIS planner?",
-            "options": [
-              "That the participant has an NDIS-recognised disability that reduces their independence in these domains",
-              "Every assessment you know how to run",
-              "The most supports the participant could possibly receive"
-            ],
-            "correctIndex": 0,
-            "explain": "This is why they need support, and it is the thread that runs through the whole report."
-          }
-        },
-        {
           "type": "screenshot",
           "title": "Describing daily life",
           "image": { "src": "/assets/tutorials/writing-an-fca-report/planner-picture.svg", "alt": "A vague statement next to a sourced report built from named sources and functional observations." },
