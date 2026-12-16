@@ -279,20 +279,6 @@
           "body": "Also state what could happen if a recommended support is not provided. This does not say it will happen. It shows the **potential outcome**.\n\nDescribe what could realistically happen for this participant, based on the evidence you have gathered. Remember that the NDIS planner has never met them.\n\nIf you are unsure how to word a risk, discuss it with your clinical supervisor."
         },
         {
-          "type": "quiz",
-          "title": "Scenario: the risk of no support",
-          "quiz": {
-            "question": "Your made-up participant, Alex, lives with an intellectual disability and has limited support at home. Alex's carer is close to burnout. How do you write the risk?",
-            "options": [
-              "Describe the worst outcome you can imagine, to make the case strong",
-              "Describe what could realistically happen if the support is not funded, using your sources, and make clear it is a potential outcome",
-              "Leave the risk out, as it is only a possibility"
-            ],
-            "correctIndex": 1,
-            "explain": "For example, the carer may no longer be able to continue and Alex's daily routines may break down. Do not add outcomes the evidence does not support."
-          }
-        },
-        {
           "type": "screenshot",
           "title": "Mistakes to avoid",
           "image": { "src": "/assets/tutorials/writing-an-fca-report/mistakes.svg", "alt": "Six mistakes to avoid in an FCA report." },
