@@ -5,7 +5,7 @@
     "title": "Cancellation Policy: Short-Notice Cancellations and Charging",
     "category": "administration",
     "sequential": true,
-    "description": "How to handle a client cancellation with less than 48 hours' notice: why it matters, the steps to work through, how the reminder and travel shape what can be charged, and what you must discuss with your supervisor before any charge is decided. Three interactive walkthroughs, a practical task and a knowledge check.",
+    "description": "How to handle a client cancellation with less than 48 hours' notice: why it matters, the steps to work through, how the reminder and travel shape what can be charged, and what you must discuss with your supervisor before any charge is decided. Three interactive walkthroughs and a knowledge check.",
     "sections": [
       {
         "title": "Why short-notice cancellations matter",
@@ -14,7 +14,7 @@
             "type": "task",
             "title": "Walkthrough: Why short-notice cancellations matter",
             "body": "How a late cancellation affects clients, your day and the practice, the 48-hour starting point, and where the rules sit.\n\nYour progress is saved if you stop part-way.",
-            "minutes": 4,
+            "minutes": 3,
             "required": true,
             "walkthrough_key": "cancellation-why-it-matters"
           }
@@ -26,8 +26,8 @@
           {
             "type": "task",
             "title": "Walkthrough: Handling a short-notice cancellation",
-            "body": "The four steps to work through when a client cancels with less than 48 hours' notice, including how to consider the reason, with decision checks along the way.",
-            "minutes": 5,
+            "body": "The four steps to work through when a client cancels with less than 48 hours' notice, including how to consider the reason, with an example.",
+            "minutes": 3,
             "required": true,
             "walkthrough_key": "cancellation-step-by-step"
           },
@@ -46,8 +46,8 @@
           {
             "type": "task",
             "title": "Walkthrough: Reminders, travel and charging",
-            "body": "How the reminder and whether travel had started shape what can be charged, followed by two scenarios with made-up clients.",
-            "minutes": 6,
+            "body": "How the reminder and whether travel had started shape what can be charged, followed by two example scenarios.",
+            "minutes": 4,
             "required": true,
             "walkthrough_key": "cancellation-reminder-and-travel"
           },
@@ -56,18 +56,6 @@
             "title": "Reference: reminder and travel",
             "body": "Two facts shape what can be charged.\n\n- **Travel had started, a reminder was sent and the client did not respond:** the full time you had blocked, plus travel time.\n- **Travel had not started:** the session time, but not travel time.\n- **Exception:** if the cancellation affects other clients' travel, travel time may still come into the discussion. Raise it with your supervisor.\n- **Clients bunched in a similar location:** the same rules apply.\n\nThe rules sit in the client's service agreement and in the NDIS pricing guideline. Always read the actual service agreement for the client in front of you, and discuss with your supervisor before deciding whether to charge.",
             "minutes": 1,
-            "required": true
-          }
-        ]
-      },
-      {
-        "title": "Practical task",
-        "items": [
-          {
-            "type": "task",
-            "title": "Practical task: walk through a cancellation",
-            "body": "Pick a past or made-up cancellation with less than 48 hours' notice. Write down your answers to these checks:\n\n- Could the time be filled with other work?\n- Was a reminder sent, and did the client respond?\n- Had travel started?\n- Was other clients' travel affected?\n- Was the reason beyond the client's control?\n\nThen go through your answers with your supervisor.",
-            "minutes": 5,
             "required": true
           }
         ]
@@ -185,7 +173,7 @@
       "title": "Why short-notice cancellations matter",
       "description": "How a late cancellation affects clients, your day and the practice, the 48-hour starting point, and where the rules sit.",
       "group": "cancellation-policy",
-      "minutes": 4,
+      "minutes": 3,
       "roles": [
         "owner",
         "admin",
@@ -198,38 +186,24 @@
           "type": "screenshot",
           "title": "Why this matters",
           "image": {
-            "src": "/assets/tutorials/cancellation-policy/rural-run.svg",
-            "alt": "On a rural run, one short-notice cancellation affects the whole run of visits."
+            "src": "/assets/tutorials/cancellation-policy/example-day.svg",
+            "alt": "Example day: four sessions are booked and the second is cancelled at short notice. You may lose billable time and travel that cannot be recovered."
           },
-          "body": "Late cancellations affect clients, your day and Opal's ability to keep running.\n\nWhen a session is cancelled at short notice, you may lose billable time and travel that cannot be recovered. In rural and remote areas, **one cancellation can affect a whole run of visits**."
+          "body": "Late cancellations affect clients, your day and Opal's ability to keep running.\n\nThis applies to **any session**. When a session is cancelled at short notice, you may lose billable time and travel that cannot be recovered, and **one cancellation can affect the rest of your day**."
         },
         {
           "type": "page",
-          "title": "Fair to clients and to Opal",
-          "body": "Charging is not a simple switch. We look at:\n• **what** happened\n• **why** it happened\n• **who** was affected\n\nOur aim is to be fair to clients and to Opal."
+          "title": "Assessing each cancellation fairly",
+          "body": "We need to look at charging late cancellations or short-notice cancellations independently or on a case-to-case basis. Consider:\n• **what** happened\n• **why** it happened\n• **who** was affected\n\nThis applies to all clients. Our aim is to be fair to clients, to Opal and to our therapists."
         },
         {
           "type": "screenshot",
           "title": "The 48-hour starting point",
           "image": {
             "src": "/assets/tutorials/cancellation-policy/starting-point.svg",
-            "alt": "A cancellation with less than 48 hours' notice can be charged under the service agreement; this is a starting point only."
+            "alt": "A cancellation 48 hours or more before the session cannot be charged. With less than 48 hours' notice it can be charged under the service agreement; this is a starting point only."
           },
-          "body": "Under our service agreement, a cancellation with **less than 48 hours' notice can be charged**.\n\nThis is a starting point only. First try to fill the time, then check the circumstances, and then talk to your supervisor."
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: the 48-hour starting point",
-          "quiz": {
-            "question": "A client cancels 30 hours before a session. Which statement is correct?",
-            "options": [
-              "The client decides whether a charge applies",
-              "A charge can be considered under the service agreement, but this is a starting point only",
-              "No charge can apply, whatever the circumstances"
-            ],
-            "correctIndex": 1,
-            "explain": "Less than 48 hours' notice can be charged under the service agreement, but this is a starting point only. First try to fill the time, then check the circumstances and talk to your supervisor."
-          }
+          "body": "Our service agreement has a **48-hour cancellation policy**. This is discussed with the client before therapy begins.\n• **Before the 48 hours**, for example 72 hours before the session: it cannot be charged.\n• **Within the 48 hours:** it can be charged under the service agreement, but not immediately.\n\nFirst consider who was affected, why the cancellation happened and how it affects other sessions. For example, you travel to one region to see two clients and split the travel between them. If one cancels, that affects the other client. We need to try to keep it fair to everyone."
         },
         {
           "type": "screenshot",
@@ -238,26 +212,12 @@
             "src": "/assets/tutorials/cancellation-policy/where-rules-sit.svg",
             "alt": "The client's service agreement and the NDIS pricing guideline."
           },
-          "body": "The rules sit in the client's **service agreement** and in the **NDIS pricing guideline**.\n\nAlways read the actual service agreement for the client in front of you."
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: the service agreement",
-          "quiz": {
-            "question": "A client has cancelled at short notice and you are preparing to talk to your supervisor. Which service agreement do you read?",
-            "options": [
-              "A general template agreement",
-              "The actual service agreement for that client",
-              "The agreement of a similar client"
-            ],
-            "correctIndex": 1,
-            "explain": "The rules sit in the client's own service agreement, so always read the actual agreement for the client in front of you."
-          }
+          "body": "The rules sit in the client's **service agreement** and in the **NDIS pricing guideline**.\n\n**Make sure the client understands the service agreement**, especially the cancellation policy. Discuss this during onboarding.\n\nIf a client communicates differently, or needs a more culturally sensitive approach, consider an interpreter or Easy Read documents."
         },
         {
           "type": "complete",
           "title": "Summary: why short-notice cancellations matter",
-          "body": "Less than 48 hours' notice can be charged under the service agreement, but this is a starting point only, and the client's own service agreement is the one to read.\n\nReturn to your induction to continue with the next module: handling a short-notice cancellation."
+          "body": "**Less than 48 hours' notice can be charged under the service agreement, but this is a starting point only.** Consider the effect the cancellation has on your day and the other clients you are seeing, and speak with your supervisor before confirming.\n\nReturn to your induction to continue with the next module: handling a short-notice cancellation."
         }
       ]
     },
@@ -266,7 +226,7 @@
       "title": "Handling a short-notice cancellation",
       "description": "The four steps to work through when a client cancels with less than 48 hours' notice, and how to consider the reason.",
       "group": "cancellation-policy",
-      "minutes": 5,
+      "minutes": 3,
       "roles": [
         "owner",
         "admin",
@@ -282,35 +242,7 @@
             "src": "/assets/tutorials/cancellation-policy/four-steps.svg",
             "alt": "Fill the time, talk to your supervisor, consider the reason, check reminder and travel."
           },
-          "body": "When a client cancels with less than 48 hours' notice, work through these steps:\n• **Try to fill the time** with other work first. We always do this.\n• If you cannot fill it, **talk to your supervisor** about how it affects your billable hours for the week.\n• **Consider the reason** for the cancellation and whether it was beyond the client's control.\n• **Check the facts** on reminders and travel.\n\nDiscuss with your supervisor before deciding whether to charge."
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: the first step",
-          "quiz": {
-            "question": "A client cancels with less than 48 hours' notice. What do you do first?",
-            "options": [
-              "Charge the client straight away",
-              "Try to fill the time with other work",
-              "Ask the client to explain the reason in detail"
-            ],
-            "correctIndex": 1,
-            "explain": "We always try to fill the cancelled time with other work first."
-          }
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: when the time cannot be filled",
-          "quiz": {
-            "question": "You have tried, but you cannot fill the cancelled time. What do you do next?",
-            "options": [
-              "Talk to your supervisor about the effect on your weekly billable hours",
-              "Charge the client without discussing it",
-              "Leave the gap and say nothing"
-            ],
-            "correctIndex": 0,
-            "explain": "If the time cannot be filled, talk to your supervisor about how it affects your billable hours for the week."
-          }
+          "body": "When a client cancels with less than 48 hours' notice, work through these steps:\n• **Try to fill the time** with other work first. We always do this.\n• If you cannot fill it, **talk to your supervisor** about how it affects your billable hours for the week.\n• **Consider the reason** for the cancellation and whether it was beyond the client's control.\n• **Check the facts:** check whether you sent a reminder, and whether you had started travelling.\n\nIf you have already started travelling and the client cancels, or you turn up and they do not attend, that is **fully chargeable time**. This is discussed during onboarding, when you go through the service agreement.\n\nDiscuss with your supervisor before deciding whether to charge."
         },
         {
           "type": "page",
@@ -318,23 +250,9 @@
           "body": "Always think about why the session was cancelled. Ask yourself: **was it beyond the client's control?**\n\nA reason outside the client's control is something to raise with your supervisor before any charge is decided."
         },
         {
-          "type": "warning",
-          "title": "Respect the client's privacy",
-          "body": "Do not push clients for private details they do not want to share."
-        },
-        {
-          "type": "quiz",
-          "title": "Scenario: a reason outside the client's control",
-          "quiz": {
-            "question": "A client cancels on the morning of a session, saying only that a family emergency has come up. You cannot fill the time. What do you do next?",
-            "options": [
-              "Ask for full details of the emergency so you can decide on a charge",
-              "Consider whether it was beyond the client's control, and raise it with your supervisor before any charge is decided",
-              "Charge the client, as the notice was less than 48 hours"
-            ],
-            "correctIndex": 1,
-            "explain": "A reason outside the client's control is raised with your supervisor before any charge is decided. Do not push the client for private details they do not want to share."
-          }
+          "type": "page",
+          "title": "Example: a family emergency",
+          "body": "In this example, a client cancels on the morning of a session, saying that a family emergency has come up. You would think about a few different facts, such as **whether this is the first time it has happened**.\n\n**If it is the first time:** let the client know that, under the service agreement, a cancellation can be charged. As this is the first time, it will be waived.\n\n**If it keeps happening:** explain that, because of the service agreement in place and the late notice, it will have to be charged."
         },
         {
           "type": "warning",
@@ -351,9 +269,9 @@
     {
       "key": "cancellation-reminder-and-travel",
       "title": "Reminders, travel and charging",
-      "description": "How the reminder and whether travel had started shape what can be charged, with two scenarios using made-up clients.",
+      "description": "How the reminder and whether travel had started shape what can be charged, with two example scenarios.",
       "group": "cancellation-policy",
-      "minutes": 6,
+      "minutes": 4,
       "roles": [
         "owner",
         "admin",
@@ -372,126 +290,27 @@
           "body": "Two facts shape what can be charged.\n\n**Travel had started, a reminder was sent and the client did not respond:** the full time you had blocked, plus travel time.\n\n**Travel had not started:** the session time, but not travel time.\n\n**Exception:** if the cancellation affects other clients' travel, travel time may still come into the discussion with your supervisor.\n\nIf you had clients bunched in a similar location, the same rules apply."
         },
         {
-          "type": "quiz",
-          "title": "Knowledge check: travel had started",
-          "quiz": {
-            "question": "A reminder was sent, the client did not respond, and you had started travelling when the session was cancelled. If a charge goes ahead, what is the approach?",
-            "options": [
-              "No charge at all",
-              "Session time only",
-              "The full blocked time plus travel time",
-              "Travel time only"
-            ],
-            "correctIndex": 2,
-            "explain": "With a reminder sent, no response and travel started, the approach is the full blocked time plus travel time."
-          }
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: travel had not started",
-          "quiz": {
-            "question": "You had not started travelling when the client cancelled, and no other clients are affected. What can be charged?",
-            "options": [
-              "Session time, but not travel time",
-              "Travel time, but not session time",
-              "Both session time and travel time"
-            ],
-            "correctIndex": 0,
-            "explain": "Session time can be charged, but not travel time, because you had not travelled."
-          }
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: other clients' travel",
-          "quiz": {
-            "question": "You had not started travelling, but the cancellation affects another client's travel. What should you do?",
-            "options": [
-              "Treat it exactly the same as any other cancellation",
-              "Raise it with your supervisor, as travel may be part of the discussion",
-              "Cancel the other client's visit too"
-            ],
-            "correctIndex": 1,
-            "explain": "The rule on travel time has an exception where other clients' travel is affected, and that is raised with your supervisor."
-          }
-        },
-        {
           "type": "screenshot",
           "title": "Scenario: travel already started",
           "image": {
             "src": "/assets/tutorials/cancellation-policy/scenario-sam.svg",
-            "alt": "A reminder was sent, Sam did not reply, you were on the road, and Sam cancelled 20 hours before the session."
+            "alt": "A reminder was sent, Sam did not reply, you were on the road, and Sam cancelled 30 minutes before the session: fully chargeable time."
           },
-          "body": "**Situation:** A reminder went to a made-up client, Sam. Sam did not reply. You left for the visit and were on the road when Sam cancelled, 20 hours before the session time.\n\nDecide what you would do on the next two screens."
-        },
-        {
-          "type": "quiz",
-          "title": "Scenario: Sam cancels while you are on the road",
-          "quiz": {
-            "question": "Sam has just cancelled and you are on the road. What do you do first?",
-            "options": [
-              "Charge Sam the full blocked time plus travel time",
-              "Try to fill the time with other work",
-              "Ask Sam to explain the reason in detail"
-            ],
-            "correctIndex": 1,
-            "explain": "Whatever the circumstances, the first step is always to try to fill the time with other work."
-          }
-        },
-        {
-          "type": "quiz",
-          "title": "Scenario: Sam's time cannot be filled",
-          "quiz": {
-            "question": "You cannot fill the time. A reminder was sent, Sam did not reply and you had already started travelling. What do you do next?",
-            "options": [
-              "Charge session time only, without discussing it",
-              "Talk to your supervisor about the effect on your week and consider Sam's reason; if a charge goes ahead, the approach is the full blocked time plus travel time",
-              "Charge travel time only"
-            ],
-            "correctIndex": 1,
-            "explain": "Your supervisor is part of the decision. If a charge goes ahead with a reminder sent, no response and travel started, the approach is the full blocked time plus travel time."
-          }
+          "body": "**Situation:** A reminder went to Sam, who did not reply. You left for the visit and were on the road when Sam cancelled, 30 minutes before the session.\n\n**What this means:** you had already started travelling, so this is fully chargeable time: the full time you had blocked, plus travel time. Speak with your supervisor before confirming."
         },
         {
           "type": "screenshot",
           "title": "Scenario: travel not started",
           "image": {
             "src": "/assets/tutorials/cancellation-policy/scenario-priya.svg",
-            "alt": "Priya cancels the evening before and you have not left; Tom lives nearby and is booked after Priya."
+            "alt": "Priya cancels the evening before and you have not left. Tom lives nearby and is booked after Priya. The plan was to share the travel between them: 45 minutes there and 45 minutes back."
           },
-          "body": "**Situation:** A made-up client, Priya, cancels the evening before a morning session. You have not left yet. Another made-up client, Tom, lives nearby and was booked after Priya.\n\nDecide what you would do on the next two screens."
-        },
-        {
-          "type": "quiz",
-          "title": "Scenario: Priya cancels the evening before",
-          "quiz": {
-            "question": "You have tried to fill the time. What do you check next, before talking to your supervisor?",
-            "options": [
-              "Whether Priya's cancellation affects Tom's travel or other bunched visits",
-              "Whether Priya can provide evidence of the reason",
-              "Nothing, as travel time is always charged"
-            ],
-            "correctIndex": 0,
-            "explain": "Check whether the cancellation affects Tom's travel or other bunched visits, then talk to your supervisor."
-          }
-        },
-        {
-          "type": "quiz",
-          "title": "Scenario: Tom's travel is affected",
-          "quiz": {
-            "question": "You find that Priya's cancellation affects Tom's travel. What do you do?",
-            "options": [
-              "Charge Priya session time and travel time straight away",
-              "Raise it with your supervisor",
-              "Cancel Tom's visit as well"
-            ],
-            "correctIndex": 1,
-            "explain": "If nothing else were affected, the session time could be charged but not travel time. Because Tom's travel is affected, raise it with your supervisor."
-          }
+          "body": "**Situation:** Priya and Tom are clients who live near each other. The plan was to see both and share the travel time between them: 45 minutes to drive there and 45 minutes to drive back. Priya cancels the evening before a morning session, and you have not left yet.\n\n**What this means:** it would not be fair to charge too much of the travel to just Tom. Priya's cancellation falls within the 48-hour period, so you would have to charge a cancellation. Because Tom's travel is affected, speak with your supervisor about how to handle it."
         },
         {
           "type": "complete",
           "title": "Summary: reminders, travel and charging",
-          "body": "If travel had started, a reminder was sent and the client did not respond, the approach is the full blocked time plus travel time; if travel had not started, it is session time only; and where other clients' travel is affected, raise it with your supervisor.\n\nReturn to your induction to complete the practical task, the knowledge check and the sign-off."
+          "body": "If travel had started, a reminder was sent and the client did not respond, the approach is the full blocked time plus travel time; if travel had not started, it is session time only; and where other clients' travel is affected, raise it with your supervisor.\n\nReturn to your induction to complete the knowledge check and the sign-off."
         }
       ]
     }
