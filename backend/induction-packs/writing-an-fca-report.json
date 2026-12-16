@@ -208,22 +208,8 @@
         {
           "type": "screenshot",
           "title": "Honest reporting",
-          "image": { "src": "/assets/tutorials/writing-an-fca-report/honest.svg", "alt": "Say when a participant is independent, then show remaining needs; never invent or exaggerate." },
-          "body": "**Do not invent or exaggerate information.**\n\nIf a participant is independent in a domain, say so. Then highlight the weaknesses and support needs that remain in that domain.\n\nA report the NDIS planner can trust is more useful to the participant than a dramatic one."
-        },
-        {
-          "type": "quiz",
-          "title": "Scenario: the independent domain",
-          "quiz": {
-            "question": "Your made-up participant, Sam, has a physical disability. Sam is independent with communication and manages most social activities. What do you do?",
-            "options": [
-              "Leave communication and social interaction out of the report",
-              "State that Sam is independent in these domains, then note any remaining weaknesses or support needs, with the source for each",
-              "Describe some difficulties to strengthen the case"
-            ],
-            "correctIndex": 1,
-            "explain": "Do not overstate difficulties to strengthen the case. Honest reporting is what makes the rest of the report believable."
-          }
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/honest.svg", "alt": "Where there are no difficulties, say so briefly; where there are, show the planner the issues; never invent, exaggerate or bury the planner in detail." },
+          "body": "**The information we provide is truthful.** Do not invent or exaggerate anything.\n\nIf the participant has no difficulties in a domain, simply say so. Keep that section to a sentence or two and move on.\n\nWhere they do have difficulties, include enough information for the NDIS planner to see the issues. Leave out anything that does not help them do that. If there is too much information, the planner will get lost in the report."
         },
         {
           "type": "complete",
