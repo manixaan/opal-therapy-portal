@@ -5,7 +5,7 @@
     "title": "Cancellation Policy: Short-Notice Cancellations and Charging",
     "category": "administration",
     "sequential": true,
-    "description": "How to handle a client cancellation with less than 48 hours' notice: why it matters, the steps to work through, how the reminder and travel shape what can be charged, and what you must discuss with your supervisor before any charge is decided. Three interactive walkthroughs and a knowledge check.",
+    "description": "How to handle a client cancellation with less than 48 hours' notice: why it matters, the steps to work through, how travel shapes what can be charged, and what you must discuss with your supervisor before any charge is decided. Three interactive walkthroughs and a knowledge check.",
     "sections": [
       {
         "title": "Why short-notice cancellations matter",
@@ -46,7 +46,7 @@
           {
             "type": "task",
             "title": "Walkthrough: Reminders, travel and charging",
-            "body": "How the reminder and whether travel had started shape what can be charged, followed by two example scenarios.",
+            "body": "How whether travel had started shapes what can be charged, followed by two example scenarios.",
             "minutes": 4,
             "required": true,
             "walkthrough_key": "cancellation-reminder-and-travel"
@@ -54,7 +54,7 @@
           {
             "type": "content",
             "title": "Reference: reminder and travel",
-            "body": "Two facts shape what can be charged.\n\n- **Travel had started, a reminder was sent and the client did not respond:** the full time you had blocked, plus travel time.\n- **Travel had not started:** the session time, but not travel time.\n- **Exception:** if the cancellation affects other clients' travel, travel time may still come into the discussion. Raise it with your supervisor.\n- **Clients bunched in a similar location:** the same rules apply.\n\nThe rules sit in the client's service agreement and in the NDIS pricing guideline. Always read the actual service agreement for the client in front of you, and discuss with your supervisor before deciding whether to charge.",
+            "body": "What can be charged depends on whether you had started travelling.\n\n- **Travel had started, or the client did not attend:** fully chargeable, whether or not a reminder was sent. That is the full time you had blocked, plus travel time.\n- **Travel had not started:** the session time, but not travel time.\n- **Exception:** if the cancellation affects other clients' travel, travel time may still come into the discussion. Raise it with your supervisor.\n- **Clients bunched in a similar location:** the same rules apply.\n\nStill send a reminder and check that it was sent, but the charge does not depend on it.\n\nThe rules sit in the client's service agreement and in the NDIS pricing guideline. Always read the actual service agreement for the client in front of you, and discuss with your supervisor before deciding whether to charge.",
             "minutes": 1,
             "required": true
           }
@@ -93,7 +93,7 @@
                   "correctIndex": 0
                 },
                 {
-                  "question": "A reminder was sent, the client did not respond, and you had started travelling when the session was cancelled. If a charge goes ahead, what is the approach?",
+                  "question": "You had already started travelling when the client cancelled. What can be charged?",
                   "options": [
                     "No charge at all",
                     "Session time only",
@@ -257,7 +257,7 @@
         {
           "type": "warning",
           "title": "Before deciding whether to charge",
-          "body": "Discuss with your supervisor before deciding whether to charge.\n\nThe next module covers the facts that shape what can be charged: the reminder and travel."
+          "body": "Discuss with your supervisor before deciding whether to charge.\n\nThe next module covers what can be charged, and how travel affects it."
         },
         {
           "type": "complete",
@@ -269,7 +269,7 @@
     {
       "key": "cancellation-reminder-and-travel",
       "title": "Reminders, travel and charging",
-      "description": "How the reminder and whether travel had started shape what can be charged, with two example scenarios.",
+      "description": "How whether travel had started shapes what can be charged, with two example scenarios.",
       "group": "cancellation-policy",
       "minutes": 4,
       "roles": [
@@ -285,9 +285,9 @@
           "title": "What decides the charge",
           "image": {
             "src": "/assets/tutorials/cancellation-policy/charging-matrix.svg",
-            "alt": "Travel started, reminder sent and no response: full blocked time plus travel time. Travel not started: session time, not travel time. Other clients' travel affected: raise it with your supervisor."
+            "alt": "Travel started, or the client did not attend: full blocked time plus travel time. Travel not started: session time, not travel time. Other clients' travel affected: raise it with your supervisor."
           },
-          "body": "Two facts shape what can be charged.\n\n**Travel had started, a reminder was sent and the client did not respond:** the full time you had blocked, plus travel time.\n\n**Travel had not started:** the session time, but not travel time.\n\n**Exception:** if the cancellation affects other clients' travel, travel time may still come into the discussion with your supervisor.\n\nIf you had clients bunched in a similar location, the same rules apply."
+          "body": "What can be charged depends on whether you had started travelling.\n\n**Travel had started, or the client did not attend:** fully chargeable, whether or not a reminder was sent. That is the full time you had blocked, plus travel time.\n\n**Travel had not started:** the session time, but not travel time.\n\n**Exception:** if the cancellation affects other clients' travel, travel time may still come into the discussion with your supervisor.\n\nIf you had clients bunched in a similar location, the same rules apply.\n\nStill send a reminder and check that it was sent, but the charge does not depend on it."
         },
         {
           "type": "screenshot",
@@ -310,7 +310,7 @@
         {
           "type": "complete",
           "title": "Summary: reminders, travel and charging",
-          "body": "If travel had started, a reminder was sent and the client did not respond, the approach is the full blocked time plus travel time; if travel had not started, it is session time only; and where other clients' travel is affected, raise it with your supervisor.\n\nReturn to your induction to complete the knowledge check and the sign-off."
+          "body": "If travel had started, or the client did not attend, it is fully chargeable whether or not a reminder was sent: the full blocked time plus travel time; if travel had not started, it is session time only; and where other clients' travel is affected, raise it with your supervisor.\n\nReturn to your induction to complete the knowledge check and the sign-off."
         }
       ]
     }
@@ -329,7 +329,7 @@
     "policy": {
       "name": "Cancellation and Late Cancellation Charges",
       "status": "unknown",
-      "summary": "Cancellations with less than 48 hours' notice can be charged under the service agreement, depending on whether travel had started, whether a reminder was sent and the circumstances, with supervisor discussion first."
+      "summary": "Cancellations with less than 48 hours' notice can be charged under the service agreement, depending on whether travel had started and the circumstances, with supervisor discussion first."
     },
     "openQuestions": [
       "What is the definition of a no-show, and how does it differ from a short-notice cancellation?",
