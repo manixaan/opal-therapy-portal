@@ -234,16 +234,6 @@
           "body": "Only include information that relates to the participant's disability and its functional impact. If something has no functional implication, leave it out.\n\nWith a **physical disability** you will most likely focus on mobility, self-care and domestic ADL. You would still state any impact on cognition, communication or social interaction, but this is unlikely unless there is also a neurodevelopmental or intellectual disability.\n\nWith a mainly **cognitive or intellectual disability**, mobility may not be affected, so do not spend long on it."
         },
         {
-          "type": "quiz",
-          "title": "Knowledge check: relevance",
-          "quiz": {
-            "question": "You found a piece of information with no functional implication for the disability. What do you do?",
-            "options": ["Include it for completeness", "Leave it out", "Move it to the end"],
-            "correctIndex": 1,
-            "explain": "If something has no functional implication, leave it out."
-          }
-        },
-        {
           "type": "screenshot",
           "title": "Name your sources",
           "image": { "src": "/assets/tutorials/writing-an-fca-report/sources.svg", "alt": "Four sources feeding the report: formal documentation, assessment results, reported information, functional observations." },
