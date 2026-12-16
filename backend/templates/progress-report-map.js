@@ -42,7 +42,7 @@ const TEMPLATE_NAME = 'Opal Therapy Occupational Therapy Progress Report';
 const TEMPLATE_FILENAME = 'progress-report-v1.docx';
 
 /** Pinned so a swapped master fails a test instead of shipping quietly. */
-const TEMPLATE_SHA256 = '4d6cadf0dd7287492353d4197ef6f8136ae4289e16cfef161a967f3e2551e97e';
+const TEMPLATE_SHA256 = '3c45aee5e486369f05e2c39e484f4e86f4f21b5ef3d381e340970ad14c3a7ebe';
 
 const CUSTOM_SECTION_ANCHOR = 'OPAL_ANCHOR_PROGRESS_REPORT_CUSTOM_SECTIONS';
 
