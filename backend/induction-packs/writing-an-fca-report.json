@@ -270,21 +270,7 @@
           "type": "screenshot",
           "title": "Linking each recommendation",
           "image": { "src": "/assets/tutorials/writing-an-fca-report/rec-chain.svg", "alt": "A support linked to its need, to reasonable and necessary, and to a goal, plus the risk if not provided." },
-          "body": "For each recommended support, show:\n• the need it responds to\n• why it is reasonable and necessary\n• the participant goal it relates to\n\nThe template provides the format for this. It takes more time, but it shows the NDIS planner that you have considered each recommendation carefully."
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: a linked recommendation",
-          "quiz": {
-            "question": "Which recommendation is written the way the template asks?",
-            "options": [
-              "A list of supports with no explanation",
-              "Each support linked to the need it responds to, why it is reasonable and necessary, and the goal it relates to",
-              "Each support linked to the most expensive option"
-            ],
-            "correctIndex": 1,
-            "explain": "This shows the NDIS planner how each support meets reasonable and necessary criteria."
-          }
+          "body": "For each recommended support, show:\n• the need it responds to\n• why it is reasonable and necessary\n• the participant goal it relates to\n\n**When you explain why it is reasonable and necessary, show how the recommendation is evidence-based and why it is value for money.** For example, point to the assessment results or research behind it, and explain what it achieves that a cheaper option would not.\n\nYou can refer back to the [reasonable and necessary criteria on the NDIS website](https://www.ndis.gov.au/participants/creating-plan/understanding-plan-meeting/what-reasonable-and-necessary). The full NDIS guideline is on the same page.\n\nThe template provides the format for this. It takes more time, but it shows the NDIS planner that you have considered each recommendation carefully."
         },
         {
           "type": "screenshot",
