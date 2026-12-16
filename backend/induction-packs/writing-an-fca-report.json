@@ -247,17 +247,7 @@
         },
         {
           "type": "quiz",
-          "title": "Knowledge check: choosing assessments (1 of 2)",
-          "quiz": {
-            "question": "The participant has cognitive difficulties. What do your assessments need to include?",
-            "options": ["Specific cognitive assessments", "A focus on carer burden", "As many assessments as possible"],
-            "correctIndex": 0,
-            "explain": "Cognitive difficulties call for specific cognitive assessments."
-          }
-        },
-        {
-          "type": "quiz",
-          "title": "Knowledge check: choosing assessments (2 of 2)",
+          "title": "Knowledge check: choosing assessments",
           "quiz": {
             "question": "The participant's informal carer is burning out. Where should your assessment focus?",
             "options": ["Mobility", "Carer burden", "Nowhere, as it is not about the participant"],
