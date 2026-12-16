@@ -322,3 +322,13 @@
 html:where([data-theme="dark"]) .tpl-error { color: var(--danger-ink); }
 html:where([data-theme="dark"]) .tpl-secrow-remove:hover { color: var(--danger-ink); }
 html:where([data-theme="dark"]) .tpl-preview-host { background: var(--panel-soft); }
+
+/* Callouts with a line on the left. docx-preview draws the line but ignores the
+   gap Word leaves beside it (w:space, 12pt in the master), so text sat on the
+   line. Same gap here. */
+.tpl-preview-host p[class*="tpl-docx-render_opal–placeholder"],
+.tpl-preview-host p[class*="tpl-docx-render_opal–clinicalprompt"],
+.tpl-preview-host p[class*="tpl-docx-render_opal–keyfinding"],
+.tpl-preview-host p[class*="tpl-docx-render_opal–recommendation"] {
+  padding-left: 12pt;
+}

@@ -646,3 +646,13 @@ html:where([data-theme="dark"]) .fca-field-missing { background: var(--panel); }
 html:where([data-theme="dark"]) .fca-missing { color: var(--danger-ink); }
 html:where([data-theme="dark"]) .fca-preview-stage { background: var(--panel-sunk); }
 html:where([data-theme="dark"]) .fca-preview-error { border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); color: var(--warn-ink); }
+
+/* Callouts with a line on the left. docx-preview draws the line but ignores the
+   gap Word leaves beside it (w:space, 12pt in the master), so text sat on the
+   line. Same gap here. */
+.fca-docx p[class*="fca-docx-render_opal–placeholder"],
+.fca-docx p[class*="fca-docx-render_opal–clinicalprompt"],
+.fca-docx p[class*="fca-docx-render_opal–keyfinding"],
+.fca-docx p[class*="fca-docx-render_opal–recommendation"] {
+  padding-left: 12pt;
+}

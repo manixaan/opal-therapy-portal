@@ -179,6 +179,18 @@ describe('the download carries no page breaks; the preview starts each section o
     expect(await documentXml(paginated)).not.toContain('<w:p/><w:p/>');
   });
 
+  test('callouts keep their text clear of the left line, in Word and in both previews', async () => {
+    const zip = await JSZip.loadAsync(templateBuffer);
+    const styles = await zip.file('word/styles.xml').async('string');
+    const css = ['templates.css', 'fca.css'].map((f) => fs.readFileSync(
+      path.join(__dirname, '..', '..', 'frontend', 'current', f), 'utf8'));
+    for (const id of ['Placeholder', 'ClinicalPrompt', 'KeyFinding', 'Recommendation']) {
+      const style = styles.match(new RegExp(`w:styleId="OPAL–${id}".*?</w:style>`, 's'))[0];
+      expect(style).toMatch(/<w:left [^>]*w:space="12"/);
+      for (const sheet of css) expect(sheet).toContain(`_opal–${id.toLowerCase()}"]`);
+    }
+  });
+
   test('label/value tables use the Details style: dark first COLUMN, no dark header row, white label text', async () => {
     const zip = await JSZip.loadAsync(templateBuffer);
     const styles = await zip.file('word/styles.xml').async('string');
