@@ -640,6 +640,51 @@ test('induction packs are placed once per organisation at startup, and a deleted
   expect((await autoPlaceInductionPacks()).every((x) => x.organisationId === other.id)).toBe(true);
 });
 
+test('the hosted refresh updates untouched inductions, keeps portal edits, and a preview saves nothing', async () => {
+  const { autoPlaceInductionPacks } = require('../../learning-routes');
+  const { refreshHosted } = require('../../scripts/import-induction-packs');
+  await agentFor('owner', org.id);
+  await autoPlaceInductionPacks();
+  const q = (sql, args) => db.pool.query(sql, args).then((r) => r.rows);
+  const [a, b, c, removed] = await q(`SELECT id, title FROM learning_workflows WHERE organisation_id = $1 ORDER BY title`, [org.id]);
+  const old = JSON.stringify({ sections: [{ title: 'Old', items: [] }] });
+  // As placed from an older pack (a), edited in the portal (b), assigned (c), deleted (removed).
+  await q(`UPDATE learning_workflows SET draft_content = $2 WHERE id = ANY($1)`, [[a.id, b.id, c.id], old]);
+  await q(`UPDATE learning_workflows SET updated_at = created_at + interval '1 hour' WHERE id = $1`, [b.id]);
+  await q(`UPDATE learning_workflows SET current_version = 1 WHERE id = $1`, [c.id]);
+  await q(`DELETE FROM learning_workflows WHERE id = $1`, [removed.id]);
+  await q(`UPDATE walkthrough_module_versions v SET steps = '[]' FROM walkthrough_modules m
+            WHERE m.id = v.module_id AND m.organisation_id = $1 AND m.key IN ('case-note-ai','case-note-clock')`, [org.id]);
+  await q(`UPDATE walkthrough_modules SET updated_at = created_at + interval '1 hour' WHERE organisation_id = $1 AND key = 'case-note-ai'`, [org.id]);
+
+  const state = async () => ({
+    wf: Object.fromEntries((await q(`SELECT id, draft_content FROM learning_workflows WHERE organisation_id = $1`, [org.id]))
+      .map((r) => [r.id, r.draft_content.sections[0].title])),
+    mods: Object.fromEntries((await q(`SELECT key, current_version FROM walkthrough_modules WHERE organisation_id = $1`, [org.id]))
+      .map((r) => [r.key, Number(r.current_version)])),
+  });
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const before = await state();
+    await refreshHosted(true);
+    expect(await state()).toEqual(before);
+
+    await refreshHosted(false);
+    const after = await state();
+    expect(after.wf[a.id]).not.toBe('Old');
+    expect(after.wf[b.id]).toBe('Old');
+    expect(after.wf[c.id]).toBe('Old');
+    expect(after.wf[removed.id]).toBeUndefined();
+    expect(after.mods['case-note-clock']).toBe(before.mods['case-note-clock'] + 1);
+    expect(after.mods['case-note-ai']).toBe(before.mods['case-note-ai']);
+
+    await refreshHosted(false);
+    expect(await state()).toEqual(after);
+  } finally {
+    log.mockRestore();
+  }
+});
+
 test('a path whose resources are gone is reported, not silently dropped', async () => {
   const owner = await agentFor('owner', org.id);
   await db.pool.query(
