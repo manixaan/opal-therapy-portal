@@ -680,6 +680,11 @@ test('the hosted refresh updates untouched inductions, keeps portal edits, and a
 
     await refreshHosted(false);
     expect(await state()).toEqual(after);
+
+    // A later revision still goes in: a refresh does not count as an edit.
+    await q(`UPDATE learning_workflows SET draft_content = $2 WHERE id = $1`, [a.id, old]);
+    await refreshHosted(false);
+    expect((await state()).wf[a.id]).toBe(after.wf[a.id]);
   } finally {
     log.mockRestore();
   }

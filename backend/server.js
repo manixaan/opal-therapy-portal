@@ -1234,10 +1234,17 @@ async function renewOutlookWebhooks() {
 }
 
 // Place new induction packs (backend/induction-packs/) in each organisation's
-// Assign Learning as drafts — once per pack, never re-adding a deleted draft.
-setTimeout(() => {
-  require('./learning-routes').autoPlaceInductionPacks()
-    .catch((err) => console.warn('⚠️  Induction pack placement error:', err.message));
+// Assign Learning as drafts — once per pack, never re-adding a deleted draft —
+// then bring revised packs up to date, leaving alone any induction that was
+// edited in the portal or has been assigned.
+setTimeout(async () => {
+  if (String(process.env.INDUCTION_PACKS_AUTOPLACE || '').toLowerCase() === 'false') return;
+  try {
+    await require('./learning-routes').autoPlaceInductionPacks();
+    await require('./scripts/import-induction-packs').refreshHosted(false);
+  } catch (err) {
+    console.warn('⚠️  Induction pack placement error:', err.message);
+  }
 }, 10000);
 
 // Register webhooks after startup (only when WEBHOOK_BASE_URL is configured)

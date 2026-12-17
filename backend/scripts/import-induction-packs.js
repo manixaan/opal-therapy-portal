@@ -33,6 +33,8 @@
  * walkthrough changed since it was placed, and adds nothing (a pack an Owner
  * removed stays removed). --dry-run reports the same changes and saves none.
  * Each organisation is refreshed in one transaction: all of it or none.
+ * The server runs this form itself at start-up (refreshHosted in server.js),
+ * so a revised pack goes live with the deploy that carries it.
  */
 
 const path = require('path');
@@ -70,6 +72,9 @@ async function refreshPacks(org, { keepEdited = false, dryRun = false } = {}) {
 }
 
 async function refreshIn(db, org, keepEdited) {
+  // "Edited" means updated since it was placed. A hosted refresh places it
+  // afresh, so the two dates match again and the next revision goes in too.
+  const stamp = keepEdited ? 'created_at = NOW(), updated_at = NOW()' : 'updated_at = NOW()';
   const { packs } = loadPacks();
   for (const p of packs) {
     const content = { sections: p.sections };
@@ -82,7 +87,7 @@ async function refreshIn(db, org, keepEdited) {
       if (keepEdited && lc.equalContent(w.draft_content, content)) { console.log(`= current ${w.title}`); continue; }
       if (keepEdited && w.edited) { console.log(`· kept    ${w.title} — edited in the portal`); continue; }
       await db.query(
-        `UPDATE learning_workflows SET title = $2, description = $3, category = $4, draft_content = $5, updated_at = NOW()
+        `UPDATE learning_workflows SET title = $2, description = $3, category = $4, draft_content = $5, ${stamp}
           WHERE id = $1`, [w.id, p.title, p.description, p.category, JSON.stringify(content)]);
       console.log(`↻ refreshed ${p.title} (draft)`);
     }
@@ -101,7 +106,7 @@ async function refreshIn(db, org, keepEdited) {
       const v = Number(row.current_version) + 1;
       await db.query(
         `UPDATE walkthrough_modules SET title = $2, description = $3, minutes = $4, thumb = $5,
-                start_context = $6::jsonb, draft_steps = $7::jsonb, current_version = $8, updated_at = NOW()
+                start_context = $6::jsonb, draft_steps = $7::jsonb, current_version = $8, ${stamp}
           WHERE id = $1`,
         [row.id, m.title, m.description, m.minutes, m.thumb || null, JSON.stringify(m.start_context), JSON.stringify(m.steps), v]);
       await db.query(
