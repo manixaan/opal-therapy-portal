@@ -892,13 +892,17 @@ describe.each(ROUNDS)('INVOICING retest round 1 — round %i', () => {
     expect(mockMail.sent).toHaveLength(1);
   });
 
-  test('R1-1 page: resend is only ever sent from the "Send it again" button shown on SEND_OUTCOME_UNKNOWN', () => {
+  test('R1-1 page: resend is only ever sent from "Send it again" (SEND_OUTCOME_UNKNOWN) or the "Email again" dialog', () => {
     const go = caseBlock('email-go');
     expect(go).toMatch(/var resend = btn\.getAttribute\('data-resend'\) === '1'/);
     expect(go).toMatch(/if \(resend\) mail\.resend = true/);
     expect(go).toMatch(/if \(e\.code === 'SEND_OUTCOME_UNKNOWN'\)[\s\S]*data-inv="email-go" data-resend="1"/);
+    // "Email again" only opens the dialog; its "Send again" button carries the
+    // flag on, and a first "Send email" never does.
+    expect(FRONTEND).toMatch(/if \(canResend\) actions\.push\('<button[^>]*data-inv="email-open" data-resend="1"/);
+    expect(caseBlock('email-open')).toMatch(/\(again \? ' data-resend="1"' : ''\)/);
     // No other place in the page asks for resend: true on the email-go path.
-    expect((FRONTEND.match(/data-resend="1"/g) || []).length).toBe(1);
+    expect((FRONTEND.match(/data-resend="1"/g) || []).length).toBe(3);
     // api() carries the server code through to the caller.
     expect(FRONTEND).toMatch(/e\.code = j\.code/);
   });
