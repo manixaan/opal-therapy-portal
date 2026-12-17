@@ -263,3 +263,31 @@ describe('offline HTML snapshot', () => {
     expect(html).toContain('Read-only snapshot');
   });
 });
+
+describe('fabricated .eml fixture', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/waitlist/fabricated-enquiry.eml'));
+
+  test('parses to text only: QP decoded, HTML/script/tracker dropped, attachment counted', () => {
+    const out = emlToText(fixture);
+    expect(out.subject).toBe('FABRICATED FIXTURE – waitlist enquiry');
+    expect(out.from).toBe('Sample Person A <sample.a@example.test>');
+    expect(out.body).toContain('free after 3pm on weekdays. Café test');
+    expect(out.body).not.toMatch(/<|script|tracker|alert/);
+    expect(out).toMatchObject({ htmlOnly: false, attachmentsOmitted: 1, truncated: false });
+  });
+
+  test('offline package page carries the preview as inert data and renders it with textContent', () => {
+    const preview = emlToText(fixture);
+    preview.body += '\n</script><img src=x onerror=alert(1)>';
+    const html = bundleHtml({ zone: 'mm7', generatedAt: 'now', entries: [{
+      ref: 'WL-0001', contactName: 'Sample Person A', area: 'Kununurra', mmmZone: 7,
+      emails: [{ fileName: 'fabricated-enquiry.eml', path: 'emails/WL-0001/fabricated-enquiry.eml', preview }],
+    }] });
+    expect(html.match(/<\/script>/g)).toHaveLength(2);
+    expect(html).not.toMatch(/innerHTML/);
+    expect(html).toContain("t('pre',p.body");
+    expect(html).toContain('free after 3pm');
+  });
+});

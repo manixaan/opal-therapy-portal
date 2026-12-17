@@ -19,13 +19,13 @@ decisions at the end of this page are made.
 | Email evidence: file | Attach an `.eml` (5 MB, max 10 items per row). It can be **viewed as text only** (headers + plain text; HTML is reduced to text; links, images and attachments are never loaded) or **downloaded**. Off unless `WAITLIST_EMAIL_EVIDENCE_ENABLED=true`. |
 | Email evidence: reference | Record a pointer to an email kept outside the portal (e.g. a downloaded `.eml`): file name, the email's date and a short note. **No content is stored.** Works whether or not file storage is enabled. |
 | Downloads | **CSV** and **PDF** of the current view (zone + area). These carry an evidence *count* only, never emails. |
-| Shareable copy (.zip) | `waitlist.html` (an offline, interactive, read-only snapshot: zone switcher, area filter, search, sort), plus CSV, PDF and README. **Emails are internal by default**: a file or reference goes into the ZIP only if it is ticked "Include in shareable copy". The selection is held in the browser for the current session and is never saved. |
+| Shareable copy (.zip) | `waitlist.html` (an offline, interactive, read-only snapshot: zone switcher, area filter, search, sort), plus CSV, PDF and README. **Emails are internal by default**: a file or reference goes into the ZIP only if it is ticked "Include in shareable copy". The selection is held in the browser for the current session and is never saved. Each included email comes as the original `.eml` under `emails/<ref>/` **and** as a text-only preview a recipient can read inside `waitlist.html` with **View**. The preview uses the same parser as the portal and is rendered with `textContent`, so it never loads HTML, scripts, images or remote content. |
 | Copy link | Copies `…/#waitlist/<zone>`. The person receiving it must sign in to the portal **and** hold owner or admin access. |
 
 ### What a recipient of a shared copy can do
 
 * **In the portal (link):** everything above, including adding, editing and removing rows and viewing or downloading emails. The server checks this on every request, and only owner/admin in the same organisation get access.
-* **From the ZIP (offline):** switch MMM zones, filter by area, search, sort columns, and open any `.eml` that was explicitly included. "Reference only" items are listed by name, date and note. The snapshot is **read-only**: edits there are not saved anywhere. Rows are limited to the zone and area that were exported.
+* **From the ZIP (offline, no sign-in, no network):** switch MMM zones, filter by area, search, sort columns, **view** each explicitly included email as plain text on the page, and **download** its original `.eml`. Attachments inside an email are counted in the preview and stay in the `.eml`. "Reference only" items are listed by name, date and note. The snapshot is **read-only**: edits there are not saved anywhere. Rows are limited to the zone and area that were exported.
 
 ## Rules that are enforced server-side
 
@@ -43,7 +43,8 @@ decisions at the end of this page are made.
 `backend/migrations/054_waitlist.sql` · `backend/waitlist-routes.js` (mounted in
 `server.js`, 8 MB JSON limit on `/api/waitlist`) · `frontend/current/waitlist.{js,css}`
 · tab, view, ROLE_NAV and loader in `mockup_v3.html` · `#waitlist/<zone>` in
-`navigation.js` · tests: `tests/waitlist-helpers.test.js`,
+`navigation.js` · tests: `tests/waitlist-helpers.test.js`, the fabricated
+fixture `tests/fixtures/waitlist/fabricated-enquiry.eml`,
 `tests/waitlist-frontend-helpers.test.js`, `tests/integration/waitlist.itest.js`,
 plus updated pins and guards.
 

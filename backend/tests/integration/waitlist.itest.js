@@ -355,3 +355,38 @@ describe('email view, references and explicit sharing', () => {
     expect((await agent.get('/api/waitlist/export.zip?emails=all')).status).toBe(400);
   });
 });
+
+describe('shareable package lets a recipient read the explicitly included emails', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const fixture = fs.readFileSync(path.join(__dirname, '../fixtures/waitlist/fabricated-enquiry.eml'));
+
+  test('selected fixture: original .eml + text preview in waitlist.html; unselected: neither', async () => {
+    process.env.WAITLIST_EMAIL_EVIDENCE_ENABLED = 'true';
+    const { agent } = await agentFor('owner', org.id);
+    const a = (await agent.post('/api/waitlist/entries').send(SAMPLE[0])).body.entry.id;
+    const b = (await agent.post('/api/waitlist/entries').send(SAMPLE[1])).body.entry.id;
+    const up = (id, name) => agent.post(`/api/waitlist/entries/${id}/evidence`)
+      .send({ fileName: name, fileData: fixture.toString('base64') }).then((r) => r.body.evidenceId);
+    const chosen = await up(a, 'fabricated-enquiry.eml');
+    await up(b, 'not-selected.eml');
+
+    const res = await agent.get(`/api/waitlist/export.zip?zone=mm7&emails=${chosen}`).buffer(true).parse(binary);
+    expect(res.status).toBe(200);
+    const zip = await require('jszip').loadAsync(res.body);
+    const emls = Object.keys(zip.files).filter((n) => n.endsWith('.eml'));
+    expect(emls).toEqual(['emails/WL-0001/fabricated-enquiry.eml']);
+    expect(Buffer.compare(await zip.file(emls[0]).async('nodebuffer'), fixture)).toBe(0);
+
+    const html = await zip.file('waitlist.html').async('string');
+    const data = JSON.parse(html.match(/<script id="wl-data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    const withEmail = data.entries.filter((e) => e.emails.length);
+    expect(withEmail).toHaveLength(1);
+    expect(withEmail[0].emails[0].preview).toMatchObject({
+      subject: 'FABRICATED FIXTURE – waitlist enquiry', attachmentsOmitted: 1 });
+    expect(withEmail[0].emails[0].preview.body).toContain('free after 3pm');
+    expect(html).not.toContain('not-selected.eml');
+    expect(html).not.toContain('tracker.example.test');
+    expect(html).not.toContain('alert("fixture")');
+  });
+});

@@ -1,0 +1,36 @@
+From: Sample Person A <sample.a@example.test>
+To: Intake <intake@sample.example.test>
+Subject: =?utf-8?Q?FABRICATED_FIXTURE_=E2=80=93_waitlist_enquiry?=
+Date: Mon, 02 Nov 2026 09:00:00 +0800
+Message-ID: <fixture-0001@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fx-mixed"
+
+This is a FABRICATED test fixture. It describes no real person.
+--fx-mixed
+Content-Type: multipart/alternative; boundary="fx-alt"
+
+--fx-alt
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Hello,
+
+FABRICATED FIXTURE: please add me to the waitlist. I am free after 3pm =
+on weekdays. Caf=C3=A9 test for character decoding.
+
+Thanks,
+Sample Person A
+--fx-alt
+Content-Type: text/html; charset=utf-8
+
+<html><body><script>alert("fixture")</script><p>FABRICATED FIXTURE html</p>
+<img src="https://tracker.example.test/pixel.gif"></body></html>
+--fx-alt--
+--fx-mixed
+Content-Type: application/pdf; name="fabricated.pdf"
+Content-Disposition: attachment; filename="fabricated.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJUZBQlJJQ0FURUQgRklYVFVSRQo=
+--fx-mixed--

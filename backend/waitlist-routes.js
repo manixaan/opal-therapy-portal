@@ -776,6 +776,9 @@ table{border-collapse:collapse;width:100%;background:#fff;border:1px solid #e9e3
 th,td{padding:7px 9px;border-bottom:1px solid #f4efe7;text-align:left;vertical-align:top}
 th{background:#faf6f0;font-size:11.5px;text-transform:uppercase;color:#5d564e;cursor:pointer;position:sticky;top:0}
 a{color:#0a5d51}.empty{padding:24px;text-align:center;color:#99928a}
+button.v{font:inherit;font-size:12px;border:1px solid #e9e3d9;background:#fff;border-radius:999px;padding:1px 9px;margin-right:6px;cursor:pointer;color:#0a5d51}
+td.pv{background:#faf6f0;padding:12px 16px}td.pv dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 10px;margin:8px 0;font-size:12.5px}td.pv dt{color:#99928a}td.pv dd{margin:0}
+td.pv pre{white-space:pre-wrap;word-break:break-word;background:#fff;border:1px solid #e9e3d9;border-radius:7px;padding:10px;max-height:360px;overflow:auto;font:12.5px/1.5 ui-monospace,Menlo,monospace}td.pv p{color:#99928a;font-size:12px;margin:6px 0 0}
 </style></head><body>
 <h1>Waitlist snapshot</h1>
 <p class="q" id="meta"></p>
@@ -785,13 +788,13 @@ a{color:#0a5d51}.empty{padding:24px;text-align:center;color:#99928a}
 <span class="q" id="count"></span></div>
 <table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table>
 <p class="q" style="margin-top:12px">Read-only snapshot. Changes made here are not saved — edit the live waitlist in the portal.
-Only emails explicitly selected for sharing appear here: links open the .eml from this download's emails/ folder; "reference only" items are kept outside the portal and are not included.
+Only emails explicitly selected for sharing appear here. "View" shows an email as plain text inside this page; the file name downloads the original .eml from this package's emails/ folder. "Reference only" items are kept outside the portal and are not included.
 Contains personal information: store and share it as you would the portal itself.</p>
 <script id="wl-data" type="application/json">${scriptJson(data)}</script>
 <script>
 (function(){
 var D=JSON.parse(document.getElementById('wl-data').textContent);
-var Z=['all','mm1','mm2','mm3','mm4','mm5','mm6','mm7','unzoned'],zone=D.zone||'all',sortKey='ref',dir=1;
+var Z=['all','mm1','mm2','mm3','mm4','mm5','mm6','mm7','unzoned'],zone=D.zone||'all',sortKey='ref',dir=1,open=null;
 function t(n,s){var e=document.createElement(n);if(s!=null)e.textContent=s;return e;}
 function zoneOf(r){return r.mmmZone?'mm'+r.mmmZone:'unzoned';}
 function label(z){return z==='all'?'All':z==='unzoned'?'No zone':z.toUpperCase();}
@@ -808,8 +811,11 @@ rows.sort(function(x,y){var u=x[sortKey]==null?'':x[sortKey],v=y[sortKey]==null?
 var tb=document.getElementById('rows');tb.textContent='';
 if(!rows.length){var tr=t('tr'),td=t('td','No entries in this view.');td.colSpan=COLS.length;td.className='empty';tr.appendChild(td);tb.appendChild(tr);}
 rows.forEach(function(r){var tr=t('tr');COLS.forEach(function(c){var td=t('td');
-if(c[0]==='emails'){r.emails.forEach(function(m,i){if(m.path){var l=t('a',m.fileName);l.href=m.path;td.appendChild(l);}else{td.appendChild(t('span',m.fileName+' (reference only'+(m.emailDate?', '+m.emailDate:'')+(m.note?' - '+m.note:'')+')'));}if(i<r.emails.length-1)td.appendChild(t('br'));});}
-else if(c[0]==='mmmZone')td.textContent=r.mmmZone?'MM'+r.mmmZone:'—';else td.textContent=r[c[0]]==null?'':r[c[0]];tr.appendChild(td);});tb.appendChild(tr);});
+if(c[0]==='emails'){r.emails.forEach(function(m,i){var line=t('div');if(m.path){if(m.preview){var v=t('button','View');v.className='v';v.setAttribute('aria-expanded',String(open===m.path));v.onclick=function(){open=open===m.path?null:m.path;draw();};line.appendChild(v);}var l=t('a',m.fileName);l.href=m.path;l.setAttribute('download','');l.title='Download .eml';line.appendChild(l);}else{line.appendChild(t('span',m.fileName+' (reference only'+(m.emailDate?', '+m.emailDate:'')+(m.note?' - '+m.note:'')+')'));}td.appendChild(line);});}
+else if(c[0]==='mmmZone')td.textContent=r.mmmZone?'MM'+r.mmmZone:'—';else td.textContent=r[c[0]]==null?'':r[c[0]];tr.appendChild(td);});tb.appendChild(tr);
+r.emails.forEach(function(m){if(!m.preview||open!==m.path)return;var pr=t('tr'),pd=t('td');pd.colSpan=COLS.length;pd.className='pv';var p=m.preview;
+pd.appendChild(t('strong',m.fileName));var dl=t('dl');[['From',p.from],['To',p.to],['Cc',p.cc],['Date',p.date],['Subject',p.subject]].forEach(function(h){if(!h[1])return;dl.appendChild(t('dt',h[0]));dl.appendChild(t('dd',h[1]));});pd.appendChild(dl);
+pd.appendChild(t('pre',p.body||'(no text content)'));var n=['Text-only preview: links, images and attachments are not loaded.'];if(p.htmlOnly)n.push('HTML email shown as plain text.');if(p.attachmentsOmitted)n.push(p.attachmentsOmitted+' attachment(s) inside this email are not shown; download the .eml to see them.');if(p.truncated)n.push('Long message truncated.');pd.appendChild(t('p',n.join(' ')));pr.appendChild(pd);tb.appendChild(pr);});});
 document.getElementById('count').textContent=rows.length+' shown';}
 sel.onchange=draw;document.getElementById('q').oninput=draw;draw();
 })();
@@ -850,7 +856,15 @@ router.get('/api/waitlist/export.zip', safe(async (req, res) => {
     const bytes = await evidenceBytes(f);
     if (!bytes) continue;
     zip.file(folder + '/' + name, bytes);
-    (byEntry[f.entry_id] = byEntry[f.entry_id] || []).push({ fileName: f.file_name, path: folder + '/' + name });
+    // A text-only preview travels with the file so the recipient can read the
+    // email in waitlist.html without a mail program. Same parser as the
+    // portal's View: never HTML, never remote content, attachments counted.
+    const p = emlToText(bytes);
+    (byEntry[f.entry_id] = byEntry[f.entry_id] || []).push({
+      fileName: f.file_name, path: folder + '/' + name,
+      preview: { from: p.from, to: p.to, cc: p.cc, date: p.date, subject: p.subject, body: p.body,
+        htmlOnly: p.htmlOnly, truncated: p.truncated, attachmentsOmitted: p.attachmentsOmitted },
+    });
     emailCount += 1;
   }
   const generatedAt = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
@@ -862,7 +876,8 @@ router.get('/api/waitlist/export.zip', safe(async (req, res) => {
   zip.file('README.txt', [
     'Waitlist snapshot (' + zoneLabel(out.zone) + (out.area ? ', area: ' + out.area : '') + ') - generated ' + generatedAt,
     '',
-    'waitlist.html  open in a browser: switch MMM zones (All, MM1-MM7, No zone), filter by area, search, sort, open emails',
+    'waitlist.html  open in a browser: switch MMM zones (All, MM1-MM7, No zone), filter by area, search, sort,',
+    '               and read each included email as plain text (View) or download the original .eml',
     'waitlist.csv   for Excel / Sheets',
     'waitlist.pdf   printable',
     emailCount
