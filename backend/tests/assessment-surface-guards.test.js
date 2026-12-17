@@ -668,7 +668,11 @@ describe('changed assets are cache-busted', () => {
       // grammar (OB_VIEWS is now track/packages/start, bare address = track).
       // 8: '#onboarding/record/<id>' — the journey record carries an id.
       // 9: '#onboarding/defaults/<packageId>' — Edit onboarding carries a package id.
-      ['navigation.js', 9],
+      // 10: '#waitlist[/mm1..mm7|/unzoned]' — the Waitlist zone is an address.
+      ['navigation.js', 10],
+      // 1: waitlist.js/.css are new — the owner/admin Waitlist tab. A first
+      // pin is still a pin.
+      ['waitlist.js', 1], ['waitlist.css', 1],
       // 9: the Owner surface consolidated to Packages / Start Onboarding /
       // Track Onboarding, with the old tabs folded in. The CSS stays at 8 —
       // the consolidation reuses the existing ob-* styles unchanged.

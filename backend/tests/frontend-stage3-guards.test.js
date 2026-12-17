@@ -243,7 +243,7 @@ describe('role-based navigation (RBAC)', () => {
     // A pre-employee gets exactly one tab, and the entry must exist:
     // navAllowedTabs falls back to the THERAPIST config for an unknown role.
     expect(HTML).toContain("pre_employee: { primary: ['onboarding'] }");
-    expect(HTML).toContain("['Practice Management', ['contacts', 'activity', 'billing', 'ndis', 'dormant']]");
+    expect(HTML).toContain("['Practice Management', ['waitlist', 'contacts', 'activity', 'billing', 'ndis', 'dormant']]");
     // Resource Hub R2 promoted 'resources' into the owner's primary nav
     expect(HTML).toContain("primary: ['profile', 'calendar', 'casenotes', 'resources']");
     // Support Tickets (2026-08-09) joined the owner Business group
@@ -678,7 +678,7 @@ describe('contextual smart booking + interaction pass', () => {
     const roleNav = HTML.slice(HTML.indexOf('var ROLE_NAV = {'), HTML.indexOf('var ACCESS_DENIED_MESSAGE'));
     const adminCfg = roleNav.slice(roleNav.indexOf('admin: {'), roleNav.indexOf('therapist:'));
     // Support Tickets (2026-08-09) joined the admin Operations group
-    expect(adminCfg).toContain("['Operations', ['purchases', 'support']]");
+    expect(adminCfg).toContain("['Operations', ['waitlist', 'purchases', 'support']]");
     const ownerCfg = roleNav.slice(roleNav.indexOf('owner: {'), roleNav.indexOf('admin: {'));
     expect(ownerCfg).not.toContain('purchases');
   });

@@ -85,6 +85,8 @@ const ALL_TABLES = [
   // Resource Hub → Templates document instances (migration 043). References
   // users and organisations, so it truncates before both.
   'template_documents',
+  // Waitlist (migration 054) — evidence before entries, both before users.
+  'waitlist_evidence', 'waitlist_entries',
   'users', 'organisations',
 ];
 

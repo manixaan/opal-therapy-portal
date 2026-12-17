@@ -154,6 +154,9 @@ app.use('/api/profile/credentials', bodyParser.json({ limit: '12mb' }));
 // enforced in the route) — the /api/support subtree gets the larger limit.
 app.use('/api/support', bodyParser.json({ limit: '8mb' }));
 
+// Waitlist .eml evidence uses the same base64 pattern (5 MB cap in the route).
+app.use('/api/waitlist', bodyParser.json({ limit: '8mb' }));
+
 // Resource Hub file uploads: base64 bytes, 25 MB binary cap enforced in the
 // route (≈ 34 MB of base64). Same pattern as the two subtrees above.
 app.use('/api/rh2/resources', bodyParser.json({ limit: '36mb' }));
@@ -594,6 +597,10 @@ app.use('/', require('./purchases-routes'));
 // Opal Portal support — internal ticketing & feedback (all roles report;
 // admin/owner triage). Soft states only; attachments stay private.
 app.use('/', require('./support-routes'));
+
+// Waitlist — owner/admin operational list (no therapy data). .eml evidence
+// is off unless WAITLIST_EMAIL_EVIDENCE_ENABLED=true; downloads stay private.
+app.use('/', require('./waitlist-routes'));
 
 // AI Resource Studio drafts (local store only — no external AI calls)
 app.use('/', require('./ai-drafts-routes'));

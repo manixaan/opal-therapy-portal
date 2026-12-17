@@ -1,0 +1,899 @@
+'use strict';
+
+/**
+ * WAITLIST — operational list of people waiting for first contact.
+ *
+ * Owner and admin only (requireRole). Therapist and read_only are refused at
+ * the API, not merely hidden in the navigation.
+ *
+ * NO THERAPY DATA. The field set is fixed: contact name, phone, email, area,
+ * optional MMM zone, status, dates and a short admin note. There is no
+ * diagnosis, discipline, goal, funding or NDIS-number field, and the free-text
+ * fields (area, admin note) are screened for therapy-shaped content and
+ * rejected with 400 — a heuristic backstop, not a guarantee (see
+ * docs/WAITLIST.md for the open decisions).
+ *
+ * MMM ZONE IS RECORDED, NEVER INFERRED. `mmm_zone` is whatever the user chose
+ * (1–7) or NULL. Nothing in this file maps an area to a zone.
+ *
+ * EMAIL EVIDENCE (.eml) is OFF unless WAITLIST_EMAIL_EVIDENCE_ENABLED=true.
+ * When on, the file is stored opaquely through the shared storage abstraction
+ * and only ever streamed back as a download to an authorised user — it is
+ * never parsed, previewed, forwarded or sent anywhere. Real correspondence
+ * must not be uploaded until the decisions in docs/WAITLIST.md are made.
+ *
+ * Emails can be viewed as a TEXT-ONLY preview (no HTML, remote content or
+ * attachments are ever rendered) or downloaded. Both are audited.
+ *
+ * An entry can also REFERENCE an email kept outside the portal (a downloaded
+ * .eml): file name, date and a short note — no content is stored.
+ *
+ * Exports (CSV / PDF / ZIP bundle with an offline interactive HTML snapshot)
+ * are generated server-side for the authorised user and audited. Evidence is
+ * INTERNAL by default: the ZIP carries an email (file or reference) only when
+ * the user explicitly selects it (?emails=<ids>). CSV and PDF carry a count
+ * only. No public link, no third-party sharing.
+ *
+ * Soft states only: remove sets deleted_at; nothing is hard-deleted.
+ */
+
+const express = require('express');
+const router = express.Router();
+const db = require('./database');
+const { pool } = require('./database');
+const { requireAuth, requireRole } = require('./permissions');
+const log = require('./logger').createLogger('waitlist');
+
+const isUuid = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || ''));
+const orgOf = (req) => req.user?.organisation_id || null;
+
+const STATUSES = ['waiting', 'contacted', 'offered', 'withdrawn', 'closed'];
+const MMM_ZONES = [1, 2, 3, 4, 5, 6, 7];
+const MAX_EVIDENCE_PER_ENTRY = 10;
+const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024;
+
+// ── Pure helpers (exported for unit tests) ───────────────────────────────────
+
+function formatRef(n) {
+  return 'WL-' + String(n).padStart(4, '0');
+}
+
+/**
+ * Terms that indicate therapy / clinical / disability content. The waitlist
+ * must not hold any; a match rejects the write. Word-boundary matched,
+ * case-insensitive. Deliberately conservative: a false positive costs the user
+ * a rephrase, a false negative puts clinical data in an operational list.
+ */
+const RESTRICTED_TERMS = [
+  'therapy', 'therapies', 'therapist', 'therapeutic', 'diagnosis', 'diagnosed', 'diagnoses',
+  'disorder', 'disability', 'disabilities', 'autism', 'autistic', 'asd', 'adhd',
+  'cerebral palsy', 'down syndrome', 'syndrome', 'dyspraxia', 'dyslexia', 'developmental',
+  'occupational', 'speech', 'physio', 'physiotherapy', 'psychology', 'psychologist',
+  'psychiatric', 'mental health', 'anxiety', 'depression', 'trauma', 'behaviour support',
+  'behavior support', 'assessment', 'fca', 'whodas', 'goal', 'goals', 'clinical', 'clinician',
+  'medication', 'medical', 'condition', 'symptom', 'symptoms', 'treatment', 'intervention',
+  'ndis number', 'ndis plan', 'plan manager', 'funding', 'participant', 'referral reason',
+  'sensory', 'feeding', 'swallow', 'mobility', 'wheelchair', 'injury', 'hospital',
+];
+const RESTRICTED_RE = new RegExp(
+  '\\b(' + RESTRICTED_TERMS.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')).join('|') + ')\\b',
+  'i');
+// NDIS participant numbers are nine digits beginning 43.
+const NDIS_NUMBER_RE = /\b43\d{7}\b/;
+
+/** Returns the offending term (lower-case) or null. */
+function findRestrictedContent(text) {
+  if (text === null || text === undefined) return null;
+  const s = String(text);
+  if (NDIS_NUMBER_RE.test(s)) return 'ndis number';
+  const m = RESTRICTED_RE.exec(s);
+  return m ? m[1].toLowerCase().replace(/\s+/g, ' ') : null;
+}
+
+const str = (v, max) => {
+  if (v === undefined || v === null) return null;
+  const s = String(v).trim();
+  return s ? s.slice(0, max) : null;
+};
+
+function isIsoDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s))) return false;
+  const d = new Date(s + 'T00:00:00Z');
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/** Parse a zone filter: 'all' | 'unzoned' | '1'..'7' | 'mm1'..'mm7'. Invalid → null. */
+function parseZoneFilter(v) {
+  if (v === undefined || v === null || v === '') return 'all';
+  const s = String(v).trim().toLowerCase();
+  if (s === 'all' || s === 'unzoned') return s;
+  const m = /^(?:mm)?([1-7])$/.exec(s);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Validate and normalise an entry payload. `partial` = PATCH semantics (only
+ * provided keys are checked). Returns { value, errors } — errors is an object
+ * of field → message, empty when valid. Never infers mmm_zone.
+ */
+function validateEntry(input, { partial = false } = {}) {
+  const b = input && typeof input === 'object' ? input : {};
+  const has = (k) => Object.prototype.hasOwnProperty.call(b, k);
+  const value = {};
+  const errors = {};
+
+  const want = (k) => !partial || has(k);
+
+  if (want('contactName')) {
+    const v = str(b.contactName, 120);
+    if (!v) errors.contactName = 'Name is required';
+    else value.contact_name = v;
+  }
+  if (want('contactPhone')) {
+    const v = str(b.contactPhone, 40);
+    if (v && !/^[0-9+()\s-]{6,40}$/.test(v)) errors.contactPhone = 'Phone may contain digits, spaces, +, - and brackets only';
+    else value.contact_phone = v;
+  }
+  if (want('contactEmail')) {
+    const v = str(b.contactEmail, 200);
+    if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) errors.contactEmail = 'Email address is not valid';
+    else value.contact_email = v;
+  }
+  if (want('area')) {
+    const v = str(b.area, 120);
+    if (!v) errors.area = 'Area is required';
+    else value.area = v;
+  }
+  if (want('mmmZone')) {
+    const raw = b.mmmZone;
+    if (raw === null || raw === undefined || raw === '') value.mmm_zone = null;
+    else {
+      const n = Number(String(raw).replace(/^mm/i, ''));
+      if (!MMM_ZONES.includes(n)) errors.mmmZone = 'MMM zone must be MM1–MM7 or left blank';
+      else value.mmm_zone = n;
+    }
+  }
+  if (want('status')) {
+    const v = str(b.status, 20) || (partial ? null : 'waiting');
+    if (!STATUSES.includes(v)) errors.status = 'Status must be one of: ' + STATUSES.join(', ');
+    else value.status = v;
+  }
+  if (has('dateAdded')) {
+    const v = str(b.dateAdded, 10);
+    if (v && !isIsoDate(v)) errors.dateAdded = 'Date added must be YYYY-MM-DD';
+    else if (v) value.date_added = v;
+    else if (partial) errors.dateAdded = 'Date added cannot be blank';
+  }
+  if (want('nextFollowUp')) {
+    const v = str(b.nextFollowUp, 10);
+    if (v && !isIsoDate(v)) errors.nextFollowUp = 'Follow-up must be YYYY-MM-DD';
+    else value.next_follow_up = v;
+  }
+  if (want('adminNote')) {
+    value.admin_note = str(b.adminNote, 500);
+  }
+
+  // No-therapy-data screen over every free-text field.
+  for (const [field, col] of [['contactName', 'contact_name'], ['area', 'area'], ['adminNote', 'admin_note']]) {
+    if (errors[field] || !value[col]) continue;
+    const hit = findRestrictedContent(value[col]);
+    if (hit) errors[field] = `The waitlist must not contain therapy or clinical information ("${hit}")`;
+  }
+
+  return { value, errors };
+}
+
+/** RFC 4180 cell, with spreadsheet formula injection neutralised. */
+function csvCell(v) {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+const EXPORT_COLUMNS = [
+  ['Ref', (r) => formatRef(r.ref_number)],
+  ['Name', (r) => r.contact_name],
+  ['Phone', (r) => r.contact_phone],
+  ['Email', (r) => r.contact_email],
+  ['Area', (r) => r.area],
+  ['MMM zone', (r) => (r.mmm_zone ? 'MM' + r.mmm_zone : '')],
+  ['Status', (r) => r.status],
+  ['Date added', (r) => dateOnly(r.date_added)],
+  ['Next follow-up', (r) => dateOnly(r.next_follow_up)],
+  ['Admin note', (r) => r.admin_note],
+  ['Email evidence (count)', (r) => String(r.evidence_count || 0)],
+];
+
+function dateOnly(d) {
+  if (!d) return '';
+  if (d instanceof Date) return d.toISOString().slice(0, 10);
+  return String(d).slice(0, 10);
+}
+
+function toCsv(rows) {
+  const lines = [EXPORT_COLUMNS.map(([h]) => csvCell(h)).join(',')];
+  for (const r of rows) lines.push(EXPORT_COLUMNS.map(([, f]) => csvCell(f(r))).join(','));
+  return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+
+function zoneLabel(zone) {
+  if (zone === 'all') return 'All zones';
+  if (zone === 'unzoned') return 'No zone recorded';
+  return 'MM' + zone;
+}
+
+/** .eml upload check. Returns an error string or null. */
+function validateEmlUpload({ fileName, fileData }) {
+  if (!fileData) return 'File content is required';
+  const name = String(fileName || '');
+  if (!/\.eml$/i.test(name)) return 'Only .eml email files can be attached';
+  if (/[/\\]|\.\./.test(name) || name.length > 200) return 'Invalid file name';
+  if (!/^[A-Za-z0-9+/=\r\n]+$/.test(String(fileData).slice(0, 1000))) return 'File content must be base64-encoded';
+  return null;
+}
+
+// ── .eml → text-only preview (pure; unit-tested) ─────────────────────────────
+// No HTML is ever returned: text/plain is preferred, an HTML-only message is
+// reduced to its text, attachments and remote content are counted, never
+// loaded. The client renders the result with textContent / escaped <pre>.
+
+const EML_MAX_BODY_CHARS = 50000;
+
+function decodeCharset(buf, charset) {
+  const cs = String(charset || 'utf-8').toLowerCase().replace(/^"|"$/g, '');
+  try { return new TextDecoder(cs === 'us-ascii' ? 'utf-8' : cs, { fatal: false }).decode(buf); }
+  catch (_) { return buf.toString('latin1'); }
+}
+
+function decodeQuotedPrintable(str) {
+  const soft = String(str).replace(/=\r?\n/g, '');
+  const bytes = [];
+  for (let i = 0; i < soft.length; i++) {
+    const c = soft[i];
+    if (c === '=' && /^[0-9A-F]{2}$/i.test(soft.substr(i + 1, 2))) { bytes.push(parseInt(soft.substr(i + 1, 2), 16)); i += 2; }
+    else { const b = Buffer.from(c, 'utf8'); for (const x of b) bytes.push(x); }
+  }
+  return Buffer.from(bytes);
+}
+
+/** RFC 2047 encoded-words in headers (=?utf-8?B?...?= / =?utf-8?Q?...?=). */
+function decodeHeaderWords(v) {
+  return String(v || '').replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=(\s+(?==\?))?/g, (_, cs, enc, txt) => {
+    const buf = enc.toUpperCase() === 'B'
+      ? Buffer.from(txt, 'base64')
+      : decodeQuotedPrintable(txt.replace(/_/g, ' '));
+    return decodeCharset(buf, cs);
+  });
+}
+
+function splitHeadersBody(raw) {
+  const m = /\r?\n\r?\n/.exec(raw);
+  const head = m ? raw.slice(0, m.index) : raw;
+  const body = m ? raw.slice(m.index + m[0].length) : '';
+  const headers = {};
+  for (const line of head.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
+    const i = line.indexOf(':');
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim().toLowerCase();
+    if (!(k in headers)) headers[k] = line.slice(i + 1).trim();
+  }
+  return { headers, body };
+}
+
+function headerParam(value, name) {
+  const m = new RegExp(name + '\\s*=\\s*("([^"]*)"|[^;\\s]+)', 'i').exec(String(value || ''));
+  return m ? (m[2] !== undefined ? m[2] : m[1]) : null;
+}
+
+function decodePartBody(headers, body) {
+  const enc = String(headers['content-transfer-encoding'] || '').toLowerCase();
+  const buf = enc === 'base64' ? Buffer.from(body.replace(/\s+/g, ''), 'base64')
+    : enc === 'quoted-printable' ? decodeQuotedPrintable(body)
+      : Buffer.from(body, 'latin1');
+  return decodeCharset(buf, headerParam(headers['content-type'], 'charset'));
+}
+
+function htmlToText(html) {
+  return String(html)
+    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr|h\d)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Walk the MIME tree; collect the first text/plain and text/html, count the rest. */
+function walkParts(headers, body, acc, depth) {
+  const ct = String(headers['content-type'] || 'text/plain').toLowerCase();
+  const disp = String(headers['content-disposition'] || '').toLowerCase();
+  if (ct.startsWith('multipart/') && depth < 6) {
+    const boundary = headerParam(headers['content-type'], 'boundary');
+    if (!boundary) return;
+    const parts = body.split('--' + boundary);
+    for (let i = 1; i < parts.length; i++) {
+      const p = parts[i];
+      if (p.startsWith('--')) break;
+      // The CRLF before a boundary belongs to the delimiter, not the part.
+      const sub = splitHeadersBody(p.replace(/^\r?\n/, '').replace(/\r?\n$/, ''));
+      walkParts(sub.headers, sub.body, acc, depth + 1);
+    }
+    return;
+  }
+  if (disp.startsWith('attachment')) { acc.attachments += 1; return; }
+  if (ct.startsWith('text/plain') && acc.plain === null) acc.plain = decodePartBody(headers, body);
+  else if (ct.startsWith('text/html') && acc.html === null) acc.html = decodePartBody(headers, body);
+  else acc.attachments += 1;
+}
+
+function emlToText(buf) {
+  const raw = Buffer.isBuffer(buf) ? buf.toString('latin1') : String(buf || '');
+  const { headers, body } = splitHeadersBody(raw);
+  const acc = { plain: null, html: null, attachments: 0 };
+  walkParts(headers, body, acc, 0);
+  let text = acc.plain;
+  const htmlOnly = text === null && acc.html !== null;
+  if (htmlOnly) text = htmlToText(acc.html);
+  text = String(text || '').replace(/\r\n/g, '\n');
+  const truncated = text.length > EML_MAX_BODY_CHARS;
+  const h = (k) => decodeHeaderWords(headers[k] || '').slice(0, 500) || null;
+  return {
+    from: h('from'), to: h('to'), cc: h('cc'), date: h('date'), subject: h('subject'),
+    body: truncated ? text.slice(0, EML_MAX_BODY_CHARS) : text,
+    truncated, htmlOnly, attachmentsOmitted: acc.attachments,
+  };
+}
+
+function evidenceEnabled() {
+  return process.env.WAITLIST_EMAIL_EVIDENCE_ENABLED === 'true';
+}
+
+// ── Shared wrappers ──────────────────────────────────────────────────────────
+
+const safe = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) => {
+  log.error('waitlist route error', { error: err, path: req.path });
+  if (!res.headersSent) res.status(500).json({ error: 'Internal error' });
+});
+
+// Audit metadata carries field NAMES and counts, never the values.
+function audit(req, action, targetId, metadata) {
+  return db.logAuditEvent({
+    actorUserId: req.user?.id, action, targetType: 'waitlist_entry', targetId,
+    ipAddress: req.ip, organisationId: orgOf(req), metadata: metadata || null,
+  }).catch(() => {});
+}
+
+const ENTRY_SELECT = `
+  SELECT e.id, e.ref_number, e.contact_name, e.contact_phone, e.contact_email, e.area,
+         e.mmm_zone, e.status, e.date_added, e.next_follow_up, e.admin_note,
+         e.created_at, e.updated_at,
+         (SELECT COUNT(*)::int FROM waitlist_evidence v
+           WHERE v.entry_id = e.id AND v.deleted_at IS NULL) AS evidence_count
+    FROM waitlist_entries e`;
+
+function shapeEntry(r) {
+  return {
+    id: r.id,
+    ref: formatRef(r.ref_number),
+    contactName: r.contact_name,
+    contactPhone: r.contact_phone,
+    contactEmail: r.contact_email,
+    area: r.area,
+    mmmZone: r.mmm_zone,
+    status: r.status,
+    dateAdded: dateOnly(r.date_added),
+    nextFollowUp: dateOnly(r.next_follow_up) || null,
+    adminNote: r.admin_note,
+    evidenceCount: r.evidence_count || 0,
+    updatedAt: r.updated_at,
+  };
+}
+
+/** Build WHERE for list/export from zone + area filters. */
+function listWhere(req, zone) {
+  const params = [orgOf(req)];
+  const where = ['e.organisation_id IS NOT DISTINCT FROM $1', 'e.deleted_at IS NULL'];
+  if (zone === 'unzoned') where.push('e.mmm_zone IS NULL');
+  else if (typeof zone === 'number') { params.push(zone); where.push(`e.mmm_zone = $${params.length}`); }
+  const area = str(req.query.area, 120);
+  if (area) { params.push(area); where.push(`LOWER(e.area) = LOWER($${params.length})`); }
+  return { sql: where.join(' AND '), params, area };
+}
+
+async function loadEntry(req, id) {
+  if (!isUuid(id)) return null;
+  const { rows } = await pool.query(
+    `${ENTRY_SELECT} WHERE e.id = $1 AND e.organisation_id IS NOT DISTINCT FROM $2 AND e.deleted_at IS NULL`,
+    [id, orgOf(req)]);
+  return rows[0] || null;
+}
+
+// ── Guards ───────────────────────────────────────────────────────────────────
+
+router.use('/api/waitlist', requireAuth, requireRole('owner', 'admin'));
+
+// ── List + zone counts ───────────────────────────────────────────────────────
+
+router.get('/api/waitlist/entries', safe(async (req, res) => {
+  const zone = parseZoneFilter(req.query.zone);
+  if (zone === null) return res.status(400).json({ error: 'zone must be all, unzoned or MM1–MM7' });
+  const w = listWhere(req, zone);
+  const [list, counts, areas] = await Promise.all([
+    pool.query(`${ENTRY_SELECT} WHERE ${w.sql} ORDER BY e.mmm_zone NULLS LAST, LOWER(e.area), e.ref_number`, w.params),
+    pool.query(
+      `SELECT mmm_zone, COUNT(*)::int AS n FROM waitlist_entries
+        WHERE organisation_id IS NOT DISTINCT FROM $1 AND deleted_at IS NULL GROUP BY mmm_zone`, [orgOf(req)]),
+    pool.query(
+      `SELECT area, COUNT(*)::int AS n FROM waitlist_entries
+        WHERE organisation_id IS NOT DISTINCT FROM $1 AND deleted_at IS NULL
+        GROUP BY area ORDER BY LOWER(area)`, [orgOf(req)]),
+  ]);
+  const zoneCounts = { all: 0, unzoned: 0 };
+  for (const z of MMM_ZONES) zoneCounts['mm' + z] = 0;
+  for (const r of counts.rows) {
+    zoneCounts.all += r.n;
+    if (r.mmm_zone === null) zoneCounts.unzoned += r.n;
+    else zoneCounts['mm' + r.mmm_zone] = r.n;
+  }
+  res.json({
+    entries: list.rows.map(shapeEntry),
+    zone: typeof zone === 'number' ? 'mm' + zone : zone,
+    zoneCounts,
+    areas: areas.rows.map((r) => ({ area: r.area, count: r.n })),
+    statuses: STATUSES,
+    evidenceEnabled: evidenceEnabled(),
+  });
+}));
+
+// ── Create / edit / remove ───────────────────────────────────────────────────
+
+router.post('/api/waitlist/entries', safe(async (req, res) => {
+  const { value, errors } = validateEntry(req.body, { partial: false });
+  if (Object.keys(errors).length) return res.status(400).json({ error: 'Validation failed', fields: errors });
+  const cols = ['organisation_id', 'created_by', 'updated_by', ...Object.keys(value)];
+  const vals = [orgOf(req), req.user.id, req.user.id, ...Object.values(value)];
+  const ph = vals.map((_, i) => '$' + (i + 1)).join(',');
+  const { rows } = await pool.query(
+    `INSERT INTO waitlist_entries (${cols.join(',')}) VALUES (${ph}) RETURNING id`, vals);
+  const entry = await loadEntry(req, rows[0].id);
+  await audit(req, 'waitlist.entry_created', entry.id, { ref: formatRef(entry.ref_number), mmmZoneRecorded: entry.mmm_zone !== null });
+  res.status(201).json({ entry: shapeEntry(entry) });
+}));
+
+router.patch('/api/waitlist/entries/:id', safe(async (req, res) => {
+  const existing = await loadEntry(req, req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Not found' });
+  const { value, errors } = validateEntry(req.body, { partial: true });
+  if (Object.keys(errors).length) return res.status(400).json({ error: 'Validation failed', fields: errors });
+  const keys = Object.keys(value);
+  if (!keys.length) return res.status(400).json({ error: 'Nothing to update' });
+  const sets = keys.map((k, i) => `${k} = $${i + 3}`);
+  await pool.query(
+    `UPDATE waitlist_entries SET ${sets.join(', ')}, updated_by = $2, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NULL`,
+    [existing.id, req.user.id, ...keys.map((k) => value[k])]);
+  const entry = await loadEntry(req, existing.id);
+  await audit(req, 'waitlist.entry_updated', entry.id, { ref: formatRef(entry.ref_number), fields: keys });
+  res.json({ entry: shapeEntry(entry) });
+}));
+
+router.delete('/api/waitlist/entries/:id', safe(async (req, res) => {
+  const existing = await loadEntry(req, req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Not found' });
+  await pool.query(
+    'UPDATE waitlist_entries SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW() WHERE id = $1',
+    [existing.id, req.user.id]);
+  await audit(req, 'waitlist.entry_removed', existing.id, { ref: formatRef(existing.ref_number) });
+  res.json({ ok: true });
+}));
+
+// ── Email evidence (.eml) ────────────────────────────────────────────────────
+
+router.get('/api/waitlist/entries/:id/evidence', safe(async (req, res) => {
+  const entry = await loadEntry(req, req.params.id);
+  if (!entry) return res.status(404).json({ error: 'Not found' });
+  const { rows } = await pool.query(
+    `SELECT id, kind, file_name, file_size_bytes, email_date, ref_note, uploaded_at FROM waitlist_evidence
+      WHERE entry_id = $1 AND deleted_at IS NULL ORDER BY uploaded_at ASC`, [entry.id]);
+  res.json({
+    evidenceEnabled: evidenceEnabled(),
+    evidence: rows.map((r) => ({
+      id: r.id, kind: r.kind, fileName: r.file_name, sizeBytes: Number(r.file_size_bytes) || null,
+      emailDate: dateOnly(r.email_date) || null, note: r.ref_note, uploadedAt: r.uploaded_at,
+    })),
+  });
+}));
+
+/**
+ * Reference an email kept OUTSIDE the portal (e.g. a downloaded .eml). Only
+ * the file name, the email's date and a short note are stored — no content —
+ * so this is available even where file upload is switched off. The name and
+ * note pass the same no-therapy-data screen as the row itself.
+ */
+function validateEmailReference(b) {
+  const errors = {};
+  const fileName = str(b && b.fileName, 200);
+  const emailDate = str(b && b.emailDate, 10);
+  const note = str(b && b.note, 300);
+  if (!fileName) errors.fileName = 'File name is required';
+  else if (/[/\\]|\.\./.test(fileName)) errors.fileName = 'Give the file name only, not a folder path';
+  if (emailDate && !isIsoDate(emailDate)) errors.emailDate = 'Email date must be YYYY-MM-DD';
+  for (const [k, v] of [['fileName', fileName], ['note', note]]) {
+    const hit = !errors[k] && findRestrictedContent(v);
+    if (hit) errors[k] = `The waitlist must not contain therapy or clinical information ("${hit}")`;
+  }
+  return { value: { fileName, emailDate: emailDate || null, note }, errors };
+}
+
+router.post('/api/waitlist/entries/:id/evidence-references', safe(async (req, res) => {
+  const entry = await loadEntry(req, req.params.id);
+  if (!entry) return res.status(404).json({ error: 'Not found' });
+  const { value, errors } = validateEmailReference(req.body);
+  if (Object.keys(errors).length) return res.status(400).json({ error: 'Validation failed', fields: errors });
+  if (entry.evidence_count >= MAX_EVIDENCE_PER_ENTRY) {
+    return res.status(400).json({ error: `An entry can carry at most ${MAX_EVIDENCE_PER_ENTRY} emails` });
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO waitlist_evidence (entry_id, kind, file_name, email_date, ref_note, storage_backend, uploaded_by)
+     VALUES ($1,'reference',$2,$3,$4,'none',$5) RETURNING id`,
+    [entry.id, value.fileName, value.emailDate, value.note, req.user.id]);
+  await pool.query('UPDATE waitlist_entries SET updated_at = NOW(), updated_by = $2 WHERE id = $1', [entry.id, req.user.id]);
+  await audit(req, 'waitlist.evidence_referenced', entry.id, { ref: formatRef(entry.ref_number), evidenceId: rows[0].id });
+  res.status(201).json({ ok: true, evidenceId: rows[0].id });
+}));
+
+router.post('/api/waitlist/entries/:id/evidence', safe(async (req, res) => {
+  if (!evidenceEnabled()) {
+    return res.status(503).json({ error: 'evidence_disabled', message: 'Email evidence upload is not enabled on this environment.' });
+  }
+  const entry = await loadEntry(req, req.params.id);
+  if (!entry) return res.status(404).json({ error: 'Not found' });
+  const { fileName, fileData } = req.body || {};
+  if (fileData && String(fileData).length > Math.ceil(MAX_EVIDENCE_BYTES * 4 / 3) + 4) {
+    return res.status(413).json({ error: 'File exceeds 5 MB limit' });
+  }
+  const uploadError = validateEmlUpload({ fileName, fileData });
+  if (uploadError) return res.status(415).json({ error: uploadError });
+  if (entry.evidence_count >= MAX_EVIDENCE_PER_ENTRY) {
+    return res.status(400).json({ error: `An entry can carry at most ${MAX_EVIDENCE_PER_ENTRY} email files` });
+  }
+  const sizeBytes = Buffer.from(String(fileData), 'base64').length;
+
+  const { getBackend, getBackendName } = require('./storage');
+  const backendName = getBackendName();
+  const ins = await pool.query(
+    `INSERT INTO waitlist_evidence (entry_id, file_name, file_mime, file_size_bytes, file_data, storage_backend, uploaded_by)
+     VALUES ($1,$2,'message/rfc822',$3,$4,$5,$6) RETURNING id`, // kind defaults to 'file'
+    [entry.id, String(fileName), sizeBytes, backendName === 'db' ? fileData : null, backendName, req.user.id]);
+  const fileId = ins.rows[0].id;
+  if (backendName !== 'db') {
+    try {
+      const put = await getBackend().put({ userId: req.user.id, docId: fileId, fileName, mime: 'message/rfc822', base64: fileData });
+      await pool.query('UPDATE waitlist_evidence SET storage_backend=$2, storage_key=$3, file_data=NULL WHERE id=$1',
+        [fileId, put.backend, put.storageKey]);
+    } catch (putErr) {
+      await pool.query('DELETE FROM waitlist_evidence WHERE id=$1', [fileId]);
+      throw putErr;
+    }
+  }
+  await pool.query('UPDATE waitlist_entries SET updated_at = NOW(), updated_by = $2 WHERE id = $1', [entry.id, req.user.id]);
+  await audit(req, 'waitlist.evidence_added', entry.id, { ref: formatRef(entry.ref_number), evidenceId: fileId, sizeBytes });
+  res.status(201).json({ ok: true, evidenceId: fileId });
+}));
+
+async function loadEvidence(req, id) {
+  if (!isUuid(id)) return null;
+  const { rows } = await pool.query(
+    `SELECT v.*, e.ref_number FROM waitlist_evidence v JOIN waitlist_entries e ON e.id = v.entry_id
+      WHERE v.id = $1 AND v.deleted_at IS NULL AND e.deleted_at IS NULL
+        AND e.organisation_id IS NOT DISTINCT FROM $2`, [id, orgOf(req)]);
+  return rows[0] || null;
+}
+
+// Authenticated download only. Never rendered inline: an .eml can carry HTML.
+router.get('/api/waitlist/evidence/:id/download', safe(async (req, res) => {
+  const f = await loadEvidence(req, req.params.id);
+  if (!f || f.kind !== 'file') return res.status(404).json({ error: 'Not found' });
+  const { getBackend } = require('./storage');
+  let base64 = null;
+  try {
+    ({ base64 } = await getBackend(f.storage_backend || 'db').get({
+      backend: f.storage_backend, storageKey: f.storage_key, fileData: f.file_data }));
+  } catch (_) { /* missing object → 404 below */ }
+  if (!base64) return res.status(404).json({ error: 'File content unavailable' });
+  await audit(req, 'waitlist.evidence_downloaded', f.entry_id, { ref: formatRef(f.ref_number), evidenceId: f.id });
+  const clean = String(f.file_name).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 180) || 'evidence.eml';
+  res.setHeader('Content-Type', 'message/rfc822');
+  res.setHeader('Content-Disposition', `attachment; filename="${clean}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(Buffer.from(base64, 'base64'));
+}));
+
+async function evidenceBytes(f) {
+  const { getBackend } = require('./storage');
+  try {
+    const { base64 } = await getBackend(f.storage_backend || 'db').get({
+      backend: f.storage_backend, storageKey: f.storage_key, fileData: f.file_data });
+    return base64 ? Buffer.from(base64, 'base64') : null;
+  } catch (_) { return null; }
+}
+
+// Text-only preview. Never HTML, never remote content, never attachments.
+router.get('/api/waitlist/evidence/:id/view', safe(async (req, res) => {
+  const f = await loadEvidence(req, req.params.id);
+  if (!f || f.kind !== 'file') return res.status(404).json({ error: 'Not found' });
+  const bytes = await evidenceBytes(f);
+  if (!bytes) return res.status(404).json({ error: 'File content unavailable' });
+  await audit(req, 'waitlist.evidence_viewed', f.entry_id, { ref: formatRef(f.ref_number), evidenceId: f.id });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ fileName: f.file_name, ...emlToText(bytes) });
+}));
+
+router.delete('/api/waitlist/evidence/:id', safe(async (req, res) => {
+  const f = await loadEvidence(req, req.params.id);
+  if (!f) return res.status(404).json({ error: 'Not found' });
+  await pool.query('UPDATE waitlist_evidence SET deleted_at = NOW(), deleted_by = $2 WHERE id = $1', [f.id, req.user.id]);
+  await audit(req, 'waitlist.evidence_removed', f.entry_id, { ref: formatRef(f.ref_number), evidenceId: f.id });
+  res.json({ ok: true });
+}));
+
+// ── Exports (CSV / PDF) ──────────────────────────────────────────────────────
+
+async function exportRows(req, res) {
+  const zone = parseZoneFilter(req.query.zone);
+  if (zone === null) { res.status(400).json({ error: 'zone must be all, unzoned or MM1–MM7' }); return null; }
+  const w = listWhere(req, zone);
+  const { rows } = await pool.query(
+    `${ENTRY_SELECT} WHERE ${w.sql} ORDER BY e.mmm_zone NULLS LAST, LOWER(e.area), e.ref_number`, w.params);
+  return { rows, zone, area: w.area };
+}
+
+function exportFilename(zone, ext) {
+  const z = zone === 'all' ? 'all-zones' : zone === 'unzoned' ? 'no-zone' : 'mm' + zone;
+  return `waitlist-${z}-${new Date().toISOString().slice(0, 10)}.${ext}`;
+}
+
+router.get('/api/waitlist/export.csv', safe(async (req, res) => {
+  const out = await exportRows(req, res);
+  if (!out) return;
+  await audit(req, 'waitlist.exported', null, { format: 'csv', zone: String(out.zone), areaFiltered: !!out.area, rows: out.rows.length });
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${exportFilename(out.zone, 'csv')}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(toCsv(out.rows));
+}));
+
+/** Standard PDF fonts are WinAnsi-only: strip anything they cannot encode. */
+function pdfText(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/[\u2010-\u2015]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+}
+
+async function renderPdf(rows, { zone, area }) {
+  const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
+  const doc = await PDFDocument.create();
+  doc.setTitle('Waitlist');
+  doc.setProducer('Opal Therapy Portal');
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const W = 842; const H = 595; const M = 32; // A4 landscape
+  const cols = [
+    ['Ref', 48, (r) => formatRef(r.ref_number)],
+    ['Name', 120, (r) => r.contact_name],
+    ['Phone', 86, (r) => r.contact_phone],
+    ['Email', 140, (r) => r.contact_email],
+    ['Area', 92, (r) => r.area],
+    ['MMM', 36, (r) => (r.mmm_zone ? 'MM' + r.mmm_zone : '-')],
+    ['Status', 58, (r) => r.status],
+    ['Added', 60, (r) => dateOnly(r.date_added)],
+    ['Follow-up', 60, (r) => dateOnly(r.next_follow_up)],
+    ['Emails', 38, (r) => String(r.evidence_count || 0)],
+  ];
+  const size = 8;
+  const fit = (f, text, width) => {
+    const full = pdfText(text);
+    let t = full;
+    while (t && f.widthOfTextAtSize(t + (t === full ? '' : '..'), size) > width - 4) t = t.slice(0, -1);
+    return t === full ? t : t + '..';
+  };
+  let page; let y;
+  const newPage = () => {
+    page = doc.addPage([W, H]);
+    y = H - M;
+    page.drawText('Waitlist', { x: M, y: y - 14, size: 16, font: bold, color: rgb(0.06, 0.49, 0.42) });
+    const sub = `${zoneLabel(zone)}${area ? ' - area: ' + area : ''} - ${rows.length} entr${rows.length === 1 ? 'y' : 'ies'} - generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+    page.drawText(pdfText(sub), { x: M, y: y - 30, size: 9, font, color: rgb(0.36, 0.34, 0.31) });
+    page.drawText('Operational list only - contains no therapy or clinical information. Handle as personal information.',
+      { x: M, y: y - 42, size: 7.5, font, color: rgb(0.6, 0.57, 0.54) });
+    y -= 62;
+    let x = M;
+    for (const [h, w] of cols) { page.drawText(h, { x, y, size, font: bold }); x += w; }
+    y -= 4;
+    page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 0.6, color: rgb(0.8, 0.78, 0.74) });
+    y -= 12;
+  };
+  newPage();
+  if (!rows.length) page.drawText('No entries match this view.', { x: M, y, size: 9, font });
+  for (const r of rows) {
+    if (y < M + 14) newPage();
+    let x = M;
+    for (const [, w, f] of cols) { page.drawText(fit(font, f(r), w), { x, y, size, font }); x += w; }
+    y -= 13;
+  }
+  return doc.save();
+}
+
+router.get('/api/waitlist/export.pdf', safe(async (req, res) => {
+  const out = await exportRows(req, res);
+  if (!out) return;
+  const bytes = await renderPdf(out.rows, out);
+  await audit(req, 'waitlist.exported', null, { format: 'pdf', zone: String(out.zone), areaFiltered: !!out.area, rows: out.rows.length });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${exportFilename(out.zone, 'pdf')}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(Buffer.from(bytes));
+}));
+
+// ── Shareable bundle: interactive HTML + CSV + PDF + the emails ──────────────
+// One download a colleague can open offline: waitlist.html (zone switcher,
+// area filter, search, links to each email), the CSV and PDF, and every
+// attached .eml under emails/. Static snapshot — edits are not possible there.
+
+/** ?emails=id,id → array of uuids ([] when absent); null when malformed. Max 200. */
+function parseEvidenceSelection(v) {
+  if (v === undefined || v === null || v === '') return [];
+  const parts = String(v).split(',').map((x) => x.trim()).filter(Boolean);
+  if (parts.length > 200 || !parts.every(isUuid)) return null;
+  return [...new Set(parts.map((x) => x.toLowerCase()))];
+}
+
+function zipSafe(name) {
+  return String(name || 'email.eml').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) || 'email.eml';
+}
+
+/** JSON safe to embed in a <script> block. */
+function scriptJson(v) {
+  return JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+function bundleHtml(data) {
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waitlist snapshot</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#faf6f0;color:#241f1a;margin:0;padding:20px;font-size:14px}
+h1{margin:0 0 4px;font-size:20px}.q{color:#99928a;font-size:12.5px;margin:0 0 12px}
+.z{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;background:#f4efe7;border:1px solid #e9e3d9;border-radius:999px;margin:0 0 10px}
+.z button{border:0;background:none;border-radius:999px;padding:6px 13px;font:inherit;font-weight:600;color:#5d564e;cursor:pointer}
+.z button.on{background:#0f7c6c;color:#fff}.z span{font-size:11px;margin-left:5px;opacity:.8}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+input,select{font:inherit;padding:5px 8px;border:1px solid #e9e3d9;border-radius:7px;background:#fff}
+table{border-collapse:collapse;width:100%;background:#fff;border:1px solid #e9e3d9}
+th,td{padding:7px 9px;border-bottom:1px solid #f4efe7;text-align:left;vertical-align:top}
+th{background:#faf6f0;font-size:11.5px;text-transform:uppercase;color:#5d564e;cursor:pointer;position:sticky;top:0}
+a{color:#0a5d51}.empty{padding:24px;text-align:center;color:#99928a}
+</style></head><body>
+<h1>Waitlist snapshot</h1>
+<p class="q" id="meta"></p>
+<div class="z" id="zones" role="tablist" aria-label="MMM zone"></div>
+<div class="bar"><label>Area <select id="area"><option value="">All areas</option></select></label>
+<label>Search <input id="q" type="search" placeholder="Name, phone, email, note"></label>
+<span class="q" id="count"></span></div>
+<table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table>
+<p class="q" style="margin-top:12px">Read-only snapshot. Changes made here are not saved — edit the live waitlist in the portal.
+Only emails explicitly selected for sharing appear here: links open the .eml from this download's emails/ folder; "reference only" items are kept outside the portal and are not included.
+Contains personal information: store and share it as you would the portal itself.</p>
+<script id="wl-data" type="application/json">${scriptJson(data)}</script>
+<script>
+(function(){
+var D=JSON.parse(document.getElementById('wl-data').textContent);
+var Z=['all','mm1','mm2','mm3','mm4','mm5','mm6','mm7','unzoned'],zone=D.zone||'all',sortKey='ref',dir=1;
+function t(n,s){var e=document.createElement(n);if(s!=null)e.textContent=s;return e;}
+function zoneOf(r){return r.mmmZone?'mm'+r.mmmZone:'unzoned';}
+function label(z){return z==='all'?'All':z==='unzoned'?'No zone':z.toUpperCase();}
+document.getElementById('meta').textContent=D.entries.length+' entries · generated '+D.generatedAt+' · no therapy or clinical information';
+var areas={};D.entries.forEach(function(r){areas[r.area]=(areas[r.area]||0)+1;});
+var sel=document.getElementById('area');Object.keys(areas).sort().forEach(function(a){var o=t('option',a+' ('+areas[a]+')');o.value=a;sel.appendChild(o);});
+var COLS=[['ref','Ref'],['contactName','Name'],['contactPhone','Phone'],['contactEmail','Email'],['area','Area'],['mmmZone','MMM'],['status','Status'],['dateAdded','Added'],['nextFollowUp','Follow-up'],['adminNote','Admin note'],['emails','Emails']];
+var head=document.getElementById('head');COLS.forEach(function(c){var th=t('th',c[1]);th.onclick=function(){dir=sortKey===c[0]?-dir:1;sortKey=c[0];draw();};head.appendChild(th);});
+function zones(){var box=document.getElementById('zones');box.textContent='';Z.forEach(function(z){var n=z==='all'?D.entries.length:D.entries.filter(function(r){return zoneOf(r)===z;}).length;
+var b=t('button',label(z));b.setAttribute('role','tab');b.setAttribute('aria-selected',z===zone);if(z===zone)b.className='on';b.appendChild(t('span',String(n)));b.onclick=function(){zone=z;draw();};box.appendChild(b);});}
+function draw(){zones();var q=document.getElementById('q').value.toLowerCase(),a=sel.value;
+var rows=D.entries.filter(function(r){return(zone==='all'||zoneOf(r)===zone)&&(!a||r.area===a)&&(!q||[r.contactName,r.contactPhone,r.contactEmail,r.adminNote,r.ref].join(' ').toLowerCase().indexOf(q)!==-1);});
+rows.sort(function(x,y){var u=x[sortKey]==null?'':x[sortKey],v=y[sortKey]==null?'':y[sortKey];if(sortKey==='emails'){u=x.emails.length;v=y.emails.length;}return(u>v?1:u<v?-1:0)*dir;});
+var tb=document.getElementById('rows');tb.textContent='';
+if(!rows.length){var tr=t('tr'),td=t('td','No entries in this view.');td.colSpan=COLS.length;td.className='empty';tr.appendChild(td);tb.appendChild(tr);}
+rows.forEach(function(r){var tr=t('tr');COLS.forEach(function(c){var td=t('td');
+if(c[0]==='emails'){r.emails.forEach(function(m,i){if(m.path){var l=t('a',m.fileName);l.href=m.path;td.appendChild(l);}else{td.appendChild(t('span',m.fileName+' (reference only'+(m.emailDate?', '+m.emailDate:'')+(m.note?' - '+m.note:'')+')'));}if(i<r.emails.length-1)td.appendChild(t('br'));});}
+else if(c[0]==='mmmZone')td.textContent=r.mmmZone?'MM'+r.mmmZone:'—';else td.textContent=r[c[0]]==null?'':r[c[0]];tr.appendChild(td);});tb.appendChild(tr);});
+document.getElementById('count').textContent=rows.length+' shown';}
+sel.onchange=draw;document.getElementById('q').oninput=draw;draw();
+})();
+</script></body></html>
+`;
+}
+
+router.get('/api/waitlist/export.zip', safe(async (req, res) => {
+  const out = await exportRows(req, res);
+  if (!out) return;
+  const JSZip = require('jszip');
+  const zip = new JSZip();
+  // Evidence is INTERNAL by default: only the items named in ?emails= (and
+  // belonging to rows in this export) are included. No parameter → no emails.
+  const selected = parseEvidenceSelection(req.query.emails);
+  if (selected === null) return res.status(400).json({ error: 'emails must be a comma-separated list of evidence ids' });
+  const ids = out.rows.map((r) => r.id);
+  const ev = ids.length && selected.length ? (await pool.query(
+    `SELECT * FROM waitlist_evidence
+      WHERE entry_id = ANY($1::uuid[]) AND id = ANY($2::uuid[]) AND deleted_at IS NULL
+      ORDER BY uploaded_at`, [ids, selected])).rows : [];
+  const byEntry = {};
+  const used = new Set();
+  let emailCount = 0;
+  let referenceCount = 0;
+  for (const f of ev) {
+    const row = out.rows.find((r) => r.id === f.entry_id);
+    if (f.kind === 'reference') {
+      (byEntry[f.entry_id] = byEntry[f.entry_id] || []).push({
+        fileName: f.file_name, path: null, emailDate: dateOnly(f.email_date) || null, note: f.ref_note });
+      referenceCount += 1;
+      continue;
+    }
+    const folder = 'emails/' + formatRef(row.ref_number);
+    let name = zipSafe(f.file_name); let n = 1;
+    while (used.has(folder + '/' + name)) name = (n++) + '-' + zipSafe(f.file_name);
+    used.add(folder + '/' + name);
+    const bytes = await evidenceBytes(f);
+    if (!bytes) continue;
+    zip.file(folder + '/' + name, bytes);
+    (byEntry[f.entry_id] = byEntry[f.entry_id] || []).push({ fileName: f.file_name, path: folder + '/' + name });
+    emailCount += 1;
+  }
+  const generatedAt = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  const entries = out.rows.map((r) => ({ ...shapeEntry(r), emails: byEntry[r.id] || [] }));
+  for (const e of entries) { delete e.id; delete e.updatedAt; }
+  zip.file('waitlist.html', bundleHtml({ zone: typeof out.zone === 'number' ? 'mm' + out.zone : out.zone, generatedAt, entries }));
+  zip.file('waitlist.csv', toCsv(out.rows));
+  zip.file('waitlist.pdf', await renderPdf(out.rows, out));
+  zip.file('README.txt', [
+    'Waitlist snapshot (' + zoneLabel(out.zone) + (out.area ? ', area: ' + out.area : '') + ') - generated ' + generatedAt,
+    '',
+    'waitlist.html  open in a browser: switch MMM zones (All, MM1-MM7, No zone), filter by area, search, sort, open emails',
+    'waitlist.csv   for Excel / Sheets',
+    'waitlist.pdf   printable',
+    emailCount
+      ? 'emails/        the ' + emailCount + ' .eml file(s) selected for sharing, one folder per waitlist reference'
+      : 'emails/        not included - no email files were selected for this copy',
+    referenceCount ? 'References to ' + referenceCount + ' email(s) kept outside the portal are listed in waitlist.html (no content).' : '',
+    '',
+    'Read-only snapshot: edits are made in the portal, not here.',
+    'Contains personal information. Store and share it as you would the portal itself.',
+    '',
+  ].join('\r\n'));
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  await audit(req, 'waitlist.exported', null, { format: 'zip', zone: String(out.zone), areaFiltered: !!out.area, rows: out.rows.length, emails: emailCount, references: referenceCount, selected: selected.length });
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${exportFilename(out.zone, 'zip')}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(buf);
+}));
+
+module.exports = router;
+module.exports.STATUSES = STATUSES;
+module.exports.formatRef = formatRef;
+module.exports.findRestrictedContent = findRestrictedContent;
+module.exports.parseZoneFilter = parseZoneFilter;
+module.exports.validateEntry = validateEntry;
+module.exports.csvCell = csvCell;
+module.exports.toCsv = toCsv;
+module.exports.validateEmlUpload = validateEmlUpload;
+module.exports.pdfText = pdfText;
+module.exports.emlToText = emlToText;
+module.exports.validateEmailReference = validateEmailReference;
+module.exports.parseEvidenceSelection = parseEvidenceSelection;
+module.exports.scriptJson = scriptJson;
+module.exports.bundleHtml = bundleHtml;

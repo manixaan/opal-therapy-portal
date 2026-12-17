@@ -96,6 +96,10 @@
     // an owner can link a colleague straight to a workflow step:
     //   #onboarding | #onboarding/packages | #onboarding/start
     'onboarding',
+    // Waitlist. The sub-view is the MMM zone being viewed, so a colleague can
+    // be sent straight to one zone: #waitlist (All) | #waitlist/mm1..mm7 |
+    // #waitlist/unzoned. Owner/admin only — the API refuses everyone else.
+    'waitlist',
   ];
 
   var WIZARD_TABS = ['fca', 'letter'];
@@ -135,6 +139,9 @@
   var OB_VIEWS = ['track', 'board', 'packages', 'start', 'record', 'defaults'];
   /** Onboarding views that carry an id: '#onboarding/record/<id>', '#onboarding/defaults/<packageId>'. */
   var OB_VIEWS_WITH_ID = ['record', 'defaults'];
+
+  /** Waitlist zone views. 'all' is the bare address. */
+  var WL_VIEWS = ['all', 'mm1', 'mm2', 'mm3', 'mm4', 'mm5', 'mm6', 'mm7', 'unzoned'];
 
   var OVERLAYS = ['booking', 'event', 'support', 'modal'];
   var OVERLAYS_WITH_ID = ['event', 'modal'];
@@ -216,6 +223,10 @@
     } else if (out.tab === 'interviews') {
       out.id = safeId(s.id) || null;
 
+    } else if (out.tab === 'waitlist') {
+      var wv = lower(s.view);
+      out.view = inList(WL_VIEWS, wv) ? wv : 'all';
+
     } else if (inList(WIZARD_TABS, out.tab)) {
       var n = parseInt(s.step, 10);
       out.step = (isFinite(n) && n >= 1 && n <= MAX_STEP) ? n : null;
@@ -275,6 +286,8 @@
       // matching '#assessment/record/<id>'. decodeRoute also accepts the
       // shorter '#interviews/<id>' a human would type.
       if (s.id) out += '/record/' + encodeURIComponent(s.id);
+    } else if (s.tab === 'waitlist') {
+      if (s.view && s.view !== 'all') out += '/' + s.view;
     } else if (inList(WIZARD_TABS, s.tab)) {
       if (s.step) out += '/step-' + s.step;
     } else if (inList(PAGE_TABS, s.tab)) {
@@ -327,6 +340,8 @@
       st.id = decodeSegment(parts[1]);
     } else if (tab === 'interviews') {
       st.id = decodeSegment(lower(parts[1]) === 'record' ? parts[2] : parts[1]);
+    } else if (tab === 'waitlist') {
+      st.view = parts[1];
     } else if (inList(WIZARD_TABS, tab)) {
       var m = /^step-(\d{1,3})$/.exec(lower(parts[1] || ''));
       if (m) st.step = parseInt(m[1], 10);
@@ -466,6 +481,12 @@
     try { return safeId(iv.currentRecordId()) || null; } catch (e) { return null; }
   }
 
+  function waitlistZone() {
+    var wl = global.Waitlist;
+    if (!wl || !isFn(wl.currentZone)) return 'all';
+    try { var z = lower(wl.currentZone()); return inList(WL_VIEWS, z) ? z : 'all'; } catch (e) { return 'all'; }
+  }
+
   function caseNoteSelectedId() {
     var cn = global.CaseNotes;
     if (!cn || !cn._state) return null;
@@ -494,6 +515,7 @@
     else if (tab === 'onboarding') { st.view = NAV.obView || 'track'; st.id = NAV.obId; }
     else if (tab === 'casenotes') st.id = caseNoteSelectedId();
     else if (tab === 'interviews') st.id = interviewRecordId();
+    else if (tab === 'waitlist') st.view = waitlistZone();
     return st;
   }
 
@@ -872,6 +894,10 @@
         try { global.RH2.nav(t.view || 'home'); } catch (e) {}
         NAV.rhView = t.view || 'home'; NAV.rhId = null;
       }
+    }
+
+    if (t.tab === 'waitlist' && global.Waitlist && isFn(global.Waitlist.open)) {
+      try { global.Waitlist.open(t.view || 'all'); } catch (e) {}
     }
 
     if (t.tab === 'casenotes' && t.id && global.CaseNotes && isFn(global.CaseNotes.select)) {
@@ -1334,6 +1360,16 @@
     pushInterview: function (id) {
       if (NAV.restoring) return;
       writeRoute({ tab: 'interviews', id: safeId(id) || null });
+    },
+
+    /**
+     * The Waitlist publishes the MMM zone being viewed, so switching zone is
+     * a Back-able, linkable address (#waitlist/mm7). A no-op during restore.
+     */
+    pushWaitlist: function (zone) {
+      if (NAV.restoring) return;
+      var z = lower(zone);
+      writeRoute({ tab: 'waitlist', view: inList(WL_VIEWS, z) ? z : 'all' });
     },
 
     /** Programmatic navigation, e.g. OpalNav.go({ tab: 'calendar', view: 'month' }). */

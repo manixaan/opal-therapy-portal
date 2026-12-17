@@ -50,6 +50,10 @@ const ROUND_TRIP = [
   '#interviews',
   '#interviews/record/iv-abc-123',
   '#casenotes/draft-77',
+  '#waitlist',
+  '#waitlist/mm1',
+  '#waitlist/mm7',
+  '#waitlist/unzoned',
   '#book',
   '#profile',
   '#logbook',
@@ -439,5 +443,23 @@ describe('interview routes', () => {
     expect(nasty.tab).toBe('interviews');
     expect(nasty.id).not.toMatch(/[#!/?\s]/);
     expect(decodeRoute('#interviews/record/' + 'z'.repeat(500)).id.length).toBeLessThanOrEqual(MAX_ID);
+  });
+});
+
+describe('waitlist routes', () => {
+  test('All is the bare address; every MM zone and unzoned has its own', () => {
+    expect(encodeRoute({ tab: 'waitlist' })).toBe('#waitlist');
+    expect(encodeRoute({ tab: 'waitlist', view: 'all' })).toBe('#waitlist');
+    for (let z = 1; z <= 7; z++) {
+      expect(encodeRoute(decodeRoute('#waitlist/mm' + z))).toBe('#waitlist/mm' + z);
+      expect(encodeRoute(decodeRoute('#waitlist/MM' + z))).toBe('#waitlist/mm' + z);
+    }
+    expect(decodeRoute('#waitlist/unzoned')).toMatchObject({ tab: 'waitlist', view: 'unzoned' });
+  });
+
+  test('an unknown zone degrades to All, not a blank view', () => {
+    for (const hash of ['#waitlist/mm8', '#waitlist/remote', '#waitlist/', '#waitlist/mm0']) {
+      expect(`${hash} -> ${encodeRoute(decodeRoute(hash))}`).toBe(`${hash} -> #waitlist`);
+    }
   });
 });
