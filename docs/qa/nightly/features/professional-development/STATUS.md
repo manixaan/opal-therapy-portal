@@ -1,7 +1,7 @@
 Feature: Professional Development
 Tracker stage: idea · Tracker environment: none
 Evidence label: built-untested
-Addressed in change window (last 14 days): no
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits since then; develop unchanged
 Created (any located code): yes — but entirely as a sub-section of the My Profile tab, not a separate feature
 
 ## Located files
@@ -43,8 +43,7 @@ smoke check, not functional or auth coverage.
 None — the only card-level instruction is the next_action itself.
 
 ## Commits in this window
-None of `profile-routes.js` / `profile.js` appear in the last-14-day change
-list.
+None — 0 commits since the last audit (2026-12-17); develop hasn't moved.
 
 ## Disagreement
 None in the "tracker claims more than evidence" sense. But the evidence

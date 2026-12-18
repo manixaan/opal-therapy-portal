@@ -1,7 +1,10 @@
 Feature: Inductions
 Tracker stage: idea · Tracker environment: none
 Evidence label: proven
-Addressed in change window (last 14 days): yes — heavy activity
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits
+since then; develop unchanged. (The hosted-refresh work mentioned below
+was the subject of the 2026-12-17 audit itself, which already recorded
+new passing coverage for it.)
 Created (any located code): yes — extensively
 
 ## Located files
@@ -57,12 +60,14 @@ below the portal's."
 - "Splose Inductions" (todo) — see Disagreement below.
 
 ## Commits in this window
-Very active: ~25 commits refining `backend/induction-packs/*.json`
-content (the "writing an FCA report" induction), `frontend/current/
-induction.js`/`.css` (full-screen step frames, link styling),
-`backend/walkthrough-content.js`, and a `backend/scripts/import-
-induction-packs.js` rewrite for a "preview first, keep portal edits,
-all-or-nothing" hosted refresh.
+None since the last audit (2026-12-17). There was heavy prior activity —
+~25 commits refining `backend/induction-packs/*.json` content (the
+"writing an FCA report" induction), `frontend/current/induction.js`/
+`.css` (full-screen step frames, link styling), `backend/walkthrough-
+content.js`, and a `backend/scripts/import-induction-packs.js` rewrite
+for a "preview first, keep portal edits, all-or-nothing" hosted refresh —
+but all of it predates 2026-12-17 and was already the subject of that
+night's audit.
 
 ## Disagreement
 The tracker's own next_action ("consider closing 'Splose Inductions' as

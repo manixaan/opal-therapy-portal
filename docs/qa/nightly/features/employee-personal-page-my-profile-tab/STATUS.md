@@ -1,7 +1,7 @@
 Feature: Employee Personal Page (My Profile Tab)
 Tracker stage: idea · Tracker environment: none
 Evidence label: built-untested
-Addressed in change window (last 14 days): no
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits since then; develop unchanged
 Created (any located code): yes
 
 ## Located files
@@ -61,7 +61,7 @@ strings; disabled features read 'Coming soon'" — not an auth test.
 - "Review Portal Structure" — todo, no further detail recorded.
 
 ## Commits in this window
-None of `profile-routes.js` appears in the last-14-day change list.
+None — 0 commits since the last audit (2026-12-17); develop hasn't moved.
 
 ## Disagreement
 None against the tracker's stage. But this is the clearest, most

@@ -1,7 +1,7 @@
 Feature: Clinical resources
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (last 14 days): no
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits since then; develop unchanged
 Created (any located code): yes — extensively, including the specific privacy-override path the tracker asks about
 
 ## Located files
@@ -71,7 +71,7 @@ entry for the override path specifically.
 None recorded beyond the next_action itself.
 
 ## Commits in this window
-None of the resource-hub files appear in the last-14-day change list.
+None — 0 commits since the last audit (2026-12-17); develop hasn't moved.
 
 ## Disagreement
 None against the tracker's stage. But the audit can answer the tracker's

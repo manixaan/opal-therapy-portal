@@ -1,7 +1,9 @@
 Feature: Portal - Splose - Outlook | Integration Works
 Tracker stage: idea · Tracker environment: none
-Evidence label: proven (code), with one real-world step outstanding
-Addressed in change window (last 14 days): no (the sync code itself wasn't touched; calendar/billing adjacent files were)
+Evidence label: tab-unproven
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits
+touched `backend`/`frontend/current` since the last audit; `develop` is
+still at the same commit this audit reads.
 Created (any located code): yes — extensively
 
 ## Located files
@@ -25,8 +27,9 @@ Created (any located code): yes — extensively
   initial`, `/api/events*`).
 - **Dead code found**: `backend/routes-outlook-integration.js` defines a
   near-duplicate set of Outlook OAuth routes but is not `require`d
-  anywhere in `server.js` — an orphan file, worth removing or
-  investigating why it still exists.
+  anywhere in `server.js` — an orphan file (the prior audit, 2026-12-17,
+  found the same thing: "superseded by `outlook-embed.js`/`outlook-
+  oauth.js`"). Still present tonight; still worth removing.
 - Frontend: `frontend/current/splose-sync.js`/`.css` — Sync button,
   pending-count badge, draft/publish review panel, and the three-tab Sync
   popup (Outlook/Splose/Portal).
@@ -48,20 +51,22 @@ Unit — ran tonight, **all pass**: 22 suites covering Splose sync, sync
 settings, Outlook mirror/embed/delta, travel sync, and calendar permission
 UI — 305 tests, 0 failures.
 
-Integration — 13 matching `.itest.js` files exist (`splose-activity-sync`,
-`splose-link-ignore`, `splose-draft-sync`, `splose-connection`, `sync-
-settings`, `outlook-claim`, `outlook-delta-preserve`, `outlook-push-
-sweep`, `events-sync`, `travel-outlook-sync`, `invoicing-splose`,
-`calendar-category-colours`, `calendar-local-first`); not run tonight —
-time budget went to the onboarding, report-templates and WHODAS batches
-instead. Unit coverage (305 passing tests) plus the E2E boundary test
-below were judged sufficient evidence for tonight's classification.
+Integration — ran tonight against `therapy_scheduler_audit`, **all
+pass**: `splose-activity-sync.itest.js`, `splose-link-ignore.itest.js`,
+`splose-draft-sync.itest.js`, `splose-connection.itest.js`, `sync-
+settings.itest.js`, `outlook-claim.itest.js`, `outlook-delta-
+preserve.itest.js`, `outlook-push-sweep.itest.js`, `events-sync.itest.js`,
+`travel-outlook-sync.itest.js`, `invoicing-splose.itest.js`, `calendar-
+category-colours.itest.js`, `calendar-local-first.itest.js` — 13 suites,
+147 tests, 0 failures.
 
 E2E — `e2e/tests/portal.spec.js` (header: "STAGING ONLY, read-only toward
-Outlook/Splose/Xero") explicitly asserts: Outlook shows a per-user
-not-connected state, broad Splose data is denied and unmapped
-practitioners fail closed, and Splose write routes are blocked. This *is*
-E2E coverage of the integration's safety boundary.
+Outlook/Splose/Xero") asserts the *safety boundary*: Outlook shows a
+per-user not-connected state, broad Splose data is denied and unmapped
+practitioners fail closed, Splose write routes are blocked. That proves
+the guard behaviour, not that the sync feature itself renders/works with
+real data — it does not count as E2E proof of the tab for "proven"
+purposes.
 
 **No evidence of a real two-way sync against live accounts**:
 `docs/qa/BROWSER_QA_RESULTS.md` (2026-08-01, staging) logs "Splose link:
@@ -73,11 +78,18 @@ connection on staging.
 - "Multi Calendar Rules" — todo, no further detail recorded.
 
 ## Commits in this window
-None of the sync/link files themselves changed in the last 14 days; nearby
-calendar/billing files changed for unrelated reasons (NDIS invoicing work).
+None — 0 commits since the last audit (2026-12-17); `develop` hasn't moved.
 
 ## Disagreement
-None — the tracker's next_action already correctly identifies the gap as
-operational (connect real accounts, run a real sync), not a code gap. The
-code is guarded, unit-tested, and has E2E coverage of its safety
-boundaries; what's missing is exactly what the tracker says is missing.
+None against the tracker — its next_action already correctly identifies
+the gap as operational (connect real accounts, run a real sync), not a
+code gap.
+
+## Note on this audit's own history
+This audit initially classified this feature `proven` tonight on the
+strength of the E2E boundary test above, but on review that test proves
+the guards, not the feature working with real data — the same gap the
+2026-12-17 audit flagged (it used `tab-unproven` for the same reason).
+Corrected back to `tab-unproven` before this brief was finalised, to stay
+consistent with what the evidence actually shows (code unchanged since
+last night).

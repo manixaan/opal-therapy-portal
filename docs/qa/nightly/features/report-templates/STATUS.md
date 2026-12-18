@@ -1,7 +1,10 @@
 Feature: Report Templates
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (last 14 days): yes — heavy activity
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits
+since then; develop unchanged. (The heavy FCA/templates restructuring
+mentioned below all predates 2026-12-17 and was already covered by that
+night's audit.)
 Created (any located code): yes — extensively
 
 ## Located files
@@ -59,19 +62,20 @@ generating any of these three documents — only automated tests exist.
   no further detail recorded on any of the three.
 
 ## Commits in this window
-Very active: `backend/fca/docx-engine.js`, `heading-outline.js`,
-`template-map.js`, `resolve-scalars.js`, `templates/fca-v1.docx`,
-`backend/templates-routes.js`, `backend/templates/catalogue.js`,
-`compose.js`, `progress-report-map.js`, `frontend/current/templates.js`,
-`templates.css`, `fca.js`, `fca.css` — ~14 commits restructuring FCA
-report sections (Referral Information, Participant Details, Professional
-Declaration, Assessment synthesis) and building a live FCA heading outline
-that drives the preview.
+None since the last audit (2026-12-17). There *was* very active recent
+history before that — `backend/fca/docx-engine.js`, `heading-
+outline.js`, `template-map.js`, `resolve-scalars.js`, `templates/fca-
+v1.docx`, `backend/templates-routes.js`, `backend/templates/
+catalogue.js`, `compose.js`, `progress-report-map.js`, `frontend/
+current/templates.js`, `templates.css`, `fca.js`, `fca.css`, restructuring
+FCA report sections (Referral Information, Participant Details,
+Professional Declaration, Assessment synthesis) and building a live FCA
+heading outline that drives the preview — but all of it predates
+2026-12-17 and was already reflected in that night's audit.
 
 ## Disagreement
 None against the tracker's stage (it already correctly says `idea`/no
-browser proof yet). But given how much work has landed here in the last
-two weeks, this card deserves attention sooner than its `idea` stage
-suggests — the next_action (generate all three documents for a test
-client in a browser) is now the single most valuable thing a person could
-do on this card.
+browser proof yet). This card's next_action (generate all three documents
+for a test client in a browser) remains the single most valuable thing a
+person could do on it — unchanged from last night's assessment, since the
+code hasn't changed either.

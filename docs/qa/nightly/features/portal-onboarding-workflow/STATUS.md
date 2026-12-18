@@ -1,7 +1,7 @@
 Feature: Portal Onboarding Workflow
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (last 14 days): no (no commits to the located files in the last 14 days)
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits since then; develop unchanged
 Created (any located code): yes — extensively
 
 ## Located files
@@ -71,9 +71,7 @@ journey board or offer-sending.
 - Stage 3 (todo) — no detail recorded.
 
 ## Commits in this window
-None of the six located files appear in the last-14-day change list
-(dominated by billing/invoicing, induction content, FCA/templates — see the
-brief's "What changed" section).
+None — 0 commits since the last audit (2026-12-17); develop hasn't moved.
 
 ## Disagreement
 The tracker stage (`idea`) and its own checklists understate what exists:

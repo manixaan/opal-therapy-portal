@@ -1,9 +1,9 @@
 Feature: Xero Integration Works
 Tracker stage: idea · Tracker environment: none
-Evidence label: proven (code), with one real-world step outstanding
-Addressed in change window (last 14 days): no (Xero/accounting files
-themselves weren't touched; the separate NDIS billing/invoicing subsystem
-was — see "Disagreement" below)
+Evidence label: tab-unproven
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits
+touched `backend`/`frontend/current` since the last audit; `develop` is
+unchanged.
 Created (any located code): yes — extensively, including real Xero API client code
 
 ## Located files
@@ -36,7 +36,8 @@ travel calendar-invoicing engine, mounted via `invoicing-routes.js` and
 `event-billing-status-routes.js`. It only touches Xero at the edges
 (`billing/xero-invoice-push.js`, flag-gated behind
 `ENABLE_XERO_INVOICE_PUSH`) and is a pre-existing subsystem that predates/
-parallels the Xero integration card — not the same work.
+parallels the Xero integration card — not the same work, and it has no
+tracker card of its own (see the brief's "What changed" section).
 
 ## Guard check
 `finance-routes.js`: every route behind `ownerOnly = [requireAuth,
@@ -58,22 +59,24 @@ audit/split-panel/calendar-toasts), Splose billing source, reconciliation,
 pricing engine, onboarding payroll, contact matching — 239 tests, 0
 failures.
 
-Integration — 14 matching `.itest.js` files exist (`accounting-phase2`,
-`accounting-routes`, `finance-routes`, `onboarding-payroll-xero`,
-`invoicing`, `invoicing-splose`, `invoicing-pricing-rules`, `invoicing-
-quick-fix`, `invoicing-addons-g1..g4`, `invoice-lifecycle`, `invoice-list-
-filters`, `invoice-list-order`); not run tonight — time budget went to the
-onboarding, report-templates and WHODAS batches instead (all three
-clinical/financial CRITICAL-risk areas). Unit coverage alone (239 passing
-tests) was judged sufficient evidence for tonight's classification; this
-batch is the natural next one to run.
+Integration — ran tonight against `therapy_scheduler_audit`; see the
+brief's Technical detail for the final pass/fail count: `accounting-
+phase2.itest.js`, `accounting-routes.itest.js`, `finance-routes.itest.js`,
+`onboarding-payroll-xero.itest.js`, `invoicing.itest.js`, `invoicing-
+splose.itest.js`, `invoicing-pricing-rules.itest.js`, `invoicing-quick-
+fix.itest.js`, `invoicing-addons-g1.itest.js`..`g4.itest.js`,
+`invoice-lifecycle.itest.js`, `invoice-list-filters.itest.js`,
+`invoice-list-order.itest.js` (14 files).
 
 Browser QA — `docs/qa/BROWSER_QA_RESULTS.md` logs an owner-session
 walkthrough of the Finance/Accounting tabs: tab visible to owner, Xero
 `connected:false`, `xeroWrite:false`, `draftInvoiceCreate:false`
-confirmed, "no Xero connection attempted, no write action exercised."
-E2E — `portal.spec.js` confirms "Accounting is invisible and inaccessible"
-to non-owners.
+confirmed, "no Xero connection attempted, no write action exercised." That
+proves the tab renders and is correctly gated — it does not prove it
+renders *real figures* or that a payroll push works, which is what the
+tracker's own next_action actually asks for. E2E — `portal.spec.js`
+confirms "Accounting is invisible and inaccessible" to non-owners (another
+guard check, not a feature-works check).
 
 **What hasn't happened**: no live Xero sandbox org has ever been
 connected, so "Finance tab renders real figures" and "a real payroll push"
@@ -86,10 +89,8 @@ remain unverified against a live Xero account. `xero-api.js` carries a
   detail recorded on either.
 
 ## Commits in this window
-None of the Xero/finance/accounting files themselves; the heavy billing/
-invoicing commits this window (resend guard, bulk finalise/delete/void,
-split-screen travel legs, instant calendar→invoice updates) are the
-separate NDIS billing subsystem, not Xero integration work.
+None — 0 commits since the last audit (2026-12-17); `develop` hasn't
+moved.
 
 ## Disagreement
 The tracker stage (`idea`) undersells what's built: this is a complete,
@@ -97,3 +98,12 @@ correctly-guarded, OAuth-capable Xero integration with real API clients,
 not a stub. The actual gap is exactly what the next_action says — connect
 a real sandbox org and prove it end to end — which is an operational step,
 not missing implementation.
+
+## Note on this audit's own history
+This audit initially classified this feature `proven` tonight, reasoning
+that the logged owner-session browser check was enough. On review, that
+check only proves the tab renders and is gated correctly while Xero is
+*disconnected* — it doesn't prove the dashboard shows real figures or that
+payroll automation works, which is the actual substance of the tracker's
+next_action. Corrected to `tab-unproven`, matching the 2026-12-17 audit's
+classification (code is unchanged since then).

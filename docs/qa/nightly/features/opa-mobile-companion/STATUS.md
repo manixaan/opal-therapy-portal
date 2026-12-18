@@ -1,7 +1,7 @@
 Feature: Opa Mobile Companion
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (last 14 days): no
+Addressed in change window (since last audit, 2026-12-17): no — 0 commits since then; develop unchanged
 Created (any located code): yes — the API surface; the mobile client itself is not in this repository
 
 ## Located files
@@ -57,10 +57,21 @@ only way to close this.
   recorded on either.
 
 ## Commits in this window
-None of the mobile/case-note files appear in the last-14-day change list.
+None — 0 commits since the last audit (2026-12-17); develop hasn't moved.
 
 ## Disagreement
 None — the tracker's own next_action (walk Case Noting and Calendar View
 on the Opa Mobile test device and log the result) is the accurate next
 step; the backing API is guarded and unit-tested, but nothing in this repo
 can substitute for a real device walkthrough.
+
+## Note on this audit's own history
+The 2026-12-17 audit classified this feature `proven`, reasoning that the
+API is guarded, AI-gateway-compliant, and fully tested and that "only a
+device walkthrough remains." On review that reasoning doesn't fit this
+audit's own `proven` bar, which requires a browser or E2E test to cover
+the tab — none exists here, and none can, since the client lives outside
+this repo. Since the code is unchanged since last night, this is a
+correction to the label rather than a new finding: `tab-unproven` is the
+more accurate classification for a feature whose only real proof is a
+device walkthrough that hasn't happened.
