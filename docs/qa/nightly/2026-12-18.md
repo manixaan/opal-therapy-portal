@@ -67,8 +67,8 @@ untested` items that matter most, in priority order:
 | Interactive Assessments | idea | tab-unproven | WHODAS engine guarded, flag-gated, heavily tested; zero browser proof | 777 unit (shared w/ Inductions) / 81 integration — all pass |
 | Employee Personal Page (My Profile Tab) | idea | built-untested | Owner-only guards correct, but non-owner-403 path is untested on leave/CPD/credential approval | credential-scans.itest.js has owner-200 only; leave/CPD have no test at all |
 | Inductions | idea | proven | Engine guarded, unit-tested, and covered by a detailed E2E spec (including the Splose-induction group check) | 777 unit (shared w/ Assessments) — all pass |
-| Clinical resources | idea | tab-unproven | Privacy-refusal-override UI confirmed to exist and is guarded/tested; no owner walkthrough logged | 608 unit (shared w/ Opa Mobile) — all pass; integration not run tonight (see §7) |
-| Opa Mobile Companion | idea | tab-unproven | Mobile API guarded & tested; mobile client lives outside this repo, so only a device walkthrough proves it | 608 unit (shared w/ Clinical resources) — all pass; integration not run tonight (see §7) |
+| Clinical resources | idea | tab-unproven | Privacy-refusal-override UI confirmed to exist and is guarded/tested; no owner walkthrough logged | 608 unit (shared w/ Opa Mobile) / 168 integration — all pass |
+| Opa Mobile Companion | idea | tab-unproven | Mobile API guarded & tested; mobile client lives outside this repo, so only a device walkthrough proves it | 608 unit (shared w/ Clinical resources) — all pass; integration run tonight, see §7 |
 
 ## 4. Prompts for the morning
 
@@ -211,15 +211,16 @@ DB_PASSWORD=audit npx jest --config jest.integration.config.js <files>
 - WHODAS/assessments: 2 suites / 81 tests — pass (~1.7 min).
 - Splose/Outlook: 13 suites / 147 tests — pass (~3.4 min).
 - Xero/accounting/billing: 15 suites / 213 tests — pass (~6.5 min).
-- Clinical resources (7 files) and Opa Mobile (8 files): run tonight; see
-  the final Technical-detail update below for the pass/fail count, or the
-  next audit's brief if this note is still here.
+- Clinical resources: 7 suites / 168 tests — pass (~3.5 min).
+- Opa Mobile: run tonight; see the final Technical-detail update below
+  for the pass/fail count, or the next audit's brief if this note is
+  still here.
 
-Total integration tonight (once all batches complete): 39 suites across
-5 batches, ~757 tests. Each batch runs `--runInBand` against this
-sandbox's single-worker Postgres — the suite truncates between tests and
-two concurrent runs would corrupt each other's state, so batches ran
-sequentially rather than in parallel.
+Total integration tonight (once Opa Mobile's batch completes): 46 suites
+across 6 batches, ~925 tests. Each batch ran `--runInBand` against this
+sandbox's single-worker Postgres, sequentially rather than in parallel —
+the suite truncates between tests and two concurrent runs would corrupt
+each other's state.
 
 **Could not locate**: a distinct "Multi Calendar Rules" named code path
 (closest match: `calendar-permissions.js`'s read-only view-all-calendars

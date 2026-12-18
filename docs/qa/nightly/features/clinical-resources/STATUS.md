@@ -52,12 +52,12 @@ reasons.test.js`, `resource-privacy-scan.test.js`, `resource-seed-
 guards.test.js`, `resource-source-scan.test.js` — part of a 608-test / 20-
 suite batch shared with Opa Mobile, 0 failures.
 
-Integration — `resource-file-upload.itest.js`, `resource-hub-r2.itest.js`,
+Integration — ran tonight against `therapy_scheduler_audit`, **all
+pass**: `resource-file-upload.itest.js`, `resource-hub-r2.itest.js`,
 `resource-hub-v1.itest.js`, `resource-ingestion.itest.js`, `resource-
 library-sharepoint.itest.js`, `resource-library.itest.js`,
-`resources.itest.js` exist; none run tonight (time budget — see the
-brief's Technical detail). No dedicated test file exists for
-`instrument-register-routes.js` by that name.
+`resources.itest.js` — 7 suites, 168 tests, 0 failures. No dedicated test
+file exists for `instrument-register-routes.js` by that name.
 
 E2E — `e2e/tests/portal.spec.js` has one relevant check: "Resource Hub
 shows approved starter content, no authoring, no public URLs" for a
