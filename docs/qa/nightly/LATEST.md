@@ -68,7 +68,7 @@ untested` items that matter most, in priority order:
 | Employee Personal Page (My Profile Tab) | idea | built-untested | Owner-only guards correct, but non-owner-403 path is untested on leave/CPD/credential approval | credential-scans.itest.js has owner-200 only; leave/CPD have no test at all |
 | Inductions | idea | proven | Engine guarded, unit-tested, and covered by a detailed E2E spec (including the Splose-induction group check) | 777 unit (shared w/ Assessments) — all pass |
 | Clinical resources | idea | tab-unproven | Privacy-refusal-override UI confirmed to exist and is guarded/tested; no owner walkthrough logged | 608 unit (shared w/ Opa Mobile) / 168 integration — all pass |
-| Opa Mobile Companion | idea | tab-unproven | Mobile API guarded & tested; mobile client lives outside this repo, so only a device walkthrough proves it | 608 unit (shared w/ Clinical resources) — all pass; integration run tonight, see §7 |
+| Opa Mobile Companion | idea | tab-unproven | Mobile API guarded & tested; mobile client lives outside this repo, so only a device walkthrough proves it | 608 unit (shared w/ Clinical resources) / 55 integration — all pass |
 
 ## 4. Prompts for the morning
 
@@ -212,15 +212,15 @@ DB_PASSWORD=audit npx jest --config jest.integration.config.js <files>
 - Splose/Outlook: 13 suites / 147 tests — pass (~3.4 min).
 - Xero/accounting/billing: 15 suites / 213 tests — pass (~6.5 min).
 - Clinical resources: 7 suites / 168 tests — pass (~3.5 min).
-- Opa Mobile: run tonight; see the final Technical-detail update below
-  for the pass/fail count, or the next audit's brief if this note is
-  still here.
+- Opa Mobile: 8 suites / 55 tests — pass (~1 min).
 
-Total integration tonight (once Opa Mobile's batch completes): 46 suites
-across 6 batches, ~925 tests. Each batch ran `--runInBand` against this
-sandbox's single-worker Postgres, sequentially rather than in parallel —
-the suite truncates between tests and two concurrent runs would corrupt
-each other's state.
+**Every feature with located code had its matching integration tests run
+tonight, in addition to unit tests.** Total integration tonight: 54
+suites across 7 batches, **980 tests, 0 failures.** Each batch ran
+`--runInBand` against this sandbox's single-worker Postgres,
+sequentially rather than in parallel — the suite truncates between tests
+and two concurrent runs would corrupt each other's state, which is why
+the full sweep took roughly an hour rather than running all at once.
 
 **Could not locate**: a distinct "Multi Calendar Rules" named code path
 (closest match: `calendar-permissions.js`'s read-only view-all-calendars
@@ -237,16 +237,17 @@ for removal.
 
 **Tracker write-back**: `post-tracker.mjs /tmp/writeback.json` →
 `post-tracker: 13 features posted, 0 already posted tonight, brief
-posted`. After correcting the Splose/Outlook, Xero, and Opa Mobile
-labels (§6), the script was run a second time with the corrected data →
-`post-tracker: 0 features posted, 13 already posted tonight, brief
-posted` — the script always refreshes `claude_update`/`next_action`
+posted`. Run two more times as the picture firmed up — once after
+correcting the Splose/Outlook, Xero, and Opa Mobile labels (§6), and once
+more after the full integration sweep completed with final test counts —
+each time `post-tracker: 0 features posted, 13 already posted tonight,
+brief posted`. The script always refreshes `claude_update`/`next_action`
 regardless of its idempotence guard (only the assistant-message/activity-
-log rows are skipped on a second run the same night), so the corrected
-summary text did reach the tracker; only the first run's now-superseded
-assistant message and activity-log entry for those three features
-remains in their history. Both runs happened before the git push below,
-per the agent prompt.
+log rows are skipped on a repeat run the same night), so the final,
+accurate summary text is what the tracker shows; only the first run's
+now-superseded assistant message and activity-log entry for the three
+relabelled features remains in their history. All three runs happened
+before the git pushes below, per the agent prompt.
 
 **Per the weekly rule**: tonight (2026-12-18 UTC, a Friday) is not a
 Sunday, so `npm test` / `npm run test:integration` were **not** run in

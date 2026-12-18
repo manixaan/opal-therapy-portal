@@ -40,11 +40,11 @@ Unit — ran tonight, **all pass** (shared batch with Clinical resources):
 routes.test.js`, `opa-deidentify.test.js`, `opa-knowledge.test.js`,
 `opa-shell.test.js` — part of the 608-test / 20-suite batch, 0 failures.
 
-Integration — `case-note-approval-edit.itest.js`, `case-note-client-
+Integration — ran tonight against `therapy_scheduler_audit`, **all
+pass**: `case-note-approval-edit.itest.js`, `case-note-client-
 link.itest.js`, `case-note-deidentification.itest.js`, `case-note-
 workspace.itest.js`, `mobile-crm.itest.js`, `mobile-event-edit.itest.js`,
-`mobile-move.itest.js`, `opa.itest.js` exist; none run tonight (time
-budget).
+`mobile-move.itest.js`, `opa.itest.js` — 8 suites, 55 tests, 0 failures.
 
 No E2E spec and no entry in `docs/qa/BROWSER_QA_RESULTS.md` — that
 document covers desktop browser QA only. Because the mobile client app
