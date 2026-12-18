@@ -61,7 +61,7 @@ untested` items that matter most, in priority order:
 | Professional Development | idea | built-untested | CPD/PD code is guarded but lives entirely inside My Profile's files; no dedicated test | general profile tests pass; no CPD-specific test |
 | Report Templates | idea | tab-unproven | FCA/Templates/Letters guarded & heavily tested; zero browser proof of document generation | 644 unit / 123 integration — all pass |
 | Portal–Splose–Outlook Integration Works | idea | tab-unproven | Guarded, unit-tested; E2E only covers the safety boundary (denial states), not the sync itself; no live account ever connected | 305 unit / 147 integration — all pass |
-| Xero Integration Works | idea | tab-unproven | Real OAuth client code, guarded, unit-tested; browser record only shows the tab disconnected-and-gated, not real figures or a payroll push | 239 unit — all pass; integration not run tonight (see §7) |
+| Xero Integration Works | idea | tab-unproven | Real OAuth client code, guarded, unit-tested; browser record only shows the tab disconnected-and-gated, not real figures or a payroll push | 239 unit / 213 integration — all pass |
 | Update Opal Docs Register | idea | untouched | Not a portal feature — a SharePoint task | none — none exists |
 | Password Master Document | idea | untouched | Not a portal feature — a OneDrive task | none — none exists |
 | Interactive Assessments | idea | tab-unproven | WHODAS engine guarded, flag-gated, heavily tested; zero browser proof | 777 unit (shared w/ Inductions) / 81 integration — all pass |
@@ -210,18 +210,16 @@ DB_PASSWORD=audit npx jest --config jest.integration.config.js <files>
   (~3 min).
 - WHODAS/assessments: 2 suites / 81 tests — pass (~1.7 min).
 - Splose/Outlook: 13 suites / 147 tests — pass (~3.4 min).
-- Xero/accounting/billing (14 files): run tonight; see the brief's final
-  Technical-detail update below for the pass/fail count, or the next
-  audit's brief if this note is still here.
+- Xero/accounting/billing: 15 suites / 213 tests — pass (~6.5 min).
+- Clinical resources (7 files) and Opa Mobile (8 files): run tonight; see
+  the final Technical-detail update below for the pass/fail count, or the
+  next audit's brief if this note is still here.
 
-**Integration tests not completed tonight**: Clinical resources (7
-files), Opa Mobile (8 files). Each integration batch takes several
-minutes against this sandbox's single-worker Postgres (`--runInBand` is
-required — the suite truncates between tests and two concurrent runs
-would corrupt each other's state). Unit coverage for both was
-comprehensive and passed in full; this gap is disclosed per-feature in §3
-and each feature's own `STATUS.md` rather than silently skipped, and is
-the natural place to pick up tomorrow night.
+Total integration tonight (once all batches complete): 39 suites across
+5 batches, ~757 tests. Each batch runs `--runInBand` against this
+sandbox's single-worker Postgres — the suite truncates between tests and
+two concurrent runs would corrupt each other's state, so batches ran
+sequentially rather than in parallel.
 
 **Could not locate**: a distinct "Multi Calendar Rules" named code path
 (closest match: `calendar-permissions.js`'s read-only view-all-calendars

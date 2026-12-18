@@ -59,14 +59,14 @@ audit/split-panel/calendar-toasts), Splose billing source, reconciliation,
 pricing engine, onboarding payroll, contact matching — 239 tests, 0
 failures.
 
-Integration — ran tonight against `therapy_scheduler_audit`; see the
-brief's Technical detail for the final pass/fail count: `accounting-
-phase2.itest.js`, `accounting-routes.itest.js`, `finance-routes.itest.js`,
-`onboarding-payroll-xero.itest.js`, `invoicing.itest.js`, `invoicing-
-splose.itest.js`, `invoicing-pricing-rules.itest.js`, `invoicing-quick-
-fix.itest.js`, `invoicing-addons-g1.itest.js`..`g4.itest.js`,
-`invoice-lifecycle.itest.js`, `invoice-list-filters.itest.js`,
-`invoice-list-order.itest.js` (14 files).
+Integration — ran tonight against `therapy_scheduler_audit`, **all
+pass**: `accounting-phase2.itest.js`, `accounting-routes.itest.js`,
+`finance-routes.itest.js`, `onboarding-payroll-xero.itest.js`,
+`invoicing.itest.js`, `invoicing-splose.itest.js`, `invoicing-pricing-
+rules.itest.js`, `invoicing-quick-fix.itest.js`, `invoicing-addons-
+g1.itest.js`..`g4.itest.js`, `invoice-lifecycle.itest.js`, `invoice-list-
+filters.itest.js`, `invoice-list-order.itest.js` — 15 suites, 213 tests,
+0 failures.
 
 Browser QA — `docs/qa/BROWSER_QA_RESULTS.md` logs an owner-session
 walkthrough of the Finance/Accounting tabs: tab visible to owner, Xero
