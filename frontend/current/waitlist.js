@@ -71,9 +71,51 @@
     return ZONES[(i + delta + ZONES.length) % ZONES.length];
   }
 
+  /** Attachment types the server accepts (it re-checks name AND content). */
+  var ACCEPT = ['eml', 'pdf', 'docx', 'doc', 'xlsx', 'xls', 'msg', 'png', 'jpg', 'jpeg', 'txt'];
+  var MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+  function wlAcceptAttr() { return ACCEPT.map(function (e) { return '.' + e; }).join(','); }
+
+  function wlFileAllowed(name) {
+    var m = /\.([A-Za-z0-9]{1,5})$/.exec(String(name || ''));
+    return !!m && ACCEPT.indexOf(m[1].toLowerCase()) !== -1;
+  }
+
+  /** Which entries of a .zip are emails to import (skips macOS resource forks). */
+  function wlZipEmlNames(names) {
+    return (names || []).filter(function (n) {
+      var base = String(n).split('/').pop();
+      return /\.eml$/i.test(n) && n.indexOf('__MACOSX/') !== 0 && base.indexOf('._') !== 0;
+    });
+  }
+
+  function wlFileSize(bytes) {
+    var n = Number(bytes) || 0;
+    if (!n) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  /** Children (attachments pulled out of an email) listed right after their email. */
+  function wlOrderEvidence(list) {
+    var byParent = {}; var top = [];
+    (list || []).forEach(function (f) {
+      if (f.sourceEvidenceId) (byParent[f.sourceEvidenceId] = byParent[f.sourceEvidenceId] || []).push(f);
+      else top.push(f);
+    });
+    var out = [];
+    top.forEach(function (f) { out.push(f); (byParent[f.id] || []).forEach(function (c) { out.push(c); delete byParent[f.id]; }); });
+    Object.keys(byParent).forEach(function (k) { byParent[k].forEach(function (c) { out.push(c); }); }); // orphans
+    return out;
+  }
+
   var helpers = {
     wlEsc: wlEsc, wlNormZone: wlNormZone, wlZoneLabel: wlZoneLabel, wlExportUrl: wlExportUrl,
     wlGroupByArea: wlGroupByArea, wlNextZone: wlNextZone, WL_ZONES: ZONES,
+    wlAcceptAttr: wlAcceptAttr, wlFileAllowed: wlFileAllowed, wlZipEmlNames: wlZipEmlNames,
+    wlFileSize: wlFileSize, wlOrderEvidence: wlOrderEvidence,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (!global || !global.document) return;
@@ -89,7 +131,7 @@
     // Evidence explicitly selected for the next shareable copy (id → true).
     // In memory only; empty by default, so a shared copy carries no email
     // unless someone ticks it.
-    share: {}, preview: null,
+    share: {}, newFiles: [], importOpen: false, importing: false, importResults: null,
   };
 
   function el(id) { return doc.getElementById(id); }
@@ -178,14 +220,43 @@
       + '<label class="wl-check"><input type="checkbox" data-wl="group"' + (S.group ? ' checked' : '') + '> Group by area</label>'
       + '<span class="wl-spacer"></span>'
       + '<button type="button" class="btn primary" data-wl="add"' + (S.adding ? ' disabled' : '') + '>+ Add row</button>'
+      + (S.evidenceEnabled ? '<button type="button" class="btn" data-wl="import-toggle" aria-expanded="' + S.importOpen + '">Import emails</button>' : '')
       + '<a class="btn" data-wl="csv" href="' + esc(wlExportUrl('csv', S.zone, S.area)) + '" download>Download CSV</a>'
       + '<a class="btn" data-wl="pdf" href="' + esc(wlExportUrl('pdf', S.zone, S.area)) + '" download>Download PDF</a>'
       + '<a class="btn" data-wl="zip" href="' + esc(wlExportUrl('zip', S.zone, S.area, shareIds())) + '" download'
-      + ' title="Interactive offline copy (HTML) + CSV + PDF. Emails are included only if ticked under ✉.">Shareable copy (.zip)'
-      + (shareIds().length ? ' <span class="wl-count">+' + shareIds().length + ' email' + (shareIds().length === 1 ? '' : 's') + '</span>' : '') + '</a>'
-      + (shareIds().length ? '<button type="button" class="btn" data-wl="share-clear">Clear email selection</button>' : '')
+      + ' title="Interactive offline copy (HTML) + CSV + PDF. Attachments are included only if ticked under 📎.">Shareable copy (.zip)'
+      + (shareIds().length ? ' <span class="wl-count">+' + shareIds().length + ' file' + (shareIds().length === 1 ? '' : 's') + '</span>' : '') + '</a>'
+      + (shareIds().length ? '<button type="button" class="btn" data-wl="share-clear">Clear selection</button>' : '')
       + '<button type="button" class="btn" data-wl="copy-link" title="Copies a portal link to this zone. Recipients must sign in and hold owner or admin access.">Copy link</button>'
-      + '</div>';
+      + '</div>' + (S.importOpen ? importPanel() : '');
+  }
+
+  function importPanel() {
+    var res = S.importResults;
+    var resHtml = '';
+    if (res) {
+      var counts = { created: 0, duplicate: 0, failed: 0, skipped: 0 };
+      res.forEach(function (r) { counts[r.status] = (counts[r.status] || 0) + 1; });
+      resHtml = '<p class="wl-imp-sum">' + counts.created + ' added · ' + counts.duplicate + ' already on the list · '
+        + counts.failed + ' failed' + (counts.skipped ? ' · ' + counts.skipped + ' skipped (not .eml)' : '') + '</p>'
+        + '<ul class="wl-imp-list">' + res.map(function (r) {
+          return '<li class="wl-imp-' + esc(r.status) + '"><strong>' + esc(r.ref || r.status) + '</strong> ' + esc(r.name)
+            + (r.message ? ' <span class="wl-quiet">— ' + esc(r.message) + '</span>' : '') + '</li>';
+        }).join('') + '</ul>';
+    }
+    var defZone = /^mm[1-7]$/.test(S.zone) ? Number(S.zone.slice(2)) : null;
+    return '<form class="wl-import" data-wl-import>'
+      + '<strong>Import emails as new rows</strong>'
+      + '<p class="wl-quiet">Choose .eml files, or a .zip of them. Each email becomes a row prefilled from its sender and date only — never its subject or body — '
+      + 'with the email and its attachments stored on the row. Area is set to “To be confirmed” unless you give one; the MMM zone is only what you choose below. '
+      + 'An email already imported is skipped.</p>'
+      + '<div class="wl-imp-ctl">'
+      + '<input type="file" name="files" multiple accept=".eml,.zip" aria-label="Emails or zip to import"' + (S.importing ? ' disabled' : '') + '>'
+      + '<input name="area" list="wl-area-list" maxlength="120" placeholder="Area for all (optional)" aria-label="Area for all imported rows" value="' + esc(S.area) + '">'
+      + zoneSelect(defZone, 'name="mmmZone"')
+      + '<button type="submit" class="btn primary"' + (S.importing ? ' disabled' : '') + '>' + (S.importing ? 'Importing…' : 'Import') + '</button>'
+      + '<button type="button" class="btn" data-wl="import-toggle">Close</button>'
+      + '</div>' + resHtml + '</form>';
   }
 
   function shareIds() { return Object.keys(S.share).filter(function (k) { return S.share[k]; }); }
@@ -209,7 +280,7 @@
 
   var HEAD = '<tr><th scope="col">Ref</th><th scope="col">Name</th><th scope="col">Phone</th><th scope="col">Email</th>'
     + '<th scope="col">Area</th><th scope="col">MMM</th><th scope="col">Status</th><th scope="col">Added</th>'
-    + '<th scope="col">Follow-up</th><th scope="col">Admin note</th><th scope="col">Emails</th><th scope="col"><span class="wl-sr">Actions</span></th></tr>';
+    + '<th scope="col">Follow-up</th><th scope="col">Admin note</th><th scope="col">Files</th><th scope="col"><span class="wl-sr">Actions</span></th></tr>';
 
   function rowHtml(e) {
     var id = esc(e.id);
@@ -226,8 +297,8 @@
       + '<td>' + cellInput(e, 'dateAdded', 'date', ' aria-label="Date added" required') + '</td>'
       + '<td>' + cellInput(e, 'nextFollowUp', 'date', ' aria-label="Next follow-up"') + '</td>'
       + '<td>' + cellInput(e, 'adminNote', 'text', ' maxlength="500" aria-label="Admin note" placeholder="No therapy or clinical detail"') + '</td>'
-      + '<td><button type="button" class="wl-ev-btn' + (evOpen ? ' open' : '') + '" data-wl="evidence" data-wl-id="' + id + '" aria-expanded="' + evOpen + '" title="Email evidence">'
-      + '✉ ' + (e.evidenceCount || 0) + '</button></td>'
+      + '<td><button type="button" class="wl-ev-btn' + (evOpen ? ' open' : '') + '" data-wl="evidence" data-wl-id="' + id + '" aria-expanded="' + evOpen + '" title="Emails and files">'
+      + '📎 ' + (e.evidenceCount || 0) + '</button></td>'
       + '<td class="wl-actions">' + (confirming
         ? '<button type="button" class="btn danger" data-wl="remove-confirm" data-wl-id="' + id + '">Remove?</button>'
           + '<button type="button" class="btn" data-wl="remove-cancel">Keep</button>'
@@ -242,64 +313,51 @@
       + ' Include in shareable copy</label>';
   }
 
-  function previewHtml(f) {
-    var p = S.preview;
-    if (!p || p.id !== f.id) return '';
-    if (p.error) return '<div class="wl-preview wl-status-err">' + esc(p.error) + '</div>';
-    if (!p.data) return '<div class="wl-preview wl-quiet">Loading preview…</div>';
-    var d = p.data;
-    var meta = [['From', d.from], ['To', d.to], ['Cc', d.cc], ['Date', d.date], ['Subject', d.subject]]
-      .filter(function (r) { return r[1]; })
-      .map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + esc(r[1]) + '</dd>'; }).join('');
-    var notes = [];
-    if (d.htmlOnly) notes.push('HTML email shown as plain text');
-    if (d.attachmentsOmitted) notes.push(d.attachmentsOmitted + ' attachment(s) not shown');
-    if (d.truncated) notes.push('long message truncated');
-    return '<div class="wl-preview" role="region" aria-label="Email preview">'
-      + '<div class="wl-preview-head"><strong>' + esc(d.fileName) + '</strong>'
-      + '<button type="button" class="wl-icon-btn" data-wl="preview-close" aria-label="Close preview">✕</button></div>'
-      + '<dl class="wl-preview-meta">' + meta + '</dl>'
-      + '<pre class="wl-preview-body">' + esc(d.body || '(no text content)') + '</pre>'
-      + '<p class="wl-quiet">Text-only preview: links, images and attachments are never loaded.' + (notes.length ? ' ' + esc(notes.join(' · ')) + '.' : '') + '</p>'
-      + '</div>';
-  }
+  var LABEL_SUGGESTIONS = ['Referral email', 'Intake form', 'Consent form', 'Supporting letter', 'Correspondence', 'Other'];
 
   function evidenceItem(e, f) {
+    var rm = '<button type="button" class="wl-icon-btn" data-wl="ev-remove" data-wl-ev="' + esc(f.id) + '" data-wl-id="' + esc(e.id) + '" aria-label="Remove ' + esc(f.fileName) + '">✕</button>';
     if (f.kind === 'reference') {
       return '<li class="wl-ev-item"><span class="wl-tag">Reference</span> <strong>' + esc(f.fileName) + '</strong>'
         + (f.emailDate ? ' <span class="wl-quiet">' + esc(f.emailDate) + '</span>' : '')
         + (f.note ? ' <span class="wl-quiet">— ' + esc(f.note) + '</span>' : '')
         + ' <span class="wl-quiet">(kept outside the portal; no content stored)</span>'
-        + '<span class="wl-ev-ctl">' + shareBox(f)
-        + '<button type="button" class="wl-icon-btn" data-wl="ev-remove" data-wl-ev="' + esc(f.id) + '" data-wl-id="' + esc(e.id) + '" aria-label="Remove reference ' + esc(f.fileName) + '">✕</button></span></li>';
+        + '<span class="wl-ev-ctl">' + shareBox(f) + rm + '</span></li>';
     }
-    return '<li class="wl-ev-item"><span class="wl-tag wl-tag-file">File</span> <strong>' + esc(f.fileName) + '</strong>'
-      + ' <span class="wl-quiet">' + (f.sizeBytes ? Math.max(1, Math.round(f.sizeBytes / 1024)) + ' KB · ' : '') + esc(String(f.uploadedAt || '').slice(0, 10)) + '</span>'
+    var meta = [wlFileSize(f.sizeBytes), String(f.uploadedAt || '').slice(0, 10)].filter(Boolean).join(' · ');
+    return '<li class="wl-ev-item' + (f.sourceEvidenceId ? ' wl-ev-child' : '') + '">'
+      + (f.sourceEvidenceId ? '<span class="wl-quiet" aria-hidden="true">↳ </span>' : '')
+      + '<span class="wl-tag wl-tag-' + esc(f.format || 'file') + '">' + esc(f.typeLabel || 'File') + '</span> '
+      + '<button type="button" class="wl-file-name" data-wl="preview" data-wl-ev="' + esc(f.id) + '" title="Quick view">' + esc(f.fileName) + '</button>'
+      + (f.label ? ' <span class="wl-label">' + esc(f.label) + '</span>' : '')
+      + (meta ? ' <span class="wl-quiet">' + esc(meta) + '</span>' : '')
       + '<span class="wl-ev-ctl">'
-      + '<button type="button" class="btn" data-wl="preview" data-wl-ev="' + esc(f.id) + '">View</button>'
-      + '<a class="btn" href="/api/waitlist/evidence/' + encodeURIComponent(f.id) + '/download" download>Download</a>'
-      + shareBox(f)
-      + '<button type="button" class="wl-icon-btn" data-wl="ev-remove" data-wl-ev="' + esc(f.id) + '" data-wl-id="' + esc(e.id) + '" aria-label="Remove ' + esc(f.fileName) + '">✕</button></span>'
-      + previewHtml(f) + '</li>';
+      + '<button type="button" class="btn" data-wl="preview" data-wl-ev="' + esc(f.id) + '">Preview</button>'
+      + '<a class="btn" href="' + esc(f.downloadUrl) + '" download>Download</a>'
+      + shareBox(f) + rm + '</span></li>';
   }
 
   function evidencePanel(e) {
     var list = S.evidence[e.id];
     var items = !list ? '<p class="wl-quiet">Loading…</p>'
-      : !list.length ? '<p class="wl-quiet">No email evidence recorded.</p>'
-        : '<ul class="wl-ev-list">' + list.map(function (f) { return evidenceItem(e, f); }).join('') + '</ul>';
+      : !list.length ? '<p class="wl-quiet">No emails or files yet.</p>'
+        : '<ul class="wl-ev-list">' + wlOrderEvidence(list).map(function (f) { return evidenceItem(e, f); }).join('') + '</ul>';
     var upload = S.evidenceEnabled
-      ? '<label class="btn wl-upload">Attach .eml file<input type="file" accept=".eml,message/rfc822" data-wl="ev-upload" data-wl-id="' + esc(e.id) + '" hidden></label>'
-      : '<span class="wl-quiet">Storing email files is not enabled on this environment.</span>';
+      ? '<form class="wl-up-form" data-wl-upform="' + esc(e.id) + '">'
+        + '<label class="btn wl-upload">Attach emails or files<input type="file" name="files" multiple accept="' + wlAcceptAttr() + '" hidden></label>'
+        + '<input name="label" list="wl-label-list" maxlength="80" placeholder="Label (optional), e.g. Intake form" aria-label="Attachment label">'
+        + '<span class="wl-quiet">Emails, PDF, Word, Excel, images, text · 10 MB each. Attachments inside an email are added as their own files.</span>'
+        + '</form>'
+      : '<span class="wl-quiet">Storing files is not enabled on this environment.</span>';
     var refForm = '<form class="wl-ref-form" data-wl-refform="' + esc(e.id) + '">'
-      + '<span class="wl-quiet">Reference a downloaded email:</span>'
+      + '<span class="wl-quiet">Or reference an email kept elsewhere:</span>'
       + '<input name="fileName" placeholder="File name, e.g. 2026-11-02 enquiry.eml" maxlength="200" aria-label="Email file name" required>'
       + '<input name="emailDate" type="date" aria-label="Email date">'
       + '<input name="note" placeholder="Where it is kept (optional)" maxlength="300" aria-label="Reference note">'
       + '<button type="submit" class="btn">Add reference</button></form>';
-    return '<div class="wl-ev"><strong>Email evidence — ' + esc(e.ref) + '</strong>'
+    return '<div class="wl-ev"><strong>Emails and files — ' + esc(e.ref) + '</strong>'
       + '<span class="wl-quiet">Internal by default. Nothing here leaves the portal unless you tick “Include in shareable copy”.</span>'
-      + items + '<div class="wl-ev-actions">' + upload + '</div>' + refForm + '</div>';
+      + items + upload + refForm + '</div>';
   }
 
   function addRowHtml() {
@@ -317,7 +375,19 @@
       + '<td><input class="wl-cell" data-wl-new="adminNote" maxlength="500" aria-label="Admin note" placeholder="No therapy or clinical detail"></td>'
       + '<td></td>'
       + '<td class="wl-actions"><button type="button" class="btn primary" data-wl="add-save">Save</button>'
-      + '<button type="button" class="btn" data-wl="add-cancel">Cancel</button></td></tr>';
+      + '<button type="button" class="btn" data-wl="add-cancel">Cancel</button></td></tr>'
+      + (S.evidenceEnabled
+        ? '<tr class="wl-new wl-new-files"><td></td><td colspan="11"><div class="wl-new-files-inner">'
+          + '<label class="btn wl-upload">Attach emails or files<input type="file" data-wl="new-files" multiple accept="' + wlAcceptAttr() + '" hidden></label>'
+          + '<input data-wl="new-label" list="wl-label-list" maxlength="80" placeholder="Label (optional)" aria-label="Label for these files" value="' + esc(S.newLabel || '') + '">'
+          + (S.newFiles.length
+            ? '<span class="wl-new-chosen">' + S.newFiles.map(function (f, i) {
+              return '<span class="wl-chip">' + esc(f.name) + ' <span class="wl-quiet">' + esc(wlFileSize(f.size)) + '</span>'
+                + '<button type="button" class="wl-icon-btn" data-wl="new-file-remove" data-wl-i="' + i + '" aria-label="Remove ' + esc(f.name) + '">✕</button></span>';
+            }).join('') + '</span>'
+            : '<span class="wl-quiet">Optional — saved with the row.</span>')
+          + '</div></td></tr>'
+        : '');
   }
 
   function tableHtml() {
@@ -352,12 +422,24 @@
       + zoneSwitcher() + toolbar()
       + '<div id="wl-status" class="wl-status" role="status" aria-live="polite"></div>'
       + '<datalist id="wl-area-list">' + S.areas.map(function (a) { return '<option value="' + esc(a.area) + '">'; }).join('') + '</datalist>'
+      + '<datalist id="wl-label-list">' + LABEL_SUGGESTIONS.map(function (l) { return '<option value="' + esc(l) + '">'; }).join('') + '</datalist>'
       + tableHtml();
     if (focusKey) { var b = doc.querySelector('[data-wl-zone="' + focusKey + '"]'); if (b) b.focus(); }
     if (S.error) announce(S.error, true);
   }
 
   /* ── Actions ──────────────────────────────────────────────────────────── */
+
+  var newRowDraft = null;
+  function rememberNewRow() {
+    newRowDraft = {};
+    Array.prototype.forEach.call(doc.querySelectorAll('[data-wl-new]'), function (n) { newRowDraft[n.getAttribute('data-wl-new')] = n.value; });
+  }
+  function restoreNewRow() {
+    if (!newRowDraft) return;
+    Object.keys(newRowDraft).forEach(function (k) { var n = doc.querySelector('[data-wl-new="' + k + '"]'); if (n) n.value = newRowDraft[k]; });
+    newRowDraft = null;
+  }
 
   function fieldError(d) {
     if (d.fields) return Object.keys(d.fields).map(function (k) { return d.fields[k]; }).join(' · ');
@@ -394,9 +476,19 @@
     Array.prototype.forEach.call(doc.querySelectorAll('[data-wl-new]'), function (n) { body[n.getAttribute('data-wl-new')] = n.value; });
     var d = await api('/api/waitlist/entries', { method: 'POST', body: body });
     if (!d.ok) { announce(fieldError(d), true); return; }
-    S.adding = false;
+    var files = S.newFiles.slice();
+    var label = S.newLabel || '';
+    S.adding = false; S.newFiles = []; S.newLabel = '';
+    var failed = [];
+    for (var i = 0; i < files.length; i++) {
+      announce('Uploading ' + (i + 1) + ' of ' + files.length + '…');
+      var u = await uploadOne(d.entry.id, files[i], label);
+      if (!u.ok) failed.push(files[i].name + ': ' + u.error);
+    }
     await load();
-    announce(d.entry.ref + ' added.');
+    if (files.length) { S.openEvidence = d.entry.id; await loadEvidence(d.entry.id); }
+    if (failed.length) announce(d.entry.ref + ' added, but ' + failed.length + ' file(s) failed — ' + failed.join(' · '), true);
+    else announce(d.entry.ref + ' added' + (files.length ? ' with ' + files.length + ' file' + (files.length === 1 ? '' : 's') : '') + '.');
   }
 
   async function removeEntry(id) {
@@ -424,39 +516,173 @@
     });
   }
 
-  async function uploadEvidence(input) {
-    var id = input.getAttribute('data-wl-id');
-    var file = input.files && input.files[0];
-    if (!file) return;
-    if (!/\.eml$/i.test(file.name)) { announce('Only .eml email files can be attached.', true); return; }
-    if (file.size > 5 * 1024 * 1024) { announce('File exceeds 5 MB limit.', true); return; }
-    announce('Uploading…');
+  /** Upload one File to an entry. Client checks are courtesy; the server decides. */
+  async function uploadOne(entryId, file, label) {
+    if (!wlFileAllowed(file.name)) return { ok: false, error: 'file type not accepted' };
+    if (file.size > MAX_FILE_BYTES) return { ok: false, error: 'over 10 MB' };
     var data = await readBase64(file).catch(function () { return ''; });
-    var d = await api('/api/waitlist/entries/' + encodeURIComponent(id) + '/evidence', { method: 'POST', body: { fileName: file.name, fileData: data } });
-    if (!d.ok) { announce(d.error, true); return; }
+    return api('/api/waitlist/entries/' + encodeURIComponent(entryId) + '/evidence', {
+      method: 'POST', body: { fileName: file.name, fileData: data, label: label || '' } });
+  }
+
+  async function uploadEvidence(form, input) {
+    var id = form.getAttribute('data-wl-upform');
+    var files = Array.prototype.slice.call(input.files || []);
+    if (!files.length) return;
+    var label = form.label ? form.label.value : '';
+    var failed = []; var extracted = 0;
+    for (var i = 0; i < files.length; i++) {
+      announce('Uploading ' + (i + 1) + ' of ' + files.length + '…');
+      var d = await uploadOne(id, files[i], label);
+      if (!d.ok) failed.push(files[i].name + ': ' + d.error); else extracted += d.extracted || 0;
+    }
     await load();
     await loadEvidence(id);
-    announce('Email attached.');
+    var okN = files.length - failed.length;
+    var msg = okN + ' file' + (okN === 1 ? '' : 's') + ' attached' + (extracted ? ' (+' + extracted + ' from inside emails)' : '') + '.';
+    if (failed.length) announce(msg + ' Failed: ' + failed.join(' · '), true); else announce(msg);
+  }
+
+  /* ── Import emails as rows ── */
+
+  async function importEmails(form) {
+    var picked = Array.prototype.slice.call(form.files.files || []);
+    if (!picked.length) { announce('Choose .eml files or a .zip first.', true); return; }
+    var area = form.area.value; var zone = form.mmmZone.value;
+    var queue = []; var results = [];
+    for (var i = 0; i < picked.length; i++) {
+      var f = picked[i];
+      if (/\.zip$/i.test(f.name)) {
+        if (!global.JSZip) { results.push({ status: 'failed', name: f.name, message: 'zip support is not loaded' }); continue; }
+        try {
+          var zip = await global.JSZip.loadAsync(f);
+          var names = Object.keys(zip.files).filter(function (n) { return !zip.files[n].dir; });
+          var emls = wlZipEmlNames(names);
+          names.forEach(function (n) { if (emls.indexOf(n) === -1 && n.indexOf('__MACOSX/') !== 0) results.push({ status: 'skipped', name: n }); });
+          emls.forEach(function (n) { queue.push({ name: n.split('/').pop(), read: function () { return zip.file(n).async('base64'); } }); });
+        } catch (_) { results.push({ status: 'failed', name: f.name, message: 'not a readable zip' }); }
+      } else if (/\.eml$/i.test(f.name)) {
+        (function (file) { queue.push({ name: file.name, read: function () { return readBase64(file); } }); })(f);
+      } else results.push({ status: 'skipped', name: f.name });
+    }
+    S.importing = true; S.importResults = results.slice(); render();
+    for (var q = 0; q < queue.length; q++) {
+      announce('Importing ' + (q + 1) + ' of ' + queue.length + '…');
+      var data = await queue[q].read().catch(function () { return ''; });
+      var body = { fileName: queue[q].name, fileData: data };
+      if (area) body.area = area;
+      if (zone) body.mmmZone = zone;
+      var d = await api('/api/waitlist/import/email', { method: 'POST', body: body });
+      if (d.ok) results.push({ status: 'created', name: queue[q].name, ref: d.entry.ref, message: d.extracted ? d.extracted + ' attachment(s) added' : '' });
+      else if (d.status === 409) results.push({ status: 'duplicate', name: queue[q].name, message: d.error });
+      else results.push({ status: 'failed', name: queue[q].name, message: fieldError(d) });
+      S.importResults = results.slice();
+    }
+    S.importing = false;
+    await load();
+    var made = results.filter(function (r) { return r.status === 'created'; }).length;
+    announce(made + ' row' + (made === 1 ? '' : 's') + ' imported.');
+  }
+
+  /* ── Quick view (as Resource Hub) ─────────────────────────────────────── */
+  // PDF and Word open in the portal's shared DocPreview viewer, exactly as in
+  // the Resource Hub. Emails, images and text open in the same-styled waitlist
+  // viewer; email is TEXT ONLY and every value goes through esc()/textContent.
+
+  function findEvidence(evId) {
+    var all = [];
+    Object.keys(S.evidence).forEach(function (k) { all = all.concat(S.evidence[k] || []); });
+    return all.filter(function (f) { return f.id === evId; })[0] || null;
+  }
+
+  var viewerOpener = null;
+
+  function closeViewer() {
+    var v = doc.getElementById('wl-viewer');
+    if (v) v.remove();
+    doc.removeEventListener('keydown', viewerKey, true);
+    if (viewerOpener && viewerOpener.focus) { try { viewerOpener.focus(); } catch (_) {} }
+    viewerOpener = null;
+  }
+
+  function viewerKey(ev) { if (ev.key === 'Escape') { ev.preventDefault(); closeViewer(); } }
+
+  function showViewer(f, bodyHtml) {
+    closeViewer();
+    viewerOpener = doc.activeElement;
+    var meta = [f.typeLabel, wlFileSize(f.sizeBytes), f.label].filter(Boolean).join(' · ');
+    var v = doc.createElement('div');
+    v.id = 'wl-viewer';
+    v.className = 'wl-viewer';
+    v.setAttribute('role', 'dialog');
+    v.setAttribute('aria-modal', 'true');
+    v.setAttribute('aria-label', 'Preview of ' + f.fileName);
+    v.innerHTML = '<div class="wl-viewer-bar"><div><strong>' + esc(f.fileName) + '</strong>'
+      + (meta ? '<span class="wl-viewer-meta">' + esc(meta) + '</span>' : '') + '</div>'
+      + '<span class="wl-spacer"></span>'
+      + (f.downloadUrl ? '<a class="btn" href="' + esc(f.downloadUrl) + '" download>Download</a>' : '')
+      + '<button type="button" class="btn" data-wl-viewer="close">Close</button></div>'
+      + '<div class="wl-viewer-stage" id="wl-viewer-stage">' + bodyHtml + '</div>';
+    v.addEventListener('click', function (ev) {
+      if (ev.target === v || (ev.target.closest && ev.target.closest('[data-wl-viewer="close"]'))) closeViewer();
+    });
+    doc.body.appendChild(v);
+    doc.addEventListener('keydown', viewerKey, true);
+    var c = v.querySelector('[data-wl-viewer="close"]'); if (c) c.focus();
+  }
+
+  async function previewEvidence(evId) {
+    var f = findEvidence(evId);
+    if (!f) return;
+    if ((f.previewKind === 'pdf' || f.previewKind === 'docx') && global.DocPreview && typeof global.DocPreview.open === 'function') {
+      global.DocPreview.open({
+        kind: f.previewKind, url: f.previewUrl, downloadUrl: f.downloadUrl, title: f.fileName,
+        meta: [f.typeLabel, wlFileSize(f.sizeBytes), f.label].filter(Boolean).join(' · '),
+      });
+      return;
+    }
+    if (f.previewKind === 'image') {
+      showViewer(f, '<img class="wl-viewer-img" src="' + esc(f.previewUrl) + '" alt="' + esc(f.fileName) + '">');
+      return;
+    }
+    if (f.previewKind === 'text' || f.previewKind === 'email') {
+      showViewer(f, '<p class="wl-quiet">Loading preview…</p>');
+      var stage = doc.getElementById('wl-viewer-stage');
+      if (f.previewKind === 'text') {
+        var txt = null;
+        try { var r = await fetch(f.previewUrl, { credentials: 'include' }); if (r.ok) txt = await r.text(); } catch (_) {}
+        if (!stage || !doc.getElementById('wl-viewer')) return;
+        stage.innerHTML = txt === null ? '<p class="wl-status-err">Preview unavailable — download the file instead.</p>'
+          : '<pre class="wl-viewer-text"></pre>';
+        if (txt !== null) stage.querySelector('pre').textContent = txt.slice(0, 200000);
+        return;
+      }
+      var d = await api(f.previewUrl);
+      if (!stage || !doc.getElementById('wl-viewer')) return;
+      if (!d.ok) { stage.innerHTML = '<p class="wl-status-err">' + esc(d.error) + '</p>'; return; }
+      var rows = [['From', d.from], ['To', d.to], ['Cc', d.cc], ['Date', d.date], ['Subject', d.subject]]
+        .filter(function (x) { return x[1]; })
+        .map(function (x) { return '<dt>' + x[0] + '</dt><dd>' + esc(x[1]) + '</dd>'; }).join('');
+      var notes = [];
+      if (d.htmlOnly) notes.push('HTML email shown as plain text');
+      if (d.attachmentsOmitted) notes.push(d.attachmentsOmitted + ' attachment(s) — listed as their own files under the row where the type is supported');
+      if (d.truncated) notes.push('long message truncated');
+      stage.innerHTML = '<div class="wl-viewer-email"><dl class="wl-preview-meta">' + rows + '</dl>'
+        + '<pre class="wl-preview-body">' + esc(d.body || '(no text content)') + '</pre>'
+        + '<p class="wl-quiet">Text-only preview: links, images and remote content are never loaded.' + (notes.length ? ' ' + esc(notes.join(' · ')) + '.' : '') + '</p></div>';
+      return;
+    }
+    showViewer(f, '<div class="wl-viewer-none"><p><strong>No preview for this file type.</strong></p>'
+      + '<p class="wl-quiet">' + esc(f.typeLabel || 'This file') + ' files can be downloaded and opened on your computer.</p></div>');
   }
 
   async function removeEvidence(evId, entryId) {
     var d = await api('/api/waitlist/evidence/' + encodeURIComponent(evId), { method: 'DELETE' });
     if (!d.ok) { announce(d.error, true); return; }
     delete S.share[evId];
-    if (S.preview && S.preview.id === evId) S.preview = null;
     await load();
     await loadEvidence(entryId);
-    announce('Email removed.');
-  }
-
-  async function previewEvidence(evId) {
-    if (S.preview && S.preview.id === evId) { S.preview = null; render(); return; }
-    S.preview = { id: evId, data: null, error: '' };
-    render();
-    var d = await api('/api/waitlist/evidence/' + encodeURIComponent(evId) + '/view');
-    if (!S.preview || S.preview.id !== evId) return;
-    if (d.ok) S.preview.data = d; else S.preview.error = d.error;
-    render();
+    announce('Removed.');
   }
 
   async function addReference(form) {
@@ -492,7 +718,7 @@
       var act = t.getAttribute('data-wl');
       var id = t.getAttribute('data-wl-id');
       if (act === 'add') { S.adding = true; render(); var f = doc.querySelector('[data-wl-new="contactName"]'); if (f) f.focus(); }
-      else if (act === 'add-cancel') { S.adding = false; render(); }
+      else if (act === 'add-cancel') { S.adding = false; S.newFiles = []; S.newLabel = ''; render(); }
       else if (act === 'add-save') saveNew();
       else if (act === 'remove') { S.confirmRemove = id; render(); var c = doc.querySelector('[data-wl="remove-confirm"]'); if (c) c.focus(); }
       else if (act === 'remove-cancel') { S.confirmRemove = null; render(); }
@@ -504,8 +730,9 @@
       else if (act === 'ev-remove') removeEvidence(t.getAttribute('data-wl-ev'), id);
       else if (act === 'copy-link') copyLink();
       else if (act === 'preview') previewEvidence(t.getAttribute('data-wl-ev'));
-      else if (act === 'preview-close') { S.preview = null; render(); }
-      else if (act === 'share-clear') { S.share = {}; render(); announce('Email selection cleared — shareable copies carry no emails.'); }
+      else if (act === 'share-clear') { S.share = {}; render(); announce('Selection cleared — shareable copies carry no attachments.'); }
+      else if (act === 'import-toggle') { S.importOpen = !S.importOpen; if (!S.importOpen) S.importResults = null; render(); }
+      else if (act === 'new-file-remove') { S.newFiles.splice(Number(t.getAttribute('data-wl-i')), 1); render(); }
     });
 
     root.addEventListener('change', function (ev) {
@@ -513,7 +740,13 @@
       if (t.matches('[data-wl-field]')) saveCell(t);
       else if (t.matches('[data-wl="area-filter"]')) { S.area = t.value; load(); }
       else if (t.matches('[data-wl="group"]')) { S.group = t.checked; render(); }
-      else if (t.matches('[data-wl="ev-upload"]')) uploadEvidence(t);
+      else if (t.matches('[data-wl-upform] input[type="file"]')) uploadEvidence(t.closest('[data-wl-upform]'), t);
+      else if (t.matches('[data-wl="new-files"]')) {
+        rememberNewRow();
+        Array.prototype.forEach.call(t.files || [], function (f) { S.newFiles.push(f); });
+        render(); restoreNewRow();
+      }
+      else if (t.matches('[data-wl="new-label"]')) S.newLabel = t.value;
       else if (t.matches('[data-wl="share"]')) {
         var evId = t.getAttribute('data-wl-ev');
         if (t.checked) S.share[evId] = true; else delete S.share[evId];
@@ -522,6 +755,10 @@
     });
 
     root.addEventListener('submit', function (ev) {
+      var imp = ev.target.closest('[data-wl-import]');
+      if (imp) { ev.preventDefault(); if (!S.importing) importEmails(imp); return; }
+      var up = ev.target.closest('[data-wl-upform]');
+      if (up) { ev.preventDefault(); return; }
       var f = ev.target.closest('[data-wl-refform]');
       if (!f) return;
       ev.preventDefault();
@@ -536,7 +773,7 @@
         return;
       }
       if (ev.key === 'Enter' && ev.target.matches && ev.target.matches('[data-wl-new]')) { ev.preventDefault(); saveNew(); }
-      if (ev.key === 'Escape' && S.adding) { S.adding = false; render(); }
+      if (ev.key === 'Escape' && S.adding) { S.adding = false; S.newFiles = []; render(); }
     });
   }
 

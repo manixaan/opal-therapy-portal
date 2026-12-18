@@ -9,7 +9,9 @@
  *   - MMM zone is RECORDED, never inferred: blank stays null whatever the area;
  *   - the zone filter accepts All / unzoned / MM1–MM7 and nothing else;
  *   - CSV export cannot smuggle a spreadsheet formula and quotes correctly;
- *   - only .eml files are accepted as email evidence.
+ *   - attachments are accepted by extension AND content (magic bytes), so a
+ *     renamed executable is refused; files inside an email are pulled out;
+ *   - an email import reads headers only (sender, date, Message-ID).
  */
 
 const {
@@ -26,6 +28,14 @@ const {
   parseEvidenceSelection,
   scriptJson,
   bundleHtml,
+  detectFormat,
+  decodeUpload,
+  extractEmlAttachments,
+  parseAddress,
+  emlHeaders,
+  previewKindOf,
+  validateLabel,
+  ACCEPTED_EXTENSIONS,
 } = require('../waitlist-routes');
 
 describe('formatRef', () => {
@@ -289,5 +299,100 @@ describe('fabricated .eml fixture', () => {
     expect(html).not.toMatch(/innerHTML/);
     expect(html).toContain("t('pre',p.body");
     expect(html).toContain('free after 3pm');
+  });
+});
+
+describe('attachments — format detection by name and content', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const fx = (n) => fs.readFileSync(path.join(__dirname, 'fixtures/waitlist', n));
+
+  test('accepts the supported types when the content matches', () => {
+    expect(detectFormat('intake.pdf', fx('fabricated-intake-form.pdf'))).toEqual({ format: 'pdf' });
+    expect(detectFormat('letter.DOCX', fx('fabricated-supporting-letter.docx'))).toEqual({ format: 'docx' });
+    expect(detectFormat('pic.png', fx('fabricated-image.png'))).toEqual({ format: 'png' });
+    expect(detectFormat('pic.jpeg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]))).toEqual({ format: 'jpg' });
+    expect(detectFormat('note.txt', Buffer.from('plain words'))).toEqual({ format: 'txt' });
+    expect(detectFormat('mail.eml', fx('fabricated-enquiry.eml'))).toEqual({ format: 'eml' });
+    expect(detectFormat('old.doc', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))).toEqual({ format: 'doc' });
+  });
+
+  test('refuses a renamed file whose bytes do not match', () => {
+    expect(detectFormat('fake.pdf', Buffer.from('MZ\x90\x00 not a pdf')).error).toMatch(/does not match/);
+    expect(detectFormat('fake.png', fx('fabricated-intake-form.pdf')).error).toMatch(/does not match/);
+    expect(detectFormat('fake.docx', Buffer.from('hello')).error).toMatch(/does not match/);
+  });
+
+  test('refuses unsupported types, path tricks and empty files', () => {
+    expect(detectFormat('setup.exe', Buffer.from('MZ')).error).toMatch(/not accepted/);
+    expect(detectFormat('page.html', Buffer.from('<p>')).error).toMatch(/not accepted/);
+    expect(detectFormat('../x.pdf', fx('fabricated-intake-form.pdf')).error).toMatch(/Invalid/);
+    expect(detectFormat('', Buffer.from('x')).error).toMatch(/required/);
+    expect(detectFormat('x.pdf', Buffer.alloc(0)).error).toMatch(/empty/);
+  });
+
+  test('accepted list and preview kinds', () => {
+    expect(ACCEPTED_EXTENSIONS).toEqual(expect.arrayContaining(['eml', 'pdf', 'docx', 'png', 'jpg', 'jpeg', 'txt']));
+    expect(ACCEPTED_EXTENSIONS).not.toContain('exe');
+    expect(previewKindOf('pdf')).toBe('pdf');
+    expect(previewKindOf('docx')).toBe('docx');
+    expect(previewKindOf('png')).toBe('image');
+    expect(previewKindOf('txt')).toBe('text');
+    expect(previewKindOf('eml')).toBe('email');
+    expect(previewKindOf('xlsx')).toBeNull();
+  });
+
+  test('decodeUpload enforces base64 and the 10 MB limit', () => {
+    expect(decodeUpload('').error).toMatch(/required/);
+    expect(decodeUpload('<html>').error).toMatch(/base64/);
+    expect(decodeUpload('A'.repeat(15 * 1024 * 1024))).toMatchObject({ status: 413 });
+    expect(decodeUpload(Buffer.from('hi').toString('base64')).bytes.toString()).toBe('hi');
+  });
+
+  test('labels are optional, trimmed and screened for therapy terms', () => {
+    expect(validateLabel('')).toEqual({ label: null });
+    expect(validateLabel(' Referral email ')).toEqual({ label: 'Referral email' });
+    expect(validateLabel('speech therapy report').error).toMatch(/therapy/);
+  });
+});
+
+describe('email import — headers and attachments', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const eml = fs.readFileSync(path.join(__dirname, 'fixtures/waitlist/fabricated-referral-with-attachments.eml'));
+
+  test('reads sender, date and Message-ID only', () => {
+    expect(emlHeaders(eml)).toEqual({
+      from: { name: 'Sample Referrer', email: 'referrer@example.test' },
+      date: '2026-11-10',
+      messageId: '<fixture-0002@example.test>',
+    });
+  });
+
+  test('parseAddress handles bare and named addresses, rejects junk', () => {
+    expect(parseAddress('a@b.test')).toEqual({ name: null, email: 'a@b.test' });
+    expect(parseAddress('"Name, X" <x@y.test>')).toEqual({ name: 'Name, X', email: 'x@y.test' });
+    expect(parseAddress('not an address')).toEqual({ name: null, email: null });
+    expect(parseAddress('')).toEqual({ name: null, email: null });
+  });
+
+  test('pulls attachments out with their names (RFC 2231 included) and real bytes', () => {
+    const parts = extractEmlAttachments(eml);
+    const names = parts.map((p) => p.fileName);
+    expect(names).toEqual(expect.arrayContaining([
+      'fabricated-intake-form.pdf', 'fabricated supporting letter.docx', 'not-allowed.exe',
+    ]));
+    const pdf = parts.find((p) => p.fileName.endsWith('.pdf'));
+    expect(detectFormat(pdf.fileName, pdf.bytes)).toEqual({ format: 'pdf' });
+    const docx = parts.find((p) => p.fileName.endsWith('.docx'));
+    expect(detectFormat(docx.fileName, docx.bytes)).toEqual({ format: 'docx' });
+    const exe = parts.find((p) => p.fileName.endsWith('.exe'));
+    expect(detectFormat(exe.fileName, exe.bytes).error).toMatch(/not accepted/);
+  });
+
+  test('the body text is not treated as an attachment; single-part mail has none', () => {
+    expect(extractEmlAttachments('Subject: x\r\n\r\nhello')).toEqual([]);
+    const names = extractEmlAttachments(eml).map((p) => p.fileName);
+    expect(names.some((n) => /\.txt$|\.html?$/.test(n))).toBe(false);
   });
 });

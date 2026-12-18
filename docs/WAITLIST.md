@@ -16,7 +16,10 @@ decisions at the end of this page are made.
 | Area | Free text (e.g. *Kununurra*), with a datalist of areas already used. Filter by area, or group rows by area. |
 | MMM zone | Optional **MM1–MM7**, recorded by the user and **never inferred** from the area. Blank means "not recorded". |
 | Zone switching | One-click switcher **All · MM1 … MM7 · No zone**, each with a live count; ←/→ move between zones. Each zone has a linkable address: `#waitlist/mm7`. |
-| Email evidence: file | Attach an `.eml` (5 MB, max 10 items per row). It can be **viewed as text only** (headers + plain text; HTML is reduced to text; links, images and attachments are never loaded) or **downloaded**. Off unless `WAITLIST_EMAIL_EVIDENCE_ENABLED=true`. |
+| Attachments | Attach emails (`.eml`, `.msg`), PDFs, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), images (`.png`, `.jpg`) and text (`.txt`) to a row, several at once, each with an optional label (e.g. *Referral form*). Files can also be chosen **while adding a new row** and are uploaded once it is saved. 10 MB per file, 25 items per row. The server checks the extension **and** the file's leading bytes, so a renamed file is refused. Off unless `WAITLIST_ATTACHMENTS_ENABLED=true` (the 054 name `WAITLIST_EMAIL_EVIDENCE_ENABLED` still works). |
+| Attachments inside an email | When an `.eml` is attached, the supported files inside it (e.g. a referral PDF) are stored as their own items labelled *From email* and listed under the email, so they can be previewed directly. Unsupported types (e.g. `.exe`) are skipped. |
+| Quick view | Click a file name or **Preview**. PDF and Word open in the portal's shared `DocPreview` viewer, the same one the Resource Hub uses. Images and text open in a waitlist viewer with the same look. Emails show **text only** (headers + plain text; HTML is reduced to text; links, images and remote content are never loaded). Excel, `.doc` and `.msg` have no preview and offer **Download**. Esc closes the viewer. |
+| Import emails as rows | **Import emails** takes `.eml` files or a `.zip` of them (expanded in the browser). Each email becomes a new row prefilled from its **headers only**: sender name and address and the email's date. The subject and body are not read into fields, because that is where therapy detail lives. Area defaults to *To be confirmed*, the MMM zone stays blank unless one is chosen for the batch, and the admin note says to confirm the details. The email and the files inside it are attached to the row. Importing the same Message-ID again is refused and names the existing row. |
 | Email evidence: reference | Record a pointer to an email kept outside the portal (e.g. a downloaded `.eml`): file name, the email's date and a short note. **No content is stored.** Works whether or not file storage is enabled. |
 | Downloads | **CSV** and **PDF** of the current view (zone + area). These carry an evidence *count* only, never emails. |
 | Shareable copy (.zip) | `waitlist.html` (an offline, interactive, read-only snapshot: zone switcher, area filter, search, sort), plus CSV, PDF and README. **Emails are internal by default**: a file or reference goes into the ZIP only if it is ticked "Include in shareable copy". The selection is held in the browser for the current session and is never saved. Each included email comes as the original `.eml` under `emails/<ref>/` **and** as a text-only preview a recipient can read inside `waitlist.html` with **View**. The preview uses the same parser as the portal and is rendered with `textContent`, so it never loads HTML, scripts, images or remote content. |
@@ -33,25 +36,27 @@ decisions at the end of this page are made.
 * A fixed field set. Unknown keys (e.g. `diagnosis`, `ndisNumber`) are dropped.
 * Name, area, admin note, reference file name and reference note are screened for therapy/clinical terms and NDIS-number-shaped strings, and rejected with 400 if they match. This is a **heuristic backstop**, not a guarantee.
 * `mmm_zone` is constrained 1–7 in the database.
-* `.eml` only. Downloads are `Content-Disposition: attachment` + `nosniff` + `no-store`. The preview returns JSON text, never HTML.
+* An allow-list of types, detected from the extension **and** the content (PDF, ZIP/OOXML, OLE, PNG, JPEG and text signatures). Downloads are `Content-Disposition: attachment` + `nosniff` + `no-store`. Quick-view bytes (`/evidence/:id/preview`, PDF/Word/image/text only) are `inline` + `nosniff` + `no-store` + `Content-Security-Policy: sandbox; default-src 'none'`. The email preview returns JSON text, never HTML.
+* Labels are screened like other free text. An import never fills a field from an email's subject or body, and a sender name that trips the screen is replaced by the address's local part.
 * The ZIP includes only evidence ids passed in `?emails=` that also belong to rows in that export (same organisation, same zone/area filter).
-* Audit events, with **field names, ids and counts only, never values**: `waitlist.entry_created|updated|removed`, `waitlist.evidence_added|referenced|viewed|downloaded|removed`, `waitlist.exported` (format, zone, rows, emails, references).
+* Audit events, with **field names, ids and counts only, never values**: `waitlist.entry_created|updated|removed`, `waitlist.entry_imported`, `waitlist.evidence_added|referenced|viewed|previewed|downloaded|removed`, `waitlist.exported` (format, zone, rows, emails, references).
 * CSV cells starting with `= + - @` are prefixed with `'`, to block formula injection. One side effect: a phone number written `+61…` shows as `'+61…` in the CSV.
 
 ## Files
 
-`backend/migrations/054_waitlist.sql` · `backend/waitlist-routes.js` (mounted in
-`server.js`, 8 MB JSON limit on `/api/waitlist`) · `frontend/current/waitlist.{js,css}`
+`backend/migrations/054_waitlist.sql`, `055_waitlist_attachments.sql` (format,
+label, source email, Message-ID; wider `file_mime`) · `backend/waitlist-routes.js`
+(mounted in `server.js`, 16 MB JSON limit on `/api/waitlist` for a base64 10 MB file) · `frontend/current/waitlist.{js,css}`
 · tab, view, ROLE_NAV and loader in `mockup_v3.html` · `#waitlist/<zone>` in
 `navigation.js` · tests: `tests/waitlist-helpers.test.js`, the fabricated
-fixture `tests/fixtures/waitlist/fabricated-enquiry.eml`,
+fixtures in `tests/fixtures/waitlist/` (emails, PDF, Word, image),
 `tests/waitlist-frontend-helpers.test.js`, `tests/integration/waitlist.itest.js`,
 plus updated pins and guards.
 
 ## Running it locally with fabricated data
 
 1. A local Postgres and a throwaway database (e.g. `therapy_scheduler_waitlist`), `npm run migrate`.
-2. Start: `PORT=5031 DB_NAME=therapy_scheduler_waitlist WAITLIST_EMAIL_EVIDENCE_ENABLED=true NODE_ENV=development node backend/server.js`.
+2. Start: `PORT=5031 DB_NAME=therapy_scheduler_waitlist WAITLIST_ATTACHMENTS_ENABLED=true NODE_ENV=development node backend/server.js`.
 3. Seed fabricated owner/admin accounts and rows. Names like *Sample Person A*, `@example.test` addresses, and `.eml` files you write yourself.
 
 Never seed it from real downloads or a real mailbox.
@@ -59,9 +64,9 @@ Never seed it from real downloads or a real mailbox.
 ## Decisions needed before real data
 
 **Storage**
-1. Where `.eml` files live in staging/production. Today: inline in Postgres (`DOCUMENT_STORAGE_BACKEND=db`) or the shared Blob abstraction. Decide on the container, encryption and backup scope.
+1. Where attached files live in staging/production. Today: inline in Postgres (`DOCUMENT_STORAGE_BACKEND=db`) or the shared Blob abstraction. Decide on the container, encryption and backup scope.
 2. Retention: how long rows, removed rows (soft-deleted) and emails are kept, and who purges them. Nothing purges them today.
-3. Whether `WAITLIST_EMAIL_EVIDENCE_ENABLED` is turned on at all in production, or whether only references are allowed.
+3. Whether `WAITLIST_ATTACHMENTS_ENABLED` is turned on at all in production, or whether only references are allowed.
 
 **Permitted fields**
 4. Confirm the field set: name, phone, email, area, MMM zone, status, dates, admin note. Is a free-text note acceptable at all, given the screen is heuristic?
@@ -69,11 +74,12 @@ Never seed it from real downloads or a real mailbox.
 6. Whether admins should hold this by role, or whether it should become a delegated permission (`waitlist.*`) like `interviews.*`.
 
 **Email content**
-7. Real correspondence will often contain therapy or disability detail that the field screen cannot see inside an `.eml`. Decide whether storing such emails in an operational list is acceptable (privacy notice, consent, NDIS Practice Standards), or whether only references are allowed.
-8. Whether the text preview is acceptable, or whether downloads only should be allowed.
-9. Malware scanning of uploaded `.eml` files before others download them.
+7. Real referrals will almost always contain therapy, disability or NDIS detail. The field screen cannot see inside an `.eml`, a PDF or a Word file, and import deliberately ignores subject and body for this reason. Decide whether storing such emails in an operational list is acceptable (privacy notice, consent, NDIS Practice Standards), or whether only references are allowed.
+8. Whether quick view is acceptable for real files, or whether downloads only should be allowed.
+9. Malware scanning of uploaded files (and files pulled out of emails) before others open them. Content checks confirm the type, not that a file is safe.
+10. Importing a real batch of referrals (e.g. an exported ZIP of emails) waits on 1, 2, 3, 7 and 9. No real email has been opened or imported for this work.
 
 **Sharing and third-party access**
-10. Who outside owner/admin may receive a shareable ZIP, and through what channel. Today there is no in-app send and no public link. A ZIP is personal information once downloaded, and the portal cannot revoke it.
-11. Whether ZIP exports need a reason prompt, a watermark or a per-export approval, beyond the audit event.
-12. Any Outlook/Graph integration (e.g. "save this email to the waitlist") is out of scope. It needs its own review, and no Outlook connection was made for this work.
+11. Who outside owner/admin may receive a shareable ZIP, and through what channel. Today there is no in-app send and no public link. A ZIP is personal information once downloaded, and the portal cannot revoke it.
+12. Whether ZIP exports need a reason prompt, a watermark or a per-export approval, beyond the audit event.
+13. Any Outlook/Graph integration (e.g. "save this email to the waitlist") is out of scope. It needs its own review, and no Outlook connection was made for this work.

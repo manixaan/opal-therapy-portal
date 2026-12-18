@@ -16,14 +16,24 @@
  * MMM ZONE IS RECORDED, NEVER INFERRED. `mmm_zone` is whatever the user chose
  * (1–7) or NULL. Nothing in this file maps an area to a zone.
  *
- * EMAIL EVIDENCE (.eml) is OFF unless WAITLIST_EMAIL_EVIDENCE_ENABLED=true.
- * When on, the file is stored opaquely through the shared storage abstraction
- * and only ever streamed back as a download to an authorised user — it is
- * never parsed, previewed, forwarded or sent anywhere. Real correspondence
- * must not be uploaded until the decisions in docs/WAITLIST.md are made.
+ * ATTACHMENTS (emails, PDFs, Word, Excel, images, text, Outlook .msg) are OFF
+ * unless WAITLIST_ATTACHMENTS_ENABLED=true (054's WAITLIST_EMAIL_EVIDENCE_ENABLED
+ * also works). The type is decided server-side from extension + leading
+ * bytes. Files are stored through the shared storage abstraction, never
+ * forwarded or sent anywhere. Attachments inside an uploaded .eml are stored
+ * as their own items, linked to the email.
  *
- * Emails can be viewed as a TEXT-ONLY preview (no HTML, remote content or
- * attachments are ever rendered) or downloaded. Both are audited.
+ * QUICK VIEW, as Resource Hub: PDF and Word stream inline to the shared
+ * DocPreview viewer; images and text stream inline to the waitlist viewer
+ * (nosniff + sandbox CSP); an email is shown as TEXT ONLY (no HTML, remote
+ * content or attachments rendered). Excel, legacy Word and .msg are
+ * download-only. Every view and download is audited.
+ *
+ * IMPORT: an .eml can become a new row, prefilled from its headers only
+ * (sender, date) — never the subject or body — with the email and its
+ * attachments stored as evidence. Duplicate Message-IDs are refused.
+ * Real correspondence must not be imported until the decisions in
+ * docs/WAITLIST.md are made.
  *
  * An entry can also REFERENCE an email kept outside the portal (a downloaded
  * .eml): file name, date and a short note — no content is stored.
@@ -49,8 +59,9 @@ const orgOf = (req) => req.user?.organisation_id || null;
 
 const STATUSES = ['waiting', 'contacted', 'offered', 'withdrawn', 'closed'];
 const MMM_ZONES = [1, 2, 3, 4, 5, 6, 7];
-const MAX_EVIDENCE_PER_ENTRY = 10;
-const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024;
+const MAX_EVIDENCE_PER_ENTRY = 25;
+const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;
+const MAX_LABEL = 80;
 
 // ── Pure helpers (exported for unit tests) ───────────────────────────────────
 
@@ -223,7 +234,77 @@ function zoneLabel(zone) {
   return 'MM' + zone;
 }
 
-/** .eml upload check. Returns an error string or null. */
+// ── Attachment types (pure; unit-tested) ─────────────────────────────────────
+// The format is decided by the server from the extension AND the leading
+// bytes; the client's declared MIME is ignored. `preview` names the quick view:
+//   email → text-only email view (headers + plain text, never HTML)
+//   pdf / docx → the portal's shared DocPreview viewer (as Resource Hub)
+//   image / text → shown inline in the waitlist viewer
+//   null → download only (the viewer says so, as Resource Hub does)
+
+const isPdf = (b) => b.slice(0, 5).toString('latin1') === '%PDF-';
+const isZip = (b) => b[0] === 0x50 && b[1] === 0x4B && (b[2] === 0x03 || b[2] === 0x05);
+const isOle = (b) => b.slice(0, 8).equals(Buffer.from([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]));
+const isPng = (b) => b.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+const isJpg = (b) => b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF;
+const isText = (b) => !b.slice(0, 8192).includes(0);
+
+const FORMATS = {
+  eml:  { mime: 'message/rfc822', preview: 'email', check: isText, label: 'Email' },
+  pdf:  { mime: 'application/pdf', preview: 'pdf', check: isPdf, label: 'PDF' },
+  docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', preview: 'docx', check: isZip, label: 'Word' },
+  doc:  { mime: 'application/msword', preview: null, check: isOle, label: 'Word (97-2003)' },
+  xlsx: { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', preview: null, check: isZip, label: 'Excel' },
+  xls:  { mime: 'application/vnd.ms-excel', preview: null, check: isOle, label: 'Excel (97-2003)' },
+  msg:  { mime: 'application/vnd.ms-outlook', preview: null, check: isOle, label: 'Outlook message' },
+  png:  { mime: 'image/png', preview: 'image', check: isPng, label: 'Image' },
+  jpg:  { mime: 'image/jpeg', preview: 'image', check: isJpg, label: 'Image' },
+  txt:  { mime: 'text/plain; charset=utf-8', preview: 'text', check: isText, label: 'Text' },
+};
+const EXT_ALIASES = { jpeg: 'jpg' };
+const ACCEPTED_EXTENSIONS = Object.keys(FORMATS).concat(Object.keys(EXT_ALIASES));
+
+function extOf(name) {
+  const m = /\.([A-Za-z0-9]{1,5})$/.exec(String(name || ''));
+  if (!m) return null;
+  const e = m[1].toLowerCase();
+  return EXT_ALIASES[e] || e;
+}
+
+function cleanFileName(name) {
+  return String(name || '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 200);
+}
+
+/**
+ * Decide the stored format of an upload. Returns { format } or { error }.
+ * `bytes` is the decoded Buffer.
+ */
+function detectFormat(fileName, bytes) {
+  const name = cleanFileName(fileName);
+  if (!name) return { error: 'File name is required' };
+  if (/[/\\]|\.\./.test(name)) return { error: 'Invalid file name' };
+  const ext = extOf(name);
+  const f = ext && FORMATS[ext];
+  if (!f) return { error: 'File type not accepted. Accepted: ' + ACCEPTED_EXTENSIONS.map((e) => '.' + e).join(', ') };
+  if (!bytes || !bytes.length) return { error: 'File is empty' };
+  if (!f.check(bytes)) return { error: `The file's content does not match its .${ext} extension` };
+  return { format: ext };
+}
+
+/** Decode a base64 upload. Returns { bytes } or { error }. */
+function decodeUpload(fileData) {
+  if (!fileData) return { error: 'File content is required' };
+  const s = String(fileData);
+  if (s.length > Math.ceil(MAX_EVIDENCE_BYTES * 4 / 3) + 8) return { error: 'File exceeds 10 MB limit', status: 413 };
+  if (!/^[A-Za-z0-9+/=\r\n]+$/.test(s.slice(0, 2000))) return { error: 'File content must be base64-encoded' };
+  return { bytes: Buffer.from(s, 'base64') };
+}
+
+function previewKindOf(format) {
+  return (FORMATS[format] && FORMATS[format].preview) || null;
+}
+
+/** Back-compat for the 054 contract (.eml only). */
 function validateEmlUpload({ fileName, fileData }) {
   if (!fileData) return 'File content is required';
   const name = String(fileName || '');
@@ -345,8 +426,86 @@ function emlToText(buf) {
   };
 }
 
+/** Decode a MIME part body to raw bytes (base64 / quoted-printable / 7-8bit). */
+function partBytes(headers, body) {
+  const enc = String(headers['content-transfer-encoding'] || '').toLowerCase();
+  if (enc === 'base64') return Buffer.from(body.replace(/\s+/g, ''), 'base64');
+  if (enc === 'quoted-printable') return decodeQuotedPrintable(body);
+  return Buffer.from(body, 'latin1');
+}
+
+/** filename / name, including RFC 2231 (filename*=utf-8''...) and RFC 2047. */
+function partFileName(headers) {
+  const disp = headers['content-disposition'] || '';
+  const ct = headers['content-type'] || '';
+  const star = /filename\*\s*=\s*([^']*)'[^']*'([^;\s]+)/i.exec(disp);
+  if (star) {
+    try { return decodeCharset(Buffer.from(decodeURIComponent(star[2]), 'latin1'), star[1] || 'utf-8'); }
+    catch (_) { /* fall through */ }
+  }
+  const n = headerParam(disp, 'filename') || headerParam(ct, 'name');
+  return n ? decodeHeaderWords(n) : null;
+}
+
+/**
+ * Attachments inside an .eml: [{ fileName, bytes }]. Bodies (the text/plain
+ * and text/html of the message) are not attachments. A forwarded message
+ * (message/rfc822) comes back as an .eml. Bounded: 20 items, depth 6.
+ */
+function extractEmlAttachments(buf) {
+  const raw = Buffer.isBuffer(buf) ? buf.toString('latin1') : String(buf || '');
+  const out = [];
+  (function walk(headers, body, depth) {
+    if (out.length >= 20) return;
+    const ct = String(headers['content-type'] || 'text/plain').toLowerCase();
+    const disp = String(headers['content-disposition'] || '').toLowerCase();
+    if (ct.startsWith('multipart/') && depth < 6) {
+      const boundary = headerParam(headers['content-type'], 'boundary');
+      if (!boundary) return;
+      const parts = body.split('--' + boundary);
+      for (let i = 1; i < parts.length; i++) {
+        if (parts[i].startsWith('--')) break;
+        const sub = splitHeadersBody(parts[i].replace(/^\r?\n/, '').replace(/\r?\n$/, ''));
+        walk(sub.headers, sub.body, depth + 1);
+      }
+      return;
+    }
+    if (depth === 0) return; // a single-part message has no attachments
+    let name = partFileName(headers);
+    const isBodyText = !name && !disp.startsWith('attachment') && (ct.startsWith('text/plain') || ct.startsWith('text/html'));
+    if (isBodyText) return;
+    if (ct.startsWith('message/rfc822')) name = name || 'forwarded-message.eml';
+    if (!name) return; // inline part with no name (e.g. a signature image) — not evidence
+    out.push({ fileName: cleanFileName(name), bytes: partBytes(headers, body) });
+  })(splitHeadersBody(raw).headers, splitHeadersBody(raw).body, 0);
+  return out;
+}
+
+/** "Name <a@b>" → { name, email }. */
+function parseAddress(v) {
+  const s = decodeHeaderWords(v || '').trim();
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(s);
+  const email = (m ? m[2] : s).trim();
+  const name = m ? m[1].trim() : '';
+  return { name: name || null, email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.slice(0, 200) : null };
+}
+
+/** Headers an import needs, from an .eml. */
+function emlHeaders(buf) {
+  const raw = Buffer.isBuffer(buf) ? buf.toString('latin1') : String(buf || '');
+  const { headers } = splitHeadersBody(raw);
+  const d = headers.date ? new Date(headers.date) : null;
+  return {
+    from: parseAddress(headers.from),
+    date: d && !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : null,
+    messageId: headers['message-id'] ? String(headers['message-id']).trim().slice(0, 300) : null,
+  };
+}
+
 function evidenceEnabled() {
-  return process.env.WAITLIST_EMAIL_EVIDENCE_ENABLED === 'true';
+  // WAITLIST_EMAIL_EVIDENCE_ENABLED is the 054 name; both switch on file storage.
+  return process.env.WAITLIST_ATTACHMENTS_ENABLED === 'true'
+    || process.env.WAITLIST_EMAIL_EVIDENCE_ENABLED === 'true';
 }
 
 // ── Shared wrappers ──────────────────────────────────────────────────────────
@@ -488,22 +647,92 @@ router.delete('/api/waitlist/entries/:id', safe(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// ── Email evidence (.eml) ────────────────────────────────────────────────────
+// ── Attachments (files + references) ─────────────────────────────────────────
 
 router.get('/api/waitlist/entries/:id/evidence', safe(async (req, res) => {
   const entry = await loadEntry(req, req.params.id);
   if (!entry) return res.status(404).json({ error: 'Not found' });
   const { rows } = await pool.query(
-    `SELECT id, kind, file_name, file_size_bytes, email_date, ref_note, uploaded_at FROM waitlist_evidence
-      WHERE entry_id = $1 AND deleted_at IS NULL ORDER BY uploaded_at ASC`, [entry.id]);
+    `SELECT id, kind, format, label, source_evidence_id, file_name, file_size_bytes, email_date, ref_note, uploaded_at
+       FROM waitlist_evidence
+      WHERE entry_id = $1 AND deleted_at IS NULL ORDER BY uploaded_at ASC, file_name ASC`, [entry.id]);
   res.json({
     evidenceEnabled: evidenceEnabled(),
-    evidence: rows.map((r) => ({
-      id: r.id, kind: r.kind, fileName: r.file_name, sizeBytes: Number(r.file_size_bytes) || null,
-      emailDate: dateOnly(r.email_date) || null, note: r.ref_note, uploadedAt: r.uploaded_at,
-    })),
+    acceptedExtensions: ACCEPTED_EXTENSIONS,
+    evidence: rows.map(shapeEvidence),
   });
 }));
+
+function shapeEvidence(r) {
+  const fileKind = r.kind === 'file';
+  const pk = fileKind ? previewKindOf(r.format || 'eml') : null;
+  return {
+    id: r.id, kind: r.kind, format: fileKind ? (r.format || 'eml') : null,
+    typeLabel: fileKind ? ((FORMATS[r.format || 'eml'] || {}).label || 'File') : 'Reference',
+    label: r.label || null, sourceEvidenceId: r.source_evidence_id || null,
+    fileName: r.file_name, sizeBytes: Number(r.file_size_bytes) || null,
+    emailDate: dateOnly(r.email_date) || null, note: r.ref_note, uploadedAt: r.uploaded_at,
+    previewKind: pk,
+    previewUrl: pk === 'email' ? `/api/waitlist/evidence/${r.id}/view`
+      : pk ? `/api/waitlist/evidence/${r.id}/preview` : null,
+    downloadUrl: fileKind ? `/api/waitlist/evidence/${r.id}/download` : null,
+  };
+}
+
+function validateLabel(v) {
+  const label = str(v, MAX_LABEL);
+  if (!label) return { label: null };
+  const hit = findRestrictedContent(label);
+  if (hit) return { error: `The waitlist must not contain therapy or clinical information ("${hit}")` };
+  return { label };
+}
+
+/**
+ * Store one file against an entry through the shared storage abstraction.
+ * Returns the new evidence id. Caller has validated format and size.
+ */
+async function storeEvidence(req, entryId, { fileName, bytes, format, label, sourceId, messageId }) {
+  const { getBackend, getBackendName } = require('./storage');
+  const backendName = getBackendName();
+  const base64 = bytes.toString('base64');
+  const mime = FORMATS[format].mime;
+  const ins = await pool.query(
+    `INSERT INTO waitlist_evidence
+       (entry_id, kind, format, label, source_evidence_id, message_id, file_name, file_mime, file_size_bytes,
+        file_data, storage_backend, uploaded_by)
+     VALUES ($1,'file',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+    [entryId, format, label || null, sourceId || null, messageId || null, fileName, mime, bytes.length,
+      backendName === 'db' ? base64 : null, backendName, req.user.id]);
+  const fileId = ins.rows[0].id;
+  if (backendName !== 'db') {
+    try {
+      const put = await getBackend().put({ userId: req.user.id, docId: fileId, fileName, mime, base64 });
+      await pool.query('UPDATE waitlist_evidence SET storage_backend=$2, storage_key=$3, file_data=NULL WHERE id=$1',
+        [fileId, put.backend, put.storageKey]);
+    } catch (putErr) {
+      await pool.query('DELETE FROM waitlist_evidence WHERE id=$1', [fileId]);
+      throw putErr;
+    }
+  }
+  return fileId;
+}
+
+/**
+ * Store an .eml's own attachments as separate items linked to it, so a PDF
+ * inside a referral email can be previewed directly. Unsupported or invalid
+ * types are skipped (they stay inside the .eml). Returns { stored, skipped }.
+ */
+async function storeEmlChildren(req, entryId, emlId, bytes, room) {
+  let stored = 0; let skipped = 0;
+  for (const a of extractEmlAttachments(bytes)) {
+    if (stored >= room) { skipped += 1; continue; }
+    const t = detectFormat(a.fileName, a.bytes);
+    if (t.error || a.bytes.length > MAX_EVIDENCE_BYTES) { skipped += 1; continue; }
+    await storeEvidence(req, entryId, { fileName: a.fileName, bytes: a.bytes, format: t.format, label: 'From email', sourceId: emlId });
+    stored += 1;
+  }
+  return { stored, skipped };
+}
 
 /**
  * Reference an email kept OUTSIDE the portal (e.g. a downloaded .eml). Only
@@ -545,41 +774,98 @@ router.post('/api/waitlist/entries/:id/evidence-references', safe(async (req, re
 
 router.post('/api/waitlist/entries/:id/evidence', safe(async (req, res) => {
   if (!evidenceEnabled()) {
-    return res.status(503).json({ error: 'evidence_disabled', message: 'Email evidence upload is not enabled on this environment.' });
+    return res.status(503).json({ error: 'evidence_disabled', message: 'File attachments are not enabled on this environment.' });
   }
   const entry = await loadEntry(req, req.params.id);
   if (!entry) return res.status(404).json({ error: 'Not found' });
   const { fileName, fileData } = req.body || {};
-  if (fileData && String(fileData).length > Math.ceil(MAX_EVIDENCE_BYTES * 4 / 3) + 4) {
-    return res.status(413).json({ error: 'File exceeds 5 MB limit' });
-  }
-  const uploadError = validateEmlUpload({ fileName, fileData });
-  if (uploadError) return res.status(415).json({ error: uploadError });
+  const dec = decodeUpload(fileData);
+  if (dec.error) return res.status(dec.status || 415).json({ error: dec.error });
+  if (dec.bytes.length > MAX_EVIDENCE_BYTES) return res.status(413).json({ error: 'File exceeds 10 MB limit' });
+  const t = detectFormat(fileName, dec.bytes);
+  if (t.error) return res.status(415).json({ error: t.error });
+  const lab = validateLabel(req.body && req.body.label);
+  if (lab.error) return res.status(400).json({ error: 'Validation failed', fields: { label: lab.error } });
   if (entry.evidence_count >= MAX_EVIDENCE_PER_ENTRY) {
-    return res.status(400).json({ error: `An entry can carry at most ${MAX_EVIDENCE_PER_ENTRY} email files` });
+    return res.status(400).json({ error: `An entry can carry at most ${MAX_EVIDENCE_PER_ENTRY} attachments` });
   }
-  const sizeBytes = Buffer.from(String(fileData), 'base64').length;
-
-  const { getBackend, getBackendName } = require('./storage');
-  const backendName = getBackendName();
-  const ins = await pool.query(
-    `INSERT INTO waitlist_evidence (entry_id, file_name, file_mime, file_size_bytes, file_data, storage_backend, uploaded_by)
-     VALUES ($1,$2,'message/rfc822',$3,$4,$5,$6) RETURNING id`, // kind defaults to 'file'
-    [entry.id, String(fileName), sizeBytes, backendName === 'db' ? fileData : null, backendName, req.user.id]);
-  const fileId = ins.rows[0].id;
-  if (backendName !== 'db') {
-    try {
-      const put = await getBackend().put({ userId: req.user.id, docId: fileId, fileName, mime: 'message/rfc822', base64: fileData });
-      await pool.query('UPDATE waitlist_evidence SET storage_backend=$2, storage_key=$3, file_data=NULL WHERE id=$1',
-        [fileId, put.backend, put.storageKey]);
-    } catch (putErr) {
-      await pool.query('DELETE FROM waitlist_evidence WHERE id=$1', [fileId]);
-      throw putErr;
-    }
+  const name = cleanFileName(fileName);
+  const fileId = await storeEvidence(req, entry.id, {
+    fileName: name, bytes: dec.bytes, format: t.format, label: lab.label,
+    messageId: t.format === 'eml' ? emlHeaders(dec.bytes).messageId : null,
+  });
+  let children = { stored: 0, skipped: 0 };
+  if (t.format === 'eml') {
+    children = await storeEmlChildren(req, entry.id, fileId, dec.bytes, MAX_EVIDENCE_PER_ENTRY - entry.evidence_count - 1);
   }
   await pool.query('UPDATE waitlist_entries SET updated_at = NOW(), updated_by = $2 WHERE id = $1', [entry.id, req.user.id]);
-  await audit(req, 'waitlist.evidence_added', entry.id, { ref: formatRef(entry.ref_number), evidenceId: fileId, sizeBytes });
-  res.status(201).json({ ok: true, evidenceId: fileId });
+  await audit(req, 'waitlist.evidence_added', entry.id, {
+    ref: formatRef(entry.ref_number), evidenceId: fileId, format: t.format, sizeBytes: dec.bytes.length,
+    extractedAttachments: children.stored });
+  res.status(201).json({ ok: true, evidenceId: fileId, format: t.format, extracted: children.stored, skipped: children.skipped });
+}));
+
+// ── Import a referral email as a new row ─────────────────────────────────────
+// One .eml per request (the client loops over a selection or a .zip). The row
+// is PREFILLED from the headers only — sender name and address, the email's
+// date — never from the subject or body, which is where therapy detail lives.
+// The email and its attachments are stored as the row's evidence. Area defaults
+// to "To be confirmed" and the MMM zone stays blank unless the user chose one
+// for the batch: nothing is inferred. The same Message-ID is not imported twice.
+
+const IMPORT_AREA_PLACEHOLDER = 'To be confirmed';
+
+router.post('/api/waitlist/import/email', safe(async (req, res) => {
+  if (!evidenceEnabled()) {
+    return res.status(503).json({ error: 'evidence_disabled', message: 'File attachments are not enabled on this environment.' });
+  }
+  const b = req.body || {};
+  const dec = decodeUpload(b.fileData);
+  if (dec.error) return res.status(dec.status || 415).json({ error: dec.error });
+  if (dec.bytes.length > MAX_EVIDENCE_BYTES) return res.status(413).json({ error: 'File exceeds 10 MB limit' });
+  const t = detectFormat(b.fileName, dec.bytes);
+  if (t.error) return res.status(415).json({ error: t.error });
+  if (t.format !== 'eml') return res.status(415).json({ error: 'Only .eml emails can be imported as new rows' });
+
+  const h = emlHeaders(dec.bytes);
+  if (h.messageId) {
+    const dup = await pool.query(
+      `SELECT e.ref_number FROM waitlist_evidence v JOIN waitlist_entries e ON e.id = v.entry_id
+        WHERE v.message_id = $1 AND v.deleted_at IS NULL AND e.deleted_at IS NULL
+          AND e.organisation_id IS NOT DISTINCT FROM $2 LIMIT 1`, [h.messageId, orgOf(req)]);
+    if (dup.rows.length) {
+      return res.status(409).json({ error: 'duplicate', message: `Already imported as ${formatRef(dup.rows[0].ref_number)}`, ref: formatRef(dup.rows[0].ref_number) });
+    }
+  }
+
+  // Sender name: kept only if it passes the therapy screen; else the address's local part.
+  let name = h.from.name && !findRestrictedContent(h.from.name) ? h.from.name : null;
+  if (!name && h.from.email) name = h.from.email.split('@')[0];
+  const { value, errors } = validateEntry({
+    contactName: name || 'Imported contact',
+    contactEmail: h.from.email || '',
+    area: b.area || IMPORT_AREA_PLACEHOLDER,
+    mmmZone: b.mmmZone === undefined ? '' : b.mmmZone,
+    status: 'waiting',
+    dateAdded: h.date || undefined,
+    adminNote: 'Imported from email: confirm contact details',
+  });
+  if (errors.contactName) { value.contact_name = 'Imported contact'; delete errors.contactName; }
+  if (errors.contactEmail) { value.contact_email = null; delete errors.contactEmail; }
+  if (Object.keys(errors).length) return res.status(400).json({ error: 'Validation failed', fields: errors });
+
+  const cols = ['organisation_id', 'created_by', 'updated_by', ...Object.keys(value)];
+  const vals = [orgOf(req), req.user.id, req.user.id, ...Object.values(value)];
+  const ins = await pool.query(
+    `INSERT INTO waitlist_entries (${cols.join(',')}) VALUES (${vals.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, vals);
+  const entryId = ins.rows[0].id;
+  const emlId = await storeEvidence(req, entryId, {
+    fileName: cleanFileName(b.fileName), bytes: dec.bytes, format: 'eml', label: 'Referral email', messageId: h.messageId });
+  const children = await storeEmlChildren(req, entryId, emlId, dec.bytes, MAX_EVIDENCE_PER_ENTRY - 1);
+  const entry = await loadEntry(req, entryId);
+  await audit(req, 'waitlist.entry_imported', entryId, {
+    ref: formatRef(entry.ref_number), evidenceId: emlId, extractedAttachments: children.stored, skipped: children.skipped });
+  res.status(201).json({ entry: shapeEntry(entry), extracted: children.stored, skipped: children.skipped });
 }));
 
 async function loadEvidence(req, id) {
@@ -591,7 +877,7 @@ async function loadEvidence(req, id) {
   return rows[0] || null;
 }
 
-// Authenticated download only. Never rendered inline: an .eml can carry HTML.
+// Authenticated download (attachment disposition, every format).
 router.get('/api/waitlist/evidence/:id/download', safe(async (req, res) => {
   const f = await loadEvidence(req, req.params.id);
   if (!f || f.kind !== 'file') return res.status(404).json({ error: 'Not found' });
@@ -603,8 +889,8 @@ router.get('/api/waitlist/evidence/:id/download', safe(async (req, res) => {
   } catch (_) { /* missing object → 404 below */ }
   if (!base64) return res.status(404).json({ error: 'File content unavailable' });
   await audit(req, 'waitlist.evidence_downloaded', f.entry_id, { ref: formatRef(f.ref_number), evidenceId: f.id });
-  const clean = String(f.file_name).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 180) || 'evidence.eml';
-  res.setHeader('Content-Type', 'message/rfc822');
+  const clean = String(f.file_name).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 180) || 'attachment';
+  res.setHeader('Content-Type', (FORMATS[f.format || 'eml'] || FORMATS.eml).mime);
   res.setHeader('Content-Disposition', `attachment; filename="${clean}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, no-store');
@@ -623,12 +909,35 @@ async function evidenceBytes(f) {
 // Text-only preview. Never HTML, never remote content, never attachments.
 router.get('/api/waitlist/evidence/:id/view', safe(async (req, res) => {
   const f = await loadEvidence(req, req.params.id);
-  if (!f || f.kind !== 'file') return res.status(404).json({ error: 'Not found' });
+  if (!f || f.kind !== 'file' || (f.format || 'eml') !== 'eml') return res.status(404).json({ error: 'Not found' });
   const bytes = await evidenceBytes(f);
   if (!bytes) return res.status(404).json({ error: 'File content unavailable' });
   await audit(req, 'waitlist.evidence_viewed', f.entry_id, { ref: formatRef(f.ref_number), evidenceId: f.id });
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ fileName: f.file_name, ...emlToText(bytes) });
+}));
+
+/**
+ * Inline bytes for the quick view (PDF / Word → DocPreview; image / text →
+ * the waitlist viewer). Same pattern as /api/rh2/files/:id/preview. Locked
+ * down: nosniff, a sandboxing CSP, private no-store. Email has its own text
+ * view above; download-only formats 404 here.
+ */
+const INLINE_PREVIEW = new Set(['pdf', 'docx', 'png', 'jpg', 'txt']);
+
+router.get('/api/waitlist/evidence/:id/preview', safe(async (req, res) => {
+  const f = await loadEvidence(req, req.params.id);
+  if (!f || f.kind !== 'file' || !INLINE_PREVIEW.has(f.format)) return res.status(404).json({ error: 'Not found' });
+  const bytes = await evidenceBytes(f);
+  if (!bytes) return res.status(404).json({ error: 'File content unavailable' });
+  await audit(req, 'waitlist.evidence_previewed', f.entry_id, { ref: formatRef(f.ref_number), evidenceId: f.id, format: f.format });
+  const clean = String(f.file_name).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 180) || 'preview';
+  res.setHeader('Content-Type', FORMATS[f.format].mime);
+  res.setHeader('Content-Disposition', `inline; filename="${clean}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(bytes);
 }));
 
 router.delete('/api/waitlist/evidence/:id', safe(async (req, res) => {
@@ -859,11 +1168,12 @@ router.get('/api/waitlist/export.zip', safe(async (req, res) => {
     // A text-only preview travels with the file so the recipient can read the
     // email in waitlist.html without a mail program. Same parser as the
     // portal's View: never HTML, never remote content, attachments counted.
-    const p = emlToText(bytes);
+    const isEml = (f.format || 'eml') === 'eml';
+    const p = isEml ? emlToText(bytes) : null;
     (byEntry[f.entry_id] = byEntry[f.entry_id] || []).push({
       fileName: f.file_name, path: folder + '/' + name,
-      preview: { from: p.from, to: p.to, cc: p.cc, date: p.date, subject: p.subject, body: p.body,
-        htmlOnly: p.htmlOnly, truncated: p.truncated, attachmentsOmitted: p.attachmentsOmitted },
+      preview: p ? { from: p.from, to: p.to, cc: p.cc, date: p.date, subject: p.subject, body: p.body,
+        htmlOnly: p.htmlOnly, truncated: p.truncated, attachmentsOmitted: p.attachmentsOmitted } : null,
     });
     emailCount += 1;
   }
@@ -908,6 +1218,14 @@ module.exports.toCsv = toCsv;
 module.exports.validateEmlUpload = validateEmlUpload;
 module.exports.pdfText = pdfText;
 module.exports.emlToText = emlToText;
+module.exports.detectFormat = detectFormat;
+module.exports.decodeUpload = decodeUpload;
+module.exports.extractEmlAttachments = extractEmlAttachments;
+module.exports.parseAddress = parseAddress;
+module.exports.emlHeaders = emlHeaders;
+module.exports.previewKindOf = previewKindOf;
+module.exports.validateLabel = validateLabel;
+module.exports.ACCEPTED_EXTENSIONS = ACCEPTED_EXTENSIONS;
 module.exports.validateEmailReference = validateEmailReference;
 module.exports.parseEvidenceSelection = parseEvidenceSelection;
 module.exports.scriptJson = scriptJson;

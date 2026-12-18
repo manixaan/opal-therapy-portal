@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   wlEsc, wlNormZone, wlZoneLabel, wlExportUrl, wlGroupByArea, wlNextZone, WL_ZONES,
+  wlAcceptAttr, wlFileAllowed, wlZipEmlNames, wlFileSize, wlOrderEvidence,
 } = require('../../frontend/current/waitlist.js');
 
 const FRONTEND = path.join(__dirname, '../../frontend/current');
@@ -94,12 +95,70 @@ describe('shell wiring', () => {
   });
 
   test('evidence is a download or an escaped text preview, never rendered as HTML', () => {
-    expect(code).toMatch(/\/download" download>/);
+    expect(code).toMatch(/esc\(f\.downloadUrl\) \+ '" download>/);
     expect(code).toMatch(/<pre class="wl-preview-body">' \+ esc\(d\.body/);
     expect(code).not.toMatch(/<iframe|srcdoc/i);
   });
 
+  test('quick view: PDF/Word go to the shared DocPreview, text via textContent', () => {
+    expect(code).toMatch(/global\.DocPreview\.open\(\{/);
+    expect(code).toMatch(/kind: f\.previewKind, url: f\.previewUrl/);
+    expect(code).toMatch(/querySelector\('pre'\)\.textContent = txt/);
+    expect(code).toMatch(/No preview for this file type/);
+    // the viewer closes on Escape and returns focus
+    expect(code).toMatch(/ev\.key === 'Escape'/);
+    expect(code).toMatch(/viewerOpener\.focus\(\)/);
+  });
+
+  test('import posts one email per request to the import route', () => {
+    expect(code).toMatch(/api\('\/api\/waitlist\/import\/email'/);
+    expect(code).toMatch(/global\.JSZip\.loadAsync/);
+  });
+
   test('share selection starts empty and lives in memory only', () => {
-    expect(code).toMatch(/share: \{\}, preview: null/);
+    expect(code).toMatch(/share: \{\}, newFiles: \[\]/);
+  });
+});
+
+describe('attachments', () => {
+  test('accept attribute lists every supported type', () => {
+    const a = wlAcceptAttr();
+    ['.eml', '.pdf', '.docx', '.doc', '.xlsx', '.xls', '.msg', '.png', '.jpg', '.jpeg', '.txt']
+      .forEach((x) => expect(a.split(',')).toContain(x));
+  });
+
+  test('file type allow-list is by extension, case-insensitive', () => {
+    expect(wlFileAllowed('Referral.PDF')).toBe(true);
+    expect(wlFileAllowed('letter.docx')).toBe(true);
+    expect(wlFileAllowed('photo.jpeg')).toBe(true);
+    expect(wlFileAllowed('setup.exe')).toBe(false);
+    expect(wlFileAllowed('page.html')).toBe(false);
+    expect(wlFileAllowed('noext')).toBe(false);
+    expect(wlFileAllowed('')).toBe(false);
+  });
+
+  test('zip import picks .eml entries and skips macOS resource forks', () => {
+    expect(wlZipEmlNames([
+      'a.eml', 'folder/b.EML', '__MACOSX/folder/._b.eml', 'folder/._c.eml', 'notes.txt', 'x.pdf',
+    ])).toEqual(['a.eml', 'folder/b.EML']);
+    expect(wlZipEmlNames(undefined)).toEqual([]);
+  });
+
+  test('file sizes are human readable', () => {
+    expect(wlFileSize(0)).toBe('');
+    expect(wlFileSize(512)).toBe('512 B');
+    expect(wlFileSize(2048)).toBe('2 KB');
+    expect(wlFileSize(3 * 1024 * 1024)).toBe('3.0 MB');
+  });
+
+  test('attachments pulled from an email sit directly under it', () => {
+    const out = wlOrderEvidence([
+      { id: 'c1', sourceEvidenceId: 'e1' },
+      { id: 'e1' },
+      { id: 'p1' },
+      { id: 'c2', sourceEvidenceId: 'e1' },
+      { id: 'o1', sourceEvidenceId: 'gone' },
+    ]).map((f) => f.id);
+    expect(out).toEqual(['e1', 'c1', 'c2', 'p1', 'o1']);
   });
 });

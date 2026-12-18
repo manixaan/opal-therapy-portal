@@ -8,7 +8,10 @@
  * API — a hidden tab is not a control. Then the spreadsheet lifecycle (add,
  * edit, remove), MMM zone switching (All / MM1–MM7 / unzoned) with counts,
  * the therapy-data screen, .eml evidence (off by default, opaque, private
- * download) and the CSV / PDF exports.
+ * download) and the CSV / PDF exports. Then (migration 055) any supported file
+ * type checked by content, inline quick-view bytes under a sandbox CSP,
+ * attachments pulled out of an email, and import of an email as a new row
+ * prefilled from its headers only.
  */
 
 const express = require('express');
@@ -55,9 +58,11 @@ beforeEach(async () => {
   require('../../auth')._resetLoginRateLimit();
   org = await seedOrganisation('Waitlist Test Org');
   delete process.env.WAITLIST_EMAIL_EVIDENCE_ENABLED;
+  delete process.env.WAITLIST_ATTACHMENTS_ENABLED;
 });
 afterAll(async () => {
   delete process.env.WAITLIST_EMAIL_EVIDENCE_ENABLED;
+  delete process.env.WAITLIST_ATTACHMENTS_ENABLED;
   await closePool();
 });
 
@@ -76,6 +81,7 @@ describe('access boundary', () => {
       ['get', `/api/waitlist/evidence/${id}/download`], ['get', `/api/waitlist/evidence/${id}/view`],
       ['post', `/api/waitlist/entries/${id}/evidence-references`], ['delete', `/api/waitlist/evidence/${id}`],
       ['get', '/api/waitlist/export.csv'], ['get', '/api/waitlist/export.pdf'], ['get', '/api/waitlist/export.zip'],
+      ['get', `/api/waitlist/evidence/${id}/preview`], ['post', '/api/waitlist/import/email'],
     ]) {
       const res = await agent[m](url).send(m === 'get' ? undefined : SAMPLE[0]);
       expect(`${m} ${url} ${res.status}`).toBe(`${m} ${url} 403`);
@@ -388,5 +394,146 @@ describe('shareable package lets a recipient read the explicitly included emails
     expect(html).not.toContain('not-selected.eml');
     expect(html).not.toContain('tracker.example.test');
     expect(html).not.toContain('alert("fixture")');
+  });
+});
+
+describe('attachments of any supported type, with quick view', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const fx = (n) => fs.readFileSync(path.join(__dirname, '../fixtures/waitlist', n));
+  const b64 = (buf) => buf.toString('base64');
+
+  async function entry() {
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    const { agent } = await agentFor('admin', org.id);
+    const id = (await agent.post('/api/waitlist/entries').send(SAMPLE[0])).body.entry.id;
+    return { agent, id };
+  }
+
+  test('PDF, Word, image and text attach with a label; listed with type and preview URLs', async () => {
+    const { agent, id } = await entry();
+    const files = [
+      ['fabricated-intake-form.pdf', fx('fabricated-intake-form.pdf'), 'pdf', 'pdf'],
+      ['fabricated-supporting-letter.docx', fx('fabricated-supporting-letter.docx'), 'docx', 'docx'],
+      ['fabricated-image.png', fx('fabricated-image.png'), 'png', 'image'],
+      ['notes.txt', Buffer.from('Fabricated plain note.'), 'txt', 'text'],
+    ];
+    for (const [name, buf, format] of files) {
+      const r = await agent.post(`/api/waitlist/entries/${id}/evidence`)
+        .send({ fileName: name, fileData: b64(buf), label: 'Supporting info' });
+      expect(`${name} ${r.status} ${r.body.format}`).toBe(`${name} 201 ${format}`);
+    }
+    const list = (await agent.get(`/api/waitlist/entries/${id}/evidence`)).body.evidence;
+    expect(list).toHaveLength(4);
+    for (const [name, , format, kind] of files) {
+      const f = list.find((x) => x.fileName === name);
+      expect(f).toMatchObject({ format, previewKind: kind, label: 'Supporting info',
+        previewUrl: `/api/waitlist/evidence/${f.id}/preview`, downloadUrl: `/api/waitlist/evidence/${f.id}/download` });
+    }
+    expect((await agent.get('/api/waitlist/entries')).body.entries[0].evidenceCount).toBe(4);
+  });
+
+  test('renamed or unsupported files, and therapy text in a label, are refused', async () => {
+    const { agent, id } = await entry();
+    const send = (body) => agent.post(`/api/waitlist/entries/${id}/evidence`).send(body);
+    expect((await send({ fileName: 'fake.pdf', fileData: b64(Buffer.from('MZ not a pdf')) })).status).toBe(415);
+    expect((await send({ fileName: 'tool.exe', fileData: b64(Buffer.from('MZ')) })).status).toBe(415);
+    expect((await send({ fileName: 'page.html', fileData: b64(Buffer.from('<script>')) })).status).toBe(415);
+    const lab = await send({ fileName: 'a.pdf', fileData: b64(fx('fabricated-intake-form.pdf')), label: 'OT assessment' });
+    expect(lab.status).toBe(400);
+    expect(lab.body.fields.label).toMatch(/therapy/);
+    const { rows } = await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_evidence');
+    expect(rows[0].n).toBe(0);
+  });
+
+  test('quick view serves inline bytes under a sandbox CSP; email and unsupported types are not inline', async () => {
+    const { agent, id } = await entry();
+    const pdf = fx('fabricated-intake-form.pdf');
+    const up = async (name, buf) => (await agent.post(`/api/waitlist/entries/${id}/evidence`)
+      .send({ fileName: name, fileData: b64(buf) })).body.evidenceId;
+    const pdfId = await up('intake.pdf', pdf);
+    const emlId = await up('mail.eml', fx('fabricated-enquiry.eml'));
+
+    const v = await agent.get(`/api/waitlist/evidence/${pdfId}/preview`).buffer(true).parse(binary);
+    expect(v.status).toBe(200);
+    expect(v.headers['content-type']).toMatch(/application\/pdf/);
+    expect(v.headers['content-disposition']).toMatch(/^inline;/);
+    expect(v.headers['content-security-policy']).toMatch(/sandbox/);
+    expect(v.headers['x-content-type-options']).toBe('nosniff');
+    expect(v.headers['cache-control']).toMatch(/no-store/);
+    expect(Buffer.compare(v.body, pdf)).toBe(0);
+
+    expect((await agent.get(`/api/waitlist/evidence/${emlId}/preview`)).status).toBe(404);
+    expect((await agent.get(`/api/waitlist/evidence/${pdfId}/view`)).status).toBe(404);
+
+    const other = await seedOrganisation('Other');
+    const { agent: stranger } = await agentFor('owner', other.id);
+    expect((await stranger.get(`/api/waitlist/evidence/${pdfId}/preview`)).status).toBe(404);
+
+    const { rows } = await db.pool.query(
+      "SELECT metadata FROM audit_logs WHERE action = 'waitlist.evidence_previewed'");
+    expect(rows).toHaveLength(1);
+  });
+
+  test('an attached email brings its supported attachments as files under it', async () => {
+    const { agent, id } = await entry();
+    const r = await agent.post(`/api/waitlist/entries/${id}/evidence`)
+      .send({ fileName: 'referral.eml', fileData: b64(fx('fabricated-referral-with-attachments.eml')) });
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ format: 'eml', extracted: 2, skipped: 1 });
+    const list = (await agent.get(`/api/waitlist/entries/${id}/evidence`)).body.evidence;
+    const kids = list.filter((f) => f.sourceEvidenceId === r.body.evidenceId);
+    expect(kids.map((k) => k.format).sort()).toEqual(['docx', 'pdf']);
+    expect(kids.every((k) => k.label === 'From email')).toBe(true);
+    expect(list.some((f) => /\.exe$/.test(f.fileName))).toBe(false);
+  });
+});
+
+describe('import an email as a new row', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const eml = fs.readFileSync(path.join(__dirname, '../fixtures/waitlist/fabricated-referral-with-attachments.eml'));
+  const body = (extra) => ({ fileName: 'referral.eml', fileData: eml.toString('base64'), ...extra });
+
+  test('is refused while the flag is off', async () => {
+    const { agent } = await agentFor('owner', org.id);
+    expect((await agent.post('/api/waitlist/import/email').send(body())).status).toBe(503);
+    const { rows } = await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_entries');
+    expect(rows[0].n).toBe(0);
+  });
+
+  test('prefills from headers only; area to be confirmed; zone not inferred; duplicate refused', async () => {
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    const { agent } = await agentFor('admin', org.id);
+    const r = await agent.post('/api/waitlist/import/email').send(body());
+    expect(r.status).toBe(201);
+    expect(r.body.entry).toMatchObject({
+      contactName: 'Sample Referrer', contactEmail: 'referrer@example.test', dateAdded: '2026-11-10',
+      area: 'To be confirmed', mmmZone: null, status: 'waiting',
+      adminNote: 'Imported from email: confirm contact details', evidenceCount: 3,
+    });
+    expect(r.body.extracted).toBe(2);
+
+    const ev = (await agent.get(`/api/waitlist/entries/${r.body.entry.id}/evidence`)).body.evidence;
+    expect(ev.find((f) => f.format === 'eml')).toMatchObject({ label: 'Referral email', fileName: 'referral.eml' });
+
+    const dup = await agent.post('/api/waitlist/import/email').send(body());
+    expect(dup.status).toBe(409);
+    expect(dup.body.ref).toBe(r.body.entry.ref);
+
+    const { rows } = await db.pool.query("SELECT metadata FROM audit_logs WHERE action = 'waitlist.entry_imported'");
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows[0].metadata)).not.toMatch(/Sample Referrer|referrer@example/);
+  });
+
+  test('area and zone come from the batch choice; only .eml can be imported', async () => {
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    const { agent } = await agentFor('owner', org.id);
+    const r = await agent.post('/api/waitlist/import/email').send(body({ area: 'Kununurra', mmmZone: 'MM7' }));
+    expect(r.status).toBe(201);
+    expect(r.body.entry).toMatchObject({ area: 'Kununurra', mmmZone: 7 });
+    const pdf = fs.readFileSync(path.join(__dirname, '../fixtures/waitlist/fabricated-intake-form.pdf'));
+    expect((await agent.post('/api/waitlist/import/email')
+      .send({ fileName: 'x.pdf', fileData: pdf.toString('base64') })).status).toBe(415);
   });
 });
