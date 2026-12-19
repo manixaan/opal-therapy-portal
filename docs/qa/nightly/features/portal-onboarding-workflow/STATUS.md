@@ -1,7 +1,7 @@
 Feature: Portal Onboarding Workflow
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (since last audit, 2026-12-17): no — 0 commits since then; develop unchanged
+Addressed in change window (since last audit, 2026-12-18): no — 0 commits since then; develop unchanged
 Created (any located code): yes — extensively
 
 ## Located files
@@ -43,8 +43,18 @@ Unit — ran tonight, **all pass**: `onboarding-journey.test.js`,
 `onboarding-offer-template.test.js`, `onboarding-pack.test.js`,
 `onboarding-contract-docx.test.js`, `onboarding-journey-frontend-
 guards.test.js`, `onboarding-frontend-guards.test.js`, `onboarding-
-workflow-guards.test.js`, `onboarding-security.test.js` — 14 suites, 387
-tests, 0 failures.
+workflow-guards.test.js`, `onboarding-security.test.js` — **10 suites, 290
+tests, 0 failures** (re-run and counted tonight; see correction below).
+
+**Correction to last night's number**: last night's brief reported this
+batch as "14 suites, 387 tests" and included a `profile-routes.test.js`
+file in the count. That file does not exist anywhere in `backend/tests/`
+(`ls tests/ | grep -i profile` returns nothing) — it was never part of
+this feature's coverage and the real count for these 10 files, re-run
+tonight from scratch, is 290 passing tests. The gap between 290 and 387
+isn't fully explained by the one missing file alone; this audit did not
+try to reverse-engineer which other files the prior count may have folded
+in, and reports only what it personally ran and observed tonight.
 
 Integration — ran tonight against a local `therapy_scheduler_audit`
 database, **all pass**: `onboarding-journey.itest.js`, `onboarding-
@@ -71,7 +81,7 @@ journey board or offer-sending.
 - Stage 3 (todo) — no detail recorded.
 
 ## Commits in this window
-None — 0 commits since the last audit (2026-12-17); develop hasn't moved.
+None — 0 commits since the last audit (2026-12-18); develop hasn't moved.
 
 ## Disagreement
 The tracker stage (`idea`) and its own checklists understate what exists:

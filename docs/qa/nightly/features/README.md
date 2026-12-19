@@ -7,7 +7,7 @@ starter prompt and each `STATUS.md` for the full evidence.
 |---|---|---|---|---|
 | `portal-onboarding-workflow/` | idea | tab-unproven | no | [START.md](portal-onboarding-workflow/START.md) |
 | `automated-reminders/` | idea | needs-refinement | no | [START.md](automated-reminders/START.md) |
-| `professional-development/` | idea | built-untested | no | [START.md](professional-development/START.md) |
+| `professional-development/` | idea | **broken** | no | [START.md](professional-development/START.md) |
 | `report-templates/` | idea | tab-unproven | no | [START.md](report-templates/START.md) |
 | `portal-splose-outlook-integration-works/` | idea | tab-unproven | no | [START.md](portal-splose-outlook-integration-works/START.md) |
 | `xero-integration-works/` | idea | tab-unproven | no | [START.md](xero-integration-works/START.md) |
@@ -20,11 +20,30 @@ starter prompt and each `STATUS.md` for the full evidence.
 | `opa-mobile-companion/` | idea | tab-unproven | no | [START.md](opa-mobile-companion/START.md) |
 
 No feature was addressed in this window: 0 commits touched `backend/` or
-`frontend/current/` since the last audit (2026-12-17) — `develop` is
-unchanged. Two labels were corrected tonight from the 2026-12-17 run on
-re-review of unchanged code: Portal–Splose–Outlook Integration and Xero
-Integration Works moved from `proven` back to `tab-unproven` (their E2E/
-browser evidence proves the guards, not the feature working with real
-data), and Opa Mobile Companion moved from `proven` to `tab-unproven`
-(no E2E or browser evidence exists, and none can from this repo alone).
-See each feature's `STATUS.md` for detail.
+`frontend/current/` since the last audit (2026-12-18) — `develop` is
+unchanged, and has now read the same commit (`b8dbc2e`) for three audits
+running (12-17, 12-18, 12-19).
+
+One label changed tonight, and it is **not** a code change: **Professional
+Development** moved from `built-untested` to `broken`. Re-running
+`backend/tests/integration/readonly-and-hardening.itest.js` tonight — a
+file last night's brief listed as passing — found one failing case (D-6/D-7
+storage-failure handling on the PD-document upload path). This audit's own
+best read is that the failure is specific to this sandbox running test
+processes as `root` (which defeats the test's `chmod`-based write-failure
+simulation), not a real product regression — but the rule here is to report
+what was actually observed, not to suppress it on a theory. See
+`professional-development/STATUS.md` for the full reasoning and the action
+needed to confirm or clear it.
+
+Two further corrections tonight, both reporting accuracy issues rather than
+code or label changes: last night's brief claimed a `profile-routes.test.js`
+unit test file existed and passed — no such file exists anywhere in this
+checkout, on either night's commit. And last night's Xero integration count
+(213 tests) appears to have folded in the separate billing/invoicing
+engine's tests, contradicting that same brief's own statement that the
+billing engine is "separate from this card." Tonight's `xero-integration-
+works/STATUS.md` reports the correct, scoped count (53 tests) instead. See
+`portal-onboarding-workflow/STATUS.md` and `xero-integration-works/
+STATUS.md` for detail. No feature's evidence label changed because of
+either correction.

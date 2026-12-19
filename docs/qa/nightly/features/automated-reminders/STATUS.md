@@ -1,7 +1,7 @@
 Feature: Automated Reminders
 Tracker stage: idea · Tracker environment: none
 Evidence label: needs-refinement
-Addressed in change window (since last audit, 2026-12-17): no — 0 commits since then; develop unchanged
+Addressed in change window (since last audit, 2026-12-18): no — 0 commits since then; develop unchanged
 Created (any located code): yes, for half the card (Therapist Snapshot); no for the other half (client appointment reminders)
 
 ## Located files
@@ -49,7 +49,7 @@ sub-item.
 - "Therapist Snapshot" — todo.
 
 ## Commits in this window
-None — 0 commits since the last audit (2026-12-17); develop hasn't moved.
+None — 0 commits since the last audit (2026-12-18); develop hasn't moved.
 
 ## Disagreement
 None — the tracker's own next_action already separates the two correctly

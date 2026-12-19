@@ -1,7 +1,7 @@
 Feature: Interactive Assessments
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (since last audit, 2026-12-17): no — 0 commits since then; develop unchanged
+Addressed in change window (since last audit, 2026-12-18): no — 0 commits since then; develop unchanged
 Created (any located code): yes — extensively
 
 ## Located files
@@ -56,7 +56,7 @@ assessment walkthrough.
 - "Assessment Review" — todo, no further detail recorded.
 
 ## Commits in this window
-None — 0 commits since the last audit (2026-12-17); develop hasn't moved.
+None — 0 commits since the last audit (2026-12-18); develop hasn't moved.
 
 ## Disagreement
 None — the tracker's own next_action (confirm the flag is on, run a WHODAS

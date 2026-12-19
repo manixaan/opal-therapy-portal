@@ -1,7 +1,7 @@
 Feature: Portal - Splose - Outlook | Integration Works
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (since last audit, 2026-12-17): no — 0 commits
+Addressed in change window (since last audit, 2026-12-18): no — 0 commits
 touched `backend`/`frontend/current` since the last audit; `develop` is
 still at the same commit this audit reads.
 Created (any located code): yes — extensively
@@ -47,9 +47,20 @@ OAuth routes in `backend/routes.js` correctly have no `requireAuth` (there
 is no session yet at that point in the flow). No TODO/FIXME anywhere.
 
 ## Tests and results
-Unit — ran tonight, **all pass**: 22 suites covering Splose sync, sync
-settings, Outlook mirror/embed/delta, travel sync, and calendar permission
-UI — 305 tests, 0 failures.
+Unit — ran tonight, **all pass**: `splose-activity-sync.test.js`,
+`splose-alert-dialog.test.js`, `splose-api-queue.test.js`, `splose-auto-
+sync-reset.test.js`, `splose-credentials.test.js`, `splose-draft-
+sync.test.js`, `splose-link-routes.test.js`, `splose-match.test.js`,
+`splose-poller.test.js`, `sync-backfill.test.js`, `sync-
+preferences.test.js`, `sync-refresh-now.test.js`, `sync-review-
+tab.test.js`, `sync-safety.test.js`, `sync-status-route.test.js`,
+`sync.test.js`, `outlook-delta-preserve.test.js`, `outlook-embed.test.js`,
+`outlook-mirror.test.js`, `travel-outlook-sync.test.js`, `travel-sync-
+routes.test.js`, `calendar-travel-minutes.test.js` (22 files; jest reports
+**23 suites, 313 tests, 0 failures** tonight — close to, but not identical
+to, last night's reported "22 suites, 305 tests"; the generic calendar
+UI/gesture tests, e.g. `calendar-pinch-zoom.test.js`, were deliberately
+excluded both nights as out of scope for this card).
 
 Integration — ran tonight against `therapy_scheduler_audit`, **all
 pass**: `splose-activity-sync.itest.js`, `splose-link-ignore.itest.js`,
@@ -78,7 +89,7 @@ connection on staging.
 - "Multi Calendar Rules" — todo, no further detail recorded.
 
 ## Commits in this window
-None — 0 commits since the last audit (2026-12-17); `develop` hasn't moved.
+None — 0 commits since the last audit (2026-12-18); `develop` hasn't moved.
 
 ## Disagreement
 None against the tracker — its next_action already correctly identifies

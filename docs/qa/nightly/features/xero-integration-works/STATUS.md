@@ -1,7 +1,7 @@
 Feature: Xero Integration Works
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (since last audit, 2026-12-17): no — 0 commits
+Addressed in change window (since last audit, 2026-12-18): no — 0 commits
 touched `backend`/`frontend/current` since the last audit; `develop` is
 unchanged.
 Created (any located code): yes — extensively, including real Xero API client code
@@ -59,14 +59,26 @@ audit/split-panel/calendar-toasts), Splose billing source, reconciliation,
 pricing engine, onboarding payroll, contact matching — 239 tests, 0
 failures.
 
-Integration — ran tonight against `therapy_scheduler_audit`, **all
-pass**: `accounting-phase2.itest.js`, `accounting-routes.itest.js`,
-`finance-routes.itest.js`, `onboarding-payroll-xero.itest.js`,
-`invoicing.itest.js`, `invoicing-splose.itest.js`, `invoicing-pricing-
-rules.itest.js`, `invoicing-quick-fix.itest.js`, `invoicing-addons-
-g1.itest.js`..`g4.itest.js`, `invoice-lifecycle.itest.js`, `invoice-list-
-filters.itest.js`, `invoice-list-order.itest.js` — 15 suites, 213 tests,
-0 failures.
+Integration — ran tonight against `therapy_scheduler_audit`, scoped to the
+files that actually exercise Xero/accounting code (not the separate
+billing/invoicing engine — see "Located files" above): `accounting-
+phase2.itest.js`, `accounting-routes.itest.js`, `finance-routes.itest.js`,
+`onboarding-payroll-xero.itest.js`, `reconcile-safety.itest.js`,
+`invoicing-pricing-rules.itest.js` — **6 suites, 53 tests, 0 failures**.
+
+**Correction to last night's number**: last night's brief reported "15
+suites, 213 tests" for this card's integration coverage, apparently by
+also counting `invoicing.itest.js`, `invoicing-splose.itest.js`,
+`invoicing-quick-fix.itest.js`, `invoicing-addons-g1..g4.itest.js`,
+`invoice-lifecycle.itest.js`, `invoice-list-filters.itest.js`, and
+`invoice-list-order.itest.js` — but this STATUS.md's own "Located files"
+section (both last night's and tonight's) says that billing/invoicing
+engine is "**separate from this card**... not the same work." Folding its
+tests into this card's count contradicted the card's own stated boundary.
+Tonight's 6/53 figure is scoped to only the Xero/accounting/payroll files;
+it does not mean coverage shrank — the billing engine's own tests still
+exist and pass, they simply belong to a different (tracker-card-less)
+subsystem.
 
 Browser QA — `docs/qa/BROWSER_QA_RESULTS.md` logs an owner-session
 walkthrough of the Finance/Accounting tabs: tab visible to owner, Xero
@@ -89,7 +101,7 @@ remain unverified against a live Xero account. `xero-api.js` carries a
   detail recorded on either.
 
 ## Commits in this window
-None — 0 commits since the last audit (2026-12-17); `develop` hasn't
+None — 0 commits since the last audit (2026-12-18); `develop` hasn't
 moved.
 
 ## Disagreement

@@ -1,7 +1,7 @@
 Feature: Report Templates
 Tracker stage: idea · Tracker environment: none
 Evidence label: tab-unproven
-Addressed in change window (since last audit, 2026-12-17): no — 0 commits
+Addressed in change window (since last audit, 2026-12-18): no — 0 commits
 since then; develop unchanged. (The heavy FCA/templates restructuring
 mentioned below all predates 2026-12-17 and was already covered by that
 night's audit.)
@@ -62,7 +62,7 @@ generating any of these three documents — only automated tests exist.
   no further detail recorded on any of the three.
 
 ## Commits in this window
-None since the last audit (2026-12-17). There *was* very active recent
+None since the last audit (2026-12-18). There *was* very active recent
 history before that — `backend/fca/docx-engine.js`, `heading-
 outline.js`, `template-map.js`, `resolve-scalars.js`, `templates/fca-
 v1.docx`, `backend/templates-routes.js`, `backend/templates/

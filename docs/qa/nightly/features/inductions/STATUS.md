@@ -1,7 +1,7 @@
 Feature: Inductions
 Tracker stage: idea · Tracker environment: none
 Evidence label: proven
-Addressed in change window (since last audit, 2026-12-17): no — 0 commits
+Addressed in change window (since last audit, 2026-12-18): no — 0 commits
 since then; develop unchanged. (The hosted-refresh work mentioned below
 was the subject of the 2026-12-17 audit itself, which already recorded
 new passing coverage for it.)
@@ -60,7 +60,7 @@ below the portal's."
 - "Splose Inductions" (todo) — see Disagreement below.
 
 ## Commits in this window
-None since the last audit (2026-12-17). There was heavy prior activity —
+None since the last audit (2026-12-18). There was heavy prior activity —
 ~25 commits refining `backend/induction-packs/*.json` content (the
 "writing an FCA report" induction), `frontend/current/induction.js`/
 `.css` (full-screen step frames, link styling), `backend/walkthrough-
