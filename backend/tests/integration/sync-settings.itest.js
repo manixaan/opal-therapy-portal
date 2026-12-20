@@ -77,6 +77,7 @@ const END = `${DAY}T02:00:00.000Z`;
 const later = (h) => `${DAY}T${String(h).padStart(2, '0')}:00:00.000Z`;
 
 beforeEach(async () => {
+  await require('../../routes').waitForOutlookMirrors();   // no background Outlook copy outlives its test
   await truncateAll();
   jest.clearAllMocks();
   mockDiary = [];
@@ -207,7 +208,8 @@ describe('the everyday sync honours the settings', () => {
     await agent.put('/api/sync-settings').send({ directions: { portal_to_outlook: { syncFrom: future } } });
     expect((await book(agent)).outlookStatus).toBe('held');
     await agent.put('/api/sync-settings').send({ directions: { portal_to_outlook: { syncFrom: null } } });
-    expect((await book(agent, { startTime: later(3), endTime: later(4) })).outlookStatus).toBe('synced');
+    expect((await book(agent, { startTime: later(3), endTime: later(4) })).outlookStatus).toBe('queued');
+    await require('../../routes').waitForOutlookMirrors();
     expect(outlook.createOutlookEvent).toHaveBeenCalledTimes(1);
   });
 
@@ -219,6 +221,63 @@ describe('the everyday sync honours the settings', () => {
     expect(b.sploseQueued).toBeNull();
     const q = await db.pool.query(`SELECT COUNT(*)::int AS n FROM splose_sync_queue`);
     expect(q.rows[0].n).toBe(0);
+  });
+});
+
+describe('a fresh booking answers before Outlook does (21 Dec 2026)', () => {
+  const { waitForOutlookMirrors } = require('../../routes');
+  // A Graph create that only finishes when the test says so.
+  function holdGraph() {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    outlook.createOutlookEvent.mockImplementationOnce(async () => { await gate; return { outlookId: 'OL-HELD' }; });
+    return () => release();
+  }
+  const row = async (id) => (await db.pool.query('SELECT outlook_id, sync_status, is_deleted FROM events WHERE id = $1', [id])).rows[0];
+
+  test('the booking is saved and answered while Graph is still writing; the Outlook id lands after', async () => {
+    const { agent } = await agentFor(buildApp());
+    const release = holdGraph();
+    const b = await book(agent);
+    expect(b).toMatchObject({ ok: true, outlookStatus: 'queued', outlookId: null, savedToOutlook: false });
+    expect((await row(b.dbId)).outlook_id).toBeNull();
+    release();
+    await waitForOutlookMirrors();
+    expect((await row(b.dbId)).outlook_id).toBe('OL-HELD');
+    expect(outlook.createOutlookEvent.mock.calls.at(-1)[1]).toMatchObject({ appEventId: b.dbId, transactionId: `opal-${b.dbId}` });
+  });
+
+  test('moved while Graph was writing: marked pending so the sweep sends the new time', async () => {
+    const { agent } = await agentFor(buildApp());
+    const release = holdGraph();
+    const b = await book(agent);
+    await db.pool.query('UPDATE events SET start_time = $2, end_time = $3 WHERE id = $1', [b.dbId, later(5), later(6)]);
+    release();
+    await waitForOutlookMirrors();
+    expect(await row(b.dbId)).toMatchObject({ outlook_id: 'OL-HELD', sync_status: 'pending' });
+  });
+
+  test('undone while Graph was writing: the Outlook copy is removed again', async () => {
+    const { agent } = await agentFor(buildApp());
+    const release = holdGraph();
+    const b = await book(agent);
+    await db.pool.query('UPDATE events SET is_deleted = TRUE WHERE id = $1', [b.dbId]);
+    release();
+    await waitForOutlookMirrors();
+    expect(outlook.deleteOutlookEvent).toHaveBeenCalledWith(expect.anything(), 'OL-HELD');
+    expect((await row(b.dbId)).outlook_id).toBeNull();
+  });
+
+  test('undone before its turn came: Graph is never called', async () => {
+    const { agent } = await agentFor(buildApp());
+    const release = holdGraph();
+    const first = await book(agent);
+    const second = await book(agent, { startTime: later(3), endTime: later(4) });
+    await db.pool.query('UPDATE events SET is_deleted = TRUE WHERE id = $1', [second.dbId]);
+    release();
+    await waitForOutlookMirrors();
+    expect(outlook.createOutlookEvent).toHaveBeenCalledTimes(1);
+    expect((await row(first.dbId)).outlook_id).toBe('OL-HELD');
   });
 });
 

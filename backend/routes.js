@@ -2504,51 +2504,23 @@ async function createBookingCore(req, body) {
   // 3. Mirror to the calendar owner's own Outlook, when connected. Never to
   //    another person's mailbox: a copy there would come back through that
   //    person's delta sync as a duplicate appointment on their calendar.
+  //    A fresh booking (no dbEventId) answers as soon as the portal has it and
+  //    the Outlook copy follows in the background (21 Dec 2026): the Graph
+  //    round trip was most of the wait before the tile appeared.
   let outlookId = null;
   let outlookStatus = 'not_connected';
+  const mirrorFields = { title, startTime, endTime, location: location || '', categories: categories || [], sploseId: sploseId || null };
   if (targetUser && targetUser.access_token && !sp81.allows(syncPrefs, 'portal_to_outlook', { start: startTime })) {
     // Switched off, manual-only, or before the sync-from date: kept in the
     // portal; "Sync now" on the Sync settings page can still send it.
     outlookStatus = 'held';
+  } else if (targetUser && targetUser.access_token && !dbEventId) {
+    queueOutlookMirror(targetUser.id, () => mirrorNewBookingInBackground(targetUser, localDbId, mirrorFields));
+    outlookStatus = 'queued';
   } else if (targetUser && targetUser.access_token) {
-    try {
-      const accessToken = await getValidAccessToken(targetUser);
-      const result = await outlookApi.createOutlookEvent(accessToken, {
-        title,
-        startTime,
-        endTime,
-        location: location || '',
-        categories: categories || [],
-        appEventId: localDbId,
-        sploseId:   sploseId  || null,
-      });
-      outlookId = result.outlookId;
-      await db.updateEventOutlookId(localDbId, outlookId);
-      outlookStatus = 'synced';
-    } catch (outlookErr) {
-      if (outlookErr && outlookErr.code === 'FEATURE_DISABLED') {
-        outlookStatus = 'disabled';
-      } else {
-        outlookStatus = 'failed';
-        console.warn('⚠️  Outlook mirror failed (booking kept in the portal):', outlookErr.response?.data || outlookErr.message);
-        await db.updateEventWriteError(localDbId, outlookErr.message).catch(() => {});
-        // Left for the Outlook push sweep (100), which retries with backoff.
-        await db.pool.query(
-          `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'created', 'app', 'outlook', 'failed', $2)`,
-          [localDbId, outlookErr.message]).catch(() => {});
-        try {
-          const { storeNotification } = require('./app-routes');   // deduplicated per day
-          if (typeof storeNotification === 'function') {
-            await storeNotification(targetUser.id, {
-              type: 'outlook_writeback_failed',
-              title: 'Appointment not in Outlook yet',
-              message: 'A booking is saved in the portal but could not be added to Outlook. It will be retried automatically.',
-              severity: 'error', relatedEntity: 'integration', actionPayload: { action: 'reconnect_outlook' },
-            });
-          }
-        } catch (_) { /* notifications unavailable — the sweep still retries */ }
-      }
-    }
+    const m = await mirrorBookingToOutlook(targetUser, localDbId, mirrorFields);
+    outlookId = m.outlookId;
+    outlookStatus = m.outlookStatus;
   }
 
   console.log(`✅ Event saved: ${localDbId} — "${title}" (Outlook: ${outlookStatus})`);
@@ -2558,6 +2530,103 @@ async function createBookingCore(req, body) {
     ok: true, dbId: localDbId, sploseQueued,
     outlookId, savedToOutlook: outlookStatus === 'synced', outlookStatus,
   } };
+}
+
+/**
+ * Write one portal booking into its owner's Outlook. Returns
+ * { outlookId, outlookStatus } and never throws: a failure is recorded on the
+ * row and in sync_log, where the Outlook push sweep (100) retries it.
+ */
+async function mirrorBookingToOutlook(targetUser, localDbId, fields) {
+  try {
+    const accessToken = await getValidAccessToken(targetUser);
+    const result = await outlookApi.createOutlookEvent(accessToken, {
+      ...fields,
+      appEventId: localDbId,
+      // Graph drops a repeat of this POST (a sweep retry after a lost answer).
+      transactionId: `opal-${localDbId}`,
+    });
+    await db.updateEventOutlookId(localDbId, result.outlookId);
+    return { outlookId: result.outlookId, outlookStatus: 'synced' };
+  } catch (outlookErr) {
+    if (outlookErr && outlookErr.code === 'FEATURE_DISABLED') return { outlookId: null, outlookStatus: 'disabled' };
+    console.warn('⚠️  Outlook mirror failed (booking kept in the portal):', outlookErr.response?.data || outlookErr.message);
+    await db.updateEventWriteError(localDbId, outlookErr.message).catch(() => {});
+    // Left for the Outlook push sweep (100), which retries with backoff.
+    await db.pool.query(
+      `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'created', 'app', 'outlook', 'failed', $2)`,
+      [localDbId, outlookErr.message]).catch(() => {});
+    try {
+      const { storeNotification } = require('./app-routes');   // deduplicated per day
+      if (typeof storeNotification === 'function') {
+        await storeNotification(targetUser.id, {
+          type: 'outlook_writeback_failed',
+          title: 'Appointment not in Outlook yet',
+          message: 'A booking is saved in the portal but could not be added to Outlook. It will be retried automatically.',
+          severity: 'error', relatedEntity: 'integration', actionPayload: { action: 'reconnect_outlook' },
+        });
+      }
+    } catch (_) { /* notifications unavailable — the sweep still retries */ }
+    return { outlookId: null, outlookStatus: 'failed' };
+  }
+}
+
+/**
+ * Background Outlook copies, one chain per calendar so a series' repeats (and
+ * quick successive bookings) reach Graph one at a time and in order.
+ */
+const OUTLOOK_MIRROR_CHAINS = new Map();
+function queueOutlookMirror(userId, job) {
+  const key = String(userId);
+  const prev = OUTLOOK_MIRROR_CHAINS.get(key) || Promise.resolve();
+  const next = prev.then(job).catch((err) => console.warn('⚠️  Background Outlook mirror failed:', err && err.message));
+  OUTLOOK_MIRROR_CHAINS.set(key, next);
+  next.then(() => { if (OUTLOOK_MIRROR_CHAINS.get(key) === next) OUTLOOK_MIRROR_CHAINS.delete(key); });
+  return next;
+}
+/** Settles once every queued background Outlook copy has finished (tests, shutdown). */
+async function waitForOutlookMirrors() {
+  while (OUTLOOK_MIRROR_CHAINS.size) await Promise.all([...OUTLOOK_MIRROR_CHAINS.values()]);
+}
+
+/**
+ * The background copy of a fresh booking. Edits made while it waited win:
+ * the row is read again first, an undone booking is skipped (or removed from
+ * Outlook if the undo landed mid-write), and a booking moved or renamed
+ * mid-write is marked pending so the push sweep sends the newer version.
+ */
+async function mirrorNewBookingInBackground(targetUser, localDbId, fields) {
+  const readRow = async () => (await db.pool.query(
+    `SELECT title, start_time, end_time, location, outlook_id,
+            COALESCE(is_deleted, FALSE) AS is_deleted, LOWER(COALESCE(status, '')) AS status
+       FROM events WHERE id = $1`, [localDbId])).rows[0];
+  const before = await readRow();
+  if (!before || before.is_deleted || before.status === 'cancelled' || before.outlook_id) return;
+  const sent = {
+    ...fields,
+    title: before.title || fields.title,
+    startTime: new Date(before.start_time).toISOString(),
+    endTime: new Date(before.end_time).toISOString(),
+    location: before.location || '',
+  };
+  const m = await mirrorBookingToOutlook(targetUser, localDbId, sent);
+  if (m.outlookStatus !== 'synced') return;
+  const after = await readRow();
+  if (!after || after.is_deleted || after.status === 'cancelled') {
+    try {
+      await outlookApi.deleteOutlookEvent(await getValidAccessToken(targetUser), m.outlookId);
+      await db.pool.query(`UPDATE events SET outlook_id = NULL WHERE id = $1 AND outlook_id = $2`, [localDbId, m.outlookId]).catch(() => {});
+    } catch (e) { console.warn('⚠️  Undone booking left in Outlook:', e.message); }
+    return;
+  }
+  const moved = (after.title || '') !== (sent.title || '')
+    || new Date(after.start_time).toISOString() !== sent.startTime
+    || new Date(after.end_time).toISOString() !== sent.endTime
+    || (after.location || '') !== sent.location;
+  if (moved) {
+    await db.pool.query(
+      `UPDATE events SET sync_status = 'pending', last_modified_by = 'app' WHERE id = $1`, [localDbId]).catch(() => {});
+  }
 }
 
 /**
@@ -3463,4 +3532,5 @@ module.exports = router;
 module.exports.cleanTravelSpec = cleanTravelSpec;
 module.exports.getValidAccessToken = getValidAccessToken;
 module.exports.createBookingCore = createBookingCore;
+module.exports.waitForOutlookMirrors = waitForOutlookMirrors;
 module.exports.deleteEventCore = deleteEventCore;
