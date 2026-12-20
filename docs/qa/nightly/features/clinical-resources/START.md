@@ -1,39 +1,43 @@
 /opal-feature
 
-**Idea**: Clinical resources
+## Idea
+Clinical resources
 
-**Why**: (not yet written in the tracker)
+## Why
+(not yet written in the tracker)
 
-**Who uses it**: (not yet written in the tracker)
+## Who uses it
+(not yet written in the tracker)
 
-**What they see**: (not yet written in the tracker)
+## What they see
+(not yet written in the tracker)
 
-**What should happen**: (not yet written in the tracker)
+## What should happen
+(not yet written in the tracker)
 
-**Outcome**: (not yet written in the tracker)
-
-No decisions recorded.
-
-No tasks recorded on this card beyond the next_action itself.
+## Outcome
+(not yet written in the tracker)
 
 ## Where it lives today
-`backend/resource-file-intake.js` (privacy-override gating logic),
-`backend/resource-library-routes.js` (wires it into the upload endpoint),
-`frontend/current/resourcelibrary.js` (the "Upload anyway" UI — this is
-the file to open, not `resourcehub.js`).
+`backend/resource-library-routes.js`, `backend/resource-file-intake.js`
+(the privacy-override gate), `backend/resource-privacy-scan.js`, and the
+Resources tab in `frontend/current/mockup_v3.html` (banner
+`RESOURCES TAB (Resource Hub R1)`, line 5529). Guarded, and covered by
+integration tests (`backend/tests/integration/resource-library-sharepoint.itest.js`
+exercises the override path directly) — see `STATUS.md`.
 
 ## Start here
-The audit already answered the tracker's own open question: yes, a UI
-path for the privacy-refusal override exists, in the Library upload modal
-(`frontend/current/resourcelibrary.js`'s `renderOverride()`/
-`uploadAnyway()`). Nothing to build. Log into the portal as owner, upload
-a file to the Resource Library that trips the privacy scan with only
-bare-pattern matches (email/date/phone, no client identifier), tick every
-flagged reason, click "Upload anyway", and confirm the upload succeeds and
-is audited. Write the dated result into `docs/qa/BROWSER_QA_RESULTS.md`.
+As the owner, sign in to a browser session and upload a file that the
+privacy scanner would normally refuse, then use the override/acknowledge
+step the tracker describes. Confirm the file is accepted, the reasons shown
+match `resource-privacy-reasons.js`, and the upload is re-scanned. Log the
+result in `docs/qa/BROWSER_QA_RESULTS.md` the way flow G (Resource Hub) was
+logged there — this is a manual/QA step, not new code.
 
 ## Done means
-A dated `docs/qa/BROWSER_QA_RESULTS.md` entry showing the override walked
-through as owner. That moves this feature from `tab-unproven` to `proven`.
+A dated entry in `docs/qa/BROWSER_QA_RESULTS.md` covering the owner
+privacy-override walkthrough. The backend side already passes
+`backend/tests/integration/resource-library-sharepoint.itest.js`; once the
+browser walkthrough is logged, this feature reaches `proven`.
 
 Tracker: af1cdfa3-7519-401a-8549-0fd812ae62e7

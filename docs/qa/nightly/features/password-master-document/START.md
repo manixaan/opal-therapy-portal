@@ -1,33 +1,38 @@
 /opal-fast-change
 
-**Idea**: A master doc that exists on onedrive with all accounts login details for all portals in use.
+## Idea
+A master doc that exists on onedrive with all accounts login details for all portals in use.
 
-**Why**: (not yet written in the tracker)
+## Why
+Forgetting passwords, confusion surrounding login details.
 
-**Who uses it**: (not yet written in the tracker)
+## Who uses it
+Owner/Admin
 
-**What they see**: (not yet written in the tracker)
+## What they see
+(not yet written in the tracker)
 
-**What should happen**: (not yet written in the tracker)
+## What should happen
+(not yet written in the tracker)
 
-**Outcome**: (not yet written in the tracker)
-
-No decisions recorded.
+## Outcome
+All login details will be contained in one area accessed by relevant parties.
 
 ## Where it lives today
-Nothing yet. This is not a portal feature — it is a request to create a
-master password document directly on OneDrive, outside this codebase. Note:
-this describes a credential-storage document; if it is ever brought into the
-portal, treat it as CRITICAL-level work (credentials) under
-`.claude/rules/backend-api.md`, not FAST.
+Nothing yet — there is no code for this in the opal-therapy-portal repository.
+It is a document to create on OneDrive, not a portal feature.
 
 ## Start here
-There is nothing to open in this repository. The tracker's own next_action
-says to create the OneDrive document directly — no portal change is implied.
-If a portal feature is later wanted, `why` / `who uses it` / `what should
-happen` need to be filled in on the tracker first.
+This is not a coding task. The tracker's own next_action is "Create the
+OneDrive master password document directly" — do that in OneDrive, not in
+this repository. No file, route, or test applies. If this later becomes an
+in-app credential vault instead of a OneDrive document, that would start as
+a new owner-only route in its own `*-routes.js` file, guarded
+`requireRole('owner')`, following the pattern in
+`backend/resource-library-routes.js`.
 
 ## Done means
-No test applies — this is an operational task, not a code change.
+Nothing in this repository changes. If it becomes a portal feature, done
+means a passing integration test for the new route, reaching `proven`.
 
 Tracker: f1e01029-71d9-46fa-acc1-1c955cd86da2

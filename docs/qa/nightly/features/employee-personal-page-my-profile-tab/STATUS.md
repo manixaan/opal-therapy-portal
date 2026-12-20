@@ -1,86 +1,77 @@
-Feature: Employee Personal Page (My Profile Tab)
-Tracker stage: idea · Tracker environment: none
-Evidence label: built-untested
-Addressed in change window (since last audit, 2026-12-18): no — 0 commits since then; develop unchanged
-Created (any located code): yes
+# Employee Personal Page (My Profile Tab)
 
-## Located files
-All in `backend/profile-routes.js` (mounted `server.js:518`):
-- Leave approval: `PATCH /api/profile/leave/:id/approve` (line 124)
-- CPD approval: `PATCH /api/profile/cpd/:id/approve` (line 261)
-- Credential approval: `PATCH /api/profile/credentials/:id/verify` (line 859)
-(`app-routes.js` has no leave/CPD approval routes at all — only the
-unrelated owner-only `PATCH /api/admin/users/:id/approve`, account
-approval.)
-Frontend: the "PROFILE TAB" banner is at `mockup_v3.html:4701` (also
-referenced at 3770/18585/28125); profile-tab logic lives partly inline in
-`mockup_v3.html` and partly in `frontend/current/profile.js` (confirmed by
-cross-checking the Professional Development feature's investigation, which
-found `profile.js` rendering the CPD section specifically).
+**Tracker stage:** idea · **Tracker environment:** none
+**Evidence label:** needs-refinement
+**Addressed this window:** no
+**Created (any code exists):** yes
 
-## Guard check — the key finding
-All three approval routes carry `requireAuth` plus an **inline** guard,
-not the standard `requirePermission`/`requireRole` middleware used
-elsewhere in this codebase:
-```
-function canApprove(user) { return user?.role === 'owner'; }
-```
-Each route reads `if (!canApprove(req.user)) return forbidden(res);` before
-proceeding — `forbidden()` returns 403. **All three are correctly
-restricted to owner.** This is not a missing guard; it's a hand-rolled one
-that works but doesn't match the house pattern
-(`.claude/rules/backend-api.md`: "adding a permission means adding it [to
-permissions.js], not checking a role inline").
+## Located
+
+- Routes: `backend/profile-routes.js` (leave, CPD, documents, credentials, work-schedule, notification-prefs, setup-status)
+- Data access: inline in `profile-routes.js`; also `backend/credential-extraction.js`, `backend/credential-reminder.js`, `backend/onboarding-wizard-link.js`
+- Frontend: `frontend/current/mockup_v3.html:4701` `<!-- ============ PROFILE TAB ============ -->`
+
+## Guard check
+
+Pass. All routes sit behind `requireAuth`. Approval/verification actions
+(`leave/:id/approve`, `leave/:id/reject`, `cpd/:id/approve`, `cpd/:id/reject`,
+`credentials/:id/verify`) are gated by an inline `canApprove(user)` helper
+restricted to `role === 'owner'` (documented "RBAC 2026-08-06: HR-style
+controls … are OWNER-ONLY"). `/api/profile/work-schedule/:userId` uses
+`requirePermission('view_all_travel')`. Document access is scoped with
+`doc.user_id !== req.user.id && !canViewAll(req.user)`.
+
+## AI boundary
+
+Pass — credential-scan extraction (`credential-extraction.js`) requires
+`./ai/ai-gateway`, with its own classification/output-type entries.
 
 ## Tests and results
-This is where the tracker's own next_action is genuinely unmet:
-- **Leave approve**: no test anywhere exercises `/api/profile/leave/:id/
-  approve` — zero coverage of this security boundary.
-- **CPD approve**: no test anywhere exercises `/api/profile/cpd/:id/
-  approve` — zero coverage.
-- **Credential verify**: partial. `backend/tests/integration/credential-
-  scans.itest.js` has an owner-200 case (an owner successfully verifying a
-  credential) but no non-owner-403 case — the therapist actor in that file
-  only creates the credential, never attempts to verify it.
 
-Per `.claude/rules/tests.md`: "assert the guard, not only the payload: an
-endpoint test that never checks the 403 path is half a test." That
-describes all three routes here — two have no test at all, one has half a
-test.
+- `node --check`: clean on `profile-routes.js`, `credential-extraction.js`.
+- Unit — `tests/credential-surface-guards.test.js`,
+  `tests/frontend-stage2-guards.test.js`, `tests/frontend-stage3-guards.test.js`,
+  `tests/onboarding-security.test.js`, `tests/security.test.js`,
+  `tests/smart-route-backend.test.js`: **all pass** (weekly full unit run).
+  None of these specifically exercises the approve/reject RBAC behaviour
+  (`onboarding-security.test.js` only confirms `/api/profile/leave` is not a
+  pre-employee-allowed path).
+- Integration — `tests/integration/documents.itest.js`,
+  `credential-scans.itest.js`, `audit.itest.js`: **all pass** (weekly full
+  integration run). **None of these specifically exercises
+  `/api/profile/leave/:id/approve|reject` or `/api/profile/cpd/:id/approve|reject`
+  RBAC** — that gap is the reason for `needs-refinement`, not a failure.
 
-Other profile-related tests that do exist and pass tonight, re-run and
-confirmed: `credential-surface-guards.test.js` (28 tests), `audit.itest.js`
-+ `credential-scans.itest.js` (27 tests combined), `onboarding-
-security.test.js` (incidental only, part of the Portal Onboarding Workflow
-batch).
+## Why `needs-refinement`
 
-**One correction and one new finding, both shared with "Professional
-Development" via the same file**: last night's brief claimed a
-`profile-routes.test.js` existed and passed as part of a 387-test batch —
-no such file exists anywhere in `backend/tests/`; that was a bad claim,
-corrected tonight. Separately, re-running `readonly-and-
-hardening.itest.js` tonight (previously reported as passing) now fails one
-case, D-6/D-7 storage-failure handling — but that subtest hits the
-`pd_documents`/PD-document upload path, not the leave/CPD/credential-verify
-routes this card is about. Full detail and the likely (sandbox-root)
-root cause are in `../professional-development/STATUS.md`; it does not
-change this card's own gap or its `built-untested` label, since the three
-routes this card tracks (leave approve, CPD approve, credential verify)
-are unaffected and the D-6/D-7 case was never about them.
+The tracker's own next_action — "Add a test proving non-owner is refused and
+owner is let through on the leave/CPD/credential approval routes" — names
+exactly the gap found above: the code is correctly guarded (the owner-only
+`canApprove` check does work) but no automated test asserts the 403-for-
+non-owner / 200-for-owner behaviour on those specific routes. The "Review
+Portal Structure" task is also still `todo`.
 
-`docs/qa/BROWSER_QA_RESULTS.md` row I ("Leave/CPD/documents") is a
-rendering/smoke check only — "profile sections render; no fake-success
-strings; disabled features read 'Coming soon'" — not an auth test.
+## TODO/FIXME
 
-## Open tasks from tracker
-- "Review Portal Structure" — todo, no further detail recorded.
+None found in `profile-routes.js` or `credential-extraction.js`.
 
-## Commits in this window
-None — 0 commits since the last audit (2026-12-18); develop hasn't moved.
+## Open tracker tasks
+
+- "Review Portal Structure" — `todo`, every checklist item unchecked. This
+  is a manual QA-walkthrough task (click every button, confirm every
+  workflow), not something a Claude Code session completes.
+
+## Commits in the change window touching this feature
+
+None of the located files changed in the last 14 days.
+
+## Browser/E2E coverage
+
+`docs/qa/BROWSER_QA_RESULTS.md` (2026-08-01) flow I ("Leave/CPD/documents")
+only checked that the setup card and profile sections render and show
+correct placeholder text — it explicitly did not exercise leave submission
+or owner approval. No E2E spec covers this tab.
 
 ## Disagreement
-None against the tracker's stage. But this is the clearest, most
-actionable finding of the night: the guard behaviour is correct, but its
-own next_action — "add a test proving non-owner is refused and owner is
-let through" — is accurate and still open for all three approval routes,
-on a sensitive-data (employment/leave/clinical-credential) surface.
+
+None.

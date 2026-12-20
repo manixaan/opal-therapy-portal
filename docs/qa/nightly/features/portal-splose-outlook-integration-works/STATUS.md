@@ -1,106 +1,101 @@
-Feature: Portal - Splose - Outlook | Integration Works
-Tracker stage: idea · Tracker environment: none
-Evidence label: tab-unproven
-Addressed in change window (since last audit, 2026-12-18): no — 0 commits
-touched `backend`/`frontend/current` since the last audit; `develop` is
-still at the same commit this audit reads.
-Created (any located code): yes — extensively
+# Portal - Splose - Outlook | Integration Works
 
-## Located files
-- `backend/splose-sync-routes.js` — `/api/splose-sync/*` (pending, publish,
-  status, alerts, matches, link-matches, ignore/undo), `/api/splose/
-  cancellation-reasons`.
-- `backend/sync-settings-routes.js` — `/api/sync-settings*` (get/put,
-  Outlook pull/pending/retry, plan/apply).
-- `backend/splose-link-routes.js` — practitioner linking, admin link
-  management, connection status.
-- `backend/travel-sync-routes.js` — Outlook travel-block sync.
-- `backend/calendar-routes.js` + `backend/calendar-permissions.js` — master
-  calendar access; the latter's header comment documents the read-only
-  role's "view all calendars" rule (OWNERCAL-8, 7 Dec 2026) — this is the
-  de facto "Multi Calendar Rules" logic, though that exact phrase doesn't
-  appear in code.
-- `backend/outlook-oauth.js` — a helper library (token refresh/Graph
-  calls), not a router; consumed by `backend/routes.js`.
-- `backend/routes.js` carries the real Outlook OAuth endpoints
-  (`/auth/outlook-login`, `/auth/oauth/callback`, `/api/sync/outlook-
-  initial`, `/api/events*`).
-- **Dead code found**: `backend/routes-outlook-integration.js` defines a
-  near-duplicate set of Outlook OAuth routes but is not `require`d
-  anywhere in `server.js` — an orphan file (the prior audit, 2026-12-17,
-  found the same thing: "superseded by `outlook-embed.js`/`outlook-
-  oauth.js`"). Still present tonight; still worth removing.
-- Frontend: `frontend/current/splose-sync.js`/`.css` — Sync button,
-  pending-count badge, draft/publish review panel, and the three-tab Sync
-  popup (Outlook/Splose/Portal).
+**Tracker stage:** idea · **Tracker environment:** none
+**Evidence label:** tab-unproven
+**Addressed this window:** no — the activity below predates the current
+window; zero commits have touched `backend/`/`frontend/current/` since the
+2026-12-17 audit (develop's HEAD, `b8dbc2e`, is unchanged across the
+2026-12-17, -18, -19 and tonight's audits)
+**Created (any code exists):** yes, for all four pieces the tracker describes
+
+## Located
+
+- Booking sync (Portal↔Splose): `backend/routes.js` (`/api/splose/appointments*`, `/patients*`), `backend/splose-api.js` (API client), `backend/splose-link-routes.js`, `backend/splose-match.js`, `backend/splose-poller.js` (background poller wired in `server.js:1098-1144`)
+- Saved-but-not-synced indicator: `backend/splose-sync-routes.js` (`/api/splose-sync/status`, `/pending`, `/publish`) + `frontend/current/splose-sync.js`
+- Travel-time calculation: `backend/billing/calendar-travel-minutes.js` + `backend/travel-sync-routes.js` (`/api/travel/calendar-minutes`) + `frontend/current/travel.js`
+- Outlook read-only calendar feed: `backend/travel-sync-routes.js` (`/api/travel/outlook-sync*`, backed by `backend/travel-outlook-sync.js`)
+- Frontend: `mockup_v3.html` banners `BOOK TAB` (4977), `CALENDAR TAB` (5280-5281), `TRAVEL & FLIGHTS TAB` (6274, per BROWSER_QA this is disabled/"Coming soon"), `TRAVEL LOGBOOK TAB` (6311)
+
+**Note (dead code, not a guard risk):** `backend/routes-outlook-integration.js`
+also defines Outlook/event routes but is never `require`d by `server.js` or
+anything else — it even hand-rolls its own local `requireAuth` instead of
+importing from `./permissions`. Unreachable, so not a security issue, but
+worth a cleanup note for whoever next touches this area.
 
 ## Guard check
-All guarded, no unguarded routes: `splose-sync-routes.js` —
-`requireAuth, denyReadOnly, requireDraftSync, resolveSyncTarget`;
-`sync-settings-routes.js` — `requireAuth, denyReadOnly`; `splose-link-
-routes.js` — `requireAuth` (own practitioner) / `requireAuth,
-requireRole('owner')` (admin link management); `travel-sync-routes.js` —
-`requireAuth, requireAnyPermission('manage_own_schedule',
-'manage_all_schedules')`; `calendar-routes.js` — per-route `requireAuth`
-plus role/master-calendar checks on sensitive routes. The two pre-login
-OAuth routes in `backend/routes.js` correctly have no `requireAuth` (there
-is no session yet at that point in the flow). No TODO/FIXME anywhere.
+
+Pass. `/api/splose-sync/*` guarded via
+`router.use(requireAuth, denyReadOnly, requireDraftSync, resolveSyncTarget)`;
+`/api/splose/appointments|patients|cases|invoices|payments|dormant-cases`
+etc. in `routes.js` each carry `requireAuth` + one of
+`denySploseToReadOnly`/`requireSploseAdmin`/`requireSploseOwner`/
+`requireRole('owner')`; `/api/travel/outlook-sync` and
+`/api/travel/calendar-minutes` guarded via
+`requireAuth, requireAnyPermission('manage_own_schedule','manage_all_schedules')`.
+No unguarded endpoint found.
 
 ## Tests and results
-Unit — ran tonight, **all pass**: `splose-activity-sync.test.js`,
-`splose-alert-dialog.test.js`, `splose-api-queue.test.js`, `splose-auto-
-sync-reset.test.js`, `splose-credentials.test.js`, `splose-draft-
-sync.test.js`, `splose-link-routes.test.js`, `splose-match.test.js`,
-`splose-poller.test.js`, `sync-backfill.test.js`, `sync-
-preferences.test.js`, `sync-refresh-now.test.js`, `sync-review-
-tab.test.js`, `sync-safety.test.js`, `sync-status-route.test.js`,
-`sync.test.js`, `outlook-delta-preserve.test.js`, `outlook-embed.test.js`,
-`outlook-mirror.test.js`, `travel-outlook-sync.test.js`, `travel-sync-
-routes.test.js`, `calendar-travel-minutes.test.js` (22 files; jest reports
-**23 suites, 313 tests, 0 failures** tonight — close to, but not identical
-to, last night's reported "22 suites, 305 tests"; the generic calendar
-UI/gesture tests, e.g. `calendar-pinch-zoom.test.js`, were deliberately
-excluded both nights as out of scope for this card).
 
-Integration — ran tonight against `therapy_scheduler_audit`, **all
-pass**: `splose-activity-sync.itest.js`, `splose-link-ignore.itest.js`,
-`splose-draft-sync.itest.js`, `splose-connection.itest.js`, `sync-
-settings.itest.js`, `outlook-claim.itest.js`, `outlook-delta-
-preserve.itest.js`, `outlook-push-sweep.itest.js`, `events-sync.itest.js`,
-`travel-outlook-sync.itest.js`, `invoicing-splose.itest.js`, `calendar-
-category-colours.itest.js`, `calendar-local-first.itest.js` — 13 suites,
-147 tests, 0 failures.
+- `node --check`: clean on all 8 located backend files.
+- Unit — a large matching set: `tests/scheduler-geo.test.js`,
+  `scheduler-helpers.test.js`, `scheduler-matrix.test.js`,
+  `split-travel-invoice.test.js`, `splose-activity-sync.test.js`,
+  `splose-alert-dialog.test.js`, `splose-api-queue.test.js`,
+  `splose-auto-sync-reset.test.js`, `splose-billing-source.test.js`,
+  `splose-credentials.test.js`, `splose-draft-sync.test.js`,
+  `splose-link-routes.test.js`, `splose-match.test.js`,
+  `splose-poller.test.js`, `travel-address-suburb.test.js`,
+  `travel-block-frontend.test.js`, `travel-cascade.test.js`,
+  `travel-feasibility.test.js`, `travel-leg-label.test.js`,
+  `travel-line-source.test.js`, `travel-outlook-sync.test.js`,
+  `travel-overlay-clamp.test.js`, `travel-parity.test.js`,
+  `travel-physical-route.test.js`, `travel-sync-routes.test.js`,
+  `travel-traffic.test.js`, `travel-work-location-gate.test.js`,
+  `wfa-ownercal-frontend.test.js`, `calendar-travel-minutes.test.js`: **all
+  pass** (weekly full unit run).
+- Integration — `tests/integration/event-travel-plan.itest.js`,
+  `event-type-in-place.itest.js`, `invoicing-splose.itest.js`,
+  `scheduler-availability.itest.js`, `splose-activity-sync.itest.js`,
+  `splose-connection.itest.js`, `splose-draft-sync.itest.js`,
+  `splose-link-ignore.itest.js`, `travel-outlook-sync.itest.js`,
+  `travel-overrides.itest.js`, `wfa-ownercal.itest.js`: **all pass**
+  (weekly full integration run: 108/109 suites passed overall; the one
+  failure is unrelated — see Professional Development's STATUS.md).
 
-E2E — `e2e/tests/portal.spec.js` (header: "STAGING ONLY, read-only toward
-Outlook/Splose/Xero") asserts the *safety boundary*: Outlook shows a
-per-user not-connected state, broad Splose data is denied and unmapped
-practitioners fail closed, Splose write routes are blocked. That proves
-the guard behaviour, not that the sync feature itself renders/works with
-real data — it does not count as E2E proof of the tab for "proven"
-purposes.
+## TODO/FIXME
 
-**No evidence of a real two-way sync against live accounts**:
-`docs/qa/BROWSER_QA_RESULTS.md` (2026-08-01, staging) logs "Splose link:
-Pending — set up by the practice owner", "Outlook: Not connected", and a
-known bug where `/api/outlook/categories` 500s because there's no Outlook
-connection on staging.
+None found in the located files.
 
-## Open tasks from tracker
-- "Multi Calendar Rules" — todo, no further detail recorded.
+## Recency (predates the current change window — see header)
 
-## Commits in this window
-None — 0 commits since the last audit (2026-12-18); `develop` hasn't moved.
+Heavy activity before 2026-12-17: "a drive freezes on arrival, not at
+midnight" (travel), "split screen — right-click a travel leg → Open
+invoice" (invoicing+travel), "case chooser shows Splose case number, not
+internal id" (splose-sync fix), "reports and non-face-to-face work copied
+to Splose as support activities" (splose), "the Master Scheduler is
+view-only for read_only" (ownercal), "online = no travel, anywhere"
+(travel), "Master Scheduler opens another therapist's event in the side
+panel" (ownercal). This subsystem is under active, recent development.
+
+## Why `tab-unproven`
+
+Code, guards, and a large unit+integration test inventory exist for all
+four pieces (booking sync, saved-vs-synced indicator, travel-time calc,
+Outlook read-only feed), but all of that coverage is against mocks/fixtures
+— nothing here is a live, real-account two-way sync against actual
+Splose/Outlook tenants, and no E2E spec exists. `docs/qa/BROWSER_QA_RESULTS.md`
+(2026-08-01) flows D and F are still directionally accurate on the
+role-boundary claims (Outlook shown not-connected/read-only; Splose 403
+boundaries), but that QA predates the heavy travel/splose/ownercal work
+that landed before 2026-12-17 and never exercised a real two-way sync
+either — exactly what the tracker's own next_action asks for.
+
+## Open tracker tasks
+
+- "Multi Calendar Rules" — `todo`, checklist covers confirming each
+  workflow rule, the saved-vs-synced indicator, travel-time accuracy,
+  two-way match, Outlook scope, and a real-world stress test.
 
 ## Disagreement
-None against the tracker — its next_action already correctly identifies
-the gap as operational (connect real accounts, run a real sync), not a
-code gap.
 
-## Note on this audit's own history
-This audit initially classified this feature `proven` tonight on the
-strength of the E2E boundary test above, but on review that test proves
-the guards, not the feature working with real data — the same gap the
-2026-12-17 audit flagged (it used `tab-unproven` for the same reason).
-Corrected back to `tab-unproven` before this brief was finalised, to stay
-consistent with what the evidence actually shows (code unchanged since
-last night).
+None.

@@ -1,101 +1,98 @@
-Feature: Professional Development
-Tracker stage: idea · Tracker environment: none
-Evidence label: broken
-Addressed in change window (since last audit, 2026-12-18): no — 0 commits since then; develop unchanged
-Created (any located code): yes — but entirely as a sub-section of the My Profile tab, not a separate feature
+# Professional Development
 
-## Located files
-- `backend/profile-routes.js` (mounted `server.js:518`) — all CPD
-  (Continuing Professional Development) and PD-document endpoints: `GET/POST
-  /api/profile/cpd`, `PATCH .../:id/approve`, `PATCH .../:id/reject`,
-  `DELETE /api/profile/cpd/:id`, `GET/POST /api/profile/documents`,
-  `GET .../:id/download`, `DELETE .../:id`. (`app-routes.js` only has a
-  notification check, `checkCpdHoursProgress()` — no CRUD routes live
-  there.)
-- Frontend: `frontend/current/profile.js` renders the CPD section
-  (`loadCPDSection()`, `_renderCPDTherapistView`/`_renderCPDApprovalView`,
-  the `modal-cpd-request` modal), inside the "PROFILE TAB"
-  (`mockup_v3.html:4701`).
+**Tracker stage:** idea · **Tracker environment:** none
+**Evidence label:** broken
+**Addressed this window:** no
+**Created (any code exists):** yes (shares code with "Employee Personal Page")
+
+## Locate — this card is ambiguous
+
+This tracker card has no `idea`/`why`/`who_uses_it`/`what_they_see`/
+`what_should_happen`/`outcome` text and no tasks — only a `next_action`:
+"Run tests/integration/readonly-and-hardening.itest.js in real CI (non-root)
+and report whether the D-6/D-7 storage-failure case passes." Two things were
+investigated:
+
+1. **`backend/tests/integration/readonly-and-hardening.itest.js`** exists
+   (150 lines) — a regression suite for 5 named defects (D-2, D-3, D-6, D-7,
+   D-10) in `backend/profile-routes.js`. The D-6/D-7 block simulates
+   storage failure with `fs.chmodSync` to force an unwritable directory,
+   then expects the upload to fail with a 5xx and leave no orphaned
+   `pd_documents` row. **This actually failed when run tonight** as part
+   of the weekly full integration suite — the single failure across all
+   109 integration test files (2240 tests, 2239 passed, 1 failed):
+   `expect(fail.status).toBeGreaterThanOrEqual(500)` received `201`
+   instead (test file line 121). The code is unchanged since the last
+   three audits (`develop`'s HEAD is still `b8dbc2e`), and this exact case
+   failed the same way on the 2026-12-19 audit, which traced it to **this
+   sandbox running as root** (confirmed with `id` tonight too):
+   `fs.chmodSync` does not block a root-owned process from writing, so the
+   simulated storage failure never actually happens here and the upload
+   succeeds (201) instead of failing (5xx). That is a theory carried over
+   from the prior audit, not a fresh confirmation — real, non-root CI
+   still needs to run this test and report which way it goes, per the
+   tracker's own next_action. Recorded here as `broken` because a located
+   test genuinely fails in this environment; the root-sandbox explanation
+   is plausible but unconfirmed.
+2. The actual "Professional Development" *feature* in the codebase is CPD
+   activities and PD documents/credentials inside `backend/profile-routes.js`
+   — the same file the "Employee Personal Page (My Profile Tab)" tracker
+   card's tasks describe. There is no separate PD-specific route file; this
+   card looks like a narrow verification ask riding on code owned by that
+   other tracker card, not a distinct subsystem.
+
+## Located
+
+- Routes: `backend/profile-routes.js` (CPD `/api/profile/cpd*`, documents/credentials `/api/profile/documents*`, `/api/profile/credentials*`)
+- Frontend: `frontend/current/mockup_v3.html:4701` `<!-- ============ PROFILE TAB ============ -->`
 
 ## Guard check
-All nine CPD/document routes carry `requireAuth`. There is no separate
-`requirePermission` middleware — role/ownership logic is inline:
-`canApprove(user)` restricts approve/reject to `role === 'owner'`;
-`canViewAll(user)` gates org-wide vs. own-only reads; delete/download
-enforce ownership in the handler, with audit logging on document access.
-No unguarded routes; no TODO/FIXME.
 
-## Correction to a prior-night claim
-Last night's brief said `profile-routes.test.js` existed, ran as part of a
-387-test batch, and passed. **That file does not exist anywhere in
-`backend/tests/`** (`ls tests/ | grep -i profile` returns nothing). This
-audit re-ran the relevant unit batches from scratch tonight rather than
-trusting that line; see "Tests and results" below for what was actually
-observed. There is still no CPD-specific test file — that part of the
-prior claim was accurate.
+Guarded, but by a non-standard pattern. All `/api/profile/*` routes carry
+`requireAuth`. Approval/verification routes (`leave/:id/approve`,
+`leave/:id/reject`, `cpd/:id/approve`, `cpd/:id/reject`,
+`credentials/:id/verify`) do **not** use `requireRole`/`requirePermission`
+middleware — each instead calls an inline `canApprove(req.user)` helper
+(`profile-routes.js:35`, restricted to `role === 'owner'`, dated "RBAC
+2026-08-06"). Functionally equivalent to `requireRole('owner')` and
+enforced correctly, but it deviates from `.claude/rules/backend-api.md`'s
+documented convention ("adding a permission means adding it there
+[permissions.js], not checking a role inline"). Recorded as "guarded,
+non-standard pattern" rather than "broken" — correct behaviour, inconsistent
+style. One route does use the standard middleware:
+`work-schedule/:userId` → `requirePermission('view_all_travel')`.
 
-## Tests and results — why this is `broken` tonight, not `built-untested`
-No CPD-specific test file exists. `backend/tests/permissions.test.js`
-mocks `getCPDActivities` only incidentally, as part of a broader db mock,
-and `backend/tests/pd-catalogue-guards.test.js` is unrelated — it guards
-the Resource Hub's "professional development catalogue" (learning
-content), not CPD activities. No `*.itest.js` exercises the CPD/approve
-routes specifically.
+## Tests and results
 
-Re-running `backend/tests/integration/readonly-and-hardening.itest.js`
-tonight (`DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest
---config jest.integration.config.js tests/integration/readonly-and-
-hardening.itest.js --runInBand`) — a file this card's own code is exercised
-by, via the `pd_documents` PD-document upload path — **one test fails**:
+- `node --check`: clean on `profile-routes.js`.
+- Unit — `tests/credential-surface-guards.test.js`, `tests/security.test.js`,
+  `tests/smart-route-backend.test.js`: **all pass** (weekly full unit run).
+- Integration — `tests/integration/audit.itest.js`,
+  `credential-scans.itest.js`, `documents.itest.js`,
+  `stage2-pilot-readiness.itest.js`: **pass** (weekly full integration
+  run). `readonly-and-hardening.itest.js`: **4 of 5 cases pass; D-6/D-7
+  fails** — see above.
 
-```
-D-6/D-7: storage failure behaviour (local backend) › missing storage
-object → 404; write failure → 5xx with NO orphaned row
-expect(received).toBeGreaterThanOrEqual(expected)
-Expected: >= 500
-Received:    201
-```
+## TODO/FIXME
 
-The test makes the storage directory unwritable (`fs.chmodSync(dir,
-0o000)`) and expects the PD-document upload to fail with a 5xx and no
-orphaned `pd_documents` row. It got a 201 (success) instead — the write
-went through anyway.
+None found in `profile-routes.js`.
 
-**Likely root cause, not yet confirmed**: this audit sandbox runs as
-`root` (`whoami` → `root`). On Linux, `root` ignores file-permission bits,
-so `chmod 0o000` does not actually block root from writing — the test's
-failure-simulation technique silently stops working, independent of
-anything in `profile-routes.js` or the storage layer. `.github/workflows/
-ci.yml` has no `container:`/`user:` override, so GitHub's `ubuntu-latest`
-runners execute as the non-root `runner` user, where this same chmod would
-likely still block the write as intended. This strongly suggests tonight's
-failure is a property of this audit's own environment, not of the product
-— but it has not been confirmed by actually running the test in CI, and
-this audit's rule is to report an observed failure as `broken` regardless,
-not to wave it away on a theory.
+## Also true, separately from the `broken` label
 
-Per this audit's own classify rule ("broken — a located test fails"), this
-card moves to `broken` tonight. **Action for a person, not this audit**:
-confirm in actual CI (non-root) whether this test passes; if it does,
-tonight's failure was sandbox noise and the label reverts to
-`built-untested` next run; if it also fails in CI, this is a real D-6/D-7
-regression in the storage write-failure path and needs a fix.
+No E2E spec and no entry in `docs/qa/BROWSER_QA_RESULTS.md` specifically
+covers the CPD/credentials/documents approval workflow (flow I only checked
+that the setup card/profile sections render, not leave/CPD submission or
+owner approval) — this would be `tab-unproven` on its own, but the failing
+test takes priority for the overall label.
 
-`docs/qa/BROWSER_QA_RESULTS.md` row I ("Leave/CPD/documents") only records
-that the profile sections render and show no fake-success strings — a
-smoke check, not functional, auth, or failure-mode coverage.
+## Open tracker tasks
 
-## Open tasks from tracker
-None — the only card-level instruction is the next_action itself.
+None recorded on this card.
 
-## Commits in this window
-None — 0 commits since the last audit (2026-12-18); develop hasn't moved.
+## Commits in the change window touching this feature
+
+None of the located files changed in the last 14 days.
 
 ## Disagreement
-None in the "tracker claims more than evidence" sense. The evidence still
-supports the tracker's own next_action: CPD and PD documents are not a
-distinct subsystem — same route file, same frontend file, same database
-module, same QA row as "Employee Personal Page (My Profile Tab)". Tonight
-adds a second, more urgent item: verify the D-6/D-7 storage-failure test
-in a real (non-root) environment before deciding whether this is a true
-regression.
+
+None.

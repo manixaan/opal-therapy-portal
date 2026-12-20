@@ -1,42 +1,43 @@
 /opal-critical
 
-**Idea**: Xero Integration Works
+## Idea
+Xero Integration Works
 
-**Why**: (not yet written in the tracker)
+## Why
+(not yet written in the tracker)
 
-**Who uses it**: (not yet written in the tracker)
+## Who uses it
+(not yet written in the tracker)
 
-**What they see**: (not yet written in the tracker)
+## What they see
+(not yet written in the tracker)
 
-**What should happen**: (not yet written in the tracker)
+## What should happen
+(not yet written in the tracker)
 
-**Outcome**: (not yet written in the tracker)
-
-No decisions recorded.
-
-**Tracker's own tasks, verbatim (titles only, no further detail recorded):**
-- "Financial Dashboard"
-- "Payroll Automation"
+## Outcome
+(not yet written in the tracker)
 
 ## Where it lives today
-`backend/accounting-routes.js` + `backend/xero-api.js` (OAuth connect),
-`backend/finance-routes.js` + `frontend/current/finance.js` (dashboard),
-`backend/onboarding-payroll-routes.js` + `backend/xero-payroll-*.js`
-(payroll). All guarded (owner-only / `onboarding.payroll` permission) and
-unit/integration-tested. CRITICAL-level — financial data and a real
-external OAuth connection — use `/opal-critical`.
+`backend/finance-routes.js` (Financial Dashboard), `backend/accounting-routes.js`,
+`backend/onboarding-payroll-routes.js` + `xero-payroll-*.js` (Payroll
+Automation), all owner-only gated and covered by unit + integration tests
+(mocked Xero) — see `STATUS.md`. Nothing has ever run against a real Xero
+org.
 
 ## Start here
-Log in as owner, connect a real Xero sandbox org through the Accounting
-tab's OAuth flow (`backend/accounting-routes.js`), confirm the Finance tab
-(`frontend/current/finance.js`) renders real figures, then run one real
-payroll push via the onboarding payroll-setup step (`backend/onboarding-
-payroll-routes.js`, `backend/xero-payroll-*.js`). Log a dated result in
-`docs/qa/BROWSER_QA_RESULTS.md`.
+This is CRITICAL-level (Xero/accounting). As the owner, connect a real Xero
+**sandbox** org (never production) via the existing OAuth flow in
+`backend/accounting-routes.js`, open the Finance tab, and confirm the
+figures it renders (income, expenses, outstanding/late invoices, tax) match
+the sandbox data — the tracker's own next_action for "Financial Dashboard".
+Separately, run one real payroll push through `onboarding-payroll-routes.js`
+against the same sandbox and confirm it appears correctly in Xero.
 
 ## Done means
-A dated `docs/qa/BROWSER_QA_RESULTS.md` entry showing a connected sandbox
-org, real figures on the Finance tab, and one completed real payroll push.
-That moves this feature from `tab-unproven` to `proven`.
+A logged result (in `docs/qa/BROWSER_QA_RESULTS.md` or a dedicated note)
+showing a real Xero sandbox connection with the Finance tab rendering real
+figures and one real payroll push landing correctly in Xero — only then
+does this reach `proven`. The unit/integration side already passes.
 
 Tracker: 3d5da727-ee76-4195-8954-2a6486844d77

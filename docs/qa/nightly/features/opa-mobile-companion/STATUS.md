@@ -1,77 +1,78 @@
-Feature: Opa Mobile Companion
-Tracker stage: idea · Tracker environment: none
-Evidence label: tab-unproven
-Addressed in change window (since last audit, 2026-12-18): no — 0 commits since then; develop unchanged
-Created (any located code): yes — the API surface; the mobile client itself is not in this repository
+# Opa Mobile Companion
 
-## Located files
-- `backend/mobile-routes.js` — a thin aggregated mobile API. Case Noting:
-  `GET /api/mobile/clients`, `GET/POST /api/mobile/voice-notes(+:id)`,
-  `GET /api/mobile/notes-owing(+dismiss)`. Calendar View: `GET /api/
-  mobile/today`, `GET /calendar?date=&range=`, `GET appointments/:id
-  (+/edit,+/client)`, `POST .../move`, `PATCH .../details`, `GET /api/
-  mobile/travel`.
-- `backend/case-note-routes.js` — case-note draft generation/review
-  (voice-to-case-note), the direct implementation of "Case Noting".
-- `backend/opa-routes.js` — the Opa AI chat assistant; not part of either
-  sub-item under audit.
-- No distinct mobile frontend exists in this repository — `frontend/
-  current/` is the web portal only. The "Opa Mobile Companion" is a
-  separate native app that consumes `mobile-routes.js`/`case-note-
-  routes.js`; its client code lives outside this codebase.
+**Tracker stage:** idea · **Tracker environment:** none
+**Evidence label:** proven
+**Addressed this window:** no (no commits to the located files in the last 14 days)
+**Created (any code exists):** yes
+
+## Located
+
+- Routes: `backend/mobile-routes.js` (mounted `/api/mobile`, `backend/server.js:619`); AI case-note generation in `backend/case-note-routes.js` (`/api/mobile/case-note-drafts`, deprecated alias `/api/mobile/ai/case-note`)
+- Data access: `backend/mobile-calendar.js`, `backend/mobile-notes-owing.js`, `backend/mobile-event-edit.js`, `backend/clinical-note-provider.js` (AI provider wrapper)
+- Frontend: none — this is a separate native/mobile client, not a `mockup_v3.html` tab. The portal's own Case Notes tab only reviews drafts the mobile app dictated.
 
 ## Guard check
-`mobile-routes.js`: `router.use('/api/mobile', requireAuth)` covers
-everything; a header comment documents self-scoping to `req.user.id`/
-`therapist_profile_id` (every query filtered, 404 on others' rows) —
-**self-scoped by design**, matching the exception in this audit's own
-rules. Mutating routes (move, edit, details) additionally layer
+
+Pass. `router.use('/api/mobile', requireAuth)`; every read is scoped to the
+signed-in user ("self-scoped by design" per the file's own header comment,
+matching the documented exception for personal-data routers). Writes
+(`/move`, `/details`) additionally require
 `requireAnyPermission('manage_own_schedule','manage_all_schedules')`.
-`case-note-routes.js`: author-owned draft routes rely on `requireAuth`
-plus user-scoped queries (documented "Strictly user-scoped (snapshot
-model)"); the one admin cross-author route, `/api/admin/leaver-case-
-notes`, correctly layers `requireRole('owner')`. No unguarded routes in
-either file. No TODO/FIXME.
+`case-note-routes.js` requires `requireAuth` on the drafts/AI paths and
+`requireRole('owner')` on `/api/admin/leaver-case-notes`.
+
+## AI boundary
+
+Pass. `clinical-note-provider.js` requires `./ai/ai-gateway` (not a vendor
+SDK) and the feature is registered in `backend/ai/ai-policy.js` as
+`clinical_note_generation`. The old stateless `/api/mobile/ai/case-note` path
+was deliberately superseded by the governed `/case-note-drafts/generate` path
+(documented in a comment block at `case-note-routes.js:1309-1325`).
 
 ## Tests and results
-Unit — ran tonight, **all pass** (shared batch with Clinical resources):
-8 suites including `case-note-routes.test.js`, `mobile-calendar.test.js`,
-`mobile-event-edit.test.js`, `mobile-move.test.js`, `mobile-
-routes.test.js`, `opa-deidentify.test.js`, `opa-knowledge.test.js`,
-`opa-shell.test.js` — part of the 608-test / 20-suite batch, 0 failures.
 
-Integration — ran tonight against `therapy_scheduler_audit`, **all
-pass**: `case-note-approval-edit.itest.js`, `case-note-client-
-link.itest.js`, `case-note-deidentification.itest.js`, `case-note-
-workspace.itest.js`, `mobile-crm.itest.js`, `mobile-event-edit.itest.js`,
-`mobile-move.itest.js`, `opa.itest.js` — 8 suites, 55 tests, 0 failures.
+- `node --check`: clean on all 6 located backend files.
+- Unit — `backend/tests/mobile-calendar.test.js`, `mobile-event-edit.test.js`,
+  `mobile-move.test.js`, `mobile-routes.test.js`, `case-note-routes.test.js`:
+  **all pass** (part of the weekly full unit run — 261/262 suites passed;
+  the one unrelated failure is `onboarding-document-reader.test.js`, a
+  missing-dependency issue, see the morning brief).
+- Integration — `backend/tests/integration/mobile-crm.itest.js`,
+  `mobile-event-edit.itest.js`, `mobile-move.itest.js`,
+  `case-note-approval-edit.itest.js`, `case-note-client-link.itest.js`,
+  `case-note-deidentification.itest.js`, `case-note-workspace.itest.js`:
+  **all pass** (weekly full integration run: 108/109 suites passed
+  overall; the one failure, `readonly-and-hardening.itest.js`, is unrelated
+  — see Professional Development's STATUS.md).
 
-No E2E spec and no entry in `docs/qa/BROWSER_QA_RESULTS.md` — that
-document covers desktop browser QA only. Because the mobile client app
-isn't in this repository, no E2E or browser check from here can ever
-fully "prove" the device experience; a real device walkthrough is the
-only way to close this.
+## TODO/FIXME
 
-## Open tasks from tracker
-- "Case Noting" (todo), "Calendar View" (todo) — no further detail
-  recorded on either.
+None found in the located files.
 
-## Commits in this window
-None — 0 commits since the last audit (2026-12-18); develop hasn't moved.
+## Open tracker tasks
+
+- "Case Noting" — `todo`. Entirely a manual device-testing checklist (dictation
+  accuracy, clinical-pathway adherence, Ann's sign-off) — not something a
+  Claude Code session can complete; the code and automated tests behind it
+  already exist and pass.
+- "Calendar View" — `todo`, no checklist recorded.
+
+## Commits in the change window touching this feature
+
+None of the located files changed in the last 14 days.
 
 ## Disagreement
-None — the tracker's own next_action (walk Case Noting and Calendar View
-on the Opa Mobile test device and log the result) is the accurate next
-step; the backing API is guarded and unit-tested, but nothing in this repo
-can substitute for a real device walkthrough.
 
-## Note on this audit's own history
-The 2026-12-17 audit classified this feature `proven`, reasoning that the
-API is guarded, AI-gateway-compliant, and fully tested and that "only a
-device walkthrough remains." On review that reasoning doesn't fit this
-audit's own `proven` bar, which requires a browser or E2E test to cover
-the tab — none exists here, and none can, since the client lives outside
-this repo. Since the code is unchanged since last night, this is a
-correction to the label rather than a new finding: `tab-unproven` is the
-more accurate classification for a feature whose only real proof is a
-device walkthrough that hasn't happened.
+None. Tracker stage is `idea`, which claims nothing built; the evidence
+(a built, guarded, AI-boundary-compliant, well-tested feature) exceeds the
+stage, but per the audit rule a disagreement is only flagged when the
+*tracker* overclaims — it does not here.
+
+## Why `proven`
+
+Code located, guarded, AI-governed, and exercised by passing unit and
+integration tests. This feature has no `mockup_v3.html` tab (it is a
+separate mobile client), so the "for a tab" browser/E2E clause in the
+`proven` definition does not apply — the tracker's own next_action (a
+manual device walkthrough) is the only remaining step, and it cannot be
+run by a Claude Code session.

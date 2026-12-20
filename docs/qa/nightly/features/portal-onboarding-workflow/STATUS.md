@@ -1,93 +1,80 @@
-Feature: Portal Onboarding Workflow
-Tracker stage: idea · Tracker environment: none
-Evidence label: tab-unproven
-Addressed in change window (since last audit, 2026-12-18): no — 0 commits since then; develop unchanged
-Created (any located code): yes — extensively
+# Portal Onboarding Workflow
 
-## Located files
-- `backend/onboarding-journey-routes.js` (1701 lines) — the core Letter of
-  Offer / employee-contract file: journey board, drafts, offer wording,
-  offer letter preview/download (docx + PDF), offer email send/preview,
-  mark-sent, signed copy, decline/withdraw/skip, dynamic document generation
-  (`documents/contract/generate` mirrors the Letter of Offer), package
-  version/release.
-- `backend/onboarding-pack-routes.js` — starter-pack/document-pack side.
-- `backend/onboarding-workflow-routes.js` — assignments/account/M365/
-  journey-link glue.
-- `backend/onboarding-defaults-routes.js` — "Edit Onboarding" default
-  document categories per package.
-- `backend/onboarding-package-docs-routes.js` — package document
-  categories/history (SharePoint-adjacent).
-- `backend/onboarding-employee-routes.js` — employee self-service side
-  (`/api/onboarding/me/*`), not part of the admin send flow.
-- Frontend: `frontend/current/onboarding-journey.js` (admin journey board,
-  editable Letter of Offer preview, Send button) and
-  `frontend/current/onboarding.js` (employee-facing onboarding UI). Tab
-  banner: `mockup_v3.html:4675` ("ONBOARDING TAB").
+**Tracker stage:** idea · **Tracker environment:** none
+**Evidence label:** needs-refinement
+**Addressed this window:** no (the located onboarding-journey files have no
+commits in the last 14 days; a related file, `backend/onboarding-document-reader.js`,
+also has none, but see the unit-test finding below)
+**Created (any code exists):** yes, except SharePoint storage (untouched)
+
+## Located
+
+- Routes: `backend/onboarding-journey-routes.js` (Letter-of-Offer preview/download/download.pdf, email draft/preview, mark-sent, signed preview/download, contract generate, task run/approve/decline), plus `backend/onboarding-employee-routes.js`, `onboarding-workflow-routes.js`, `onboarding-pack-routes.js`, `onboarding-returns-routes.js`, `onboarding-payroll-routes.js`, `onboarding-defaults-routes.js`, `onboarding-package-docs-routes.js`, `onboarding-assignment-routes.js`, `onboarding-library-routes.js`, `onboarding-routes.js`
+- Data access: `backend/onboarding-journey-db.js`, `onboarding-workflow-db.js`, `onboarding-pack-db.js`, `onboarding-returns-db.js`, document-generation helpers `onboarding-offer-letter.js`, `onboarding-offer-docx.js`, `onboarding-offer-pdf.js`, `onboarding-offer-template.js`, `onboarding-offer-email.js`, and **`onboarding-contract-docx.js`** (the dynamic-contract feature — reuses `offerDocx.buildScalars()` so "the contract and the letter agree")
+- Frontend: `frontend/current/mockup_v3.html:4675` `<!-- ============ ONBOARDING TAB ============ -->`. No separately-named "EDIT ONBOARDING" banner was found by name — it may be a sub-view inside the same tab (not confirmed).
 
 ## Guard check
-Every route in all six files sits behind `requireAuth` plus a permission
-check (`requirePermission('onboarding.view'|'onboarding.assign'|
-'onboarding.review'|'onboarding.activate'|'onboarding.manage_packages')`,
-or `requireAnyPermission`). One exception, by design: `GET
-/api/onboarding/starter-pack/download` has no auth middleware because it is
-a one-time, 256-bit hashed, expiring token link (documented in a header
-comment) — self-scoped by design, not broken. `backend/onboarding-employee-
-routes.js` uses `requireAuth` alone, which is correct for its self-service,
-user-scoped `/me/*` routes. No unguarded routes found. No TODO/FIXME in any
-of these files.
+
+Pass. `router.use('/api/onboarding/journey', requireAuth)`, then every route
+additionally requires `requirePermission('onboarding.view' | 'onboarding.assign'
+| 'onboarding.review' | 'onboarding.activate')` — the delegated `onboarding.*`
+permission model `.claude/rules/backend-api.md` describes. No unguarded
+endpoint found.
 
 ## Tests and results
-Unit — ran tonight, **all pass**: `onboarding-journey.test.js`,
-`onboarding-offer-docx.test.js`, `onboarding-offer-pdf.test.js`,
-`onboarding-offer-template.test.js`, `onboarding-pack.test.js`,
-`onboarding-contract-docx.test.js`, `onboarding-journey-frontend-
-guards.test.js`, `onboarding-frontend-guards.test.js`, `onboarding-
-workflow-guards.test.js`, `onboarding-security.test.js` — **10 suites, 290
-tests, 0 failures** (re-run and counted tonight; see correction below).
 
-**Correction to last night's number**: last night's brief reported this
-batch as "14 suites, 387 tests" and included a `profile-routes.test.js`
-file in the count. That file does not exist anywhere in `backend/tests/`
-(`ls tests/ | grep -i profile` returns nothing) — it was never part of
-this feature's coverage and the real count for these 10 files, re-run
-tonight from scratch, is 290 passing tests. The gap between 290 and 387
-isn't fully explained by the one missing file alone; this audit did not
-try to reverse-engineer which other files the prior count may have folded
-in, and reports only what it personally ran and observed tonight.
+- `node --check`: clean on `onboarding-journey-routes.js`, `onboarding-contract-docx.js`, `onboarding-defaults-routes.js`, `onboarding-pack-routes.js`.
+- Unit — **`backend/tests/onboarding-document-reader.test.js` FAILS** in the
+  weekly full unit run: `Cannot find module '@tesseract.js-data/eng/package.json'`.
+  `@tesseract.js-data/eng` is a declared dependency (`backend/package.json:29`)
+  that is missing from the installed `node_modules` — an environment
+  provisioning gap, not a code regression (the two commits that built this
+  file, `79ab945` "every returned document is read" and `28ab180` "the
+  composed Contract of Employment is read when it comes back", both predate
+  this audit window). Reported here, not fixed — fixing it would require
+  `npm install`, which this audit must not run.
+- Unit — all other onboarding unit tests pass.
+- Integration — `tests/integration/onboarding-journey.itest.js`,
+  `onboarding.itest.js`, `onboarding-pack.itest.js`, `onboarding-defaults.itest.js`,
+  `onboarding-returns.itest.js`, `onboarding-payroll-xero.itest.js`,
+  `onboarding-portal-route.itest.js`, `onboarding-induction.itest.js`: **all
+  pass** (weekly full integration run: 108/109 suites passed overall; the
+  one failure is unrelated — see Professional Development's STATUS.md).
 
-Integration — ran tonight against a local `therapy_scheduler_audit`
-database, **all pass**: `onboarding-journey.itest.js`, `onboarding-
-pack.itest.js`, `onboarding-defaults.itest.js`, `onboarding-
-workflow.itest.js`, `onboarding.itest.js`, `onboarding-portal-
-route.itest.js` — 6 suites, 193 tests, 0 failures.
+## TODO/FIXME
 
-No E2E spec: neither `e2e/tests/portal.spec.js` nor `tutorials.spec.js`
-mentions "offer", "onboarding journey", or "letter of offer". No browser QA
-entry either — `docs/qa/BROWSER_QA_RESULTS.md` has one onboarding row, but
-it covers the employee-facing setup-card/profile flow, not the admin
-journey board or offer-sending.
+None found in `onboarding-journey-routes.js`, `onboarding-contract-docx.js`,
+`onboarding-offer-letter.js`, `onboarding-offer-docx.js`, `onboarding-offer-pdf.js`,
+`onboarding-offer-template.js`, `onboarding-offer-email.js`.
 
-## Open tasks from tracker
-- Stage 1 (todo) — checklist shows "editable preview", "preview/PDF/
-  document look identical" and "Send button" as undone, but the located
-  code already implements all three (`onboarding-journey-routes.js`'s
-  preview/download/email routes, `onboarding-journey.js`'s editable preview
-  and Send button). The tracker checklist looks stale against the code.
-- Stage 2 (todo) — finalise documents into SharePoint + portal default
-  categories; make the employee contract dynamic like the Letter of Offer.
-  `documents/contract/generate` already exists and is said to "mirror the
-  LOO", so this may be further along than the open checklist suggests too.
-- Stage 3 (todo) — no detail recorded.
+## Open tracker tasks — a real disagreement between the tracker's checklist and the code
 
-## Commits in this window
-None — 0 commits since the last audit (2026-12-18); develop hasn't moved.
+- **Stage 1** ("Letter of Offer"): "Add an editable preview on the portal",
+  "Make preview/PDF/document downloads look identical", "Add a Send button
+  that emails the letter", "Test the full flow end to end" are all marked
+  `done: false` in the tracker **despite matching routes already existing**
+  (`.../offer/letter/preview.docx`, `/download`, `/download.pdf`,
+  `/offer/email/draft`, `/offer/email/preview`, `/offer/mark-sent`). This is
+  a task-checklist-vs-code gap, not a feature-stage disagreement (the
+  feature's own tracker stage is `idea` throughout, so it is not
+  overclaiming per the audit's disagreement rule).
+- **Stage 2** ("finalise documents"): "Finalise onboarding documents +
+  SharePoint" `done: false` — **no SharePoint integration code exists
+  anywhere in `backend/` for onboarding; this part is genuinely untouched.**
+  "Check Stage1→Stage2 button flow" `done: false`. "Make the contract
+  dynamic like the Letter of Offer" `done: false` **despite**
+  `onboarding-contract-docx.js` already doing exactly that.
+- **Stage 3**: no detail, no checklist recorded.
+
+## Browser/E2E coverage
+
+`docs/qa/BROWSER_QA_RESULTS.md` (2026-08-01) flow C covered the
+pre-employee onboarding/profile chain from a new therapist's perspective —
+not the owner-side journey board, Letter of Offer, or SharePoint — and is
+now 4+ months old. No E2E spec covers this feature.
 
 ## Disagreement
-The tracker stage (`idea`) and its own checklists understate what exists:
-the backend is fully built, guarded, and unit-tested; the admin journey
-board and Send-button UI are both implemented. What is actually missing is
-the human step the tracker's own next_action asks for — opening the board
-and sending one real test offer — plus any E2E/browser-QA record of that.
-This is the reverse of the usual gap: evidence is *ahead* of the tracker's
-checklist, not behind it.
+
+None at the feature-stage level (tracker stage is `idea` throughout). The
+real gap is the task-checklist-vs-code one described above, which this
+audit reports but does not fix or edit on the tracker.
