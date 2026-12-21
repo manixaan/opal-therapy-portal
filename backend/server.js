@@ -89,6 +89,9 @@ app.set('trust proxy', 1);
 
 app.use(requestContext);
 
+// gzip/brotli: the shell and its scripts were sent uncompressed (response-compression.js).
+app.use(require('./response-compression').responseCompression);
+
 // Security headers — applied before every route.
 // A practical CSP replaces the previously-disabled one. The frontend is a
 // single file with inline scripts, so 'unsafe-inline' is still required for

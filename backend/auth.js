@@ -187,20 +187,19 @@ router.post('/api/auth/login', loginRateLimit, async (req, res) => {
 
       req.session.userId = user.id;
 
-      // Record last login (best-effort)
-      try { await db.recordLogin(user.id); } catch (_) {}
-
-      // Audit log
-      try {
-        await db.logAuditEvent({
+      // Last login and the audit row are independent writes: run them
+      // together (both still awaited, both best-effort as before).
+      await Promise.all([
+        db.recordLogin(user.id).catch(() => {}),
+        db.logAuditEvent({
           actorUserId:    user.id,
           action:         'login_success',
           targetType:     'user',
           targetId:       user.id,
           ipAddress:      req.ip,
           organisationId: user.organisation_id,
-        });
-      } catch (_) {}
+        }).catch(() => {}),
+      ]);
 
       const permissions = getPermissions(user.role, user.permissions || []);
       console.log(`🔐 Login: ${user.email} (${user.role})`);
