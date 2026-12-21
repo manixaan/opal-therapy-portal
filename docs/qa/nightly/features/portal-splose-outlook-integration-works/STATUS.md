@@ -5,7 +5,7 @@
 **Addressed this window:** no — the activity below predates the current
 window; zero commits have touched `backend/`/`frontend/current/` since the
 2026-12-17 audit (develop's HEAD, `b8dbc2e`, is unchanged across the
-2026-12-17, -18, -19 and tonight's audits)
+2026-12-17 through -20 audits and tonight's (2026-12-21))
 **Created (any code exists):** yes, for all four pieces the tracker describes
 
 ## Located

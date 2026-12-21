@@ -8,9 +8,9 @@ All 13 tracker cards are currently at stage `idea` — the labels below come
 entirely from what the code and tests prove, not from the tracker stage.
 
 `develop`'s HEAD (`b8dbc2e`) is unchanged since the 2026-12-17 audit — the
-same commit was audited on 2026-12-17, -18, -19 and tonight (2026-12-20).
-"Addressed this window" below means "since the last real audit
-(2026-12-19)", which for every feature is "no".
+same commit was audited on 2026-12-17 through -20 and tonight (2026-12-21),
+the fifth audit in a row to read it. "Addressed this window" below means
+"since the last real audit (2026-12-20)", which for every feature is "no".
 
 | Folder | Tracker stage | Evidence label | Addressed this window | Start |
 |---|---|---|---|---|
