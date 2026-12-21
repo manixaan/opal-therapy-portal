@@ -1,0 +1,43 @@
+/* time-picker.css — Outlook-style time list (time-picker.js). */
+
+/* The field: a chevron in place of the browser's own clock/picker. */
+input[type="time"][data-time-picker] {
+  padding-right: 30px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8f8c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 9px center !important;
+  background-size: 14px 14px !important;
+  cursor: pointer;
+}
+input[type="time"][data-time-picker]::-webkit-calendar-picker-indicator { display: none; }
+input[type="time"][data-time-picker].tp-open { border-color: var(--accent) !important; }
+
+/* The list. */
+.tp-pop {
+  position: fixed; z-index: 10050;
+  max-height: 228px; overflow-y: auto; overscroll-behavior: contain;
+  padding: 4px;
+  background: var(--panel, #fff); color: var(--ink);
+  border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, .16));
+  font-size: 14px; font-variant-numeric: tabular-nums;
+  scrollbar-width: thin;
+}
+.tp-pop[hidden] { display: none; }
+.tp-pop.tp-in { animation: tp-in 140ms cubic-bezier(.2, .8, .2, 1); }
+.tp-pop.tp-up.tp-in { animation-name: tp-in-up; }
+@keyframes tp-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes tp-in-up { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+.tp-opt {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  height: 36px; padding: 0 12px; border-radius: 6px;
+  cursor: pointer; user-select: none; white-space: nowrap;
+}
+.tp-opt.tp-active { background: var(--panel-soft); }
+.tp-opt[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.tp-opt[aria-selected="true"].tp-active { box-shadow: inset 0 0 0 1px var(--accent); }
+.tp-dur { font-size: 12px; color: var(--muted); font-weight: 400; }
+.tp-opt[aria-selected="true"] .tp-dur { color: inherit; opacity: .8; }
+
+@media (prefers-reduced-motion: reduce) { .tp-pop.tp-in { animation: none; } }

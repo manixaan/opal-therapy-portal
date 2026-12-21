@@ -134,6 +134,8 @@ describe('browser QA fixes', () => {
   test('role-based nav gating is applied with retry (no silent no-op)', () => {
     expect(HTML).toContain('function applyRoleGatingWhenReady(attempt)');
     expect(HTML).toContain('applyNavRoleVisibility(window.APP_USER.role)');
+    // no cap while the shell is still parsing (10 Oct 2026, slow networks)
+    expect(HTML).toContain("if (document.readyState === 'loading' || (attempt || 0) < 40) setTimeout(function () { applyRoleGatingWhenReady(");
     // the old unguarded single-shot call must be gone
     expect(HTML).not.toContain("if (typeof initMasterCalendarAccess === 'function') initMasterCalendarAccess();\n");
   });
@@ -148,8 +150,13 @@ describe('installable web app', () => {
     expect(pages.length).toBeGreaterThanOrEqual(8);
     for (const page of pages) {
       const html = fs.readFileSync(path.join(FRONTEND, page), 'utf8');
-      expect(html).toContain('<link rel="manifest" href="/site.webmanifest" />');
-      expect(html).toContain('<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />');
+      // Opal Assist installs as its own app (2 Nov 2026): its own manifest and
+      // app icon, never the portal's — and never none.
+      const own = page === 'assist.html'
+        ? ['/assist.webmanifest', '/icons/assist-apple-touch.png?v=2']
+        : ['/site.webmanifest', '/icons/apple-touch-icon.png'];
+      expect(html).toContain(`<link rel="manifest" href="${own[0]}" />`);
+      expect(html).toContain(`<link rel="apple-touch-icon" href="${own[1]}" />`);
       expect(html).toContain('<link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />');
       expect(html).toContain('<meta name="theme-color" content="#0f7c6c" />');
     }
@@ -183,21 +190,76 @@ describe('installable web app', () => {
 // ── Compact calendar week view (2026-08-06) ──────────────────────────────────
 describe('compact calendar week view', () => {
   test('hour height is 72px (readable 15-min slots) and coordinate math uses the constant', () => {
-    expect(HTML).toContain('const HOUR_PX = 72;');
+    expect(HTML).toContain('const HOUR_PX_DEFAULT = 72, HOUR_PX_MIN = 36, HOUR_PX_MAX = 216;') // pinch zoom (25 Nov 2026) starts here;
     // No stray hardcoded per-hour math reintroduced alongside the constant
     expect(HTML).not.toMatch(/const HOUR_PX = (48|60)/);
   });
 
-  test('event tiles truncate with ellipsis instead of growing', () => {
+  test('event tiles wrap their title inside the tile instead of truncating or growing', () => {
+    // 14 Nov 2026: Outlook-style — the whole name wraps; the tile clips, never grows.
     const sTitle = HTML.slice(HTML.indexOf('.session .s-title {'), HTML.indexOf('.session .s-title {') + 300);
-    expect(sTitle).toContain('white-space: nowrap');
-    expect(sTitle).toContain('text-overflow: ellipsis');
+    expect(sTitle).toContain('white-space: normal');
+    expect(sTitle).not.toContain('text-overflow: ellipsis');
+    const tile = HTML.slice(HTML.indexOf('  .session {'), HTML.indexOf('  .session {') + 1200);
+    expect(tile).toContain('overflow: hidden;');
   });
 
-  test('tiles render a time range line and duration-aware density classes', () => {
+  test('every day is bookable at any hour (14 Nov 2026)', () => {
+    expect(HTML).toContain(`data-day="sat" onclick="bspSelectDay('sat')"`);
+    expect(HTML).toContain(`data-day="sun" onclick="bspSelectDay('sun')"`);
+    expect(HTML).toContain("const days = ['mon','tue','wed','thu','fri','sat','sun'];"); // drag onto a weekend column
+    expect(HTML).not.toContain("ttl: 'Outside working hours'");
+    expect(HTML).toContain('min="1" max="720" step="1" value="60"');
+    // Owner rule 21 Nov 2026: one appointment is the same day — a range past
+    // midnight is invalid (it used to save on the next day's date).
+    const src = HTML.slice(HTML.indexOf('const MAX_APPT_MIN'));
+    const fnStart = src.indexOf('function _getBspTiming()');
+    const body = src.slice(0, fnStart + src.slice(fnStart).indexOf('\n}\n') + 2);
+    const run = (start, end) => {
+      const field = { 'bsp-start': { value: start }, 'bsp-end': { value: end }, 'bsp-location': { value: '' } };
+      const doc = { querySelector: () => ({ dataset: { day: 'sat' } }), getElementById: (id) => field[id] };
+      return new Function('document', 'DAY_DATES', body + '; return _getBspTiming();')(doc, { sat: '2026-11-14' });
+    };
+    const late = run('22:00', '23:30');
+    expect(late.invalid).toBe('');
+    expect(late.endISO).toBe('2026-11-14T23:30:00+08:00');
+    const overnight = run('23:00', '00:30');
+    expect(overnight.invalid).toMatch(/same day/);
+    expect(overnight.endISO).toBeNull();
+  });
+
+  test('the event detail panel is decluttered (14 Nov 2026)', () => {
+    const fn = HTML.slice(HTML.indexOf('function openBlockDetail(id, opts)'), HTML.indexOf('function bdClientNames(s)'));
+    expect(fn).not.toContain('Billable · full rate');
+    expect(fn).not.toContain('No fixed location required');
+    expect(fn).not.toContain("'Splose resource'");
+    expect(fn).not.toContain("'Patient ID'");
+    expect(fn).not.toContain('class="section-head" style="margin:0;">Client<');
+    expect(fn).not.toContain('class="section-head" style="margin:0;">Location<');
+    expect(fn).not.toContain('invoicingDecorateDetail(s)');
+    expect(fn).toContain('__bdLocationRows(rows, s, id);'); // the location itself stays
+  });
+
+  // 19 Nov 2026 — owner's call: session type first, then the client.
+  test('tile titles read type first: "Client Appointment - Name"', () => {
+    expect(HTML).toContain('function typeFirstTitle(title)');
+    expect(HTML).toContain(': escapeHtml(typeFirstTitle(opts.title));');
+    expect(HTML).not.toContain('nameFirstTitle');
+    const src = ['_ACTIVITY_WORD_RE', '_PERSON_NAME_RE'].map(n => HTML.match(new RegExp('const ' + n + ' = .*;'))[0]).join('\n')
+      + '\n' + HTML.match(/function typeFirstTitle\(title\) \{[\s\S]*?\n\}/)[0];
+    const typeFirstTitle = new Function(src + '\nreturn typeFirstTitle;')();
+    expect(typeFirstTitle('Stephen Brown - Client Appointment')).toBe('Client Appointment - Stephen Brown');
+    expect(typeFirstTitle('Client Appointment - Stephen Brown')).toBe('Client Appointment - Stephen Brown');
+    expect(typeFirstTitle('Travel Perth to Cunderdin')).toBe('Travel Perth to Cunderdin');
+    expect(typeFirstTitle('Catch up with Hui Hui')).toBe('Catch up with Hui Hui');
+  });
+
+  test('tiles keep a hidden time span and duration-aware density classes', () => {
+    // The time is not shown on tiles (14 Nov 2026) — tooltip + detail panel
+    // carry it; the span stays so move/resize keep the tooltip current.
     expect(HTML).toContain('class="s-time"');
+    expect(HTML).toContain('.session .s-time { display: none; }');
     expect(HTML).toContain('function applySessionDensity(el, durationMin)');
-    expect(HTML).toContain(".session.s-compact .s-time { display: block; order: -1;"); // short events: time first
     // resize paths refresh density so a stretched tile regains its time line
     expect(HTML.match(/applySessionDensity\(/g).length).toBeGreaterThanOrEqual(4);
   });
@@ -238,7 +300,7 @@ describe('role-based navigation (RBAC)', () => {
     // management console to whoever holds onboarding.view and the person's own
     // onboarding to everyone else, so hiding it from a therapist would hide
     // their own paperwork from them.
-    expect(HTML).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding'] }");
+    expect(HTML).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] }");
     expect(HTML).toContain("read_only: { primary: ['profile', 'calendar', 'resources', 'onboarding'] }");
     // A pre-employee gets exactly one tab, and the entry must exist:
     // navAllowedTabs falls back to the THERAPIST config for an unknown role.
@@ -246,8 +308,10 @@ describe('role-based navigation (RBAC)', () => {
     expect(HTML).toContain("['Practice Management', ['waitlist', 'contacts', 'activity', 'billing', 'ndis', 'dormant']]");
     // Resource Hub R2 promoted 'resources' into the owner's primary nav
     expect(HTML).toContain("primary: ['profile', 'calendar', 'casenotes', 'resources']");
-    // Support Tickets (2026-08-09) joined the owner Business group
-    expect(HTML).toContain("['Business', ['accounting', 'settings', 'support']]");
+    // Support Tickets (2026-08-09) joined the owner Business group; Invoicing
+    // (2026-09-29) sits beside Finance and is also permission-gated (manage_billing).
+    expect(HTML).toContain("['Business', ['finance', 'invoicing', 'accounting', 'settings', 'support']]");
+    expect(HTML).toContain("invoicing: 'manage_billing'");
     // admin gets a Travel menu only — no business/practice groups
     const roleNav = HTML.indexOf('var ROLE_NAV = {');
     expect(roleNav).toBeGreaterThan(-1);
@@ -255,6 +319,7 @@ describe('role-based navigation (RBAC)', () => {
     expect(adminCfg).toContain("label: 'Menu'");
     expect(adminCfg).not.toContain('accounting');
     expect(adminCfg).not.toContain('billing');
+    expect(adminCfg).not.toContain('invoicing');
   });
 
   test('switch-time guard blocks unpermitted tabs and lands on Calendar', () => {
@@ -392,24 +457,24 @@ describe('resource hub v1', () => {
   const view = () => HTML.slice(HTML.indexOf('<section class="view" id="view-resources">'),
                                 HTML.indexOf('<!-- ============ ACCOUNTING TAB'));
 
-  test('two live areas; Therapy Store deliberately parked as Coming soon', () => {
+  test('one live area; Therapy Store deliberately parked as Coming soon; AI Resource Studio removed', () => {
     // PRODUCT DECISION 2026-08-09 (Antony): the Therapy Store is parked. The
     // store sub-tab is disabled with a "Coming soon" chip and rhSwitch quietly
     // refuses 'store'. This is UI parking only — the store panel markup, the
     // store/purchase JS and the admin Purchasing queue all remain intact.
     const v = view();
     expect(v).toContain('>Hub</button>'); // R2: the Library panel became the full Hub
-    expect(v).toContain('>AI Resource Studio</button>');
+    // AI Resource Studio removed (19 Oct 2026, Antony): no tab, panel or route.
+    expect(v).not.toContain('AI Resource Studio');
+    expect(v).not.toContain('data-rh="ai"');
     expect(v).toContain('Therapy Store &amp; Purchase Requests<span class="rh-soon">Coming soon</span></button>');
     // Store tab is non-interactive: disabled + aria-disabled, no onclick
     expect(v).toMatch(/data-rh="store"[^>]*\bdisabled\b/);
     expect(v).toMatch(/data-rh="store"[^>]*aria-disabled="true"/);
     expect(v).not.toMatch(/data-rh="store"[^>]*onclick/);
-    // The other two tabs remain enabled and clickable
+    // The Hub tab remains enabled and clickable
     expect(v).toMatch(/data-rh="shared"[^>]*onclick="rhSwitch\('shared'\)"/);
-    expect(v).toMatch(/data-rh="ai"[^>]*onclick="rhSwitch\('ai'\)"/);
     expect(v).not.toMatch(/data-rh="shared"[^>]*\bdisabled\b/);
-    expect(v).not.toMatch(/data-rh="ai"[^>]*\bdisabled\b/);
     // Programmatic guard: rhSwitch('store') is a quiet no-op
     expect(HTML).toContain("if (area === 'store') return;");
   });
@@ -430,12 +495,9 @@ describe('resource hub v1', () => {
     expect(HTML).toContain('function rhToggleKitStep(kitKey, idx, on)');
   });
 
-  test('AI studio is a local draft workspace — no provider call exists', () => {
-    const v = view();
-    expect(v).toContain('AI generation is not enabled yet');
-    expect(v).toContain('Do not include client-identifying or sensitive clinical information.');
-    expect(v).toContain('>Create manual draft</button>');
-    expect(HTML).toContain("fetch('/api/resources/ai-drafts/config'");
+  test('AI Resource Studio is gone — no drafts endpoint or loader is referenced', () => {
+    expect(HTML).not.toContain('/api/resources/ai-drafts');
+    expect(HTML).not.toContain('function rhLoadDrafts');
     expect(HTML).not.toMatch(/fetch\(['"][^'"]*\/api\/(ai|generate|llm)\b/i);
   });
 
@@ -503,12 +565,14 @@ describe('calendar workspace redesign', () => {
 
   test('week view shows the full Mon-Sun week by default; Settings can hide weekends', () => {
     expect(HTML).toContain('var showWeekends = s.showWeekends !== false; // full Mon-Sun week by default');
-    expect(HTML).toContain('.cal-col[data-day="sat"], .cal-col[data-day="sun"] { background: #fbfaf7; }');
+    // Weekends look the same as weekdays (owner, 4 Dec 2026): no tint on the columns or headers.
+    expect(HTML).not.toMatch(/\.cal-(col|head)\[data-day="(sat|sun)"\][^{]*\{[^}]*background/);
     expect(HTML).toContain('Display Saturday and Sunday in week view'); // setting still there
   });
 
   test('settings load at boot with a parse-order retry (no silent no-op)', () => {
     expect(HTML).toContain('function loadSettingsWhenReady(attempt)');
+    expect(HTML).toContain("if (document.readyState === 'loading' || (attempt || 0) < 40) setTimeout(function () { loadSettingsWhenReady(");
     // the old unguarded single-shot call must be gone
     expect(HTML).not.toContain("if (typeof loadUserSettings === 'function') loadUserSettings();\n");
   });
@@ -563,12 +627,30 @@ describe('calendar drag-selection coordinate fix', () => {
     expect(HTML).toContain('function calMinutesToY(minutesOfDay)');
     const fn = HTML.slice(HTML.indexOf('function calYToMinutes'), HTML.indexOf('function calYToMinutes') + 400);
     expect(fn).toContain('/ HOUR_PX) * 60 + START_H * 60');
-    expect(fn).toContain('SLOT_SNAP_MIN) * SLOT_SNAP_MIN');
+    expect(fn).toContain('calSnapMin(raw)');
     expect(fn).toContain('Math.min(END_H * 60'); // clamped to the visible range
+    // One 15-minute grid for every gesture: create, move, resize (2 Oct 2026).
+    expect(HTML).toContain('return Math.round(minutes / SLOT_SNAP_MIN) * SLOT_SNAP_MIN;');
+    expect(HTML).toContain('Math.min(END_H * 60 - drag.durationMin, calSnapMin(rawMinutes))');
+    expect(HTML).toContain('let target = calSnapMin(resize.origStartMin + dMin);');
+    expect(HTML).toContain('let targetEnd = calSnapMin(resize.origStartMin + resize.origDurMin + dMin);');
+    expect(HTML).not.toMatch(/Math\.round\([^)]*\/ ?(15|SNAP)\) \* (15|SNAP)/);
   });
 
   test('pointer paths and the ghost block all consume the shared helpers', () => {
-    expect(HTML).toContain('const startMinutes = calYToMinutes(col, e.clientY);');
+    // A click books the slot it is in (floor); drag ends still round (30 Sep 2026).
+    expect(HTML).toContain("const startMinutes = calYToMinutes(col, e.clientY, 'floor');");
+    // With the booking panel open the week grid stays live above the backdrop,
+    // and re-picking a time keeps the form (30 Sep 2026: a drag hit the backdrop,
+    // closed the panel and wiped the blue preview).
+    expect(HTML).toContain('body.bsp-open #cal-grid { position: relative; z-index: 1091; }');
+    // The grid callers say so themselves (10 Oct 2026): keepState injected on a
+    // copy inside openBookingPanel was invisible to booking-route.js's open
+    // hook, which then reset the chosen address to the client's first one.
+    expect(HTML).toContain('openBookingPanel({ day: pending.day, date, startH, startM, endH: Math.floor(endMin / 60), endM: endMin % 60, keepState: _bspOpen });');
+    expect(HTML).toContain('openBookingPanel({ day: dragState.day, date: _dragDate, startH: _dragStartH, startM: _dragStartM, endH: _dragEndH, endM: _dragEndM, keepState: _bspOpen, fromDrag: true });');
+    expect(HTML).not.toMatch(/opts = Object\.assign\(\{\}, opts, \{ keepState: true \}\)/);
+    expect(HTML).toContain("document.body.classList.remove('bsp-open');");
     expect(HTML).toContain('const yPos = calMinutesToY(startMinutes);');
     expect(HTML).toContain('const hover = calYToMinutes(col, pointerClientY);');
     expect(HTML).toContain("dragState.block.style.top    = `${calMinutesToY(selStart)}px`;");
@@ -578,7 +660,7 @@ describe('calendar drag-selection coordinate fix', () => {
   });
 
   test('upward drags produce the reversed range from the anchor slot', () => {
-    expect(HTML).toContain('dragState.anchorMinutes = _calDragPending.startMinutes;');
+    expect(HTML).toContain('dragState.anchorMinutes = _calDragPending.dragAnchorMinutes;');
     expect(HTML).toContain('let selStart = Math.min(anchor, hover);');
     expect(HTML).toContain('let selEnd   = Math.max(anchor, hover);');
   });
@@ -623,8 +705,11 @@ describe('calendar clean status indicators', () => {
   });
 
   test('short events keep a minimum height and never spill', () => {
-    expect(HTML).toContain('min-height: 8px;'); // floors lowered so short tiles never eat the 4px gap
-    expect(HTML).toContain('.session.s-compact .s-title { flex: 1; min-width: 0; }');
+    // 21 Nov 2026 (C-17): the floor is in sessionTileHeight(), not CSS — a fixed
+    // 8px drew 5- and 10-min tiles the same and overlapped the next slot.
+    // Stage 3 tile anatomy (§7.8): compact tiles keep the 11 px title and 6 px insets.
+    expect(HTML).toContain('.session.s-compact { padding: 0 6px; line-height: 1.2; min-height: 0; }');
+    expect(HTML).toContain('return Math.max(px - 4, Math.min(px - 1, 8));');
   });
 
   test('booking-panel preview state survives the legacy-handler removal', () => {
@@ -768,7 +853,7 @@ describe('scheduler ui refinement', () => {
 // ── Calendar polish: separation + title recovery (2026-08-07) ────────────────
 describe('calendar polish', () => {
   test('back-to-back events carry a real 4px separation gap', () => {
-    expect(HTML).toContain('* HOUR_PX - 4)');
+    expect(HTML).toContain('const px = min / 60 * HOUR_PX;\n  return Math.max(px - 4,'); // sessionTileHeight
     expect(HTML).not.toContain('* HOUR_PX - 2)');
     expect(HTML).not.toContain('box-shadow: 0 2px 0 0 var(--bg');
   });
@@ -836,8 +921,8 @@ describe('master scheduler phase 1', () => {
   const SCHED_CSS = fs.readFileSync(path.join(FRONTEND, 'scheduler.css'), 'utf8');
 
   test('scheduler assets are linked and the root container exists', () => {
-    expect(HTML).toContain('<link rel="stylesheet" href="/scheduler.css?v=p9" />');
-    expect(HTML).toContain('<script src="/scheduler.js?v=p9" defer></script>');
+    expect(HTML).toContain('<link rel="stylesheet" href="/scheduler.css?v=p10" />');
+    expect(HTML).toContain('<script src="/scheduler.js?v=p12" defer></script>');
     expect(HTML).toContain('id="scheduler-root"');
   });
 
@@ -888,17 +973,223 @@ describe('grouped booking-type picker', () => {
   test('billable + non-billable sections with collapsible groups', () => {
     expect(HTML).toContain('class="bk-section-label">Billable<');
     expect(HTML).toContain('>Non-billable<');
-    for (const g of ['Direct services', 'Requested reports', 'Non-face-to-face', 'Provider travel']) {
+    for (const g of ['Direct services', 'Telehealth', 'NDIA Requested Reports', 'Non-face-to-face']) {
       expect(HTML).toContain('<summary>' + g + '</summary>');
     }
-    for (const leaf of ['Therapy session', 'Assessment session', 'Initial assessment consultation',
-      'FCA', 'AT report', 'Progress report', 'Case noting', 'Resource preparation',
-      'Telehealth', 'Professional development', 'Supervision', 'Lunch']) {
+    // Provider travel is not a booking type (4 Oct 2026): travel comes from
+    // the day's physical appointments and is moved on the calendar.
+    expect(HTML).not.toContain('<summary>Provider travel</summary>');
+    for (const leaf of ['Assessment Session', 'Initial Assessment / Consultation',
+      'MDT Meeting', 'Telehealth Therapy Session', 'Therapy Session',
+      'Functional Capacity Assessment (FCA)', 'Assistive Technology (AT)', 'Progress Report', 'Support Letter',
+      'Case Noting', 'Resource Preparation', 'Emails', 'Phone Calls',
+      'Professional development', 'Supervision', 'Lunch']) {
       expect(HTML).toContain('>' + leaf + '</button>');
     }
-    expect(HTML).toContain('Bill up to 30 minutes each way');
+    // No "– Early Intervention Under 9" copy of each type, and no Early
+    // Intervention switch either: age decides at invoicing (7 Dec 2026). MDU is gone.
+    expect(HTML).not.toContain('Early Intervention Under 9</button>');
+    expect(HTML).not.toContain('>MDU Meeting<');
+    expect(HTML).not.toContain('id="bk-ei-toggle"');
+    // Telehealth is its own group; reports are "NDIA Requested Reports" (3 Dec 2026).
+    expect(HTML).toContain('<summary>Telehealth</summary>');
+    expect(HTML).toContain('<summary>NDIA Requested Reports</summary>');
+    expect(HTML).not.toContain('<summary>Requested reports</summary>');
+    const tele = HTML.indexOf('id="bk-telehealth-services"');
+    expect(HTML.indexOf("data-leaf=\"telehealth\"", tele)).toBeGreaterThan(tele);
+    expect(HTML.slice(HTML.indexOf('id="bk-direct-services"'), tele)).not.toContain('data-leaf="telehealth"');
+    expect(HTML).not.toContain('toggleBookingEarlyIntervention');
+    // Picking a client shows "Early intervention" / "DOB unknown" from the age rule.
+    expect(HTML).toContain('bookingEiIndicate(p, card);');
+    const ind = HTML.slice(HTML.indexOf('function bookingEiIndicate'), HTML.indexOf('function bookingIsEarlyIntervention'));
+    expect(ind).toContain("'/api/early-intervention/clients/'");
+    expect(ind).toContain("'Early intervention' : 'DOB unknown'");
+    // A booking never carries the old flag.
+    expect(HTML).toContain("function bookingEiFields() { return {}; }");
     expect(HTML).toContain('function selectBookingLeaf');
     expect(HTML).toContain('selectBookingCat(leaf.cat)'); // rides the existing category plumbing
+  });
+
+  test('Swap type changes the same event in place, and early intervention is a per-client override (7 Dec 2026)', () => {
+    const start = HTML.indexOf('var BD_SWAP_KINDS');
+    const body = HTML.slice(start, HTML.indexOf('async function __bspFinishSwap', start));
+    // A dropdown of the plain Smart Booking types → Confirm → the server swaps THIS event.
+    expect(body).toContain('id="bd-swap-kind"');
+    expect(body).toContain('>Confirm</button>');
+    expect(body).toContain('/swap-type`');
+    for (const g of ['Direct services', 'Telehealth', 'NDIA Requested Reports', 'Non-face-to-face', 'Non-billable']) {
+      expect(body).toContain("'" + g + "'");
+    }
+    // Never Smart Booking, never a new appointment, never the old EI switch.
+    expect(body).not.toContain('openPrefilled');
+    expect(body).not.toContain('__bspSwap');
+    expect(body).not.toContain('setBookingEarlyIntervention');
+    expect(body).not.toContain('bd-swap-ei');
+    expect(body).not.toMatch(/method: 'DELETE'/);
+    expect(body).not.toContain("'/api/outlook/events'");
+    // Early intervention: a tick per client → "Confirm the change" → stored on the event.
+    expect(body).toContain('Confirm the change');
+    expect(body).toContain('/early-intervention`');
+    expect(body).toContain("method: 'PUT'");
+    expect(HTML).toContain('if (document.getElementById(\'bd-ei-row\')) bdLoadEi(id);');
+  });
+
+  test('client rules: required for direct services and reports, optional for non-face-to-face', () => {
+    const start = HTML.indexOf('var BOOKING_LEAVES = {');
+    const leaves = HTML.slice(start, HTML.indexOf('\n};', start));
+    const rule = (id) => (leaves.match(new RegExp("'" + id + "':\\s*\\{[^}]*client: '(\\w+)'")) || [])[1];
+    expect(rule('mdu')).toBeUndefined();
+    for (const id of ['assessment', 'assessment-ei', 'initial', 'initial-ei', 'mdt', 'telehealth', 'telehealth-ei', 'therapy', 'therapy-ei',
+      'fca', 'at-report', 'progress-report', 'support-letter']) expect(rule(id)).toBe('required');
+    for (const id of ['case-noting', 'resource-prep', 'emails', 'phone-calls']) expect(rule(id)).toBe('optional');
+    for (const id of ['pd', 'supervision', 'lunch']) expect(rule(id)).toBe('none');
+    // Each non-face-to-face leaf names itself — none rides the case-noting form.
+    expect(leaves).toContain("'resource-prep':   { cat: 'custom'");
+    expect(leaves).toContain("'case-noting':     { cat: 'custom'");
+    // The panel enforces it before anything is sent; the server checks again.
+    expect(HTML).toContain("if (rule === 'required' && !bookingClientFor())");
+    expect(HTML).toContain('id="bk-client-none"');
+  });
+
+  test('one click, one booking', () => {
+    const start = HTML.indexOf('async function createBookingNow()');
+    const body = HTML.slice(start, HTML.indexOf('/* ---------- Step 4', start));
+    expect(body).toContain('if (BOOKING_STATE.submitting) return;');
+    expect(body).toContain('BOOKING_STATE.requestId = newBookingRequestId();');
+    // Q-02 (21 Nov 2026): the id is kept while the form is unchanged, so a
+    // retry after a lost answer is deduped; an edit or a save replaces it.
+    expect(body).toContain('if (!BOOKING_STATE.requestId || BOOKING_STATE.requestFp !== _fp) {');
+    expect(body).not.toContain('BOOKING_STATE.requestId = null;');
+    expect(HTML).toMatch(/function resetWizard\(\) \{\s+\/\/ Saved[^\n]*\n\s+BOOKING_STATE\.requestId = null;/);
+    // A create with no answer says it may have saved — never "not saved".
+    expect(HTML).toContain("showToast('May not have saved', BOOKING_UNKNOWN_MSG, 'warn');");
+    expect(HTML).not.toContain("showToast('Appointment not saved', oErr.message || 'network error', 'warn');");
+    // Q-03: an HTML error page is read as no body, never a parser error.
+    expect(HTML).not.toContain('const oResult = await oResp.json();');
+    // Q-04: one dirty-tracking listener, however often the panel opens.
+    expect(HTML).toContain("addEventListener('input', _bspMarkDirty);");
+    expect(HTML).not.toContain("addEventListener('input', () => { _bspDirty = true; }");
+    expect(body).toMatch(/if \(btn\) btn\.disabled = true;\s+try \{\s+await confirmBooking\(\);/);
+    // Both save paths send the request id the server dedupes on.
+    expect((HTML.match(/requestId: BOOKING_STATE\.requestId/g) || []).length).toBe(2);
+    // A new booking starts clean — no title or type from the last one.
+    expect(HTML).toMatch(/function resetWizard\(\) \{[\s\S]{0,600}BOOKING_STATE\.serviceType = null;[\s\S]{0,600}'custom-name'/);
+  });
+
+  test('a new booking remembers nothing from the last one', () => {
+    const start = HTML.indexOf('function resetWizard() {');
+    const body = HTML.slice(start, HTML.indexOf('\n}\n', start));
+    // No client (the stored one came back through getSelectedPatient's fallback),
+    // no case, no travel chain, no location, and no booking type pre-picked.
+    for (const s of ['BOOKING_STATE.selectedPatient = null;', 'BOOKING_STATE.selectedCaseId = null;',
+      'BOOKING_STATE.chainAfter = null;', "_loc.value = ''", '_uns.checked = false', 'selectBookingCat(null);']) {
+      expect(body).toContain(s);
+    }
+    expect(body).not.toContain("selectBookingCat('client')");
+    // Create needs a booking type — never a silent "therapy" default.
+    expect(HTML).toContain('if (!cat || !currentBookingLeaf()) {');
+    // A fresh panel is for your own calendar, at 9:00 for an hour, no day picked.
+    // No "Booking for" picker: your own calendar, unless the Scheduling
+    // Assistant handed over a therapist (shown read-only).
+    expect(HTML).toMatch(/if \(!opts\.keepState\) \{\s+_bspHandoffTherapistId = opts\.forTherapistId \|\| null;\s+_bspSelectedTherapist = null;/);
+    const strip = HTML.slice(HTML.indexOf('function renderBspTherapistStrip() {'), HTML.indexOf('function selectBspTherapist('));
+    expect(strip).toContain("if (!_bspSelectedTherapist) { strip.style.display = 'none';");
+    expect(strip).not.toContain('bsp-t-chip');
+    expect(strip).not.toContain('<select');
+    expect(HTML).toMatch(/No slot clicked — a fresh form[\s\S]{0,200}startEl\.value = '09:00'[\s\S]{0,200}\.bsp-day-chip\.active/);
+    // Add-a-stop and Book Another pick no booking type for the therapist.
+    const TRAVEL = require('fs').readFileSync(require('path').join(__dirname, '../../frontend/current/travel.js'), 'utf8');
+    expect(TRAVEL).not.toContain('firstClientLeaf');
+  });
+
+  // 19 Nov 2026 — leaving the address field fills the route line / MMM zone
+  // above the button; inside the scrolling form it dropped ~116 px mid-click
+  // and the release landed on text. It is pinned in a footer now.
+  test('Create appointment is pinned in a footer outside the scrolling booking form', () => {
+    const init = HTML.slice(HTML.indexOf('function initBookingPanel() {'), HTML.indexOf('function openBookingPanel('));
+    expect(init).toContain("foot.id = 'bsp-footer';");
+    expect(init).toMatch(/closest\('\.step-actions'\)/);
+    expect(init).toContain('panel.appendChild(foot);');
+    expect(HTML).toMatch(/\.bsp-footer \{\s*flex-shrink: 0;/);
+    expect(HTML).toMatch(/\.bsp-footer #create-booking-btn \{ user-select: none;/);
+  });
+
+  test('a move that can happen applies at once — only a blocked move opens the review', () => {
+    const src = HTML.slice(HTML.indexOf('function openMoveImpact('), HTML.indexOf('function closeImpactModal()'));
+    const run = (impact) => {
+      const calls = { commit: 0, toasts: [], modal: false, notes: [] };
+      const doc = { getElementById: () => ({ style: {}, classList: { add: () => { calls.modal = true; } }, set textContent(v) {}, set innerHTML(v) {}, set className(v) {} }) };
+      const fn = new Function('SESSIONS', 'commitMove', 'showToast', 'document', 'window', 'TYPE_LABEL', 'DAY_LABEL', 'fmtTime', 'fmtMin', 'sessionKindLabel',
+        'var escapeHtml = (v) => String(v); var pendingMove, drag; var __commit = commitMove; commitMove = function () { __commit(pendingMove); };' + src + '; return openMoveImpact;');
+      const open = fn({ s1: { day: 'thu', startH: 20, startM: 0, endH: 20, endM: 19, type: 'therapy' } },
+        (pm) => { calls.commit++; calls.notes.push(pm && pm.notes); }, (t, sub) => calls.toasts.push([t, sub]), doc, {}, {}, {}, () => '', () => '', () => 'Therapy Session');
+      open('s1', 'thu', 1200, 30, impact);
+      return calls;
+    };
+    const warn = run({ verdict: 'warn', impacts: [{ sev: 'warn', ttl: 'Outside working hours', sub: '…' }] });
+    expect([warn.commit, warn.modal]).toEqual([1, false]);
+    // 21 Nov 2026 (audit U-13): no "Moved" before the server has it — the
+    // notes ride on the move and the save's own toast carries them.
+    expect(warn.toasts).toEqual([]);
+    expect(warn.notes[0]).toEqual(['Outside working hours']);
+    expect(run({ verdict: 'ok', impacts: [] })).toMatchObject({ commit: 1, modal: false });
+    const blocked = run({ verdict: 'blocker', impacts: [{ sev: 'blocker', ttl: 'Overlaps 8:00pm', sub: '…' }] });
+    expect([blocked.commit, blocked.modal]).toEqual([0, true]);
+  });
+
+  test('the proposed block shows the client picked now, not the first one it drew', () => {
+    expect(HTML).toContain('function refreshProposedClientLabel()');
+    // A card click and "No client" both relabel the proposal.
+    expect((HTML.match(/refreshProposedClientLabel\(\);/g) || []).length).toBeGreaterThanOrEqual(2);
+    const label = HTML.slice(HTML.indexOf('function _proposedClientName()'), HTML.indexOf('function renderCalendarPreviewBlocks('));
+    const fn = new Function('getSelectedPatient', 'calProposedLabel', 'document', label + '; return { name: _proposedClientName, refresh: refreshProposedClientLabel };');
+    let picked = { first: 'Noah', last: 'Mathew' };
+    const block = { dataset: { startMin: '1020', durationMin: '60' }, innerHTML: '' };
+    const api = fn(() => picked, (st, dur, who) => st + '/' + dur + '/' + who, { querySelectorAll: () => [block] });
+    api.refresh();
+    expect(block.innerHTML).toBe('1020/60/Noah Mathew');
+    picked = { first: 'Tiffany', last: 'Marchese' };
+    api.refresh();
+    expect(block.innerHTML).toBe('1020/60/Tiffany Marchese');
+    // Only the booking panel's own client list counts as "selected".
+    expect(HTML).toContain("document.querySelector('#patient-list .patient-card.selected')");
+  });
+
+  test('direct services map to Splose services without showing billing codes', () => {
+    expect(HTML).toContain('function directLeafForService(title)');
+    expect(HTML).toContain('refreshDirectServiceAvailability()');
+    // Live Splose names never become button labels.
+    const start = HTML.indexOf('async function loadSploseServices()');
+    const body = HTML.slice(start, HTML.indexOf('function refreshDirectServiceAvailability', start));
+    expect(body).not.toContain('box.innerHTML');
+    // Splose names map to the right leaf; Early Intervention never lands on the plain one.
+    const fnSrc = HTML.slice(HTML.indexOf('function directLeafForService(title)'), HTML.indexOf('/* Fill each direct-service leaf'));
+    const directLeafForService = new Function(fnSrc + '; return directLeafForService;')();
+    expect(directLeafForService('Therapy Session (Early Intervention - Under 9) (Occupational Therapy)')).toBe('therapy-ei');
+    expect(directLeafForService('Therapy Session (Occupational Therapy)')).toBe('therapy');
+    expect(directLeafForService('Telehealth Therapy Session (Under 9)')).toBe('telehealth-ei');
+    expect(directLeafForService('Telehealth Session')).toBe('telehealth');
+    expect(directLeafForService('Initial Assessment / Consultation')).toBe('initial');
+    expect(directLeafForService('Initial Assessment - Early Intervention')).toBe('initial-ei');
+    expect(directLeafForService('Assessment Session')).toBe('assessment');
+    expect(directLeafForService('MDT Meeting')).toBe('mdt');
+    expect(directLeafForService('MDU Meeting')).toBe('mdt');
+    expect(directLeafForService('Provider Travel')).toBeNull();
+  });
+
+  test('a non-client booking is classified by its leaf and shows once', () => {
+    const start = HTML.indexOf('async function confirmBooking()');
+    const body = HTML.slice(start, HTML.indexOf('// ── Client session path', start));
+    // Resource preparation is a support activity, not Admin / Case noting.
+    expect(body).toContain("'resource-prep': ['Report Writing', 'report']");
+    expect(body).toContain('categories: [outlookCategory]');
+    expect(body).toContain('type: tileType');
+    expect(body).not.toContain("type: 'admin'");
+    // The optimistic tile carries the saved row and the Outlook stamp, so the
+    // reload's __clearOutlookTiles sweep replaces it instead of duplicating it.
+    expect(body).toContain('dbId: newDbId, outlookId');
+    expect(body).toContain('SESSIONS[_optId].outlookSynced = true');
+    expect(body).toContain("dataset.outlookTile = '1'");
   });
 });
 
@@ -974,7 +1265,7 @@ describe('master scheduler phase 3 finder', () => {
   test('view-calendar and schedule actions integrate with existing surfaces', () => {
     expect(SCHED_JS).toContain('sm-cand');       // candidate cards drive the matrix selection
     expect(SCHED_JS).toContain('jumpToMinute');  // picking a result scrolls + flashes the row
-    expect(SCHED_JS).toContain('selectBspTherapist');
+    expect(SCHED_JS).toContain('openBookingPanel(tid ? { forTherapistId: tid } : {})'); // hands the therapist to the panel
     expect(SCHED_JS).toContain('sch-req-slot'); // requested slot emphasised on the time scale
   });
 
@@ -1178,11 +1469,11 @@ describe('free-time gap overlay removed', () => {
   });
 
   test('travel-leg indicators still render on the calendar', () => {
-    expect(TRAVEL).toContain("el.className = 'travel-overlay ' + seg.kind;");
+    expect(TRAVEL).toContain("el.className = 'travel-overlay ' + seg.kind + (seg.moved ? ' moved' : '') + (seg.tight ? ' tight' : '');");
     expect(TRAVEL).toContain('function renderSegmentOverlay');
     expect(TRAVEL).toContain('openTravelPanel(seg)');
     // the shell still loads the module that draws them, ahead of reports.js
-    expect(HTML).toContain('<script src="/travel.js?v=1" defer></script>');
+    expect(HTML).toMatch(/<script src="\/travel\.js\?v=\d+" defer><\/script>/);
     expect(HTML.indexOf('/travel.js?v=')).toBeLessThan(HTML.indexOf('/reports.js?v='));
   });
 
@@ -1256,7 +1547,7 @@ describe('support popup', () => {
   const SP_CSS = fs.readFileSync(path.join(FRONTEND, 'supportpop.css'), 'utf8');
 
   test('assets are linked next to the Opa assets', () => {
-    expect(HTML).toContain('<link rel="stylesheet" href="/supportpop.css?v=1" />');
+    expect(HTML).toContain('<link rel="stylesheet" href="/supportpop.css?v=2" />');
     expect(HTML).toContain('<script src="/supportpop.js?v=1" defer></script>');
   });
 
@@ -1370,8 +1661,8 @@ describe('case notes review surface', () => {
   const CN_CODE = CN_JS.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
 
   test('assets are linked next to the other extracted asset pairs', () => {
-    expect(HTML).toContain('<link rel="stylesheet" href="/casenotes.css?v=1" />');
-    expect(HTML).toContain('<script src="/casenotes.js?v=1" defer></script>');
+    expect(HTML).toContain('<link rel="stylesheet" href="/casenotes.css?v=4" />');
+    expect(HTML).toContain('<script src="/casenotes.js?v=6" defer></script>');
   });
 
   test('nav tab + view mount exist and are wired the same way as other tabs', () => {
@@ -1384,7 +1675,7 @@ describe('case notes review surface', () => {
   test('ROLE_NAV gives Case Notes to treating clinicians only (therapist + owner)', () => {
     const nav = HTML.slice(HTML.indexOf('var ROLE_NAV = {'), HTML.indexOf('var ACCESS_DENIED_MESSAGE'));
     expect(nav).toContain("owner: {\n    primary: ['profile', 'calendar', 'casenotes', 'resources'],");
-    expect(nav).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding'] },");
+    expect(nav).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] },");
     // non-clinical admin and read_only must NOT get it. (Admin's primary
     // list gained 'resources' for the R2 hub + induction — a deliberate
     // change; the invariant guarded HERE is casenotes access, not the
@@ -1417,17 +1708,20 @@ describe('case notes review surface', () => {
     for (const p of paths) expect(p.startsWith('/api/mobile/case-note-drafts')).toBe(true);
   });
 
-  test('only noteBody and plan are editable — metadata never sits in a field', () => {
-    // the PATCH body is exactly the two editable fields
+  test('only the note is editable — metadata never sits in a field', () => {
+    // the PATCH body is the note, with the stored plan carried unchanged
     expect(CN_JS).toContain('var sent = { noteBody: noteBody, plan: cnNormalisePlan(S.edits.plan) };');
     expect(CN_JS).toContain("await api(draftPath(S.draft.id), { method: 'PATCH', body: sent });");
     expect(CN_JS).toContain("S.edits = draft\n      ? { noteBody: draft.noteBody == null ? '' : String(draft.noteBody), plan: (draft.plan || []).map(String) }");
 
-    // every <textarea>/<input> built by this file is a note or a plan row
+    // the one <textarea> built by this file is the note — Identify, Session
+    // details and Plan are sections of it, not separate fields or panels
     const fields = CN_CODE.match(/<(textarea|input)[^>]*/g) || [];
-    expect(fields.length).toBeGreaterThan(0);
+    expect(fields.length).toBe(1);
+    expect(CN_CODE).not.toContain('Generated sections as stored');
+    expect(CN_CODE).not.toContain('data-cn="plan-add"');
     for (const f of fields) {
-      expect(f).toMatch(/data-cn-input="(note|plan)"/);
+      expect(f).toMatch(/data-cn-input="note"/);
       for (const banned of ['clientName', 'clientAddress', 'serviceLine', 'sessionDateLabel', 'identify', 'sessionDetails', 'transcript']) {
         expect(f).not.toContain(banned);
       }
@@ -1438,9 +1732,20 @@ describe('case notes review surface', () => {
     expect(CN_JS).toContain("esc(draft.transcript || '')");
     expect(CN_JS).toContain('<pre class="cn-tx-text">');
     // ...and are labelled as appointment metadata, not AI authorship
-    expect(CN_JS).toContain('These details come from the linked appointment in your calendar. They are not written by the AI and cannot be edited here.');
+    expect(CN_JS).toContain('These details come from the linked client record in Splose, or from the linked appointment in your calendar. They are not written by the AI and cannot be edited here.');
     expect(CN_CSS).toContain('.cn-readonly-tag');
     expect(CN_CSS).toContain('.cn-editable-tag');
+  });
+
+  test('copy and PDF are reads — the PDF is made from the SAVED note only', () => {
+    expect(CN_JS).toContain('data-cn="copy"');
+    expect(CN_JS).toContain('data-cn="pdf"');
+    // copy takes the editor text; the PDF refuses unsaved edits rather than
+    // printing something different from what is stored
+    const pdf = CN_JS.slice(CN_JS.indexOf('async function downloadPdf()'), CN_JS.indexOf('function showMsg()'));
+    expect(pdf).toContain("if (isDirty()) {");
+    expect(pdf).toContain("fetch(draftPath(S.draft.id) + '/pdf', { credentials: 'include' })");
+    expect(pdf).not.toMatch(/method:/);
   });
 
   test('transcript is labelled honestly and stays read-only', () => {
@@ -1466,8 +1771,17 @@ describe('case notes review surface', () => {
     expect(CN_JS).toContain('esc(STATUS_LINE)');
   });
 
-  test('empty state points at the mobile app, not at a portal capability', () => {
-    expect(CN_JS).toContain("var EMPTY_STATE = 'No case-note drafts yet. Notes recorded in the Opa mobile app appear here for review.';");
+  test('empty state names both ways a draft gets here — the composer and the mobile app', () => {
+    expect(CN_JS).toContain("var EMPTY_STATE = 'No case-note drafts yet. Start one with New case note, or dictate in the Opa mobile app — either way it appears here for review.';");
+  });
+
+  test('the review surface only offers the way INTO the composer — it grows no capture field of its own', () => {
+    // New case note opens the week's workspace (14 Nov 2026), else the composer.
+    expect(CN_JS).toContain('data-cnw="open"');
+    expect(CN_JS).toContain('(global.CaseNotesWorkspace');
+    expect(CN_JS).toContain('data-cnc="open"');
+    expect(CN_JS).toContain(': global.CaseNotesCompose');
+    expect(CN_CODE).not.toMatch(/SpeechRecognition|names-check|\/generate'/);
   });
 
   test('fail-closed regeneration is surfaced honestly and fabricates nothing', () => {
@@ -1527,13 +1841,111 @@ describe('case notes review surface', () => {
 
   test('accessibility basics: real buttons, tied labels, headings, focus styles', () => {
     expect(CN_JS).not.toMatch(/<a [^>]*data-cn=/);          // actions are buttons, not links
-    expect(CN_JS).toContain('<label class="cn-sr-only" for="\' + id + \'">Plan item ');
     expect(CN_JS).toContain('<label for="cn-note">Note</label>');
     expect(CN_JS).toContain('role="status" aria-live="polite"');
     expect(CN_JS).toContain('aria-current="');
     expect(CN_CSS).toContain('.cn-item:focus-visible');
     expect(CN_CSS).toContain('.cn-note:focus-visible');
-    expect(CN_CSS).toContain('.cn-input:focus-visible');
+  });
+});
+
+/**
+ * CASE NOTES COMPOSER (casenotes-compose.js) — starting a note in the portal.
+ * The clinical promises here are the phone's, restated for a browser:
+ * dictation is on-device or absent, names are checked before generation, the
+ * only generation path is the governed one the mobile app already uses, and
+ * no transcript text is logged, stored or put in a URL.
+ */
+describe('case notes composer', () => {
+  const FRONTEND = path.join(__dirname, '..', '..', 'frontend', 'current');
+  const CNC_JS = fs.readFileSync(path.join(FRONTEND, 'casenotes-compose.js'), 'utf8');
+  const CNC_CSS = fs.readFileSync(path.join(FRONTEND, 'casenotes.css'), 'utf8');
+  const CNC_CODE = CNC_JS.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
+
+  test('asset is linked after the review surface and has its own mount', () => {
+    expect(HTML).toMatch(/<script src="\/casenotes\.js\?v=\d+" defer><\/script>\n<script src="\/casenotes-compose\.js\?v=\d+" defer><\/script>/);
+    expect(HTML).toContain('<div id="cnc-root" hidden></div>');
+  });
+
+  test('no new endpoint — only the caseload picker and the governed draft routes', () => {
+    const paths = CNC_CODE.match(/'\/api\/[^']*'/g) || [];
+    expect(new Set(paths)).toEqual(new Set(["'/api/mobile/clients'", "'/api/mobile/case-note-drafts'"]));
+    expect(CNC_CODE).toContain("DRAFTS_API + '/names-check'");
+    expect(CNC_CODE).toContain("DRAFTS_API + '/generate'");
+    // no model door, no legacy stateless route, no cross-user parameter
+    for (const banned of ['/api/mobile/ai/', '/api/ai', '/api/opa', 'bedrock', 'anthropic', 'userId', 'user_id', 'therapistId']) {
+      expect(CNC_CODE).not.toContain(banned);
+    }
+    // the note is linked to a CLIENT from the caller's own caseload, by id
+    expect(CNC_CODE).toContain('linkedClientId: C.client.id');
+  });
+
+  test('dictation is on-device or not at all — never a cloud speech fallback', () => {
+    expect(CNC_CODE).toContain('rec.processLocally = true;');
+    expect(CNC_CODE).toContain("if (rec.processLocally !== true) throw new Error('not_local');");
+    expect(CNC_CODE).toContain("Ctor.available({ langs: [CNC_LANGS[i]], processLocally: true })");
+    expect(CNC_CODE).toContain("if (!cncCanRequireOnDevice(Ctor)) { C.dictation = 'unavailable';");
+    // every construction of the engine sits behind the capability check
+    expect((CNC_CODE.match(/new Ctor\(\)/g) || []).length).toBe(1);
+    const start = CNC_CODE.slice(CNC_CODE.indexOf('function startDictation()'), CNC_CODE.indexOf('rec = new Ctor();'));
+    expect(start).toContain('!cncCanRequireOnDevice(Ctor)');
+    // no audio capture or upload of any kind
+    for (const banned of ['getUserMedia', 'MediaRecorder', 'AudioContext', 'FormData', 'Blob(']) {
+      expect(CNC_CODE).not.toContain(banned);
+    }
+  });
+
+  test('silence is a pause, not a finish — and a live microphone never outlives the screen', () => {
+    expect(CNC_CODE).toContain('rec.continuous = true;');
+    expect(CNC_CODE).toContain("if (code === 'no-speech' || code === 'aborted') return;");
+    expect(CNC_CODE).toContain('try { startedAt = Date.now(); rec.start(); }');   // restart on engine-initiated end
+    expect(CNC_CODE).toContain("if (tab && tab.dataset.tab !== 'casenotes') stopDictation();");
+    expect(CNC_CODE).toContain("doc.addEventListener('visibilitychange', function () { if (doc.hidden) stopDictation(); });");
+  });
+
+  test('names are checked before anything is generated, and an edit withdraws the check', () => {
+    const gen = CNC_CODE.slice(CNC_CODE.indexOf('async function generate()'), CNC_CODE.indexOf('function clientHtml()'));
+    expect(gen).toContain('if (!C.names || !readyToCheck()) return;');
+    expect(gen).toContain('if (d.undecided.length) {');
+    expect(CNC_CODE).toContain('if (C.names) { C.names = null; C.decisions = {}; renderNames(); }');
+    // a stale answer (text or client changed while the check was in flight) is dropped
+    expect(CNC_CODE).toContain('if (sentText !== C.transcript || !C.client || sentClient !== C.client.id)');
+  });
+
+  test('a failed generation keeps the transcript and is never retried automatically', () => {
+    const gen = CNC_CODE.slice(CNC_CODE.indexOf('async function generate()'), CNC_CODE.indexOf('function clientHtml()'));
+    const fail = gen.slice(gen.indexOf('if (!r.ok) {'), gen.indexOf('var id = r.draftId'));
+    expect(fail).toContain('setMsg(');
+    expect(fail).not.toMatch(/C\.transcript\s*=|reset\(|generate\(|api\(/);
+    // success hands over to the review surface — drafts stay drafts
+    expect(gen).toContain('await global.CaseNotes.reload();');
+    expect(gen).toContain('global.CaseNotes.select(id);');
+    for (const banned of ['Approve', 'approve', 'Finalise', 'finalise', 'Send to Splose', 'Sign off', 'Publish', '/review']) {
+      expect(CNC_CODE).not.toContain(banned);
+    }
+  });
+
+  test('no clinical content is ever logged, stored in the browser, or put in a URL', () => {
+    expect(CNC_CODE).not.toMatch(/console\s*\./);
+    expect(CNC_CODE).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie/);
+    expect(CNC_CODE).not.toMatch(/\?[a-zA-Z]+=/);                 // no query strings at all
+    expect(CNC_CODE).not.toContain('encodeURIComponent');          // nothing is ever built into a path
+    expect(CNC_CODE).not.toMatch(/\b(confirm|prompt|alert)\s*\(/);
+    // untrusted values reach the DOM through esc() or textContent only
+    expect(CNC_CODE).toContain("esc(c.fullName)");
+    expect(CNC_CODE).toContain("esc(c.word)");
+    expect(CNC_CODE).toContain("host.textContent = C.interim ? '… ' + C.interim : '';");
+  });
+
+  test('accessibility basics: real buttons, tied labels, live status, focus styles', () => {
+    expect(CNC_JS).not.toMatch(/<a [^>]*data-cnc=/);
+    expect(CNC_JS).toContain('<label class="cn-sr-only" for="cnc-search">Search your clients</label>');
+    expect(CNC_JS).toContain('<label for="cnc-transcript">');
+    expect(CNC_JS).toContain('id="cnc-msg" role="status" aria-live="polite"');
+    expect(CNC_JS).toContain('aria-pressed="');
+    expect(CNC_CSS).toContain('.cnc-result:focus-visible');
+    expect(CNC_CSS).toContain('.cnc-transcript:focus-visible');
+    expect(CNC_CSS).toContain('@media (prefers-reduced-motion: reduce) { .cnc-dot { animation: none; } }');
   });
 });
 
@@ -1838,7 +2250,7 @@ describe('Resource Hub layout hierarchy', () => {
     // The shared header is: heading -> top-level tabs -> #rh2-root (which
     // renders the hub nav, then content). Anything mounted before #rh2-root
     // lands in the gap between the tabs and the nav.
-    const tabs = HTML.indexOf('data-rh="ai"');            // last top-level tab
+    const tabs = HTML.indexOf('data-rh="store"');         // last top-level tab (AI Studio removed 19 Oct 2026)
     const root = HTML.indexOf('id="rh2-root"');
     expect(tabs).toBeGreaterThan(-1);
     expect(root).toBeGreaterThan(tabs);
@@ -2222,6 +2634,33 @@ describe('in-app Back/Forward navigation module', () => {
     expect(NAV_JS).toContain("typeof global.history.pushState !== 'function') return;");
   });
 
+  // Every inline <script> in the shell must parse. One SyntaxError (10 Oct
+  // 2026: a merge declared `const _loc` twice in resetWizard) kills the whole
+  // main script and leaves the page stuck on its raw default layout.
+  test('every inline script in the shell parses', () => {
+    const vm = require('vm');
+    const SHELL = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'current', 'mockup_v3.html'), 'utf8');
+    const re = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g;
+    let m, n = 0;
+    while ((m = re.exec(SHELL))) {
+      const line = SHELL.slice(0, m.index).split('\n').length;
+      expect(() => new vm.Script(m[1], { filename: 'mockup_v3.html inline@' + line })).not.toThrow();
+      n++;
+    }
+    expect(n).toBeGreaterThan(5);
+  });
+
+  // No flash of the raw shell (every tab, Smart Booking open) on load: the
+  // shell starts cloaked and only the settled boot route reveals it — with a
+  // timeout so the page can never stay hidden.
+  test('the boot cloak is lifted after the start screen is restored, always', () => {
+    const SHELL = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'current', 'mockup_v3.html'), 'utf8');
+    expect(SHELL).toContain('html.shell-booting nav.tabs, html.shell-booting .view { visibility: hidden; }');
+    expect(SHELL).toContain("html.classList.add('shell-booting');");
+    expect(SHELL).toContain('setTimeout(window.revealShell, 7000);');
+    expect(NAV_JS).toMatch(/try \{ bootRestoreRoute\(\); \}\n    finally \{[\s\S]{0,200}global\.revealShell\(\);/);
+  });
+
   // ── ANTI-TRAP ─────────────────────────────────────────────────────────────
   test('the user is never trapped on the page', () => {
     // onbeforeunload would let the app veto leaving — never acceptable here.
@@ -2360,5 +2799,553 @@ describe('in-app Back/Forward navigation module', () => {
     expect(nav.encodeRoute(nav.decodeRoute('#letter/step-3'))).toBe('#letter/step-3');
     // Garbage is safe.
     expect(nav.encodeRoute(nav.decodeRoute('#wibble'))).toBe('#calendar');
+  });
+});
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   SHELL BOOT (10 Oct 2026) — a signed-in user is never bounced to /login
+   initAuth used to run the whole post-sign-in bootstrap in one try whose
+   catch went to /login. login.html saw the live session and sent the user
+   straight back, so any boot-time error became a / ↔ /login reload loop (the
+   calendar-standalone merge's SyntaxError set it off via loadProfileView).
+   These run the real initAuth / loadUserSettings / applyUserSettings /
+   navigation.js source in a vm with stubbed browser globals.
+   ═══════════════════════════════════════════════════════════════════════════ */
+describe('shell boot: auth phase, boot phase, settings and the cloak', () => {
+  const vm = require('vm');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const sliceBetween = (src, from, to) => {
+    const a = src.indexOf(from);
+    const b = src.indexOf(to, a);
+    expect(a).toBeGreaterThan(-1);
+    expect(b).toBeGreaterThan(a);
+    return src.slice(a, b);
+  };
+
+  const INIT_AUTH = sliceBetween(HTML, '(async function initAuth()', '/* ── Logout helper');
+  const OWNER = { id: 'u-1', name: 'Olive Owner', role: 'owner', permissions: [] };
+  const okMe = (body) => ({ ok: true, status: 200, json: async () => body });
+
+  function runInitAuth({ me = okMe(OWNER), fetchError = null, readyState = 'complete', globals = {} } = {}) {
+    const timers = [];
+    const errors = [];
+    const replace = jest.fn();
+    const store = new Map();
+    const sandbox = Object.assign({
+      console: { log() {}, warn() {}, error: (...a) => errors.push(a.map(String).join(' ')) },
+      fetch: () => (fetchError ? Promise.reject(fetchError) : Promise.resolve(me)),
+      location: { pathname: '/', replace },
+      document: {
+        readyState,
+        body: { classList: { add() {} } },
+        getElementById: () => null,
+        addEventListener() {},
+      },
+      sessionStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+      },
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout() {},
+      applyReadOnlyGuards() {},
+    }, globals);
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(INIT_AUTH, sandbox, { filename: 'mockup_v3.html initAuth' });
+    const tick = (rounds) => {
+      for (let i = 0; i < rounds && timers.length; i++) timers.splice(0).forEach((t) => t.fn());
+    };
+    return { sandbox, timers, errors, replace, tick };
+  }
+
+  test('a boot-step error after sign-in is logged and never sends the user to /login', async () => {
+    const initMasterCalendarAccess = jest.fn();
+    const loadUserSettings = jest.fn();
+    const t = runInitAuth({ globals: {
+      // The exact historical trigger: profile.js calling a shell function the
+      // dead inline script never defined.
+      loadProfileView: () => { throw new ReferenceError('loadSetupStatusCard is not defined'); },
+      initMasterCalendarAccess, loadUserSettings,
+    } });
+    await flush();
+    expect(t.replace).not.toHaveBeenCalled();
+    expect(t.errors.join('\n')).toContain('Shell boot step failed (profile preload)');
+    // ...and the steps after it still ran: role gating is not skipped.
+    expect(initMasterCalendarAccess).toHaveBeenCalledTimes(1);
+    expect(loadUserSettings).toHaveBeenCalledTimes(1);
+    expect(t.sandbox.APP_USER).toEqual(OWNER);
+    expect(typeof t.sandbox.currentUserCan).toBe('function');
+  });
+
+  test('role gating throwing does not skip settings, and still does not navigate', async () => {
+    const loadUserSettings = jest.fn();
+    const t = runInitAuth({ globals: {
+      initMasterCalendarAccess: () => { throw new TypeError('boom'); },
+      loadUserSettings,
+    } });
+    await flush();
+    expect(t.replace).not.toHaveBeenCalled();
+    expect(t.errors.join('\n')).toContain('Shell boot step failed (role gating)');
+    expect(loadUserSettings).toHaveBeenCalledTimes(1);
+  });
+
+  test('a real auth failure still goes to /login', async () => {
+    const t401 = runInitAuth({ me: { ok: false, status: 401, json: async () => ({}) } });
+    await flush();
+    expect(t401.replace).toHaveBeenCalledWith('/login?next=%2F');
+    const tNet = runInitAuth({ fetchError: new TypeError('Failed to fetch') });
+    await flush();
+    expect(tNet.replace).toHaveBeenCalledWith('/login');
+  });
+
+  test('a 200 with no readable user does not bounce (login.html would send it straight back)', async () => {
+    const initMasterCalendarAccess = jest.fn();
+    const t = runInitAuth({
+      me: { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } },
+      globals: { initMasterCalendarAccess },
+    });
+    await flush();
+    expect(t.replace).not.toHaveBeenCalled();
+    expect(t.sandbox.APP_USER).toBeNull();
+    expect(initMasterCalendarAccess).not.toHaveBeenCalled();
+  });
+
+  test('nothing after APP_USER is set can navigate', () => {
+    const boot = INIT_AUTH.slice(INIT_AUTH.indexOf('// ── Boot phase'));
+    expect(boot.length).toBeGreaterThan(1000);
+    expect(boot).not.toMatch(/location\.(replace|assign|href)|location\s*=/);
+    expect(HTML).not.toContain("console.error('Auth check error:', err);\n    window.location.replace('/login');\n  }\n})();");
+  });
+
+  test('the gating and settings pollers outlast a slow parse, and still cap once parsed', async () => {
+    const t = runInitAuth({ readyState: 'loading' });
+    await flush();
+    // 60 polls (6 s) with the shell still parsing: well past the old 40 cap.
+    t.tick(60);
+    expect(t.timers.length).toBe(3);
+    t.sandbox.initMasterCalendarAccess = jest.fn();
+    t.sandbox.loadUserSettings = jest.fn();
+    t.tick(1);
+    expect(t.sandbox.initMasterCalendarAccess).toHaveBeenCalledTimes(1);
+    expect(t.sandbox.loadUserSettings).toHaveBeenCalledTimes(1);
+    // Parsed: the remaining poller (reports.js snapshot) stops at its cap.
+    t.sandbox.document.readyState = 'complete';
+    t.tick(50);
+    expect(t.timers.length).toBe(0);
+
+    const parsed = runInitAuth({ readyState: 'complete' });
+    await flush();
+    parsed.tick(45);
+    expect(parsed.timers.length).toBe(0);
+  });
+
+  test('profile.js no longer calls the shell card unguarded', () => {
+    expect(PROFILE).toContain("if (typeof loadSetupStatusCard === 'function') loadSetupStatusCard();");
+    expect(PROFILE).not.toMatch(/function loadProfileView\(\) \{\n  loadSetupStatusCard\(\);/);
+  });
+
+  // ── applyUserSettings: the removed showGaps (finding 19) ───────────────
+  const APPLY_SETTINGS = sliceBetween(HTML, 'function applyUserSettings(s, os) {', '// Apply at boot if APP_SETTINGS already loaded');
+
+  test('applyUserSettings runs to the end — no reference to the removed showGaps', () => {
+    expect(APPLY_SETTINGS).not.toMatch(/\bshowGaps\b/);
+    const debug = jest.fn();
+    const setCalendarMode = jest.fn();
+    const calView = { classList: { contains: (c) => c === 'active' } };
+    const sandbox = {
+      console: { debug },
+      document: { querySelectorAll: () => [], getElementById: (id) => (id === 'view-calendar' ? calView : null) },
+      requestAnimationFrame() {},
+      setCalendarMode,
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(APPLY_SETTINGS, sandbox, { filename: 'mockup_v3.html applyUserSettings' });
+    // It threw a ReferenceError here, so a successful save reported
+    // 'Could not save' and every boot logged '[Settings] Load failed'.
+    expect(() => sandbox.applyUserSettings({ timeFormat: '12', calendarDefaultView: 'day' }, {})).not.toThrow();
+    expect(setCalendarMode).toHaveBeenCalledWith('day');
+    expect(debug).toHaveBeenCalledWith('[Settings] Applied:', expect.any(Object));
+  });
+
+  // ── loadUserSettings: one settled signal, success or failure ───────────
+  const LOAD_SETTINGS = sliceBetween(HTML, 'async function loadUserSettings() {', '// ── Save user settings');
+
+  function settingsSandbox(fetchImpl) {
+    const order = [];
+    const sandbox = {
+      console: { warn: () => order.push('warn') },
+      fetch: fetchImpl,
+      document: { getElementById: () => null },
+      Event: function Event(type) { this.type = type; },
+      dispatchEvent: (ev) => order.push('event:' + ev.type),
+      _setv() {}, _setb() {},
+      applyUserSettings: () => order.push('apply'),
+      checkIntegrationStatuses: () => order.push('integrations'),
+      applySettingsRoleVisibility() {},
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(LOAD_SETTINGS, sandbox, { filename: 'mockup_v3.html loadUserSettings' });
+    return { sandbox, order };
+  }
+
+  test('the first settings load fires opal:settings-settled once — after applying, on success', async () => {
+    const s = settingsSandbox(async () => ({ ok: true, json: async () => ({ settings: { calendarDefaultView: 'day' }, orgSettings: {} }) }));
+    await s.sandbox.loadUserSettings();
+    expect(s.order).toEqual(['apply', 'event:opal:settings-settled', 'integrations']);
+    expect(s.sandbox.__settingsSettled).toBe(true);
+    // The Settings tab reloads settings; that is not a second boot signal.
+    await s.sandbox.loadUserSettings();
+    expect(s.order.filter((x) => x.startsWith('event:'))).toHaveLength(1);
+  });
+
+  test('...and on failure too, so the cloak never waits on a dead request', async () => {
+    const s = settingsSandbox(async () => { throw new TypeError('Failed to fetch'); });
+    await s.sandbox.loadUserSettings();
+    expect(s.order).toEqual(['warn', 'event:opal:settings-settled', 'integrations']);
+  });
+
+  // ── navigation.js: a no-hash landing waits (bounded) for settings ─────
+  const NAV_SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'current', 'navigation.js'), 'utf8');
+
+  function bootNav({ hash = '', settled = false, ready = true } = {}) {
+    const timers = [];
+    const listeners = {};
+    const hist = { pushState: jest.fn(), replaceState: jest.fn(), back: jest.fn() };
+    const g = {
+      console: { log() {}, warn() {}, error() {} },
+      document: {
+        querySelector: (sel) => (sel === '.tab.active[data-tab]' ? { dataset: { tab: 'calendar' } } : null),
+        querySelectorAll: () => [],
+      },
+      history: hist,
+      location: { hash },
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
+      APP_USER: ready ? { role: 'owner' } : null,
+      NAV_ALLOWED_TABS: ready ? ['calendar', 'profile', 'settings'] : null,
+      switchTab() {},
+      setCalendarMode(m) { g.__calendarMode = m; },
+      __calendarMode: 'week',
+      __settingsSettled: settled,
+      revealShell: jest.fn(),
+    };
+    g.window = g;
+    vm.createContext(g);
+    vm.runInContext(NAV_SRC, g, { filename: 'navigation.js' });
+    const fire = (type) => (listeners[type] || []).splice(0).forEach((fn) => fn({ type }));
+    const runTimers = (pred) => timers.splice(0).forEach((t) => { if (!pred || pred(t)) t.fn(); });
+    return { g, hist, timers, fire, runTimers };
+  }
+
+  test('no hash: the cloak stays until settings settle, then the saved view is recorded with replaceState', () => {
+    const n = bootNav();
+    expect(n.g.revealShell).not.toHaveBeenCalled();
+    expect(n.timers.some((t) => t.ms === 1500)).toBe(true);
+    // The settings load applies the saved default under the cloak...
+    n.g.setCalendarMode('day');
+    expect(n.hist.pushState).not.toHaveBeenCalled();
+    expect(n.hist.replaceState).not.toHaveBeenCalled();
+    // ...then settles: reveal once, canonical URL is the real mode, no push.
+    n.fire('opal:settings-settled');
+    expect(n.g.revealShell).toHaveBeenCalledTimes(1);
+    expect(n.hist.replaceState).toHaveBeenCalledWith({ opalNav: '#calendar/day' }, '', '#calendar/day');
+    expect(n.hist.pushState).not.toHaveBeenCalled();
+    n.runTimers((t) => t.ms === 1500);   // the bound firing late is a no-op
+    expect(n.g.revealShell).toHaveBeenCalledTimes(1);
+  });
+
+  test('no hash: the wait is bounded — no signal still reveals after 1.5 s', () => {
+    const n = bootNav();
+    expect(n.g.revealShell).not.toHaveBeenCalled();
+    n.runTimers((t) => t.ms === 1500);
+    expect(n.g.revealShell).toHaveBeenCalledTimes(1);
+  });
+
+  test('no wait when settings already settled, or when the URL carries a hash', () => {
+    expect(bootNav({ settled: true }).g.revealShell).toHaveBeenCalledTimes(1);
+    const withHash = bootNav({ hash: '#calendar/week' });
+    expect(withHash.g.revealShell).toHaveBeenCalledTimes(1);
+    expect(withHash.timers.some((t) => t.ms === 1500)).toBe(false);
+  });
+
+  test('the 6 s never-ready fallback reveals at once, without a further settings wait', () => {
+    const n = bootNav({ ready: false });
+    for (let i = 0; i < 61; i++) n.runTimers((t) => t.ms === 100);
+    expect(n.g.revealShell).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ── Smart Booking review fixes (10 Oct 2026) ─────────────────────────────────
+describe('Smart Booking review fixes (10 Oct 2026)', () => {
+  const { JSDOM } = require('jsdom');
+  const fnSrc = (head) => {
+    const at = HTML.indexOf(head);
+    expect(at).toBeGreaterThan(-1);
+    return HTML.slice(at, HTML.indexOf('\n}\n', at) + 2);
+  };
+
+  // Two global showToast declarations: the later (msg, isError) one won, so a
+  // two-line success ("X added" / "Saved in the portal calendar") rendered as
+  // a red error and its subtitle — or a refused booking's reason — vanished.
+  test('showToast is declared once and takes both calling shapes', () => {
+    expect(HTML.match(/function showToast\(/g)).toHaveLength(1);
+    const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+    const w = dom.window;
+    w.eval(fnSrc('function showToast('));
+    const RED = 'rgb(194, 65, 46)';
+    // News goes to the hidden read-out region (7 Dec 2026: no black box on screen);
+    // a failure is the red, visible toast.
+    const show = (...args) => {
+      // Each call on its own: the last toast faded, nothing read out yet.
+      const t0 = w.document.getElementById('admin-toast'); if (t0) t0.style.opacity = '0';
+      const s0 = w.document.getElementById('admin-toast-sr'); if (s0) s0.textContent = '';
+      w.showToast(...args);
+      const t = w.document.getElementById('admin-toast');
+      const sr = w.document.getElementById('admin-toast-sr');
+      const red = t.style.background === RED && t.style.opacity === '1';
+      if (red) { const sub = t.querySelector('div'); return { text: t.childNodes[0].textContent, sub: sub ? sub.textContent : '', red: true, z: t.style.zIndex }; }
+      return { said: sr ? sr.textContent : '', red: false, shown: t.style.opacity === '1' && t.style.background !== RED };
+    };
+    try {
+      expect(show('Ann Smith added', 'Saved in the portal calendar'))
+        .toEqual({ said: 'Ann Smith added. Saved in the portal calendar', red: false, shown: false });
+      expect(show('Appointment not saved', 'Overlaps another booking', 'warn'))
+        .toMatchObject({ sub: 'Overlaps another booking', red: true });
+      expect(show('Error', 'Could not remove document.', 'error')).toMatchObject({ red: true });
+      expect(show('Employees', 'Loaded', 'info')).toMatchObject({ said: 'Employees. Loaded', red: false, shown: false });
+      // The boolean shape (onboarding, interview, undo, suspend…) is unchanged:
+      // never a "true" subtitle.
+      expect(show('Could not undo', true)).toEqual({ text: 'Could not undo', sub: '', red: true, z: '99999' });
+      expect(show('Saved', false)).toMatchObject({ said: 'Saved', red: false });
+      expect(show('Welcome', '', 'info')).toMatchObject({ said: 'Welcome', red: false });
+      // A later failure never keeps the previous one's second line.
+      show('First', 'a second line', 'warn');
+      expect(show('Second', true)).toMatchObject({ text: 'Second', sub: '' });
+    } finally { w.close(); }
+  });
+
+  // A client tile was stamped data-outlook-tile but marked outlookSynced only
+  // when Outlook took it; the reload sweep removed the tile and kept the entry,
+  // leaving a detached copy for travel legs, move-undo and the day report.
+  test('the reload sweep drops a stamped tile and its registry entry together', () => {
+    const dom = new JSDOM('<!doctype html><body><div id="day-tue"></div></body>', { runScripts: 'outside-only' });
+    const w = dom.window;
+    try {
+      w.eval('var SESSIONS = {}; var DAY_DATA = { tue: { sessions: [1] } }; var __ALL_DAYS = ["tue"];' + fnSrc('function __clearOutlookTiles() {'));
+      w.eval(`
+        const col = document.getElementById('day-tue');
+        const tile = (stamp) => { const el = document.createElement('div'); if (stamp) el.dataset.outlookTile = '1'; col.appendChild(el); return el; };
+        SESSIONS.opt  = { type: 'therapy', outlookSynced: false, dbId: 9, element: tile(true) };  // the old client-path state
+        SESSIONS.sync = { type: 'therapy', outlookSynced: true, dbId: 8, element: tile(true) };
+        SESSIONS.local = { type: 'therapy', element: tile(false) };                               // not a saved row: untouched
+        __clearOutlookTiles();`);
+      expect(Object.keys(w.SESSIONS)).toEqual(['local']);
+      expect(w.document.querySelectorAll('#day-tue > div')).toHaveLength(1);
+    } finally { w.close(); }
+  });
+
+  // The live grid (z 1091) lets a tile be dragged while the booking panel is
+  // open; a blocked drop's review (inline z 89 / 90) opened hidden beneath it.
+  test('a blocked-move review opens above the open booking panel', () => {
+    const z = (re) => { const m = HTML.match(re); expect(m).not.toBeNull(); return Number(m[1]); };
+    const grid = z(/body\.bsp-open #cal-grid \{ position: relative; z-index: (\d+); \}/);
+    const panel = z(/#booking-side-panel \{[^}]*?z-index: (\d+);/);
+    const back = z(/body\.bsp-open #impact-backdrop \{ z-index: (\d+) !important; \}/); // the inline z-index needs !important
+    const modal = z(/body\.bsp-open #impact-modal\s+\{ z-index: (\d+); \}/);
+    expect(HTML).toContain('<div class="modal-backdrop" id="impact-backdrop" style="z-index:89;"></div>');
+    expect(back).toBeGreaterThan(Math.max(grid, panel));
+    expect(modal).toBeGreaterThan(back);
+    expect(modal).toBeLessThan(9700); // portal dialogs (dialog.css) still sit above it
+  });
+});
+
+// ── Failure toasts keep their red (10 Oct 2026) ──────────────────────────────
+// The one showToast reads a string second argument as a subtitle, so a
+// failure is red only when it says so (kind 'warn'/'error'). The module
+// wrappers must forward that kind, and their failure calls must pass it.
+describe('failure toasts pass their kind through the module wrappers', () => {
+  const FE = path.join(__dirname, '..', '..', 'frontend', 'current');
+  for (const file of ['resourcehub.js', 'templates.js']) {
+    test(file + ': the wrapper forwards kind and every failure call passes \'warn\'', () => {
+      const src = fs.readFileSync(path.join(FE, file), 'utf8');
+      expect(src).toContain('function toast(title, msg, kind) {');
+      expect(src).toContain('global.showToast(title, msg, kind);');
+      const failures = src.split('\n').filter((l) => /[^.\w]toast\('(?:Could not|Not |Check failed|Download failed|Preview rebuild failed|Missing|Too large|Clients unavailable)/.test(l));
+      expect(failures.length).toBeGreaterThan(5);
+      failures.forEach((l) => expect(l).toMatch(/'warn'\);/));
+    });
+  }
+});
+
+describe('side-by-side layout follows the tiles (11 Oct 2026)', () => {
+  // A tile that left (a cancelled booking, a reload, a move) or was hidden by a
+  // filter kept its neighbour at half width beside an empty space.
+  const { JSDOM } = require('jsdom');
+  const code = HTML.slice(HTML.indexOf('function __overlapTiles(col)'), HTML.indexOf('(function paintWeek() {'));
+  function env() {
+    const dom = new JSDOM('<style>.cal-grid.hide-x .session.x{display:none}</style><div id="cal-grid" class="cal-grid"><div class="cal-col" id="day-mon"></div></div>', { runScripts: 'outside-only' });
+    dom.window.eval(code);
+    const col = dom.window.document.getElementById('day-mon');
+    const mk = (top, h, cls) => { const e = dom.window.document.createElement('div'); e.className = 'session ' + (cls || ''); e.style.top = top + 'px'; e.style.height = h + 'px'; col.appendChild(e); return e; };
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    return { dom, col, mk, tick };
+  }
+  // jsdom drops calc() widths; a shared lane is marked by right: auto, a solo tile by
+  // the tile's 3 px insets (Stage 3 §7.8 / C-18; was 4 px).
+  const half = (el) => el.style.right === 'auto';
+  const full = (el) => el.style.left === '3px' && el.style.right === '3px';
+
+  test('a neighbour that leaves gives the full width back, with no explicit re-layout call', async () => {
+    const { mk, tick } = env();
+    const a = mk(100, 200); const b = mk(150, 100);
+    await tick();
+    expect(half(a)).toBe(true);
+    b.remove(); await tick();
+    expect(full(a)).toBe(true);
+  });
+
+  test('a tile hidden by a filter takes no lane; shown again, both share', async () => {
+    const { dom, mk, tick } = env();
+    const a = mk(100, 200); mk(150, 100, 'x');
+    await tick();
+    dom.window.document.getElementById('cal-grid').classList.add('hide-x'); await tick();
+    expect(full(a)).toBe(true);
+    dom.window.document.getElementById('cal-grid').classList.remove('hide-x'); await tick();
+    expect(half(a)).toBe(true);
+  });
+
+  test('a tile moved away from its neighbour frees it', async () => {
+    const { mk, tick } = env();
+    const a = mk(100, 50); const b = mk(120, 50);
+    await tick();
+    expect(half(a)).toBe(true);
+    b.style.top = '400px'; await tick();
+    expect(full(a)).toBe(true);
+    expect(full(b)).toBe(true);
+  });
+});
+
+describe('right-click (two-finger click) closes any open side panel (12 Oct / 28 Nov 2026)', () => {
+  const { JSDOM } = require('jsdom');
+  const start = HTML.indexOf('const SIDE_PANELS = [');
+  const listEnd = HTML.indexOf('(function oneSidePanelAtATime()', start);
+  const rcStart = HTML.indexOf('const RIGHT_CLICK_CLOSES = ');
+  const code = HTML.slice(start, listEnd) + HTML.slice(rcStart, HTML.indexOf('function clearPanelPrefill() {', rcStart));
+  function env(openId) {
+    const dom = new JSDOM(
+      '<div id="booking-side-panel"><input id="in-panel"></div><aside id="detail-drawer"><span id="in-drawer"></span></aside>' +
+      '<div id="travel-panel"></div><div id="cp-overlay" style="display:none"></div><div id="cp-panel"></div>' +
+      '<div id="cal-grid"><div class="session" id="tile"></div><div class="travel-overlay" id="leg"></div></div>',
+      { runScripts: 'outside-only' });
+    const w = dom.window;
+    const $ = (id) => w.document.getElementById(id);
+    w.__closed = []; w.__menu = 0;
+    const shut = (id, cls) => () => { w.__closed.push(id); $(id).classList.remove(cls); };
+    Object.assign(w, {
+      closeBookingPanel: shut('booking-side-panel', 'open'), closeBlockDetail: shut('detail-drawer', 'show'),
+      closeTravelPanel: shut('travel-panel', 'open'),
+      closeClientProfile: () => { w.__closed.push('cp-panel'); $('cp-overlay').style.display = 'none'; },
+    });
+    ['tile', 'leg'].forEach((id) => $(id).addEventListener('contextmenu', () => { w.__menu++; }));
+    if (openId === 'cp-panel') $('cp-overlay').style.display = 'block';
+    else if (openId) $(openId).classList.add(openId === 'detail-drawer' ? 'show' : 'open');
+    w.eval(code);
+    const rc = (id) => { const ev = new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }); $(id).dispatchEvent(ev); return ev.defaultPrevented; };
+    return { w, rc };
+  }
+  test.each(['booking-side-panel', 'detail-drawer', 'travel-panel', 'cp-panel'])('outside the open %s: closes it, and no menu opens', (id) => {
+    const { w, rc } = env(id);
+    expect(rc('leg')).toBe(true);
+    expect([w.__closed, w.__menu]).toEqual([[id], 0]);
+  });
+  test('right-clicking the grid with the travel panel open closes it', () => {
+    const { w, rc } = env('travel-panel');
+    rc('tile');
+    expect(w.__closed).toEqual(['travel-panel']);
+  });
+  test('inside the panel, or with no panel open, right-click is untouched', () => {
+    const a = env('booking-side-panel');
+    expect(a.rc('in-panel')).toBe(false);
+    expect(a.w.__closed).toEqual([]);
+    const d = env('detail-drawer');
+    expect(d.rc('in-drawer')).toBe(false);
+    const b = env(null);
+    b.rc('tile');
+    expect([b.w.__closed, b.w.__menu]).toEqual([[], 1]);
+  });
+  test('reuses the one-at-a-time list rather than declaring a second', () => {
+    expect(HTML.match(/const SIDE_PANELS = \[/g)).toHaveLength(1);
+    expect(HTML).toContain('const RIGHT_CLICK_CLOSES = SIDE_PANELS.concat(');
+  });
+});
+
+describe('repeat rule is read where it is used (12 Oct 2026)', () => {
+  // "Can't find variable: _repeatRuleNow": the non-client save used a const
+  // declared in createBookingNow, a different function, and threw after saving.
+  test('each repeat-rule const is declared inside confirmBooking, before its use', () => {
+    const start = HTML.indexOf('async function confirmBooking()');
+    const body = HTML.slice(start, HTML.indexOf('\nfunction ', start + 30));
+    for (const name of ['_repeatRuleNow', '_repeatRule']) {
+      const use = body.indexOf('afterBooked(newDbId, ' + name + ')');
+      const decl = body.indexOf('const ' + name + ' =');
+      expect(use).toBeGreaterThan(0);
+      expect(decl).toBeGreaterThan(0);
+      expect(decl).toBeLessThan(use);
+    }
+    const cbn = HTML.slice(HTML.indexOf('async function createBookingNow()'), HTML.indexOf('async function confirmBooking()'));
+    expect(cbn).not.toMatch(/_repeatRule/);
+  });
+});
+
+describe('one side panel at a time (12 Oct 2026)', () => {
+  // Travel Details opened on top of New Appointment: two side panels at once.
+  const { JSDOM } = require('jsdom');
+  const start = HTML.indexOf('const SIDE_PANELS = [');
+  const code = HTML.slice(start, HTML.indexOf('/* Sheet focus (Q-06', start));
+  function env() {
+    const ids = ['booking-side-panel', 'detail-drawer', 'travel-panel', 'notif-panel', 'help-panel', 'sup-my-panel', 'inv-detail-panel', 'ndis-detail-panel', 'ct-detail-panel'];
+    const dom = new JSDOM(ids.map((id) => `<div id="${id}"></div>`).join('') + '<aside id="people-panel" hidden></aside><button id="ppl-close"></button>', { runScripts: 'outside-only' });
+    const w = dom.window;
+    const $ = (id) => w.document.getElementById(id);
+    const shut = (id, cls) => () => $(id).classList.remove(cls);
+    Object.assign(w, {
+      closeBookingPanel: shut('booking-side-panel', 'open'), closeBlockDetail: shut('detail-drawer', 'show'),
+      closeTravelPanel: shut('travel-panel', 'open'), closeNotificationsPanel: shut('notif-panel', 'open'),
+      closeHelpPanel: shut('help-panel', 'open'), supCloseMyTickets: shut('sup-my-panel', 'open'),
+      closeInvDetail: shut('inv-detail-panel', 'open'), closeNDISDetail: shut('ndis-detail-panel', 'open'),
+      closeContactDetail: shut('ct-detail-panel', 'open'),
+    });
+    $('ppl-close').addEventListener('click', () => { $('people-panel').hidden = true; });
+    w.eval(code);
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const open = () => ['booking-side-panel', 'detail-drawer', 'travel-panel', 'notif-panel', 'people-panel']
+      .filter((id) => (id === 'people-panel' ? !$(id).hidden : $(id).classList.contains(id === 'detail-drawer' ? 'show' : 'open')));
+    return { $, flush, open };
+  }
+  test('opening Travel Details closes New Appointment', async () => {
+    const { $, flush, open } = env();
+    $('booking-side-panel').classList.add('open'); await flush();
+    $('travel-panel').classList.add('open'); await flush();
+    expect(open()).toEqual(['travel-panel']);
+  });
+  test('whichever opens last stays — event details, notifications, the people panel', async () => {
+    const { $, flush, open } = env();
+    $('detail-drawer').classList.add('show'); await flush();
+    $('notif-panel').classList.add('open'); await flush();
+    expect(open()).toEqual(['notif-panel']);
+    $('people-panel').hidden = false; await flush();
+    expect(open()).toEqual(['people-panel']);
+    $('booking-side-panel').classList.add('open'); await flush();
+    expect(open()).toEqual(['booking-side-panel']);
+  });
+  test('opening two in the same moment still leaves one', async () => {
+    const { $, flush, open } = env();
+    $('booking-side-panel').classList.add('open');
+    $('detail-drawer').classList.add('show');
+    await flush();
+    expect(open()).toHaveLength(1);
   });
 });

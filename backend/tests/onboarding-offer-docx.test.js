@@ -50,6 +50,19 @@ describe('the template', () => {
     }
     expect(await zip.file('word/document.xml').async('string')).not.toMatch(/<w:hyperlink[^>]*><w:sdt>/);
   });
+
+  test('the acceptance step is a body paragraph, not a list item with numbering switched off', async () => {
+    // Word drops a list's indent when numId is 0; docx-preview keeps it, so the
+    // preview showed an indent the letter never had. The paragraph is OPALBody.
+    const zip = await JSZip.loadAsync(docx.readTemplateBuffer());
+    const xml = await zip.file('word/document.xml').async('string');
+    expect(xml).not.toMatch(/<w:numId w:val="0"\/>/);
+    const text = (p) => (p.match(/<w:t[^>]*>[^<]*<\/w:t>/g) || []).map((t) => t.replace(/<[^>]+>/g, '')).join('');
+    const para = xml.split('</w:p>').find((p) => text(p).includes('Sign and date'));
+    expect(para).toBeDefined();
+    expect(para).toMatch(/<w:pStyle w:val="OPALBody"\/>/);
+    expect(para).not.toMatch(/<w:numPr>/);
+  });
 });
 
 describe('the scalars', () => {
@@ -67,8 +80,8 @@ describe('the scalars', () => {
       OPAL_LOO_REMUNERATION: '$90,000 per annum, exclusive of superannuation',
       OPAL_LOO_SUPERANNUATION: 'Superannuation of 12%, in addition to your salary.',
       OPAL_LOO_PROBATION: 'Three months from the Commencement Date',
-      OPAL_LOO_OFFER_CLOSING_DATE: '10/09/2026',
-      OPAL_LOO_OFFER_CLOSING_DATE_LONG: '10 September 2026',
+      OPAL_LOO_OFFER_CLOSING_DATE: '05/09/2026',
+      OPAL_LOO_OFFER_CLOSING_DATE_LONG: '5 September 2026',
       OPAL_LOO_SIGNATORY_NAME: 'Ann Mary Mathew',
       OPAL_LOO_SIGNATORY_FIRST_NAME: 'Ann',
     });
@@ -102,7 +115,7 @@ describe('the filled document', () => {
   test('carries the values, the header names the candidate, and no placeholder survives', async () => {
     const buf = await docx.buildOfferDocx(OT);
     const { text, headerText, xml } = await bodyText(buf);
-    for (const needle of ['Dear Jane,', 'Jane Smith', 'jane@example.com', '0412 000 000', 'Occupational Therapist', '7 October 2026', '$90,000 per annum', 'Three months', '10 September 2026', 'AHPRA']) {
+    for (const needle of ['Dear Jane,', 'Jane Smith', 'jane@example.com', '0412 000 000', 'Occupational Therapist', '7 October 2026', '$90,000 per annum', 'Three months', '5 September 2026', 'AHPRA']) {
       expect(`${needle}:${text.includes(needle)}`).toBe(`${needle}:true`);
     }
     expect(headerText).toContain('Jane Smith');
@@ -139,7 +152,7 @@ describe('Email 1', () => {
     expect(e.body.startsWith('Hi Jane,')).toBe(true);
     expect(e.body).toContain('offer you the position of Occupational Therapist with Opal Therapy!');
     expect(e.body).toContain('within 48 hours');
-    expect(e.body.trim().endsWith('Director | Opal Therapy')).toBe(true);
+    expect(e.body.trim().endsWith('welcoming you to the Opal Therapy team!')).toBe(true);
     expect(e.body).not.toMatch(/\[Name\]|\[Position Role\]/);
   });
 

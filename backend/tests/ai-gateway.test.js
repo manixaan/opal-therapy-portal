@@ -121,15 +121,24 @@ test('BLOCKED: a real Australian profile that is simply not approved', () => {
 test('BLOCKED: clinical data can never reach a non-approved provider', () => {
   // There is no OpenAI provider, and no approved model may name one. This is
   // asserted structurally rather than by trying to call one, because the
-  // guarantee should hold for providers nobody has thought of yet.
-  const permitted = new Set([registry.PROVIDER_BEDROCK, registry.PROVIDER_MOCK]);
+  // guarantee should hold for providers nobody has thought of yet. The direct
+  // provider exists, but only a data-residency-waiver policy may list it,
+  // and a waiver policy can never be clinical-capable (validateAll).
+  const known = new Set([registry.PROVIDER_BEDROCK, registry.PROVIDER_MOCK, registry.PROVIDER_DIRECT]);
+  const onshore = new Set([registry.PROVIDER_BEDROCK, registry.PROVIDER_MOCK]);
   for (const model of Object.values(registry.APPROVED_MODELS)) {
-    expect(permitted.has(model.provider)).toBe(true);
+    expect(known.has(model.provider)).toBe(true);
   }
 
-  const clinicalPolicy = policy.get(CLINICAL_FEATURE);
-  for (const provider of clinicalPolicy.allowedProviders) {
-    expect(permitted.has(provider)).toBe(true);
+  for (const feature of policy.features()) {
+    const p = policy.get(feature);
+    const clinicalCapable = p.mayReceiveClinicalData
+      || p.allowedClassifications.includes(classification.CLINICAL)
+      || p.outputTypes.includes('clinical_document');
+    if (!clinicalCapable) continue;
+    expect(p.dataResidencyWaiver).not.toBe(true);
+    for (const provider of p.allowedProviders) expect(onshore.has(provider)).toBe(true);
+    for (const key of p.allowedModels) expect(registry.get(key).residency).toBe('australia');
   }
 });
 
@@ -139,6 +148,9 @@ test('BLOCKED: any region outside Australia, for every clinical feature', () => 
   for (const region of ['us-east-1', 'eu-west-1', 'ap-southeast-1', 'ap-northeast-1']) {
     process.env.AWS_REGION = region;
     for (const feature of policy.features()) {
+      // A waiver feature does not use the Bedrock region for its direct
+      // model; its Bedrock models still do (tests/ai-direct-provider.test.js).
+      if (policy.waiverFeatures().includes(feature)) continue;
       const decision = gateway.evaluate({ feature });
       expect(decision.ok).toBe(false);
       // Refused by config before residency logic runs, so the reason is the
@@ -202,7 +214,9 @@ test('the audit trail cannot carry clinical content, even when handed it', async
   // The highest-value assertion here. An audit log that also holds clinical
   // narrative doubles the breach surface and creates a second copy to secure,
   // retain and dispose of under APP 11.
-  const SECRET = 'Pamela has schizoaffective disorder and lives at 14 Example St';
+  // Tokenised, as every caller must now send it — the de-identification gate
+  // refuses a name or an address in the clear before the provider is reached.
+  const SECRET = '[CLIENT_1] has schizoaffective disorder and wanders from [ADDRESS_1] at night';
 
   mockProvider._setHandlerForTests(async () => ({
     text: SECRET, toolUse: null, providerRequestId: 'req-123', sourceRegion: 'ap-southeast-2',
@@ -218,9 +232,9 @@ test('the audit trail cannot carry clinical content, even when handed it', async
 
   expect(events).toHaveLength(1);
   const serialised = JSON.stringify(events[0]);
-  expect(serialised).not.toContain('Pamela');
+  expect(serialised).not.toContain('CLIENT_1');
   expect(serialised).not.toContain('schizoaffective');
-  expect(serialised).not.toContain('Example St');
+  expect(serialised).not.toContain('wanders');
 
   // What it SHOULD contain: the metadata needed to reconstruct the call.
   const { event } = events[0];
@@ -455,4 +469,31 @@ test('markReviewed rejects anything that is not a real review decision', async (
     .rejects.toThrow('invalid_review_decision');
   await expect(audit.markReviewed({ interactionId: null, reviewedBy: 'u', decision: 'approved' }))
     .rejects.toThrow('invalid_review_target');
+});
+
+describe('the AI queue, through the gateway', () => {
+  const requestQueue = require('../ai/ai-request-queue');
+  const ask = () => gateway.generate({ feature: 'opa_assistant', modelKey: 'mock', messages: [{ role: 'user', content: 'hello' }] });
+  beforeEach(() => requestQueue._resetForTests({ sleep: async () => {} }));
+  const fail = (diagnostic) => { const e = new Error('provider_error'); e.diagnostic = diagnostic; return e; };
+
+  test('a rate-limited call is retried and succeeds, recorded once as generated', async () => {
+    let calls = 0;
+    mockProvider._setHandlerForTests(async () => {
+      if (++calls === 1) throw fail({ stage: 'invoke', code: 'ThrottlingException', status: 429 });
+      return { text: 'ok', usage: {} };
+    });
+    await expect(ask()).resolves.toEqual(expect.objectContaining({ text: 'ok' }));
+    expect(calls).toBe(2);
+    expect(events.map((e) => e.event.status)).toEqual(['generated']);
+  });
+
+  test('a failure records its type code, short enough for the column, and no content', async () => {
+    mockProvider._setHandlerForTests(async () => { throw fail({ stage: 'invoke', code: 'AccessDeniedException'.repeat(10), status: 403 }); });
+    await expect(ask()).rejects.toThrow('provider_error');
+    expect(events[0].event.status).toBe('provider_error');
+    expect(events[0].event.denyReason.startsWith('invoke:AccessDeniedException')).toBe(true);
+    expect(events[0].event.denyReason.length).toBeLessThanOrEqual(120); // ai_interactions.deny_reason is VARCHAR(120)
+    expect(JSON.stringify(events[0])).not.toContain('hello');
+  });
 });

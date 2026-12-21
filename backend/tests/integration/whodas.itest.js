@@ -12,6 +12,16 @@
  * completed assessment, amendment, and the audit trail.
  */
 
+// Caseload scoping (contractor spec, 3 Dec 2026) is exercised for real in
+// contractor-caseload.itest.js. These scenarios are about the documents, run
+// by a practice-wide clinician, so the three caseload guards pass through here.
+jest.mock('../../splose-caseload', () => ({
+  ...jest.requireActual('../../splose-caseload'),
+  caseloadParam: (req, res, next) => next(),
+  caseloadBody: (req, res, next) => next(),
+  filterToCaseload: async (req, rows) => rows,
+}));
+
 const express = require('express');
 const session = require('express-session');
 const bodyParser = require('body-parser');

@@ -41,6 +41,9 @@ const outputTypes = require('./ai-output-type');
  * @property {string}   defaultModel             registry key, in allowedModels
  * @property {string}   region                   'australia' | null
  * @property {boolean}  mayReceiveClinicalData
+ * @property {'required'|{exempt:string}} deidentification  MANDATORY. 'required' for anything a
+ *           clinician can type into: the gateway refuses the call unless every message is free of
+ *           known people, contact details and record numbers. An exemption must say why in words.
  * @property {string}   auditCategory
  */
 
@@ -64,6 +67,9 @@ const AI_POLICIES = {
     defaultModel: 'clinical_complex',
     region: 'australia',
     mayReceiveClinicalData: true,
+    // Every message is checked at the gateway: a known person, contact detail or
+    // record number still in the clear denies the call. See DEIDENTIFICATION below.
+    deidentification: 'required',
     auditCategory: 'clinical_documentation',
   },
 
@@ -105,6 +111,9 @@ const AI_POLICIES = {
     defaultModel: 'assistant_fast',
     region: 'australia',
     mayReceiveClinicalData: true,
+    // Every message is checked at the gateway: a known person, contact detail or
+    // record number still in the clear denies the call. See DEIDENTIFICATION below.
+    deidentification: 'required',
     auditCategory: 'assistant',
     /**
      * Guardrail INPUT evaluation is scoped to the CURRENT user message via
@@ -120,6 +129,90 @@ const AI_POLICIES = {
      * the default: the whole request is evaluated.
      */
     guardrailInputScope: 'current_user_message',
+  },
+
+  /**
+   * Opal Assist — the practice-wide assistant (web page, Word, Excel,
+   * Outlook, and the phone). It exists to REPLACE every other AI tool a
+   * staff member might reach for, so it must be allowed to receive whatever
+   * they paste — including clinical narrative. Declared CLINICAL for that
+   * reason, which pins it to Australia and to Bedrock behind the guardrail,
+   * and makes a data residency waiver structurally impossible.
+   *
+   * What makes it safe to use freely is what happens BEFORE the gateway:
+   * backend/assist/assist-deidentify.js replaces every known person
+   * (practice-wide directory), every confirmed name and every contact
+   * detail with tokens, and the chat route REFUSES any text that still
+   * carries one. The model only ever sees tokens; the browser puts the
+   * names back for the person who typed them. Output is a plain assistant
+   * response — never a clinical document, so no draft is ever filed from
+   * here without a human copying it into the proper place.
+   */
+  opal_assist: {
+    classification: classification.CLINICAL,
+    allowedClassifications: [
+      classification.PUBLIC,
+      classification.INTERNAL,
+      classification.CLINICAL,
+    ],
+    outputTypes: [outputTypes.ASSISTANT_RESPONSE],
+    defaultOutputType: outputTypes.ASSISTANT_RESPONSE,
+    allowedProviders: [registry.PROVIDER_BEDROCK, registry.PROVIDER_MOCK],
+    allowedModels: ['assistant_fast', 'clinical_standard', 'clinical_complex', 'mock'],
+    defaultModel: 'assistant_fast',
+    region: 'australia',
+    mayReceiveClinicalData: true,
+    // Every message is checked at the gateway: a known person, contact detail or
+    // record number still in the clear denies the call. See DEIDENTIFICATION below.
+    deidentification: 'required',
+    auditCategory: 'assistant',
+    // Same reasoning as Opa: the system prompt carries anti-injection
+    // scaffolding that a Prompt-attack filter is built to match.
+    guardrailInputScope: 'current_user_message',
+  },
+
+  /**
+   * Induction assistant — the Owner's co-author for staff inductions and
+   * portal walkthroughs on the Assign Learning page.
+   *
+   * INTERNAL, not clinical: it works on training content written by and for
+   * staff — chapter titles, lesson text, quiz questions, walkthrough steps —
+   * and on the Owner's instructions about them. No participant data has any
+   * business here, so the feature does not declare the capacity to receive
+   * it: a policy that can receive clinical input is a policy under which
+   * clinical input will eventually arrive. INTERNAL still pins the call to
+   * Australia (requirementsFor), so nothing about this is offshore.
+   *
+   * Tool use is how it acts — listing, reading, creating and updating
+   * inductions through the same validators the routes use — and the gateway
+   * refuses streaming with tools, so every turn is a whole, inspected
+   * answer. Every tool call is a separate gateway generation and is audited
+   * as one. Assigning is deliberately NOT a tool: putting learning in front
+   * of a named person is the Owner's decision, made on the page.
+   */
+  induction_assistant: {
+    classification: classification.INTERNAL,
+    allowedClassifications: [classification.PUBLIC, classification.INTERNAL],
+    outputTypes: [outputTypes.ASSISTANT_RESPONSE],
+    defaultOutputType: outputTypes.ASSISTANT_RESPONSE,
+    allowedProviders: [registry.PROVIDER_DIRECT, registry.PROVIDER_BEDROCK, registry.PROVIDER_MOCK],
+    allowedModels: ['assistant_direct', 'clinical_standard', 'assistant_fast', 'mock'],
+    defaultModel: 'assistant_direct',
+    region: 'australia',
+    mayReceiveClinicalData: false,
+    deidentification: { exempt: 'owner-only course builder; works on staff names to assign learning, never client data; separately waived' },
+    auditCategory: 'assistant',
+    guardrailInputScope: 'current_user_message',
+    /**
+     * DATA RESIDENCY WAIVER — the Owner's explicit decision (17 Sep 2026)
+     * that this feature's inputs, staff training content the practice writes
+     * about itself, may be processed through the vendor's public API rather
+     * than the Australian Bedrock path. It is the only feature that carries
+     * this, and validateAll refuses it to any policy that can receive
+     * clinical input or produce a clinical document. The Bedrock models stay
+     * allowed so a deployment without a vendor key can still run it onshore.
+     */
+    dataResidencyWaiver: true,
   },
 
   /**
@@ -156,6 +249,7 @@ const AI_POLICIES = {
     defaultModel: 'clinical_standard',
     region: 'australia',
     mayReceiveClinicalData: false,
+    deidentification: { exempt: 'reads the uploaded staff onboarding form as a file — the document is the input; HR-only, no clinician access' },
     auditCategory: 'onboarding_extraction',
   },
 
@@ -195,6 +289,7 @@ const AI_POLICIES = {
     defaultModel: 'clinical_standard',
     region: 'australia',
     mayReceiveClinicalData: false,
+    deidentification: { exempt: 'reads a staff credential scan as a file — the document is the input; HR-only, no clinician access' },
     auditCategory: 'credential_extraction',
   },
 
@@ -228,6 +323,11 @@ function get(feature) {
 
 function features() {
   return Object.keys(AI_POLICIES);
+}
+
+/** The features whose policy carries a data residency waiver. */
+function waiverFeatures() {
+  return Object.keys(AI_POLICIES).filter((f) => AI_POLICIES[f].dataResidencyWaiver === true);
 }
 
 /** Human review is derived, never declared — see ai-output-type.js. */
@@ -294,19 +394,51 @@ function validateAll() {
 
     // A misspelt scope must fail at load, not silently narrow (or widen)
     // guardrail coverage at request time.
+    // DE-IDENTIFICATION IS NOT OPTIONAL. A new feature cannot be registered
+    // without saying which it is, and anything that may receive clinical data
+    // cannot be exempt.
+    const d = policy.deidentification;
+    const exempt = d && typeof d === 'object' && typeof d.exempt === 'string' && d.exempt.trim().length >= 20;
+    if (d !== 'required' && !exempt) {
+      throw new Error(`${where} — deidentification must be 'required' or { exempt: '<a real reason>' }`);
+    }
+    if (exempt && (policy.mayReceiveClinicalData || policy.allowedClassifications.includes(classification.CLINICAL))) {
+      throw new Error(`${where} — a feature that may receive clinical data cannot be exempt from de-identification`);
+    }
+
     if (policy.guardrailInputScope !== undefined
         && !GUARDRAIL_INPUT_SCOPES.includes(policy.guardrailInputScope)) {
       throw new Error(`${where} — guardrailInputScope '${policy.guardrailInputScope}' is not one of ${GUARDRAIL_INPUT_SCOPES.join(', ')}`);
     }
 
+    // THE WAIVER IS NARROW. A policy may carry dataResidencyWaiver only when
+    // nothing it can receive is clinical and nothing it can produce is a
+    // clinical document. Everything else keeps the residency rule below.
+    const waiver = policy.dataResidencyWaiver === true;
+    if (waiver) {
+      if (policy.allowedClassifications.includes(classification.CLINICAL)
+          || policy.outputTypes.includes(outputTypes.CLINICAL_DOCUMENT)
+          || policy.mayReceiveClinicalData) {
+        throw new Error(`${where} — a data residency waiver cannot be granted to a clinical-capable feature`);
+      }
+    }
+    // And the direct provider is reachable ONLY under a waiver: a model that
+    // is not resident in Australia may appear in no other policy.
+    for (const key of policy.allowedModels) {
+      const model = registry.get(key);
+      if (model.provider === registry.PROVIDER_DIRECT && !waiver) {
+        throw new Error(`${where} — model '${key}' is the direct provider, which needs a data residency waiver`);
+      }
+    }
+
     // Anything above PUBLIC must stay onshore, for every classification the
-    // feature may receive — not merely its default.
+    // feature may receive — not merely its default — unless waived.
     for (const level of policy.allowedClassifications) {
       const required = classification.requirementsFor(level);
       if (required.residency === 'australia' && policy.region !== 'australia') {
         throw new Error(`${where} — classification '${level}' requires region 'australia'`);
       }
-      if (required.residency === 'australia') {
+      if (required.residency === 'australia' && !waiver) {
         for (const key of policy.allowedModels) {
           if (registry.get(key).residency !== 'australia') {
             throw new Error(`${where} — model '${key}' is not resident in Australia`);
@@ -325,6 +457,7 @@ module.exports = {
   KNOWN_FUTURE_FEATURES,
   get,
   features,
+  waiverFeatures,
   requiresHumanReview,
   validateAll,
 };

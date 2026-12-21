@@ -348,26 +348,48 @@ const INIT_QUERIES = `
   ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_at         TIMESTAMP;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_reason     TEXT;
 
-  -- Backfill: mark all existing accounts (created before the invite system) as
-  -- profile-complete so they are not redirected to /onboarding on next login.
-  -- Only touches rows that have a password_hash (i.e. real accounts, not OAuth-only stubs).
-  UPDATE users
-  SET profile_completed   = TRUE,
-      onboarding_step     = 'complete',
-      updated_at          = CURRENT_TIMESTAMP
-  WHERE password_hash IS NOT NULL
-    AND (profile_completed IS NULL OR profile_completed = FALSE)
-    AND onboarding_step IS DISTINCT FROM 'complete';
+  -- ONE-TIME back-fills from the introduction of the invite system. They used
+  -- to run on EVERY boot, which silently marked invitees' profiles complete
+  -- (skipping the onboarding wizard and its therapist-profile safety net) and
+  -- marked owner-approved / temporary-password accounts as email-verified on
+  -- every restart (audit M-5). Guarded so they only run on a database that
+  -- has never been migrated (no schema_migrations rows): a brand-new database
+  -- — where users is empty and they are a no-op — or a legacy pre-migration
+  -- dev database, which is the only place they were ever meant for. Every
+  -- tracked database (staging, production, *_test) skips them.
+  -- schema_migrations is only read once it is known to exist: in PL/pgSQL
+  -- an OR does not stop a reference to a missing table from failing, which
+  -- broke every brand-new database (CI, 18 Oct 2026). Hence the EXECUTE.
+  DO $$
+  DECLARE never_migrated BOOLEAN;
+  BEGIN
+    IF to_regclass('schema_migrations') IS NULL THEN
+      never_migrated := TRUE;
+    ELSE
+      EXECUTE 'SELECT NOT EXISTS (SELECT 1 FROM schema_migrations)' INTO never_migrated;
+    END IF;
+    IF never_migrated THEN
+      -- Mark accounts created before the invite system as profile-complete
+      -- so they are not redirected to /onboarding on next login. Only rows
+      -- with a password_hash (real accounts, not OAuth-only stubs).
+      UPDATE users
+      SET profile_completed   = TRUE,
+          onboarding_step     = 'complete',
+          updated_at          = CURRENT_TIMESTAMP
+      WHERE password_hash IS NOT NULL
+        AND (profile_completed IS NULL OR profile_completed = FALSE)
+        AND onboarding_step IS DISTINCT FROM 'complete';
 
-  -- Backfill: mark all existing real accounts as active + email verified.
-  -- New accounts created after this migration will start at pending_verification.
-  UPDATE users
-  SET account_status = 'active',
-      email_verified = TRUE,
-      updated_at     = CURRENT_TIMESTAMP
-  WHERE password_hash IS NOT NULL
-    AND account_status = 'active'
-    AND email_verified IS NOT TRUE;
+      -- Mark those existing real accounts as email verified.
+      UPDATE users
+      SET account_status = 'active',
+          email_verified = TRUE,
+          updated_at     = CURRENT_TIMESTAMP
+      WHERE password_hash IS NOT NULL
+        AND account_status = 'active'
+        AND email_verified IS NOT TRUE;
+    END IF;
+  END $$;
 
   -- ── Invite / pre-approved user table ──────────────────────────────────────
   -- Owner/Admin pre-registers an email+role before the employee creates their
@@ -783,13 +805,29 @@ async function updateUserTokens(userId, accessToken, refreshToken, expiresIn) {
   return row;
 }
 
+/**
+ * Event times are stored as UTC wall-clock in TIMESTAMP (no-tz) columns.
+ * Postgres silently DROPS an offset on input to such a column, so a value like
+ * "2026-09-10T11:15:00+08:00" (what the calendar sends for a drag) was stored
+ * as 11:15 and read back as 11:15Z — eight hours late, and that shifted time
+ * was then published to Splose (7 Sep 2026). Normalise every inbound time to
+ * a UTC ISO string first; Date objects and 'Z' strings pass through unchanged.
+ */
+function toUtcIso(value) {
+  if (value === undefined || value === null || value === '') return value;
+  const d = value instanceof Date ? value : new Date(value);
+  return isNaN(d.getTime()) ? value : d.toISOString();
+}
+
 // Create an event
 async function createEvent(userId, eventData) {
   const {
-    title, description, startTime, endTime, location, eventType,
+    title, description, location, eventType,
     sploseId, outlookId, clientName, regionalTag, travelDistance,
     categories
   } = eventData;
+  const startTime = toUtcIso(eventData.startTime);
+  const endTime   = toUtcIso(eventData.endTime);
 
   const query = `
     INSERT INTO events (
@@ -820,6 +858,14 @@ async function getEvents(userId, filters = {}) {
     params.push(filters.startDate, filters.endDate);
   }
 
+  // Events that START in [startFrom, startBefore) — the calendar's windowed
+  // reload (P-03). Start-based, so an event running past the window's end is
+  // still returned with its day, unlike the startDate/endDate pair above.
+  if (filters.startFrom && filters.startBefore) {
+    query += ' AND start_time >= $' + (params.length + 1) + ' AND start_time < $' + (params.length + 2);
+    params.push(filters.startFrom, filters.startBefore);
+  }
+
   if (filters.eventType) {
     query += ' AND event_type = $' + (params.length + 1);
     params.push(filters.eventType);
@@ -831,12 +877,28 @@ async function getEvents(userId, filters = {}) {
   return result.rows;
 }
 
+// Counts for the header freshness pill / sync-status: total live events and
+// how many came from Outlook. A COUNT rather than loading every row — the
+// full read was several MB per call and ran on every page load and poll.
+async function countEvents(userId) {
+  const result = await pool.query(
+    `SELECT COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE outlook_id IS NOT NULL)::int AS outlook
+       FROM events
+      WHERE user_id = $1 AND (is_deleted IS NULL OR is_deleted = FALSE)`,
+    [userId]
+  );
+  return result.rows[0] || { total: 0, outlook: 0 };
+}
+
 // Update an event
 async function updateEvent(eventId, eventData) {
   const {
-    title, description, startTime, endTime, location,
+    title, description, location,
     sploseId, outlookId, syncStatus, lastModifiedBy
   } = eventData;
+  const startTime = toUtcIso(eventData.startTime);
+  const endTime   = toUtcIso(eventData.endTime);
 
   const query = `
     UPDATE events
@@ -907,10 +969,16 @@ async function upsertOutlookEvent(userId, eventData) {
     return { skipped: 'seriesMaster', outlookId: eventData.outlookId };
   }
   const {
-    outlookId, startTime, endTime, location, categories,
+    outlookId, location, categories,
     iCalUId, changeKey, lastModifiedAt, isCancelled,
     sploseId,
   } = eventData;
+  // Same rule as createEvent/updateEvent: a "+08:00" time from the booking
+  // panel must become its UTC instant before it reaches a TIMESTAMP column,
+  // or the row sits eight hours late until the Outlook echo corrects it
+  // (7 Sep 2026 — a stop booked for 9 AM showed at 5 PM for a minute).
+  const startTime = toUtcIso(eventData.startTime);
+  const endTime   = toUtcIso(eventData.endTime);
 
   // ── ABSENT vs EMPTY (data-loss fix, 2026-08-10) ───────────────────────────
   // Graph delta payloads are PARTIAL: an updated event carries only the
@@ -941,6 +1009,19 @@ async function upsertOutlookEvent(userId, eventData) {
   const eventType = eventData.eventType || 'meeting';
   // created_by_source records the origin system permanently ('app' or 'outlook')
   const createdBySource = eventData.createdBySource || 'outlook';
+  // Intake facts (migration 101) — absence-preserving like title/location:
+  // undefined/null = Graph said nothing, keep what is stored.
+  const bOrNull = (v) => (v === undefined || v === null ? null : !!v);
+  const onlineKnown = eventData.isTeamsMeeting !== undefined && eventData.isTeamsMeeting !== null;
+  const intake = [
+    onlineKnown ? !!eventData.isTeamsMeeting : null,          // $14 is_teams_meeting
+    onlineKnown ? (eventData.teamsJoinLink || null) : null,   // $15 teams_join_link (only with $14)
+    bOrNull(eventData.isAllDay),                              // $16
+    eventData.showAs || null,                                 // $17
+    eventData.responseStatus || null,                         // $18
+    bOrNull(eventData.isOrganizer),                           // $19
+    eventData.seriesMasterId || null,                         // $20
+  ];
 
   // Cancelled events: mark the local Outlook-sourced record as deleted.
   if (isCancelled) {
@@ -987,9 +1068,20 @@ async function upsertOutlookEvent(userId, eventData) {
           -- survive untouched. A non-NULL parameter (including '' and '{}') is
           -- authoritative and overwrites. Graph never reports a legitimately
           -- NULL subject/start/end for a live event, so nothing real is lost.
-          title                    = COALESCE($1, title),
-          start_time               = COALESCE($2, start_time),
-          end_time                 = COALESCE($3, end_time),
+          -- A session cancelled in the portal keeps its real title here; Outlook
+          -- shows "Cancelled: …" and that echo must not overwrite it (29 Nov 2026).
+          title                    = CASE WHEN LOWER(COALESCE(status, '')) = 'cancelled' THEN title ELSE COALESCE($1, title) END,
+          -- An app-side move whose Outlook write failed (or was never sent:
+          -- write-back off) is still waiting to be pushed (last_modified_by =
+          -- 'app', sync_status = 'pending'). The delta feed then carries
+          -- Outlook's OLDER copy; letting it win would silently snap the
+          -- appointment back to where it was. A change made in Outlook AFTER
+          -- the portal edit ($13 newer than last_modified_at) is not stale:
+          -- it wins and releases the pin (10 Oct 2026 — with write-back off
+          -- the pin otherwise never cleared and dropped every later move the
+          -- organiser made in Outlook).
+          start_time               = CASE WHEN last_modified_by = 'app' AND sync_status = 'pending' AND ($13::timestamptz IS NULL OR ($13::timestamptz AT TIME ZONE 'UTC') <= last_modified_at) THEN start_time ELSE COALESCE($2, start_time) END,
+          end_time                 = CASE WHEN last_modified_by = 'app' AND sync_status = 'pending' AND ($13::timestamptz IS NULL OR ($13::timestamptz AT TIME ZONE 'UTC') <= last_modified_at) THEN end_time   ELSE COALESCE($3, end_time)   END,
           -- Preserve manual location override: if the user has manually set the
           -- routing address in the app, don't overwrite it with whatever Outlook
           -- has stored (Outlook typically only has suburb-level location).
@@ -1000,8 +1092,8 @@ async function upsertOutlookEvent(userId, eventData) {
           -- (Integration-test finding: the previous NULLIF/COALESCE form was
           --  inverted and stamped app-created rows back to 'outlook'.)
           source                   = CASE WHEN created_by_source = 'app' THEN 'app' ELSE 'outlook' END,
-          sync_status              = 'synced',
-          last_modified_by         = 'outlook',
+          sync_status              = CASE WHEN last_modified_by = 'app' AND sync_status = 'pending' AND ($13::timestamptz IS NULL OR ($13::timestamptz AT TIME ZONE 'UTC') <= last_modified_at) THEN 'pending' ELSE 'synced' END,
+          last_modified_by         = CASE WHEN last_modified_by = 'app' AND sync_status = 'pending' AND ($13::timestamptz IS NULL OR ($13::timestamptz AT TIME ZONE 'UTC') <= last_modified_at) THEN 'app' ELSE 'outlook' END,
           is_deleted               = FALSE,
           deleted_at               = NULL,
           outlook_ical_uid         = COALESCE($6, outlook_ical_uid),
@@ -1013,11 +1105,20 @@ async function upsertOutlookEvent(userId, eventData) {
           created_by_source        = COALESCE(created_by_source, $12),
           -- Stamp ownership (only update if not already set — backfill is separate)
           therapist_profile_id     = COALESCE(therapist_profile_id, $10),
-          organisation_id          = COALESCE(organisation_id,      $11)
+          organisation_id          = COALESCE(organisation_id,      $11),
+          is_teams_meeting         = COALESCE($14, is_teams_meeting),
+          teams_join_link          = CASE WHEN $14::boolean IS NULL THEN teams_join_link ELSE $15 END,
+          online_recheck           = CASE WHEN $14::boolean IS NULL THEN online_recheck ELSE FALSE END,
+          outlook_is_all_day       = COALESCE($16, outlook_is_all_day),
+          outlook_show_as          = COALESCE($17, outlook_show_as),
+          outlook_response         = COALESCE($18, outlook_response),
+          outlook_is_organizer     = COALESCE($19, outlook_is_organizer),
+          outlook_series_master_id = COALESCE($20, outlook_series_master_id)
       WHERE id = $9
       RETURNING *
     `, [titleParam, startTime, endTime, locationParam, cats, iCalUId, changeKey, lastModifiedAt,
-        existing.rows[0].id, therapistProfileId, organisationId, createdBySource]);
+        existing.rows[0].id, therapistProfileId, organisationId, createdBySource,
+        lastModifiedAt || null, ...intake]);
     return result.rows[0];
   } else {
     const result = await pool.query(`
@@ -1027,17 +1128,20 @@ async function upsertOutlookEvent(userId, eventData) {
         outlook_ical_uid, outlook_change_key, outlook_last_modified_at,
         synced_at, is_deleted,
         therapist_profile_id, organisation_id,
-        created_by_source
+        created_by_source,
+        is_teams_meeting, teams_join_link, outlook_is_all_day, outlook_show_as,
+        outlook_response, outlook_is_organizer, outlook_series_master_id, online_recheck
       )
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
               $14, 'synced', 'outlook', $15,
               $9, $10, $11, CURRENT_TIMESTAMP, FALSE,
               $12, $13,
-              $14)
+              $14,
+              COALESCE($16, FALSE), $17, $18, $19, $20, $21, $22, $16::boolean IS NULL)
       RETURNING *
     `, [userId, titleForInsert, startTime, endTime, locationParam, outlookId, sploseId || null, cats,
         iCalUId, changeKey, lastModifiedAt, therapistProfileId, organisationId,
-        createdBySource, eventType]);
+        createdBySource, eventType, ...intake]);
     return result.rows[0];
   }
 }
@@ -1217,20 +1321,49 @@ async function updateEventManualLocation(eventId, locationData) {
   return result.rows[0] || null;
 }
 
+// Release the copy the Outlook delta imported for a Graph event the app has
+// just created, before the app row is linked to it (10 Oct 2026). Between
+// createOutlookEvent returning and the link, a delta tick can insert that same
+// event as an 'outlook' row; its outlook_id then blocks the link
+// (events_user_outlook_unique) and the booking shows twice. The twin is
+// soft-deleted AND loses its outlook_id — a tombstone that kept it would still
+// hold the unique key. Only created_by_source = 'outlook' rows: never another
+// app booking. $1 outlook id, $2 the app row being linked (its user is the
+// unique key's scope). travel-outlook-sync.js runs the same release.
+const RELEASE_OUTLOOK_TWIN_SQL = `
+  UPDATE events
+     SET outlook_id = NULL, is_deleted = TRUE, deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+   WHERE user_id = (SELECT user_id FROM events WHERE id = $2)
+     AND outlook_id = $1 AND id <> $2 AND created_by_source = 'outlook'`;
+
 // Store the Outlook event ID returned after a successful write-back.
 // Subsequent Outlook syncs will match on this ID and update rather than duplicate.
+// The release and the link are one transaction: both happen or neither does.
 async function updateEventOutlookId(eventId, outlookId) {
-  const result = await pool.query(`
-    UPDATE events
-    SET outlook_id     = $1,
-        sync_status    = 'synced',
-        write_error    = NULL,
-        last_write_attempt_at = CURRENT_TIMESTAMP,
-        updated_at     = CURRENT_TIMESTAMP
-    WHERE id = $2
-    RETURNING *
-  `, [outlookId, eventId]);
-  return result.rows[0] || null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // Two statements, not a data-modifying CTE: the release must land before
+    // the link is checked against the unique constraint.
+    await client.query(RELEASE_OUTLOOK_TWIN_SQL, [outlookId, eventId]);
+    const result = await client.query(`
+      UPDATE events
+      SET outlook_id     = $1,
+          sync_status    = 'synced',
+          write_error    = NULL,
+          last_write_attempt_at = CURRENT_TIMESTAMP,
+          updated_at     = CURRENT_TIMESTAMP
+      WHERE id = $2
+      RETURNING *
+    `, [outlookId, eventId]);
+    await client.query('COMMIT');
+    return result.rows[0] || null;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 // Record a failed write-back attempt so the UI can surface an error state.
@@ -1344,7 +1477,7 @@ async function backfillEventTherapistProfile(userId, therapistProfileId, organis
 
 // Fetch events for one or more therapist profiles, with optional date filtering.
 // Returns events ordered by start_time, tagged with therapist colour/name for the UI.
-async function getEventsForTherapists(therapistProfileIds, { startDate, endDate, includeDeleted = false } = {}) {
+async function getEventsForTherapists(therapistProfileIds, { startDate, endDate, includeDeleted = false, overlap = false } = {}) {
   if (!therapistProfileIds || therapistProfileIds.length === 0) return [];
 
   let params = [therapistProfileIds];
@@ -1353,13 +1486,15 @@ async function getEventsForTherapists(therapistProfileIds, { startDate, endDate,
   if (!includeDeleted) {
     conditions.push('(e.is_deleted IS NULL OR e.is_deleted = FALSE)');
   }
+  // overlap: anything touching the window (an event crossing midnight or
+  // spanning days). Default stays containment for existing callers.
   if (startDate) {
     params.push(startDate);
-    conditions.push(`e.start_time >= $${params.length}`);
+    conditions.push(overlap ? `e.end_time > $${params.length}` : `e.start_time >= $${params.length}`);
   }
   if (endDate) {
     params.push(endDate);
-    conditions.push(`e.end_time <= $${params.length}`);
+    conditions.push(overlap ? `e.start_time < $${params.length}` : `e.end_time <= $${params.length}`);
   }
 
   const result = await pool.query(`
@@ -1525,6 +1660,10 @@ async function getInvitesByOrganisation(organisationId) {
     FROM user_invites i
     LEFT JOIN users u ON u.id = i.invited_by_user_id
     WHERE i.organisation_id = $1
+      -- Onboarding invitations belong to Onboarding (redeemed on
+      -- /onboarding-invite); /api/invites must never hand out a /register
+      -- link, resend or revoke for one (audit M-2).
+      AND i.onboarding_assignment_id IS NULL
     ORDER BY i.invited_at DESC
   `, [organisationId]);
   return result.rows;
@@ -2072,6 +2211,7 @@ module.exports = {
   // Events
   createEvent,
   getEvents,
+  countEvents,
   updateEvent,
   deleteEvent,
   logSync,

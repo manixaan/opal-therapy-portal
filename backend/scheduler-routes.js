@@ -30,17 +30,25 @@ const travelFeas = require('./travel-feasibility');
 const PERTH_TZ_OFFSET_MIN = 480; // AWST — no DST; parameterised in the engine
 
 // Org-level scheduling defaults. Read from org_settings.settings.schedulingDefaults
-// when present; these in-code values are the documented fallback. No silent
-// operational assumptions beyond a standard 08:00–17:00 practice day.
+// when present; these in-code values are the documented fallback. There are no
+// preset working hours: the whole day is bookable (14 Nov 2026; was 08:00–17:00).
 const DEFAULTS = {
-  workStartMin: 8 * 60,
-  workEndMin: 17 * 60,
+  workStartMin: 0,
+  workEndMin: 24 * 60,
   bufferBeforeMin: 0,
   bufferAfterMin: 0,
   minDurationMin: 30,
 };
 
-function isYmd(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
+// A real calendar date, not just its shape: 2026-13-45 or 2026-02-30 is a 400,
+// never a 500 from date maths further down (OWNERCAL-D1-3).
+function isYmd(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  if (y < 1 || m < 1 || m > 12 || d < 1) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
 // ISO-8601 week key matching the frontend's work-location planner ('2026-W12').
 function isoWeekKey(ymd) {

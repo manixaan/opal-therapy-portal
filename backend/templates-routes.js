@@ -32,12 +32,14 @@
  */
 
 const express = require('express');
+const { contentDisposition } = require('./content-disposition');
 const fs = require('fs');
 const crypto = require('crypto');
 const router = express.Router();
 
 const db = require('./database');
 const { pool } = require('./database');
+const { getBackend } = require('./storage');
 const { requireAuth } = require('./permissions');
 const log = require('./logger').createLogger('templates');
 
@@ -51,6 +53,7 @@ const catalogue = require('./templates/catalogue');
 const {
   resolveDocument, composePortalDocx, exportDocument, sectionStructure, DOCX_MIME,
 } = require('./templates/compose');
+const appendices = require('./templates/appendices');
 
 const orgOf = (req) => req.user?.organisation_id || null;
 
@@ -108,6 +111,11 @@ function requireTemplateRead(req, res, next) {
 }
 
 router.use('/api/templates', requireAuth);
+// A therapist sees and writes only clients on her own Splose caseload (spec
+// 3 Dec 2026, C2). Owner/admin are practice-wide. See splose-caseload.js.
+const { caseloadParam, caseloadBody, filterToCaseload } = require('./splose-caseload');
+router.param('clientId', caseloadParam);
+router.use('/api/templates', caseloadBody);
 
 // ── Audit ────────────────────────────────────────────────────────────────────
 
@@ -148,17 +156,58 @@ async function loadOwnDocument(req, id) {
   return rows[0] || null;
 }
 
+// ── Splose, read through a short cache ──────────────────────────────────────
+//
+// The editor autosaves and re-previews on every pause in typing. Reading the
+// client from Splose live on each of those made two Splose round-trips per
+// keystroke-pause — slow, and every transient Splose blip surfaced as "Could
+// not save". The client record does not change while a clinician types a
+// paragraph, so editing reads it through a short cache instead:
+//
+//   fresh for SPLOSE_FRESH_MS   served without calling Splose
+//   then refreshed              a failed refresh serves the last good copy for
+//                               up to SPLOSE_STALE_MS rather than refusing
+//
+// Exports always try Splose first (`fresh`), and fall back only to a copy that
+// is still inside the fresh window — the downloaded document is never built
+// from anything older than what the preview had just shown. Keyed by
+// organisation and client; values only ever reach a caller that has already
+// passed the same guards and own-document lookup as before.
+const SPLOSE_FRESH_MS = 2 * 60 * 1000;
+const SPLOSE_STALE_MS = 30 * 60 * 1000;
+const SPLOSE_CACHE_MAX = 500;
+const sploseCache = new Map();      // `${org}:${clientId}` → { value, at }
+
+async function sploseClientFor(req, clientId, { fresh = false } = {}) {
+  const key = `${orgOf(req)}:${clientId}`;
+  const hit = sploseCache.get(key);
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (hit && !fresh && age < SPLOSE_FRESH_MS) return hit.value;
+  try {
+    const value = await loadSploseClient(clientId);
+    sploseCache.delete(key);                     // re-insert: Map order = age
+    sploseCache.set(key, { value, at: Date.now() });
+    if (sploseCache.size > SPLOSE_CACHE_MAX) sploseCache.delete(sploseCache.keys().next().value);
+    return value;
+  } catch (err) {
+    const limit = fresh ? SPLOSE_FRESH_MS : SPLOSE_STALE_MS;
+    if (err.sploseFailure && hit && age < limit) return hit.value;
+    throw err;
+  }
+}
+
 /**
- * Everything needed to resolve the document, read fresh. The client is taken
- * from the STORED row: a request cannot name a different one.
+ * Everything needed to resolve the document. The client is taken from the
+ * STORED row: a request cannot name a different one. `fresh` is set by the
+ * exports — see the Splose cache note above.
  */
-async function loadState(req, row) {
+async function loadState(req, row, { fresh = false } = {}) {
   const template = catalogue.getTemplate(row.template_id);
   if (!template) throw new Error(`unknown template_id ${row.template_id}`);
 
   let client = { splose: null, profile: null, currentPlan: null, goals: [] };
   if (row.splose_client_id) {
-    const splose = await loadSploseClient(row.splose_client_id);
+    const splose = await sploseClientFor(req, row.splose_client_id, { fresh });
     const { profile, currentPlan, goals } = await loadClientProfile(orgOf(req), row.splose_client_id);
     client = { splose, profile, currentPlan, goals };
   }
@@ -172,21 +221,28 @@ async function loadState(req, row) {
     loadOrganisationSettings(orgOf(req)),
   ]);
 
-  return resolveDocument({ template, row, client, portal, organisation });
+  const state = resolveDocument({ template, row, client, portal, organisation });
+  // Attachments ride on the state so compose, export and the serialiser all
+  // see the same list without a second lookup.
+  state.appendices = await appendices.listAppendices(row.id);
+  state.headings = await catalogue.readHeadings(template);
+  return state;
 }
 
 /**
- * The section the FCA master's custom anchor sits inside — clinician-created
- * sections render there, and the editor shows them under it.
+ * The section a template's custom anchor sits inside — clinician-created
+ * sections render there, and the editor shows them under it. Null when the
+ * anchor sits at the top level (the Support Letter), in which case they are
+ * shown after `customAfterTag`.
  */
-const CUSTOM_ANCHOR_PARENT = 'OPAL_SECTION_ASSESSMENT_RESULTS';
+const customAnchorParent = (template) => template.customAnchorParent || null;
 
 /**
  * The section structure as the editor shows it — the EFFECTIVE state after
  * normalisation, never the raw stored value, so what the user sees is exactly
  * what the preview and both exports will compose with.
  */
-function sectionsDescriptor(template, row) {
+function sectionsDescriptor(template, row, hasAppendices = false) {
   if (!template.sectionCatalogue) return null;
   const byTag = template.sectionCatalogue.SECTION_BY_TAG;
   const stored = (row && row.sections && typeof row.sections === 'object'
@@ -198,7 +254,7 @@ function sectionsDescriptor(template, row) {
       .map((c) => [String(c.id), c])
   );
 
-  const all = sectionStructure(template, row).sections;
+  const all = sectionStructure(template, row, { hasAppendices }).sections;
 
   const templateRows = all.filter((s) => s.kind !== 'custom')
     .slice()
@@ -219,8 +275,9 @@ function sectionsDescriptor(template, row) {
         included: s.included !== false,
         headingLevel: levels[s.tag] || null,
         // The size the master's own heading renders at when no override is
-        // stored: top-level sections are Heading 1, nested ones Heading 2.
-        defaultLevel: meta.parent ? 2 : 1,
+        // stored: the map's own level, else top-level sections are Heading 1
+        // and nested ones Heading 2.
+        defaultLevel: meta.level || (meta.parent ? 2 : 1),
         order: s.order,
       };
     });
@@ -241,24 +298,26 @@ function sectionsDescriptor(template, row) {
         title: s.title,
         description: entry.guidance || '',
         group: 'custom',
-        // Custom sections render at the master's anchor, inside Assessment
-        // Results — the panel shows them there so it mirrors the document.
-        parent: CUSTOM_ANCHOR_PARENT,
+        // Custom sections render at the master's anchor — the panel shows
+        // them there so it mirrors the document.
+        parent: customAnchorParent(template),
         required: false,
         custom: true,
         included: true,
-        headingLevel: s.headingLevel || null,
-        defaultLevel: 2,
+        headingLevel: entry.level || null,
+        defaultLevel: template.customDefaultLevel || 2,
         order: s.order,
       };
     });
 
   // Splice customs where they actually render: after the last row belonging
-  // to Assessment Results (the parent itself when it has no children shown).
+  // to the anchor's parent (the parent itself when it has no children shown),
+  // or after the section a top-level anchor follows.
+  const after = customAnchorParent(template) || template.customAfterTag || null;
   let at = templateRows.length;
   for (let i = templateRows.length - 1; i >= 0; i--) {
     const r = templateRows[i];
-    if (r.tag === CUSTOM_ANCHOR_PARENT || r.parent === CUSTOM_ANCHOR_PARENT) {
+    if (after && (r.tag === after || r.parent === after)) {
       at = i + 1;
       break;
     }
@@ -267,9 +326,75 @@ function sectionsDescriptor(template, row) {
   return templateRows;
 }
 
+/**
+ * The whole outline the document prints: every section AND every subheading
+ * inside it, in reading order, with this document's own names, sizes, order
+ * and removals applied. Null for templates that do not offer it.
+ */
+function outlineDescriptor(template, row, sections, headings) {
+  if (!sections || !headings) return null;
+  const stored = (row.sections && row.sections.outline) || {};
+  const titles = stored.titles || {};
+  const levels = stored.levels || {};
+  const removed = new Set(stored.removed || []);
+  const rank = new Map((stored.order || []).map((k, i) => [k, i]));
+  const sectionByTag = new Map(sections.map((s) => [s.tag, s]));
+  const headingByKey = new Map(headings.map((h) => [h.key, h]));
+  const customs = sections.filter((s) => s.custom);
+
+  const rowFor = (key) => {
+    const h = headingByKey.get(key);
+    const s = sectionByTag.get(key);
+    const defaultTitle = h ? h.title : s.title;
+    const base = s || {
+      tag: key, label: h.title, description: '', parent: h.parent, custom: false, required: false,
+      included: !removed.has(key), headingLevel: levels[key] || null,
+    };
+    return {
+      ...base,
+      kind: s ? 'section' : 'heading',
+      title: titles[key] || defaultTitle,
+      defaultTitle,
+      defaultLevel: h ? h.level : s.defaultLevel,
+    };
+  };
+
+  const out = [];
+  (function walk(parent) {
+    // The master's own sequence of what sits directly inside `parent`.
+    const keys = headings
+      .filter((h) => (h.own ? (sectionByTag.get(h.key) || {}).parent || null : h.parent) === parent
+        && (!h.own || sectionByTag.has(h.key)))
+      .map((h) => h.key);
+    let ordered;
+    if (parent !== null && rank.size) {
+      const slots = keys.filter((k) => rank.has(k)).sort((a, b) => rank.get(a) - rank.get(b));
+      ordered = keys.map((k) => (rank.has(k) ? slots.shift() : k));
+    } else {
+      // No combined order stored: sections trade places with sections only,
+      // exactly as the composer does it. `sections` already carries that order.
+      const slots = sections.filter((s) => keys.includes(s.tag)).map((s) => s.tag);
+      ordered = keys.map((k) => (sectionByTag.has(k) ? slots.shift() : k));
+    }
+    for (const key of ordered) {
+      out.push(rowFor(key));
+      if (sectionByTag.has(key)) walk(key);
+    }
+    if (parent !== null && parent === customAnchorParent(template)) {
+      out.push(...customs.map((c) => ({ ...c, kind: 'section', defaultTitle: c.title })));
+    }
+  }(null));
+  return out;
+}
+
 /** The wire shape of a document instance. */
 function serialiseDocument(state) {
   const { template, row, scalarData, scalarSources, missingFields } = state;
+  const sections = sectionsDescriptor(template, row, (state.appendices || []).length > 0);
+  // A field in a removed section is not outstanding: it will not print.
+  const removed = new Set((sections || []).filter((s) => !s.included).map((s) => s.tag));
+  const counted = template.scalars.filter((s) => !(s.section && removed.has(s.section)));
+  const countedMissing = counted.filter((s) => missingFields.includes(s.tag)).length;
   return {
     id: row.id,
     templateId: template.id,
@@ -290,16 +415,23 @@ function serialiseDocument(state) {
         entered: Object.prototype.hasOwnProperty.call(row.field_values || {}, f.tag),
       })),
     })),
-    missingCount: missingFields.length,
-    completedCount: template.scalars.length - missingFields.length,
-    fieldCount: template.scalars.length,
-    // Present only for templates whose structure the editor may shape (the
-    // FCA); null elsewhere so the frontend renders no section panel.
-    sections: sectionsDescriptor(template, row),
+    missingCount: countedMissing,
+    completedCount: counted.length - countedMissing,
+    fieldCount: counted.length,
+    // Present only for templates whose structure the editor may shape; null
+    // elsewhere so the frontend renders no section panel.
+    sections,
+    outline: outlineDescriptor(template, row, sections, state.headings),
+    // Whether this template prints attached PDFs in an Appendices section.
+    appendicesSupported: Boolean(template.appendices),
+    // Supporting material attached to this document, in appendix order.
+    // Ids, titles and sizes only — the bytes have their own route.
+    appendices: (state.appendices || []).map(appendices.serialiseAppendix),
     // Where clinician-created sections render: the section that hosts the
     // master's custom anchor. Supplied by the server so the frontend never
     // carries a binding identifier of its own.
-    customParent: template.sectionCatalogue ? CUSTOM_ANCHOR_PARENT : null,
+    appendixParent: template.appendices ? appendices.APPENDICES_SECTION_TAG : null,
+    customParent: template.sectionCatalogue ? customAnchorParent(template) : null,
   };
 }
 
@@ -313,7 +445,7 @@ function serialiseDocument(state) {
  *
  * @returns {{ ok: true, value: object|null } | { ok: false, error, message }}
  */
-function validateSections(template, body) {
+function validateSections(template, body, headings = null) {
   if (body === null) return { ok: true, value: null };   // back to the default
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: 'invalid_sections', message: 'Sections must be an object.' };
@@ -417,6 +549,41 @@ function validateSections(template, body) {
     }
   }
 
+  // The subheading outline. Same rule as sections: an unknown heading is a
+  // 400 with the reason, never quietly dropped.
+  let outline = null;
+  if (body.outline !== undefined) {
+    const raw = body.outline;
+    const isMap = (v) => v && typeof v === 'object' && !Array.isArray(v);
+    if (!headings || !isMap(raw)) {
+      return { ok: false, error: 'invalid_sections', message: 'This template has no editable headings.' };
+    }
+    const byKey = new Map(headings.map((h) => [h.key, h]));
+    const asked = [
+      ...(Array.isArray(raw.order) ? raw.order : []), ...(Array.isArray(raw.removed) ? raw.removed : []),
+      ...Object.keys(isMap(raw.titles) ? raw.titles : {}), ...Object.keys(isMap(raw.levels) ? raw.levels : {}),
+    ];
+    const unknown = asked.find((k) => !byKey.has(k));
+    if (unknown !== undefined) {
+      return { ok: false, error: 'unknown_heading', message: `This template has no heading named ${String(unknown).slice(0, 80)}.` };
+    }
+    const unique = (v) => [...new Set(Array.isArray(v) ? v : [])];
+    outline = {
+      order: unique(raw.order), removed: unique(raw.removed).filter((k) => !byKey.get(k).own), titles: {}, levels: {},
+    };
+    for (const [k, v] of Object.entries(isMap(raw.titles) ? raw.titles : {})) {
+      const title = str(v, cat.MAX_CUSTOM_TITLE_CHARS);
+      if (title && title !== byKey.get(k).title) outline.titles[k] = title;   // blank = the master's wording
+    }
+    for (const [k, v] of Object.entries(isMap(raw.levels) ? raw.levels : {})) {
+      if (v === null) continue;
+      if (![1, 2, 3].includes(Number(v))) {
+        return { ok: false, error: 'invalid_sections', message: 'Heading level must be 1, 2 or 3.' };
+      }
+      outline.levels[k] = Number(v);
+    }
+  }
+
   // A field the client did not send stays null here; the PATCH handler keeps
   // the stored value for it, so saving a heading level cannot silently reset
   // the section selection (and vice versa).
@@ -427,8 +594,37 @@ function validateSections(template, body) {
       order: order.tags,
       custom: body.custom !== undefined ? custom : null,
       levels: body.levels !== undefined ? levels : null,
+      outline,
     },
   };
+}
+
+/**
+ * The sections a request asks for, laid over what the document already holds.
+ * One function for the save and the draft preview, so a draft can only ever
+ * show what a save would store.
+ */
+async function mergeSections(template, row, body) {
+  const checked = validateSections(template, body, await catalogue.readHeadings(template));
+  if (!checked.ok) return checked;
+  if (checked.value === null) return { ok: true, sections: null };   // back to the master's default
+  // Field-wise merge: an omitted field keeps what the document already
+  // holds, so one panel's save cannot reset another's.
+  const prior = (row.sections && typeof row.sections === 'object') ? row.sections : {};
+  const allTags = template.sectionCatalogue.SECTIONS.map((s) => s.tag);
+  // The master's own default selection — a section that starts removed
+  // (a fifth goal slot) must not appear because only the order changed.
+  const defaultTags = template.sectionCatalogue.SECTIONS
+    .filter((s) => s.defaultSelected !== false).map((s) => s.tag);
+  const sections = {
+    selected: checked.value.selected ?? prior.selected ?? defaultTags,
+    order: checked.value.order ?? prior.order ?? allTags,
+    custom: checked.value.custom ?? prior.custom ?? [],
+    levels: checked.value.levels ?? prior.levels ?? {},
+  };
+  const outline = checked.value.outline ?? prior.outline;
+  if (outline) sections.outline = outline;
+  return { ok: true, sections };
 }
 
 // ── Catalogue ────────────────────────────────────────────────────────────────
@@ -454,7 +650,7 @@ router.get('/api/templates/:templateId/fields', requireTemplateRead, safe(async 
 router.get('/api/templates/clients', requireTemplateRead, safe(async (req, res) => {
   let clients;
   try {
-    clients = await searchClients(orgOf(req), req.query.q);
+    clients = await filterToCaseload(req, await searchClients(orgOf(req), req.query.q), (c) => c.id);
   } catch (err) {
     log.warn('splose client list unavailable', { error: err.cause || err.message });
     return sploseDown(res);
@@ -466,7 +662,9 @@ router.get('/api/templates/clients', requireTemplateRead, safe(async (req, res) 
 
 router.post('/api/templates/documents', requireTemplateWrite, safe(async (req, res) => {
   const template = catalogue.getTemplate(req.body?.templateId);
-  if (!template) return res.status(400).json({ error: 'unknown_template' });
+  // A retired template still serves the documents already started from it,
+  // but no new document may be started from one.
+  if (!template || template.retired) return res.status(400).json({ error: 'unknown_template' });
 
   const title = str(req.body?.title, MAX_TITLE_CHARS) || template.name;
 
@@ -476,7 +674,7 @@ router.post('/api/templates/documents', requireTemplateWrite, safe(async (req, r
   if (clientId) {
     let client;
     try {
-      client = await loadSploseClient(clientId);
+      client = await sploseClientFor(req, clientId, { fresh: true });
     } catch (err) {
       if (err.sploseFailure) return sploseDown(res);
       throw err;
@@ -550,6 +748,34 @@ router.get('/api/templates/documents/:id', requireTemplateRead, safe(async (req,
  * returns the field to whatever the portal resolves — clearing an override is
  * how a user goes back to the authoritative value.
  */
+/**
+ * Validate a fieldValues payload against the template and merge it over
+ * `current`. Shared by the save and the draft preview so both accept exactly
+ * the same input. An empty string clears a field back to its resolved value.
+ *
+ * @returns {{ ok: true, values } | { ok: false, status, body }}
+ */
+function mergeFieldValues(template, current, incoming) {
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+    return { ok: false, status: 400, body: { error: 'invalid_field_values' } };
+  }
+  const unknown = Object.keys(incoming).filter((t) => !template.catalogue.SCALAR_BY_TAG.has(t));
+  if (unknown.length) {
+    return {
+      ok: false, status: 400,
+      body: { error: 'unknown_field', message: `This template has no field named ${unknown[0]}.` },
+    };
+  }
+  const values = { ...(current || {}) };
+  for (const [tag, raw] of Object.entries(incoming)) {
+    // Narrative fields carry a longer ceiling of their own.
+    const value = str(raw, template.catalogue.SCALAR_BY_TAG.get(tag).maxChars || MAX_FIELD_CHARS);
+    if (value === '') delete values[tag];
+    else values[tag] = value;
+  }
+  return { ok: true, values };
+}
+
 router.patch('/api/templates/documents/:id', requireTemplateWrite, safe(async (req, res) => {
   const row = await loadOwnDocument(req, req.params.id);
   if (!row) return res.status(404).json({ error: 'not_found' });
@@ -557,25 +783,12 @@ router.patch('/api/templates/documents/:id', requireTemplateWrite, safe(async (r
   const template = catalogue.getTemplate(row.template_id);
   if (!template) return res.status(404).json({ error: 'not_found' });
 
-  const next = { ...(row.field_values || {}) };
+  let next = { ...(row.field_values || {}) };
 
   if (req.body?.fieldValues !== undefined) {
-    const incoming = req.body.fieldValues;
-    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
-      return res.status(400).json({ error: 'invalid_field_values' });
-    }
-    const unknown = Object.keys(incoming).filter((t) => !template.catalogue.SCALAR_BY_TAG.has(t));
-    if (unknown.length) {
-      return res.status(400).json({
-        error: 'unknown_field',
-        message: `This template has no field named ${unknown[0]}.`,
-      });
-    }
-    for (const [tag, raw] of Object.entries(incoming)) {
-      const value = str(raw, MAX_FIELD_CHARS);
-      if (value === '') delete next[tag];
-      else next[tag] = value;
-    }
+    const merged = mergeFieldValues(template, next, req.body.fieldValues);
+    if (!merged.ok) return res.status(merged.status).json(merged.body);
+    next = merged.values;
   }
 
   const title = req.body?.title !== undefined
@@ -588,24 +801,9 @@ router.patch('/api/templates/documents/:id', requireTemplateWrite, safe(async (r
   // exists to tell the user, not to be the only guard.
   let sections = row.sections || null;
   if (req.body?.sections !== undefined) {
-    const checked = validateSections(template, req.body.sections);
-    if (!checked.ok) {
-      return res.status(400).json({ error: checked.error, message: checked.message });
-    }
-    if (checked.value === null) {
-      sections = null;                            // back to the master's default
-    } else {
-      // Field-wise merge: an omitted field keeps what the document already
-      // holds, so one panel's save cannot reset another's.
-      const prior = (row.sections && typeof row.sections === 'object') ? row.sections : {};
-      const allTags = template.sectionCatalogue.SECTIONS.map((s) => s.tag);
-      sections = {
-        selected: checked.value.selected ?? prior.selected ?? allTags,
-        order: checked.value.order ?? prior.order ?? allTags,
-        custom: checked.value.custom ?? prior.custom ?? [],
-        levels: checked.value.levels ?? prior.levels ?? {},
-      };
-    }
+    const merged = await mergeSections(template, row, req.body.sections);
+    if (!merged.ok) return res.status(400).json({ error: merged.error, message: merged.message });
+    sections = merged.sections;
   }
 
   // Write ONLY the columns this request carried. Two saves can overlap — the
@@ -670,10 +868,7 @@ router.delete('/api/templates/documents/:id', requireTemplateWrite, safe(async (
  * master's own prompts for anything outstanding. The export boundary is what
  * removes them, and it runs only on the export routes below.
  */
-router.get('/api/templates/documents/:id/preview.docx', requireTemplateRead, safe(async (req, res) => {
-  const row = await loadOwnDocument(req, req.params.id);
-  if (!row) return res.status(404).json({ error: 'not_found' });
-
+async function sendPreview(req, res, row) {
   let buffer;
   try {
     const state = await loadState(req, row);
@@ -689,6 +884,40 @@ router.get('/api/templates/documents/:id/preview.docx', requireTemplateRead, saf
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
   return res.end(buffer);
+}
+
+router.get('/api/templates/documents/:id/preview.docx', requireTemplateRead, safe(async (req, res) => {
+  const row = await loadOwnDocument(req, req.params.id);
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  return sendPreview(req, res, row);
+}));
+
+/**
+ * The DRAFT preview: the same composition, with the values the clinician is
+ * typing right now laid over the stored ones — so the preview keeps pace with
+ * the keyboard instead of waiting for the autosave round-trip. Nothing is
+ * written: the draft exists only for the length of this request, and the
+ * autosave remains the one path that persists anything. Validated exactly as
+ * the save is, so a draft can show nothing a save could not store.
+ */
+router.post('/api/templates/documents/:id/preview.docx', requireTemplateWrite, safe(async (req, res) => {
+  const row = await loadOwnDocument(req, req.params.id);
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  const template = catalogue.getTemplate(row.template_id);
+  if (!template) return res.status(404).json({ error: 'not_found' });
+
+  let draft = row;
+  if (req.body?.fieldValues !== undefined) {
+    const merged = mergeFieldValues(template, row.field_values, req.body.fieldValues);
+    if (!merged.ok) return res.status(merged.status).json(merged.body);
+    draft = { ...row, field_values: merged.values };
+  }
+  if (req.body?.sections !== undefined) {
+    const merged = await mergeSections(template, row, req.body.sections);
+    if (!merged.ok) return res.status(400).json({ error: merged.error, message: merged.message });
+    draft = { ...draft, sections: merged.sections };
+  }
+  return sendPreview(req, res, draft);
 }));
 
 // ── Export: the boundary ─────────────────────────────────────────────────────
@@ -699,7 +928,7 @@ async function sendExport(req, res, format) {
 
   let out;
   try {
-    out = await exportDocument(await loadState(req, row), format);
+    out = await exportDocument(await loadState(req, row, { fresh: true }), format);
   } catch (err) {
     if (err.sploseFailure) return sploseDown(res);
     if (err.exportBoundaryBreach) {
@@ -724,11 +953,206 @@ async function sendExport(req, res, format) {
 
   res.setHeader('Content-Type', out.contentType);
   res.setHeader('Content-Length', String(out.buffer.length));
-  res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(out.filename)}"`);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', out.filename));
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
   return res.end(out.buffer);
 }
+
+// ── Appendices ───────────────────────────────────────────────────────────────
+//
+// Supporting material attached to one document: an uploaded PDF, or a
+// completed WHODAS 2.0 assessment already held in this portal. Both are named
+// inside the Appendices section (so the contents page lists them) and travel
+// whole in the PDF download. Same ownership rule as the document itself.
+
+const APPENDIX_KINDS = new Set(['pdf', 'whodas']);
+
+async function loadOwnAppendix(req, row, appendixId) {
+  if (!isUuid(appendixId)) return null;
+  const { rows } = await pool.query(
+    `SELECT * FROM template_document_appendices
+      WHERE id = $1 AND document_id = $2 AND organisation_id = $3`,
+    [appendixId, row.id, orgOf(req)]
+  );
+  return rows[0] || null;
+}
+
+/** Completed WHODAS assessments for this document's client that hold a PDF. */
+async function appendixCandidates(req, row) {
+  if (!row.splose_client_id) return [];
+  const { rows } = await pool.query(
+    `SELECT a.id, a.status, a.completed_at, a.administration_method, a.item_set,
+            a.template_key, wd.page_count
+       FROM whodas_assessments a
+       JOIN LATERAL (
+         SELECT page_count FROM whodas_generated_documents
+          WHERE assessment_id = a.id ORDER BY created_at DESC LIMIT 1
+       ) wd ON TRUE
+      WHERE a.organisation_id = $1 AND a.client_id = $2
+        AND a.status = 'completed' AND a.completed_at IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM template_document_appendices x
+           WHERE x.document_id = $3 AND x.whodas_assessment_id = a.id
+        )
+      ORDER BY a.completed_at DESC
+      LIMIT 50`,
+    [orgOf(req), row.splose_client_id, row.id]
+  );
+  return rows.map((a) => ({
+    assessmentId: a.id,
+    kind: 'whodas',
+    label: whodasTitle(a),
+    completedAt: a.completed_at,
+    pageCount: a.page_count || null,
+  }));
+}
+
+function whodasTitle(a) {
+  const when = a.completed_at ? new Date(a.completed_at) : null;
+  const date = when && !Number.isNaN(when.getTime())
+    ? when.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' })
+    : null;
+  return `WHODAS 2.0${a.item_set ? ` (${a.item_set})` : ''}${date ? ` — ${date}` : ''}`;
+}
+
+router.get('/api/templates/documents/:id/appendices', requireTemplateRead, safe(async (req, res) => {
+  const row = await loadOwnDocument(req, req.params.id);
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  const rows = await appendices.listAppendices(row.id);
+  res.json({
+    appendices: rows.map(appendices.serialiseAppendix),
+    candidates: await appendixCandidates(req, row),
+  });
+}));
+
+router.post('/api/templates/documents/:id/appendices', requireTemplateWrite, safe(async (req, res) => {
+  const row = await loadOwnDocument(req, req.params.id);
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  const template = catalogue.getTemplate(row.template_id);
+  if (!template || !template.appendices) {
+    return res.status(400).json({ error: 'appendices_not_supported', message: 'This template has no appendices section.' });
+  }
+
+  const existing = await appendices.listAppendices(row.id);
+  if (existing.length >= appendices.MAX_APPENDICES) {
+    return res.status(400).json({ error: 'too_many_appendices', message: `A document holds at most ${appendices.MAX_APPENDICES} appendices.` });
+  }
+
+  const kind = str(req.body?.kind, 20);
+  if (!APPENDIX_KINDS.has(kind)) {
+    return res.status(400).json({ error: 'invalid_kind', message: 'Attach a PDF or a completed assessment.' });
+  }
+  const sortOrder = existing.length ? Math.max(...existing.map((a) => a.sort_order || 0)) + 1 : 0;
+
+  let inserted;
+  if (kind === 'pdf') {
+    const fileName = str(req.body?.fileName, 200).replace(/[\\/:*?"<>|]/g, '-') || 'attachment.pdf';
+    const title = str(req.body?.title, appendices.MAX_TITLE_CHARS) || fileName.replace(/\.pdf$/i, '');
+    if (typeof req.body?.fileData !== 'string' || !req.body.fileData) {
+      return res.status(400).json({ error: 'invalid_file', message: 'File content must be base64-encoded' });
+    }
+    const bytes = Buffer.from(req.body.fileData, 'base64');
+    let pageCount;
+    try {
+      pageCount = await appendices.inspectUploadedPdf(bytes);
+    } catch (err) {
+      if (err.code) return res.status(400).json({ error: err.code, message: err.message });
+      throw err;
+    }
+    const checksum = crypto.createHash('sha256').update(bytes).digest('hex');
+    const stored = await getBackend().put({
+      userId: req.user.id, docId: row.id, fileName, mime: 'application/pdf',
+      base64: bytes.toString('base64'),
+    });
+    ({ rows: [inserted] } = await pool.query(
+      `INSERT INTO template_document_appendices
+         (document_id, organisation_id, created_by_user_id, kind, title, sort_order,
+          filename, mime_type, byte_size, checksum, page_count,
+          storage_backend, storage_key, file_data)
+       VALUES ($1,$2,$3,'pdf',$4,$5,$6,'application/pdf',$7,$8,$9,$10,$11,$12)
+       RETURNING *`,
+      [row.id, orgOf(req), req.user.id, title, sortOrder, fileName, bytes.length, checksum, pageCount,
+        stored.backend, stored.storageKey || null, stored.inlineData || null]
+    ));
+  } else {
+    const assessmentId = str(req.body?.assessmentId, 60);
+    if (!isUuid(assessmentId)) {
+      return res.status(400).json({ error: 'invalid_assessment', message: 'Choose a completed assessment.' });
+    }
+    // Only a COMPLETED assessment of THIS document's client, in this org, with
+    // a generated PDF, may be attached — the same list the candidates route
+    // offers, checked again here so the choice cannot be widened by hand.
+    const { rows: found } = await pool.query(
+      `SELECT a.id, a.completed_at, a.item_set, a.status
+         FROM whodas_assessments a
+        WHERE a.id = $1 AND a.organisation_id = $2 AND a.client_id = $3
+          AND a.status = 'completed' AND a.completed_at IS NOT NULL
+          AND EXISTS (SELECT 1 FROM whodas_generated_documents d WHERE d.assessment_id = a.id)`,
+      [assessmentId, orgOf(req), row.splose_client_id || '']
+    );
+    const a = found[0];
+    if (!a) return res.status(404).json({ error: 'assessment_not_found', message: 'That completed assessment is not available for this participant.' });
+    const dup = existing.find((x) => x.whodas_assessment_id === a.id);
+    if (dup) return res.status(409).json({ error: 'already_attached', message: 'That assessment is already an appendix.' });
+    const title = str(req.body?.title, appendices.MAX_TITLE_CHARS) || whodasTitle(a);
+    ({ rows: [inserted] } = await pool.query(
+      `INSERT INTO template_document_appendices
+         (document_id, organisation_id, created_by_user_id, kind, title, sort_order, whodas_assessment_id)
+       VALUES ($1,$2,$3,'whodas',$4,$5,$6)
+       RETURNING *`,
+      [row.id, orgOf(req), req.user.id, title, sortOrder, a.id]
+    ));
+  }
+
+  await audit(req, 'template.appendix_added', row.id, {
+    templateId: row.template_id, appendixId: inserted.id, kind,
+    pageCount: inserted.page_count || null, byteSize: inserted.byte_size || null,
+  });
+
+  const all = await appendices.listAppendices(row.id);
+  const idx = all.findIndex((x) => x.id === inserted.id);
+  res.status(201).json({
+    appendix: appendices.serialiseAppendix(all[idx] || inserted, idx < 0 ? all.length - 1 : idx),
+    appendices: all.map(appendices.serialiseAppendix),
+    candidates: await appendixCandidates(req, row),
+  });
+}));
+
+router.delete('/api/templates/documents/:id/appendices/:appendixId', requireTemplateWrite, safe(async (req, res) => {
+  const row = await loadOwnDocument(req, req.params.id);
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  const appx = await loadOwnAppendix(req, row, req.params.appendixId);
+  if (!appx) return res.status(404).json({ error: 'not_found' });
+
+  if (appx.kind === 'pdf' && appx.storage_key) {
+    try { await getBackend(appx.storage_backend || 'db').remove({ storageKey: appx.storage_key }); } catch (_) { /* row delete is the record */ }
+  }
+  await pool.query('DELETE FROM template_document_appendices WHERE id = $1', [appx.id]);
+  await audit(req, 'template.appendix_removed', row.id, { templateId: row.template_id, appendixId: appx.id, kind: appx.kind });
+
+  const all = await appendices.listAppendices(row.id);
+  res.json({ ok: true, appendices: all.map(appendices.serialiseAppendix), candidates: await appendixCandidates(req, row) });
+}));
+
+/** The attachment itself, for the therapist to look at. Clinical bytes: never cached. */
+router.get('/api/templates/documents/:id/appendices/:appendixId.pdf', requireTemplateRead, safe(async (req, res) => {
+  const row = await loadOwnDocument(req, req.params.id);
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  const appx = await loadOwnAppendix(req, row, req.params.appendixId);
+  if (!appx) return res.status(404).json({ error: 'not_found' });
+
+  const bytes = await appendices.loadAppendixPdf(appx);
+  if (!bytes) return res.status(404).json({ error: 'no_document', message: 'The attached document is not available.' });
+
+  await audit(req, 'template.appendix_viewed', row.id, { templateId: row.template_id, appendixId: appx.id, kind: appx.kind });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Length', String(bytes.length));
+  res.setHeader('Content-Disposition', contentDisposition('inline', appx.filename || `${appx.title}.pdf`));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store, private');
+  return res.end(bytes);
+}));
 
 router.get('/api/templates/documents/:id/export.docx', requireTemplateRead,
   safe((req, res) => sendExport(req, res, 'docx')));

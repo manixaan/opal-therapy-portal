@@ -56,6 +56,38 @@ function isSploseCalendarSyncEnabled() {
 }
 
 /**
+ * Splose DRAFT-AND-PUBLISH sync (migration 058): the calendar queues client
+ * appointment changes and "Sync Splose" publishes them; a watcher flags
+ * changes made inside Splose. Standard staged-rollout resolution — on in
+ * development/test, off in staging/production until set to 'true'. Publishing
+ * additionally needs ENABLE_SPLOSE_WRITE (enforced in splose-api.js).
+ */
+function isSploseDraftSyncEnabled() { return resolveFlag('ENABLE_SPLOSE_DRAFT_SYNC'); }
+
+/**
+ * Splose AUTO-SYNC: queued calendar changes are written to Splose on their
+ * own once the calendar has been quiet for a while (splose-draft-sync.js
+ * createAutoSync), instead of only when "Sync Splose" is pressed. Needs the
+ * draft sync on. Standard staged-rollout resolution — on in development/test,
+ * off in staging/production until set to 'true'.
+ */
+function isSploseAutoSyncEnabled() { return isSploseDraftSyncEnabled() && resolveFlag('ENABLE_SPLOSE_AUTO_SYNC'); }
+
+/**
+ * Splose SUPPORT ACTIVITIES — records only (splose-activity-sync.js, owner
+ * 7 Dec 2026). Reports and non-face-to-face work are copied to Splose as
+ * support activities so Splose's record of the work is complete; the portal
+ * stays the sole invoicer (nothing is billed from Splose). Fails closed in
+ * EVERY environment, development included — only the exact string 'true'
+ * enables it — and it rides the draft queue, so it also needs
+ * ENABLE_SPLOSE_DRAFT_SYNC; nothing reaches Splose without ENABLE_SPLOSE_WRITE
+ * (enforced in splose-api.js createSupportActivity).
+ */
+function isSploseActivitiesEnabled() {
+  return process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES === 'true' && isSploseDraftSyncEnabled();
+}
+
+/**
  * WHODAS 2.0 digital assessment module.
  *
  * Fails closed in EVERY environment, development included — only the exact
@@ -76,6 +108,9 @@ function featureFlagState() {
     sploseWrite: isSploseWriteEnabled(),
     automaticRemoteDelete: isAutomaticRemoteDeleteEnabled(),
     sploseCalendarSync: isSploseCalendarSyncEnabled(),
+    sploseDraftSync: isSploseDraftSyncEnabled(),
+    sploseAutoSync: isSploseAutoSyncEnabled(),
+    sploseActivities: isSploseActivitiesEnabled(),
     whodasAssessment: isWhodasAssessmentEnabled(),
   };
 }
@@ -96,6 +131,9 @@ module.exports = {
   isSploseWriteEnabled,
   isAutomaticRemoteDeleteEnabled,
   isSploseCalendarSyncEnabled,
+  isSploseDraftSyncEnabled,
+  isSploseAutoSyncEnabled,
+  isSploseActivitiesEnabled,
   isWhodasAssessmentEnabled,
   featureFlagState,
   featureDisabledError,

@@ -20,9 +20,11 @@
  * Creating a draft needs the delegated `Mail.ReadWrite` scope. The portal's
  * consented scope set today is Calendars.ReadWrite + offline_access + User.Read
  * (outlook-oauth.js), so this module is INERT until an administrator adds
- * Mail.ReadWrite to the Entra app registration and each connected user
- * re-consents. That is deliberate: silently widening what a stored refresh
- * token can do is not something code should arrange for itself.
+ * Mail.ReadWrite to the Entra app registration, grants consent, and sets
+ * GRAPH_MAIL_ENABLED=true — at which point outlook-oauth.js starts asking for
+ * the scope and each connected user reconnects once to pick it up. That is
+ * deliberate: silently widening what a stored refresh token can do is not
+ * something code should arrange for itself.
  *
  * Until then `isAvailable()` returns false and the caller falls back to SMTP,
  * which already sends from the practice mailbox and already carries
@@ -129,7 +131,7 @@ async function getAccessToken(user) {
  * @param {string}  opts.accessToken   a valid delegated token (the caller
  *                                     refreshes; this module never touches
  *                                     stored credentials)
- * @param {string}  opts.to
+ * @param {string|string[]}  opts.to  one address, several, or none
  * @param {string}  opts.subject
  * @param {string}  opts.html
  * @param {Buffer}  [opts.attachment]
@@ -138,14 +140,17 @@ async function getAccessToken(user) {
  * @returns {Promise<{ok:true, id:string, webLink:string}|{ok:false, reason:string, code:string}>}
  */
 async function createDraft({
-  accessToken, to, subject, html, attachment, attachmentName, attachmentMime,
+  accessToken, to, subject, html, attachment, attachmentName, attachmentMime, inlineImages,
 }) {
   if (!accessToken) return { ok: false, code: 'no_token', reason: 'No Microsoft access token' };
 
   const body = {
     subject: String(subject || '').slice(0, 250),
     body: { contentType: 'HTML', content: String(html || '') },
-    toRecipients: [{ emailAddress: { address: String(to || '') } }],
+    // One address (the starter pack) or several / none (an Assist draft,
+    // which may be addressed in Outlook itself).
+    toRecipients: (Array.isArray(to) ? to : [to]).map((a) => String(a || '').trim()).filter(Boolean)
+      .map((address) => ({ emailAddress: { address } })),
   };
 
   if (attachment && attachment.length) {
@@ -162,6 +167,19 @@ async function createDraft({
       contentType: attachmentMime || 'application/zip',
       contentBytes: attachment.toString('base64'),
     }];
+  }
+
+  // Pictures the HTML shows by Content-ID (the onboarding emails' logo). Inline,
+  // so Outlook and Gmail display them without a "download pictures" prompt.
+  if (Array.isArray(inlineImages) && inlineImages.length) {
+    body.attachments = (body.attachments || []).concat(inlineImages.map((img) => ({
+      '@odata.type': '#microsoft.graph.fileAttachment',
+      name: String(img.name || 'image.png').slice(0, 200),
+      contentType: img.contentType || 'image/png',
+      contentBytes: Buffer.from(img.bytes).toString('base64'),
+      contentId: String(img.contentId),
+      isInline: true,
+    })));
   }
 
   try {

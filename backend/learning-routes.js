@@ -356,7 +356,9 @@ router.get('/api/learning/workflows/:id', ownerOnly, safe(async (req, res) => {
   res.json({
     workflow: {
       ...workflowRow(wf),
-      draft_content: wf.draft_content,
+      // Slugs ride along so the editor can find the walkthrough behind a
+      // resource step; normalisation drops them again on save.
+      draft_content: await attachResourceSlugs(wf.draft_content, orgOf(req)),
       has_unpublished_changes: !unchanged,
       stats: lc.contentStats(wf.draft_content),
     },
@@ -496,15 +498,19 @@ async function attachResourceSlugs(content, org) {
   }
   if (!ids.length) return content;
   const { rows } = await pool.query(
-    `SELECT id, slug FROM resources
-      WHERE organisation_id IS NOT DISTINCT FROM $1 AND id = ANY($2::uuid[]) AND slug IS NOT NULL`,
+    `SELECT id, slug, archived_at IS NOT NULL AS removed FROM resources
+      WHERE organisation_id IS NOT DISTINCT FROM $1 AND id = ANY($2::uuid[])`,
     [org, ids]);
-  const slugById = Object.fromEntries(rows.map((r) => [String(r.id), r.slug]));
+  const byId = Object.fromEntries(rows.map((r) => [String(r.id), r]));
   for (const s of (content && content.sections) || []) {
     for (const it of s.items || []) {
-      if (it.type === 'resource' && slugById[String(it.resource_id)]) {
-        it.resource_slug = slugById[String(it.resource_id)];
-      }
+      if (it.type !== 'resource' || !isUuid(it.resource_id)) continue;
+      const hit = byId[String(it.resource_id)];
+      // A linked document that was deleted from the Library (or withdrawn, or
+      // purged) is flagged, so the player says "This resource was removed"
+      // instead of offering a link that opens nothing.
+      if (!hit || hit.removed) { it.resource_removed = true; continue; }
+      if (hit.slug) it.resource_slug = hit.slug;
     }
   }
   return content;
@@ -678,9 +684,10 @@ async function importExistingInductions(org, createdBy) {
   }
 
   // ── The Splose induction ───────────────────────────────────────────────────
-  // The Splose walkthrough lessons (registry group 'splose') plus the formal
-  // close the source curriculum asks for: a server-scored knowledge check at
-  // an 80% pass mark and the first-day checklist as an acknowledgement.
+  // The Splose walkthrough lessons (registry group 'splose') plus the
+  // knowledge check the source curriculum asks for, server-scored at an 80%
+  // pass mark. (The curriculum's first-day checklist acknowledgement was
+  // dropped on the Owner's instruction — the walkthroughs already cover it.)
   // Splose is an external system, so there are no hub tutorial pages to link
   // — each lesson is a `task` item carrying its walkthrough key, which the
   // player renders as a launch tile. Questions restate the curriculum's own
@@ -731,21 +738,58 @@ async function importExistingInductions(org, createdBy) {
               ],
             },
           },
-          {
-            type: 'acknowledgement', title: 'First-day setup checklist', required: true, minutes: 2,
-            body: 'The walkthroughs covered every line of this checklist. Confirm it honestly — anything you cannot confirm goes to Opal administration first.',
-            ack_statement: 'I confirm my Splose first-day setup is complete: my workspace invite is accepted and my login works; my profile, work locations, services and availability are reviewed and correct; my Opal Microsoft account, Outlook and Teams are working; my Microsoft Teams integration is connected in Splose; the Splose calendar feed is enabled and subscribed in Outlook where Opal requires it, and I understand that sync is one-way; my Opal Portal login and Learning access work, with travel, invoice and resource access available as appropriate to my role. I understand Splose is the source of truth for participant appointments.',
-          },
         ],
       });
       await insert(
         'Splose Induction',
-        'The Splose induction for Opal practitioners: account setup, booking, appointment management, progress notes and AI documentation, the Microsoft 365 connection, performance — closed out by a knowledge check and the first-day checklist.',
+        'The Splose induction for Opal practitioners: account setup, booking, appointment management, progress notes and AI documentation, the Microsoft 365 connection, performance — closed out by a knowledge check.',
         'induction',
         sections);
     }
   }
 
+  // ── Induction packs ────────────────────────────────────────────────────────
+  const fromPacks = await importInductionPacks(org, createdBy);
+  created.push(...fromPacks.created);
+  skipped.push(...fromPacks.skipped);
+
+  return { created, skipped };
+}
+
+/**
+ * Inductions planned outside the portal and committed as reviewed JSON
+ * (backend/induction-packs/). Each arrives as a draft like any other import;
+ * a malformed pack is reported as skipped, never half-imported. A pack's
+ * walkthroughs are installed (published, idempotent by key) only when its
+ * workflow is new, so the task tiles have something to launch.
+ *
+ * Part of "Import existing", and also run on its own by
+ * scripts/import-induction-packs.js. Idempotent by title within the
+ * organisation, so an Owner's edits are never overwritten.
+ */
+async function importInductionPacks(org, createdBy) {
+  const created = [];
+  const skipped = [];
+  const existing = await pool.query(
+    `SELECT title FROM learning_workflows WHERE organisation_id IS NOT DISTINCT FROM $1`, [org]);
+  const haveTitle = new Set(existing.rows.map((r) => String(r.title).trim().toLowerCase()));
+
+  const { packs, invalid } = require('./induction-packs').loadPacks();
+  for (const bad of invalid) skipped.push({ title: bad.title || bad.file, reason: 'invalid_content' });
+  for (const p of packs) {
+    if (haveTitle.has(p.title.trim().toLowerCase())) { skipped.push({ title: p.title, reason: 'already_present' }); continue; }
+    if (p.walkthroughs.length) {
+      await require('./walkthrough-catalogue').installModules(org, p.walkthroughs, createdBy);
+    }
+    const content = { sections: p.sections };
+    if (p.sequential) content.sequential = true;
+    const { rows } = await pool.query(
+      `INSERT INTO learning_workflows (organisation_id, title, description, category, draft_content, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, title`,
+      [org, p.title, p.description, p.category, JSON.stringify(content), createdBy]);
+    haveTitle.add(p.title.trim().toLowerCase());
+    created.push({ id: rows[0].id, title: rows[0].title, items: lc.contentStats({ sections: p.sections }).items });
+  }
   return { created, skipped };
 }
 
@@ -1374,6 +1418,49 @@ router.post('/api/learning/my/:id/start', safe(async (req, res) => {
   res.json({ assignment: assignmentRow(a, { forEmployee: true }) });
 }));
 
+/**
+ * Restart: the learner's own deliberate reset of an induction they have
+ * started. Every recorded item is cleared and the counters return to zero;
+ * the assignment stays in_progress (started_at is history, not progress).
+ * A completed induction is never un-completed from here — completion is a
+ * record the Owner relies on — so it answers 409 like a stray complete does.
+ */
+router.post('/api/learning/my/:id/restart', safe(async (req, res) => {
+  if (!isUuid(req.params.id)) return res.status(404).json({ error: 'Not found' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const a = await loadMyAssignment(req, req.params.id, client);
+    if (!a) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Not found' }); }
+    if (a.status === 'completed') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'This learning is already completed' });
+    }
+    const cleared = await client.query(
+      `DELETE FROM learning_item_progress WHERE assignment_id = $1`, [a.id]);
+    await client.query(
+      `UPDATE learning_assignments
+          SET status = 'in_progress', started_at = COALESCE(started_at, NOW()),
+              progress_percent = 0, required_done = 0, last_activity_at = NOW()
+        WHERE id = $1`, [a.id]);
+    await client.query('COMMIT');
+    await audit(req, 'learning.assignment_restarted', a.id, { itemsCleared: cleared.rowCount || 0 });
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+  // The same shape GET /my/:id answers, so the player can swap it straight in.
+  const fresh = await loadMyAssignment(req, req.params.id);
+  if (!fresh) return res.status(404).json({ error: 'Not found' });
+  res.json({
+    assignment: { ...assignmentRow(fresh, { forEmployee: true }), assigned_by_name: fresh.assigned_by_name },
+    content: await attachResourceSlugs(lc.serialiseForEmployee(fresh.content), orgOf(req)),
+    completed_items: {},
+  });
+}));
+
 router.post('/api/learning/my/:id/items/:itemKey/complete', safe(async (req, res) => {
   const itemKey = str(req.params.itemKey, lc.LIMITS.key);
   if (!itemKey) return res.status(404).json({ error: 'Not found' });
@@ -1390,6 +1477,16 @@ router.post('/api/learning/my/:id/items/:itemKey/complete', safe(async (req, res
     }
     const item = lc.itemByKey(a.content, itemKey);
     if (!item) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Not found' }); }
+    // Sections that unlock in order: an item past the learner's open section
+    // is refused, so the order holds even for a request the player never made.
+    if (a.content && a.content.sequential) {
+      const { rows: doneRows } = await client.query(
+        'SELECT item_key FROM learning_item_progress WHERE assignment_id = $1', [a.id]);
+      if (lc.isItemLocked(a.content, itemKey, doneRows.map((r) => r.item_key))) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Finish the earlier sections first — this one is still locked.' });
+      }
+    }
 
     const b = req.body || {};
     let evidence = null;
@@ -1509,5 +1606,61 @@ router.post('/api/learning/my/:id/items/:itemKey/complete', safe(async (req, res
   });
 }));
 
+/**
+ * Place new induction packs in every organisation's Assign Learning, as
+ * drafts, without anyone pressing Import — run once at server start.
+ *
+ * Placement happens ONCE per pack per organisation. The marker is the pack's
+ * own walkthroughs: placing a pack installs them, and they stay installed
+ * even if the Owner deletes the draft, so a deleted draft never comes back
+ * on the next restart. A pack without walkthroughs has no marker and is
+ * therefore never auto-placed — the Import button still brings it in.
+ * A pack whose title already exists is left alone (idempotent by title,
+ * like the import). Set INDUCTION_PACKS_AUTOPLACE=false to switch off.
+ */
+async function autoPlaceInductionPacks() {
+  if (String(process.env.INDUCTION_PACKS_AUTOPLACE || '').toLowerCase() === 'false') return [];
+  const { packs } = require('./induction-packs').loadPacks();
+  const placeable = packs.filter((p) => p.walkthroughs.length);
+  if (!placeable.length) return [];
+  const { rows: owners } = await pool.query(
+    `SELECT DISTINCT ON (organisation_id) organisation_id, id
+       FROM users
+      WHERE role = 'owner' AND organisation_id IS NOT NULL AND is_active IS NOT FALSE
+      ORDER BY organisation_id, created_at ASC`);
+  const placed = [];
+  for (const o of owners) {
+    const { rows: have } = await pool.query(
+      `SELECT key FROM walkthrough_modules WHERE organisation_id = $1 AND key = ANY($2::text[])`,
+      [o.organisation_id, placeable.flatMap((p) => p.walkthroughs.map((w) => w.key))]);
+    const installed = new Set(have.map((r) => r.key));
+    const { rows: titles } = await pool.query(
+      `SELECT title FROM learning_workflows WHERE organisation_id = $1`, [o.organisation_id]);
+    const haveTitle = new Set(titles.map((r) => String(r.title).trim().toLowerCase()));
+    for (const p of placeable) {
+      if (p.walkthroughs.some((w) => installed.has(w.key))) continue;
+      if (haveTitle.has(p.title.trim().toLowerCase())) continue;
+      await require('./walkthrough-catalogue').installModules(o.organisation_id, p.walkthroughs, o.id);
+      const content = { sections: p.sections };
+      if (p.sequential) content.sequential = true;
+      const { rows } = await pool.query(
+        `INSERT INTO learning_workflows (organisation_id, title, description, category, draft_content, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [o.organisation_id, p.title, p.description, p.category, JSON.stringify(content), o.id]);
+      haveTitle.add(p.title.trim().toLowerCase());
+      placed.push({ organisationId: o.organisation_id, id: rows[0].id, title: p.title });
+      await db.logAuditEvent({
+        action: 'learning.workflows_imported', targetType: 'learning', targetId: String(rows[0].id),
+        actorUserId: null, organisationId: o.organisation_id, ipAddress: null,
+        metadata: { automatic: true, pack: p.slug },
+      }).catch(() => {});
+    }
+  }
+  if (placed.length) log.info('induction packs placed', { count: placed.length });
+  return placed;
+}
+
 module.exports = router;
 module.exports.importExistingInductions = importExistingInductions;
+module.exports.importInductionPacks = importInductionPacks;
+module.exports.autoPlaceInductionPacks = autoPlaceInductionPacks;

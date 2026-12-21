@@ -1,0 +1,302 @@
+/* ─────────────────────────────────────────────────────────────────────────
+   theme.css — the night palette.
+
+   The portal is token-driven (mockup_v3.html :root), so night mode is the
+   same tokens re-valued under <html data-theme="dark">, which theme.js sets.
+   Loaded last so it wins over every feature sheet. Warm charcoal rather
+   than blue-black, to stay in the family of the cream day theme.
+   ───────────────────────────────────────────────────────────────────────── */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #1d1b18;
+  --panel: #282522;
+  --panel-soft: #23211e;
+  --panel-sunk: #35312c;
+  --ink: #efe9e0;
+  --ink-soft: #c4bcb1;
+  --ink-faint: #a69e93;
+  --muted: #9d958a;   /* ≥4.5:1 on --bg, --panel and --panel-soft */
+  --border: #3f3a34;
+  --border-soft: #322e2a;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 10px 32px rgba(0, 0, 0, 0.55);
+
+  --accent: #1f9a86;
+  --accent-deep: #2bb39c;
+  --accent-soft: #16372f;
+  --accent-ink: #7fd6c4;
+  --accent-2: #e07f5f;
+  --accent-2-deep: #ec9679;
+  --accent-2-soft: #41271d;
+  --warn: #d89a3c;
+  --warn-soft: #3a2d13;
+  --warn-ink: #f0c377;
+  --danger: #e0604c;
+  --danger-soft: #42221c;
+  --danger-ink: #f5a394;
+  --ok: #4cae74;
+  --ok-soft: #1c3525;
+  --ok-ink: #8fd6aa;
+  --info: #6a9be0;
+  --info-soft: #1d2b42;
+  --info-ink: #a5c4f2;
+  /* Violet — chips that are lilac by day (GP, ready-to-test, organisation). */
+  --violet: #9d8ef0;
+  --violet-soft: #2c2745;
+  --violet-ink: #c8bff5;
+
+  /* Calendar tiles: the pastel washes become rich washes of the same hue, far
+     enough from the grid to stand out, with text still comfortably readable
+     (tests/theme-night-contrast.test.js holds both). The side bars brighten too. */
+  --c-therapy-bg: #5c4b14;   --c-initial-bg: #5c4b14;   --c-assessment-bg: #5c4b14;
+  --c-mdt-bg: #17585f;
+  --c-report-bg: #6b2f2a;
+  --c-travel-bg: #443d80;
+  --c-admin-bg: #1f4d70;
+  --c-meeting-bg: #1f5c3b;
+  --c-cpd-bg: #33437a;
+  --c-lunch-bg: #1b5c4e;
+  --c-personal-bg: #1f5168;
+  --c-sick-bg: #6a2d40;
+  --c-annual-bg: #3a5a22;
+  --c-teams-bg: #443d80;
+  --c-outlook-bg: #1f4d70;
+  --c-leave-bg: #1f5c3b;
+  --c-therapy: #eabf45;  --c-initial: #eabf45;  --c-assessment: #eabf45;
+  --c-mdt: #5fd0dc;
+  --c-report: #f08f84;
+  --c-travel: #b3a8f5;
+  --c-travel-ink: #e0d9ff;
+  --c-admin: #6fbdf0;
+  --c-meeting: #6edb9c;
+  --c-cpd: #92a8f2;
+  --c-lunch: #66dcc0;
+  --c-personal: #7fcdeb;
+  --c-sick: #f28fa8;
+  --c-annual: #a2dc78;
+  --tile-fg: #f6f1e8;
+  --tile-fg-soft: #dcd5ca;
+
+  /* Names some feature sheets use with a light fallback and the shell never
+     defines — give them night values so those surfaces flip too. */
+  --card: var(--panel);
+  --card-bg: var(--panel);
+  --surface-2: var(--panel-soft);
+  --line-soft: var(--border-soft);
+  --text-muted: var(--muted);
+  --ok-bg: var(--ok-soft);
+  --ok-line: #2c5a3d;
+}
+
+/* The dropdown chevron is an inline SVG with a baked-in stroke.
+   Every select in the portal is appearance:none, so the chevron IS the
+   arrow. Feature styles that set the `background:` shorthand on a select
+   reset repeat/position/size — which tiled this chevron across the whole
+   box in dark mode and dropped it entirely in light mode (22 Sep 2026).
+   The geometry is pinned here for every select, whatever a feature sets,
+   and the light chevron is restated at a specificity that beats
+   `.feature select`. */
+html select:not([multiple]) {
+  background-repeat: no-repeat !important;
+  background-position: right 9px center !important;
+  background-size: 11px !important;
+  background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d564e' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+}
+html:root[data-theme="dark"] select:not([multiple]) {
+  background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23c4bcb1' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+}
+
+/* Paper stays paper. Document previews and letter/report pages are white
+   sheets at any hour, so inside them the tokens return to their day values
+   and token-coloured text stays dark on the white page. The WHODAS form
+   carries its own fixed light palette, so it is kept as a day island too. */
+:root[data-theme="dark"] :is(.dp-page, .dp-text, .tpl-docx-render-wrapper > section, .fca-docx-render-wrapper > section, .oj-lt-page, .whodas-page, .whodas-modal__panel, .whodas-toolbar) {
+  color-scheme: light;
+  --bg: #faf6f0; --panel: #ffffff; --panel-soft: #faf8f4; --panel-sunk: #f1ece4;
+  --ink: #241f1a; --ink-soft: #5d564e; --ink-faint: #7a736a; --muted: #99928a;
+  --border: #e9e3d9; --border-soft: #f4efe7;
+  --accent: #0f7c6c; --accent-deep: #0a5d51; --accent-soft: #e4f2ec; --accent-ink: #0d6153;
+  color: #241f1a;
+}
+
+/* Outlook-category calendar tiles. By day each carries a pastel wash from the
+   category palette; by night the wash is rebuilt from the category's own
+   border hue over the panel, and the text goes light. */
+:root[data-theme="dark"] :is(.session, .month-event).has-cat {
+  background: color-mix(in srgb, var(--cat-border) 42%, var(--panel)) !important;
+  color: var(--tile-fg) !important;
+}
+
+/* Tiles lift off the dark grid: a hairline edge and a soft shadow. */
+:root[data-theme="dark"] .session {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09), 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+/* Travel blocks. Faint day stripes vanish on charcoal: by night the one travel
+   family (the legend's purple, VD-11) gets a bright ink, a bright bar and
+   stronger stripes. Start/end differ from between by bar style only. */
+:root[data-theme="dark"] .travel-overlay {
+  --tr: 179, 162, 250;
+  color: #e0d9ff;
+  border-left-color: rgb(var(--tr));
+  background: var(--c-travel-bg);
+  box-shadow: inset 0 0 0 1px rgba(var(--tr), 0.30);
+}
+:root[data-theme="dark"] .travel-overlay.tight { border-left-color: #ff7a63; }
+/* Gutter bars are filled with their own colour; the tight ones stay red. */
+:root[data-theme="dark"] .travel-overlay.overlaps { background: currentColor; box-shadow: none; }
+:root[data-theme="dark"] .travel-overlay.overlaps.tight { color: #ff7a63; }
+:root[data-theme="dark"] .travel-overlay.stay { background: var(--panel); box-shadow: none; }
+:root[data-theme="dark"] .travel-overlay.skipped { background: transparent; box-shadow: none; }
+:root[data-theme="dark"] .travel-overlay.preview.placeholder {
+  color: #e0d9ff;
+  background: repeating-linear-gradient(135deg, rgba(179, 162, 250, 0.22) 0 6px, transparent 6px 12px);
+}
+/* The labels carry an inline 0.7 opacity written for the day theme. */
+:root[data-theme="dark"] .travel-overlay .t-ico { opacity: 1 !important; }
+:root[data-theme="dark"] .travel-overlay:hover { filter: brightness(1.18); }
+:root[data-theme="dark"] .travel-overlay .t-switch:hover { background: rgba(255, 255, 255, 0.14); }
+
+/* ─────────────────────────────────────────────────────────────────────────
+   Shell surfaces (mockup_v3.html <style> blocks). Pale washes, pastel chips
+   and dark inks written for the day theme, re-valued for night from the
+   tokens: lifted warm surfaces, tinted chips with their *-ink text, never a
+   light card on the dark page. Night-only — day mode is untouched.
+   ───────────────────────────────────────────────────────────────────────── */
+html:where([data-theme="dark"]) .outlook-connect-banner { border-bottom-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .notif-item.unread { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .notif-item.unread:hover { background: var(--info-soft); }
+html:where([data-theme="dark"]) .help-role-badge.owner { background: var(--danger-soft); color: var(--danger-ink); }
+html:where([data-theme="dark"]) .help-role-badge.admin { background: var(--info-soft); color: var(--info-ink); }
+html:where([data-theme="dark"]) .help-tour-card--done { border-color: color-mix(in srgb, var(--ok) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .help-setup-item { border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .tp-warn-block { border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .tp-source-chip.outlook { color: var(--info-ink); }
+html:where([data-theme="dark"]) .tp-source-chip.algo { background: var(--info-soft); color: var(--info-ink); }
+html:where([data-theme="dark"]) #report-close-btn:hover { color: var(--danger-ink); border-color: color-mix(in srgb, var(--danger) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .rpt-warn-box { border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .rpt-day-card.has-issues { border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .rpt-gantt-block.gap { background: var(--info-soft); border-color: color-mix(in srgb, var(--violet) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .case-noting-detail { background: var(--panel); }
+html:where([data-theme="dark"]) .cn-venue-chip { background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 38%, var(--panel)); color: var(--info-ink); }
+html:where([data-theme="dark"]) .cn-venue-chip.cn-chip-top { border-color: color-mix(in srgb, var(--ok) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .cn-venue-chip.cn-chip-warn { border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .confirm-summary { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .api-preview .n { color: var(--info-ink); }
+html:where([data-theme="dark"]) .btn:hover { border-color: var(--border); }
+html:where([data-theme="dark"]) .cat-badge.stale { color: var(--accent-ink); }
+html:where([data-theme="dark"]) .cat-badge.near { color: var(--danger-ink); }
+html:where([data-theme="dark"]) .month-cell.selected-day { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .view-tab:hover { background: rgba(255, 255, 255, 0.07); }
+html:where([data-theme="dark"]) .btn-today:hover { border-color: var(--border); }
+html:where([data-theme="dark"]) .cal-col.on-leave { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .cal-head.on-leave .day-name,
+html:where([data-theme="dark"]) .cal-head.on-leave .day-num { color: var(--ink-soft); }
+html:where([data-theme="dark"]) .allday-cell { border-left-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .alert-card { background: var(--panel); }
+html:where([data-theme="dark"]) .splose-confirm { color: var(--warn-ink); }
+html:where([data-theme="dark"]) .splose-confirm strong { color: var(--warn-ink); }
+html:where([data-theme="dark"]) .tl-item::before { border-color: var(--border); }
+html:where([data-theme="dark"]) .session:hover .resize-handle::before,
+html:where([data-theme="dark"]) .session.resizing .resize-handle::before { background: rgba(255, 255, 255, 0.08); }
+html:where([data-theme="dark"]) .gap-opt .g-tag { color: var(--info-ink); }
+html:where([data-theme="dark"]) .impact-verdict.blocker { border-color: color-mix(in srgb, var(--danger) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .impact-list li.i-blocker { border-color: color-mix(in srgb, var(--danger) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .impact-list li.i-info { border-color: color-mix(in srgb, var(--accent) 38%, var(--panel)); color: var(--accent-ink); }
+html:where([data-theme="dark"]) .alarm-banner { border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); color: var(--warn-ink); }
+html:where([data-theme="dark"]) .status-pill.draft { color: var(--warn-ink); }
+html:where([data-theme="dark"]) .cred-card.expired { background: var(--panel); }
+html:where([data-theme="dark"]) .cred-card.expiring-soon { background: var(--warn-soft); }
+html:where([data-theme="dark"]) .cred-card .cred-scan.missing { background: var(--warn-soft); }
+html:where([data-theme="dark"]) .cred-card .cred-scan.present { background: var(--ok-soft); color: var(--ok-ink); }
+html:where([data-theme="dark"]) .cred-scan-thumb { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .cred-proposed { background: var(--panel); }
+html:where([data-theme="dark"]) .cred-proposal-note .conf.high { color: var(--ok-ink); }
+html:where([data-theme="dark"]) .cred-read-status.warn { background: var(--warn-soft); }
+html:where([data-theme="dark"]) .cred-read-status.err { background: var(--danger-soft); }
+html:where([data-theme="dark"]) .session .travel-badge.tb-on { color: var(--accent-ink); }
+html:where([data-theme="dark"]) .sup-chip.st-new { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); color: var(--warn-ink); }
+html:where([data-theme="dark"]) .sup-chip.st-triaged { background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 38%, var(--panel)); color: var(--info-ink); }
+html:where([data-theme="dark"]) .sup-chip.st-in_progress { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 38%, var(--panel)); color: var(--accent-ink); }
+html:where([data-theme="dark"]) .sup-chip.st-ready_to_test { background: var(--violet-soft); border-color: color-mix(in srgb, var(--violet) 38%, var(--panel)); color: var(--violet-ink); }
+html:where([data-theme="dark"]) .sup-chip.st-resolved,
+html:where([data-theme="dark"]) .sup-chip.st-closed { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 38%, var(--panel)); color: var(--ok-ink); }
+html:where([data-theme="dark"]) .sup-chip.st-wont_fix,
+html:where([data-theme="dark"]) .sup-chip.st-duplicate { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .sup-chip.pr-critical,
+html:where([data-theme="dark"]) .sup-chip.pr-p1 { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 38%, var(--panel)); color: var(--danger-ink); }
+html:where([data-theme="dark"]) .sup-chip.pr-high,
+html:where([data-theme="dark"]) .sup-chip.pr-p2 { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); color: var(--warn-ink); }
+html:where([data-theme="dark"]) .sup-comment { background: var(--panel); }
+html:where([data-theme="dark"]) .rh-soon { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .rh-err { border-color: color-mix(in srgb, var(--danger) 38%, var(--panel)); color: var(--danger-ink); }
+html:where([data-theme="dark"]) .acct-flag.on { color: var(--ok-ink); }
+html:where([data-theme="dark"]) .b-stat.ok .bs-val { color: var(--ok-ink); }
+html:where([data-theme="dark"]) .status-partial { color: var(--info-ink); }
+html:where([data-theme="dark"]) .amount-paid { color: var(--ok-ink); }
+html:where([data-theme="dark"]) .payment-item .p-amt { color: var(--ok-ink); }
+html:where([data-theme="dark"]) .ndis-stat.ok .stat-val { color: var(--ok-ink); }
+html:where([data-theme="dark"]) .fund-plan { color: var(--info-ink); }
+html:where([data-theme="dark"]) .fund-self { background: var(--info-soft); color: var(--info-ink); }
+html:where([data-theme="dark"]) .lb-type { color: var(--info-ink); }
+html:where([data-theme="dark"]) .lb-src { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .type-pm { color: var(--info-ink); }
+html:where([data-theme="dark"]) .type-gp { background: var(--info-soft); color: var(--info-ink); }
+html:where([data-theme="dark"]) .type-other { color: var(--ink-soft); }
+html:where([data-theme="dark"]) .bsp-prefill-clear:hover { color: var(--danger-ink); }
+html:where([data-theme="dark"]) .booking-cat-chip:hover { background: var(--panel); }
+html:where([data-theme="dark"]) .bcat-icon--client { background: var(--ok-soft); }
+html:where([data-theme="dark"]) .bcat-icon--email { background: var(--info-soft); }
+html:where([data-theme="dark"]) .bcat-icon--noting { background: var(--panel-soft); }
+html:where([data-theme="dark"]) .bcat-icon--custom { background: var(--danger-soft); }
+html:where([data-theme="dark"]) .booking-cat-chip.active .bcat-icon--email { background: var(--info-soft); }
+html:where([data-theme="dark"]) .booking-cat-chip.active .bcat-icon--admin { background: var(--warn-soft); }
+html:where([data-theme="dark"]) .booking-cat-chip.active .bcat-icon--noting { background: var(--violet-soft); }
+html:where([data-theme="dark"]) .booking-cat-chip.active .bcat-icon--custom { background: var(--danger-soft); }
+html:where([data-theme="dark"]) .bsp-dur-slider::-webkit-slider-thumb { border-color: var(--border); }
+html:where([data-theme="dark"]) .bsp-dur-slider::-moz-range-thumb { border-color: var(--border); }
+html:where([data-theme="dark"]) .sa-cell.common { background: var(--info-soft); }
+html:where([data-theme="dark"]) .sa-cell.common.busy { background: var(--danger-soft); }
+html:where([data-theme="dark"]) .sup-privacy-note { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
+html:where([data-theme="dark"]) .sup-verify-bar { background: var(--violet-soft); border-color: color-mix(in srgb, var(--violet) 38%, var(--panel)); }
+
+/* Hand-tuned shell pieces the sweep above leaves alone. */
+:root[data-theme="dark"] .icon-btn .badge { border-color: var(--panel); }
+:root[data-theme="dark"] .settings-toggle-slider { background: #4d4740; }
+:root[data-theme="dark"] .settings-toggle-slider:before { background: var(--ink-soft); }
+:root[data-theme="dark"] input:checked + .settings-toggle-slider:before { background: #ffffff; }
+:root[data-theme="dark"] .pat-tag.central { background: var(--violet-soft); color: var(--violet-ink); }
+:root[data-theme="dark"] .pat-tag.south { background: var(--info-soft); color: var(--info-ink); }
+:root[data-theme="dark"] .pat-tag.east { background: var(--warn-soft); color: var(--warn-ink); }
+:root[data-theme="dark"] .pat-tag.west { background: var(--accent-soft); color: var(--accent-ink); }
+:root[data-theme="dark"] .mm-cell.mm-out { color: var(--ink-faint); opacity: 0.7; }
+/* Contact avatars take a per-type pastel inline; by night they sit on a lifted disc. */
+:root[data-theme="dark"] .cc-avatar { background: var(--panel-sunk) !important; color: var(--ink) !important; }
+:root[data-theme="dark"] #cp-avatar { background: var(--accent-soft) !important; color: var(--accent-ink) !important; }
+
+/* Inline styles written into the shell and JS-built markup. */
+:root[data-theme="dark"] [style*="color:#c2412e"]:not([style*="background-color:#c2412e"]) { color: var(--danger-ink) !important; }
+:root[data-theme="dark"] [style*="color:#3d6cae"]:not([style*="background-color:#3d6cae"]) { color: var(--info-ink) !important; }
+:root[data-theme="dark"] [style*="color:#2f7d4f"]:not([style*="background-color:#2f7d4f"]) { color: var(--ok-ink) !important; }
+:root[data-theme="dark"] [style*="color:#555"]:not([style*="background-color:#555"]) { color: var(--ink-soft) !important; }
+:root[data-theme="dark"] [style*="color:#7a868a"]:not([style*="background-color:#7a868a"]) { color: var(--muted) !important; }
+:root[data-theme="dark"] [style*="border:1px solid #eeb3a4"] { border-color: color-mix(in srgb, var(--danger) 38%, var(--panel)) !important; }
+:root[data-theme="dark"] [style*="border:1px solid #c3d4ec"] { border-color: color-mix(in srgb, var(--info) 38%, var(--panel)) !important; }
+:root[data-theme="dark"] [style*="background: #ece7df"] { background: var(--panel-sunk) !important; }
+:root[data-theme="dark"] [style*="background:#fff4e5"] { background: var(--warn-soft) !important; color: var(--warn-ink) !important; }
+:root[data-theme="dark"] [style*="background:#eaf7ef"] { background: var(--ok-soft) !important; color: var(--ok-ink) !important; }
+/* "Untitled event" is dimmed inline for the day theme; by night that sinks it. */
+:root[data-theme="dark"] .s-title em[style*="opacity"] { opacity: 0.8 !important; }
+/* Snapshot rings: the track is a baked-in light stroke on an inline SVG. */
+:root[data-theme="dark"] circle[stroke="#e9e3d9"] { stroke: var(--border); }
+/* Settings › Security role badge: painted inline from JS with the day washes. */
+:root[data-theme="dark"] #stg-sec-role-badge[style*="250, 240, 218"] { background: var(--warn-soft) !important; color: var(--warn-ink) !important; }
+:root[data-theme="dark"] #stg-sec-role-badge[style*="232, 239, 249"] { background: var(--info-soft) !important; color: var(--info-ink) !important; }
+:root[data-theme="dark"] #stg-sec-role-badge[style*="229, 242, 232"] { background: var(--ok-soft) !important; color: var(--ok-ink) !important; }
+/* Day colours set from JS (element.style.*), which serialise as rgb(). */
+:root[data-theme="dark"] [style*="background: rgb(251, 233, 229)"] { background: var(--danger-soft) !important; }
+:root[data-theme="dark"] [style*="color: rgb(156, 51, 34)"],
+:root[data-theme="dark"] [style*="color: rgb(194, 65, 46)"]:not([style*="background-color: rgb(194, 65, 46)"]) { color: var(--danger-ink) !important; }
+:root[data-theme="dark"] [style*="color: rgb(39, 106, 67)"] { color: var(--ok-ink) !important; }

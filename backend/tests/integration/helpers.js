@@ -18,7 +18,18 @@ if (!poolDbName || !poolDbName.endsWith('_test')) {
 }
 
 const ALL_TABLES = [
+  // Calendar → invoicing queue (migration 105) — no foreign keys, so truncate explicitly.
+  'invoicing_dirty_events',
+  // Sync settings (migration 081) — practice rows have no user, so truncate explicitly.
+  'sync_settings',
+  // Practice integration connections (migration 069) — references users.
+  'integration_connections',
+  // Opal Assist (migration 070) — turns before threads, threads before users.
+  'assist_messages', 'assist_conversations',
+  'induction_assistant_messages', 'induction_assistant_conversations',
   'opa_messages', 'opa_conversations', 'opa_feature_knowledge',
+  // Splose draft-and-publish (migration 058) — both reference events/users.
+  'splose_change_alerts', 'splose_sync_queue',
   'sync_log', 'conflicts', 'events',
   'user_notifications', 'user_settings', 'org_settings',
   'leave_requests', 'cpd_activities', 'credentials', 'pd_documents',
@@ -85,7 +96,7 @@ const ALL_TABLES = [
   // Resource Hub → Templates document instances (migration 043). References
   // users and organisations, so it truncates before both.
   'template_documents',
-  // Waitlist (migration 054) — evidence before entries, both before users.
+  // Waitlist (migration 126) — evidence before entries, both before users.
   'waitlist_evidence', 'waitlist_entries',
   'users', 'organisations',
 ];
@@ -139,4 +150,28 @@ async function closePool() {
   await db.pool.end();
 }
 
-module.exports = { db, truncateAll, seedUser, seedOrganisation, seedSession, closePool };
+/**
+ * Start `app` on ONE long-lived 127.0.0.1 listener and resolve with the server,
+ * for `request.agent(server)`. Passing the bare app to supertest opens a fresh
+ * ephemeral listener per request; on a busy shared machine that produced stray
+ * 404s / ETIMEDOUT unrelated to the code under test (TIMESHEETS-9).
+ * Pair with `afterEach(closeServers)`.
+ */
+const openServers = new Set();
+function listen(app) {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, '127.0.0.1');
+    server.once('listening', () => { openServers.add(server); resolve(server); });
+    server.once('error', reject);
+  });
+}
+function closeServers() {
+  const all = [...openServers];
+  openServers.clear();
+  return Promise.all(all.map(s => new Promise(resolve => {
+    if (s.closeAllConnections) s.closeAllConnections();
+    s.close(() => resolve());
+  })));
+}
+
+module.exports = { db, truncateAll, seedUser, seedOrganisation, seedSession, closePool, listen, closeServers };

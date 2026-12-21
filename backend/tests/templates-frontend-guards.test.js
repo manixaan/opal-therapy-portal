@@ -69,13 +69,13 @@ describe('the shell wires the surface', () => {
     // js v=5: two-step editor panel, contents-mirroring outline with
     // drag-to-reorder, multi-article A4 pagination fix.
     // css v=5: the stepper and outline styles.
-    expect(SHELL).toContain('<link rel="stylesheet" href="/templates.css?v=5" />');
-    expect(SHELL).toContain('<script src="/templates.js?v=5" defer></script>');
+    expect(SHELL).toContain('<link rel="stylesheet" href="/templates.css?v=11" />');
+    expect(SHELL).toContain('<script src="/templates.js?v=11" defer></script>');
   });
 
   test('templates.js loads AFTER docx-preview, which its live preview needs', () => {
     expect(SHELL.indexOf('/vendor/docx-preview.min.js'))
-      .toBeLessThan(SHELL.indexOf('/templates.js?v=5'));
+      .toBeLessThan(SHELL.indexOf('/templates.js?v=11'));
   });
 
   test('the mount is a sibling of #rh2-root, not inside it', () => {
@@ -88,7 +88,7 @@ describe('the shell wires the surface', () => {
     // The pin is shared by every feature that edits the file — the shell
     // ships the union under the newest version. r29 makes the Owner's
     // preview launch its walkthrough tiles for real.
-    expect(SHELL).toContain('<script src="/resourcehub.js?v=r32" defer></script>');
+    expect(SHELL).toContain('<script src="/resourcehub.js?v=r57" defer></script>');
   });
 });
 
@@ -121,11 +121,28 @@ describe('the live preview stays usable on a long template', () => {
     expect(fn).toMatch(/scheduleSave\(\)/);
   });
 
-  test('a save repaints the chips and the preview, never the inputs', () => {
+  test('a save repaints the chips, never the inputs — the preview follows typing, not the save', () => {
     const fn = TPL.slice(TPL.indexOf('async function save()'), TPL.indexOf('/** Source chips'));
     expect(fn).toContain('repaintChips()');
-    expect(fn).toContain('refreshPreview()');
+    expect(fn).not.toContain('refreshPreview()');
     expect(fn).not.toMatch(/\brender\(\)/);
+    const input = TPL.slice(TPL.indexOf('function onFieldInput'), TPL.indexOf('function setSaveState'));
+    expect(input).toContain('scheduleSave()');
+    expect(input).toContain('schedulePreview()');
+  });
+
+  test('the preview composes from the values on screen, one request at a time', () => {
+    const fn = TPL.slice(TPL.indexOf('async function refreshPreview'), TPL.indexOf('async function renderPreviewOnce'));
+    expect(fn).toMatch(/if \(previewBusy\) \{ previewAgain = true; return; \}/);
+    const once = TPL.slice(TPL.indexOf('async function renderPreviewOnce'));
+    expect(once).toContain("method: hasDraft ? 'POST' : 'GET'");
+    expect(once).toContain('fieldValues: draft');
+  });
+
+  test('a transient save failure is retried quietly before the user is told', () => {
+    const fn = TPL.slice(TPL.indexOf('async function save()'), TPL.indexOf('/** Source chips'));
+    expect(fn).toMatch(/r\.status === 0 \|\| r\.status >= 500/);
+    expect(fn).toContain('SAVE_RETRY_MS');
   });
 
   test('preview refreshes are revision-guarded so a slow reply cannot overwrite a fast one', () => {
@@ -135,10 +152,22 @@ describe('the live preview stays usable on a long template', () => {
   });
 
   test('the preview is staged off-screen and swapped under the reader scroll position', () => {
-    const fn = TPL.slice(TPL.indexOf('async function refreshPreview'));
+    const fn = TPL.slice(TPL.indexOf('function showPreview'));
     expect(fn).toContain("doc.createElement('div')");
     expect(fn).toMatch(/var top = host\.scrollTop/);
     expect(fn).toMatch(/host\.scrollTop = top/);
+  });
+
+  test('an outline edit reaches the page before the save, and only changed pages are replaced', () => {
+    const commit = TPL.slice(TPL.indexOf('function commitOutline'), TPL.indexOf('function sectionsBody'));
+    expect(commit.indexOf('showPreview()')).toBeGreaterThan(-1);
+    expect(commit.indexOf('showPreview()')).toBeLessThan(commit.indexOf('saveSections()'));
+    expect(TPL.slice(TPL.indexOf('function patchPages'), TPL.indexOf('function renameOnPage'))).toContain('isEqualNode');
+  });
+
+  test('a download waits for a heading change that is still being saved', () => {
+    const fn = TPL.slice(TPL.indexOf('download: async function'));
+    expect(fn).toMatch(/if \(sectionsTimer \|\| sectionsSaving\) await saveSections\(\)/);
   });
 
   test('a download flushes any pending edit first', () => {

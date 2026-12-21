@@ -48,8 +48,12 @@ const selfCheck = require('./ai-self-check');
 const audit = require('./ai-audit');
 const bedrockConfig = require('./aws/bedrock-config');
 
+const directApiConfig = require('./direct-api-config');
+
 const bedrockProvider = require('./providers/bedrock-provider');
 const mockProvider = require('./providers/mock-provider');
+const requestQueue = require('./ai-request-queue');
+const directApiProvider = require('./providers/direct-api-provider');
 
 
 const DEFAULT_MAX_TOKENS = 2048;
@@ -58,6 +62,9 @@ const DEFAULT_TIMEOUT_MS = 60000;
 const PROVIDERS = {
   [registry.PROVIDER_BEDROCK]: bedrockProvider,
   [registry.PROVIDER_MOCK]: mockProvider,
+  // Reachable only through a policy carrying dataResidencyWaiver — see
+  // evaluate() below and ai-policy.js validateAll.
+  [registry.PROVIDER_DIRECT]: directApiProvider,
 };
 
 /** Thrown when policy refuses. Carries a short reason code, never user text. */
@@ -150,14 +157,23 @@ function evaluate({ feature, modelKey: requestedModelKey, classification: declar
 
   const required = classification.requirementsFor(effectiveClassification);
 
+  // A waiver lifts residency for THIS request only when the request is not
+  // clinical — a waiver policy cannot be clinical-capable (validateAll), so
+  // this is belt to those braces, not the guard itself.
+  const waived = policy.dataResidencyWaiver === true
+    && effectiveClassification !== classification.CLINICAL
+    && outputType !== outputTypes.CLINICAL_DOCUMENT;
+  const residencyRequired = required.residency === 'australia' && !waived;
+
   // Region first, and fail closed. Everything below reasons about residency,
   // and reasoning about residency without knowing the region is how a default
-  // slips back in.
+  // slips back in. A waived request may have no region at all — the direct
+  // provider does not use one — but a Bedrock model still needs it (below).
   const regionResult = bedrockConfig.resolveRegion();
-  if (!regionResult.ok) return { ok: false, reason: regionResult.reason, policy };
-  const region = regionResult.region;
+  if (!regionResult.ok && !waived) return { ok: false, reason: regionResult.reason, policy };
+  const region = regionResult.ok ? regionResult.region : null;
 
-  if (required.residency === 'australia') {
+  if (residencyRequired) {
     if (!registry.AU_REGIONS.includes(region)) {
       return { ok: false, reason: `region_not_australian:${region}`, policy };
     }
@@ -190,7 +206,16 @@ function evaluate({ feature, modelKey: requestedModelKey, classification: declar
   // Bedrock only. The mock's id must stay `mock-model` or the offline path
   // (and every test that uses it) resolves to a profile that does not exist.
   let model = registryModel;
+  if (registryModel.provider === registry.PROVIDER_DIRECT) {
+    // The direct route: only under a waiver, only when the key is present.
+    if (!waived) return { ok: false, reason: 'direct_provider_requires_waiver', policy };
+    if (!directApiConfig.isConfigured()) return { ok: false, reason: 'direct_api_not_configured', policy };
+    const resolved = directApiConfig.resolveModelId(registryModel);
+    if (!resolved.ok) return { ok: false, reason: resolved.reason, policy };
+    model = { ...registryModel, id: resolved.id };
+  }
   if (registryModel.provider === registry.PROVIDER_BEDROCK) {
+    if (!regionResult.ok) return { ok: false, reason: regionResult.reason, policy };
     // REQUIRED, not an override. The registry carries no Bedrock id at all now
     // (see its header), so this is the only place one can come from. No id
     // means no call — never a fallback to something that merely parses.
@@ -212,7 +237,7 @@ function evaluate({ feature, modelKey: requestedModelKey, classification: declar
   if (!PROVIDERS[model.provider]) {
     return { ok: false, reason: `provider_not_implemented:${model.provider}`, policy };
   }
-  if (required.residency === 'australia' && model.residency !== 'australia') {
+  if (residencyRequired && model.residency !== 'australia') {
     return { ok: false, reason: `model_not_resident_in_australia:${modelKey}`, policy };
   }
 
@@ -225,6 +250,8 @@ function evaluate({ feature, modelKey: requestedModelKey, classification: declar
     classification: effectiveClassification,
     outputType,
     humanReviewRequired,
+    // Recorded so the audit row says, per call, that residency was waived.
+    residencyWaived: waived && model.provider === registry.PROVIDER_DIRECT,
     // How much of the request the guardrail evaluates on INPUT. A policy
     // fact, not a caller option — see ai-policy.js. Absent means the whole
     // request.
@@ -274,6 +301,35 @@ function unavailableReason(feature) {
  * @throws {AiPolicyError} when policy refuses
  * @throws {Error} 'provider_error' on transport failure
  */
+/** @returns a reason code when any message still carries an identifier, else null. */
+async function deidentificationGate(messages) {
+  // Required lazily: the de-identifier sits above the gateway in the module graph.
+  const { assertClean } = require('../assist/assist-deidentify');
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const parts = typeof m?.content === 'string' ? [{ type: 'text', text: m.content }] : (Array.isArray(m?.content) ? m.content : []);
+    for (const part of parts) {
+      if (part?.type === 'text' && typeof part.text === 'string') {
+        const reason = await assertClean({ text: part.text });
+        if (reason) return reason;
+      } else if (part?.type === 'tool_use' || part?.type === 'tool_result') {
+        const reason = await assertClean({ text: JSON.stringify(part.input ?? part.content ?? '') });
+        if (reason) return reason;
+      } else {
+        return 'uncheckable_content';
+      }
+    }
+  }
+  return null;
+}
+
+/** A short, content-free reason for a failed call. */
+function failureCode(err) {
+  if (err?.aiBusy) return 'ai_busy';
+  const d = err?.diagnostic;
+  if (d) return [d.stage, d.code, d.status].filter((v) => v !== null && v !== undefined && v !== '').join(':').slice(0, 120) || 'provider_error';
+  return 'provider_error';
+}
+
 async function generate(opts = {}) {
   const {
     feature, messages, system, userId, organisationId,
@@ -316,6 +372,19 @@ async function generate(opts = {}) {
     if (typeof PROVIDERS[decision.model.provider].invokeStream !== 'function') {
       return deny('streaming_not_supported_by_provider', decision.policy);
     }
+  }
+
+  // THE DE-IDENTIFICATION GATE. One rule for every surface — portal, phone,
+  // Word, Excel, Outlook, and whatever is built next: if the feature's policy
+  // says 'required', every message is run through the same send guard the
+  // assistants use, HERE, where no caller can skip it. A known person, a
+  // contact detail, a record number or a client's own recorded detail still
+  // in the clear denies the call and is audited. Content that cannot be read
+  // as text (an image, a file) cannot be checked, so it is denied too.
+  if (decision.policy.deidentification === 'required') {
+    let reason = null;
+    try { reason = await deidentificationGate(messages); } catch (err) { reason = 'deidentification_unavailable'; }
+    if (reason) return deny(`not_deidentified:${reason}`, decision.policy);
   }
 
   // The database kill switch — an operator can stop every AI call in seconds
@@ -369,9 +438,15 @@ async function generate(opts = {}) {
       toolChoice,
       guardInputScope: decision.guardrailInputScope,
     };
-    result = streaming
-      ? await provider.invokeStream({ ...invokeOpts, onText })
-      : await provider.invoke(invokeOpts);
+    // In turn, with waits on rate limits: see ai-request-queue.js. A stream is
+    // only retried while nothing has reached the person.
+    let shown = false;
+    result = await requestQueue.run(
+      () => (streaming
+        ? provider.invokeStream({ ...invokeOpts, onText: (t) => { shown = true; onText(t); } })
+        : provider.invoke(invokeOpts)),
+      { canRetry: () => !shown },
+    );
   } catch (err) {
     // A guardrail refusal, and a refusal to call an unguarded model, are
     // DENIALS — a control did its job. Recording them as provider_error would
@@ -382,7 +457,9 @@ async function generate(opts = {}) {
       || err?.message === 'guardrail_not_configured';
     const failure = guardrailStop
       ? { status: 'denied', denyReason: err.message }
-      : { status: 'provider_error' };
+      // The failure's type code (never content), so the audit trail says why:
+      // "ThrottlingException", not just "something failed".
+      : { status: 'provider_error', denyReason: failureCode(err) };
 
     if (reserved) {
       await audit.finalise(reserved.eventId, { ...failure, latencyMs: Date.now() - startedAt });
@@ -459,10 +536,28 @@ async function generate(opts = {}) {
   };
 }
 
+/**
+ * What a feature would run on right now, for showing to the person using it:
+ * the model's public name, where it runs, and its context size. Never the
+ * inference-profile id (see bedrock-config.describe). Not available → null.
+ */
+function describeModel(feature) {
+  const decision = evaluate({ feature });
+  if (!decision.ok) return null;
+  const provider = decision.model.provider;
+  return {
+    name: registry.displayName(decision.model.id) || 'AI model',
+    host: provider === registry.PROVIDER_BEDROCK ? 'Amazon Bedrock' : provider === registry.PROVIDER_MOCK ? 'Offline test' : 'Direct',
+    residency: decision.model.residency === 'australia' ? 'Australia' : null,
+    contextTokens: registry.CONTEXT_TOKENS,
+  };
+}
+
 module.exports = {
   generate,
   evaluate,
   isAvailable,
+  describeModel,
   unavailableReason,
   resolveRegion,
   AiPolicyError,

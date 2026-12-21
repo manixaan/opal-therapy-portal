@@ -29,6 +29,15 @@ const { DOMParser } = require('@xmldom/xmldom');
 // drive it.
 const mockSplose = { patients: new Map(), fail: false };
 
+// Caseload scoping (contractor spec, 3 Dec 2026) is exercised for real in
+// contractor-caseload.itest.js. These scenarios are about the documents, run
+// by a practice-wide clinician, so the three caseload guards pass through here.
+jest.mock('../../splose-caseload', () => ({
+  ...jest.requireActual('../../splose-caseload'),
+  caseloadParam: (req, res, next) => next(),
+  caseloadBody: (req, res, next) => next(),
+  filterToCaseload: async (req, rows) => rows,
+}));
 jest.mock('../../splose-api', () => ({
   getPatients: jest.fn(async () => {
     if (mockSplose.fail) throw new Error('splose down');

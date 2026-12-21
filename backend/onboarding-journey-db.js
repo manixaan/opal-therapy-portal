@@ -243,6 +243,11 @@ async function storeOfferDocument({ organisationId, offerId, assignmentId, kind,
   });
 }
 
+/** The portal's reading of an uploaded document — kept beside it. */
+async function setOfferDocumentCheck(docId, check, q = pool) {
+  await q.query(`UPDATE onboarding_offer_documents SET check_result = $2 WHERE id = $1`, [docId, check ? JSON.stringify(check) : null]);
+}
+
 async function getLiveOfferDocument(offerId, kind, q = pool) {
   if (!isUuid(offerId)) return null;
   const { rows } = await q.query(
@@ -333,6 +338,34 @@ async function ensureTasks(organisationId, assignmentId, tasks, q = pool) {
   return inserted;
 }
 
+/**
+ * Bring an existing checklist into line with the current template: insert
+ * tasks the template gained, refresh copy and ordering on the ones it kept,
+ * and drop retired tasks nobody has started. Rows that are done, skipped or
+ * in progress are never removed — they are part of the record's history.
+ */
+async function reconcileTasks(organisationId, assignmentId, tasks, q = pool) {
+  if (!isUuid(assignmentId)) return { inserted: 0, updated: 0, removed: 0 };
+  const inserted = await ensureTasks(organisationId, assignmentId, tasks, q);
+  let updated = 0;
+  for (const t of tasks) {
+    const { rowCount } = await q.query(
+      `UPDATE onboarding_internal_tasks
+          SET title = $3, description = $4, sort_order = $5
+        WHERE assignment_id = $1 AND code = $2
+          AND (title IS DISTINCT FROM $3 OR description IS DISTINCT FROM $4 OR sort_order IS DISTINCT FROM $5)`,
+      [assignmentId, str(t.code, 60), str(t.title, 200), str(t.description, 1000), Number(t.sortOrder) || 0]
+    );
+    updated += rowCount;
+  }
+  const { rowCount: removed } = await q.query(
+    `DELETE FROM onboarding_internal_tasks
+      WHERE assignment_id = $1 AND status = 'pending' AND NOT (code = ANY($2::text[]))`,
+    [assignmentId, tasks.map((t) => str(t.code, 60))]
+  );
+  return { inserted, updated, removed };
+}
+
 async function setTaskStatus(assignmentId, code, { status, actorId, note, detail }, q = pool) {
   const finished = status === 'done' || status === 'skipped';
   const { rows } = await q.query(
@@ -392,7 +425,67 @@ async function listAssignableStaff(organisationId, q = pool) {
   return rows;
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+//  START ONBOARDING DRAFTS — the unsubmitted form, saved as it is typed
+// ═══════════════════════════════════════════════════════════════════════════
+
+const DRAFT_SELECT = `
+  SELECT id, organisation_id AS "organisationId", created_by AS "createdBy", updated_by AS "updatedBy",
+         applicant_name AS "applicantName", position_title AS "positionTitle", form,
+         created_at AS "createdAt", updated_at AS "updatedAt"
+    FROM onboarding_start_drafts`;
+
+/** Plain-object form only; anything else is stored as an empty form. */
+function cleanForm(form) {
+  return form && typeof form === 'object' && !Array.isArray(form) ? form : {};
+}
+
+async function listStartDrafts(organisationId, q = pool) {
+  const r = await q.query(`${DRAFT_SELECT} WHERE organisation_id = $1 ORDER BY updated_at DESC`, [organisationId]);
+  return r.rows;
+}
+
+async function getStartDraft(organisationId, id, q = pool) {
+  if (!isUuid(id)) return null;
+  const r = await q.query(`${DRAFT_SELECT} WHERE organisation_id = $1 AND id = $2`, [organisationId, id]);
+  return r.rows[0] || null;
+}
+
+async function createStartDraft({ organisationId, userId, form }, q = pool) {
+  const f = cleanForm(form);
+  const r = await q.query(
+    `INSERT INTO onboarding_start_drafts (organisation_id, created_by, updated_by, applicant_name, position_title, form)
+     VALUES ($1, $2, $2, $3, $4, $5) RETURNING id`,
+    [organisationId, userId || null, str(f.name, 200) || null, str(f.position, 150) || null, JSON.stringify(f)],
+  );
+  return getStartDraft(organisationId, r.rows[0].id, q);
+}
+
+async function updateStartDraft(organisationId, id, { userId, form }, q = pool) {
+  if (!isUuid(id)) return null;
+  const f = cleanForm(form);
+  const r = await q.query(
+    `UPDATE onboarding_start_drafts
+        SET form = $4, applicant_name = $5, position_title = $6, updated_by = $3, updated_at = NOW()
+      WHERE organisation_id = $1 AND id = $2 RETURNING id`,
+    [organisationId, id, userId || null, JSON.stringify(f), str(f.name, 200) || null, str(f.position, 150) || null],
+  );
+  return r.rowCount ? getStartDraft(organisationId, id, q) : null;
+}
+
+async function deleteStartDraft(organisationId, id, q = pool) {
+  if (!isUuid(id)) return false;
+  const r = await q.query('DELETE FROM onboarding_start_drafts WHERE organisation_id = $1 AND id = $2', [organisationId, id]);
+  return r.rowCount > 0;
+}
+
 module.exports = {
+  setOfferDocumentCheck,
+  listStartDrafts,
+  getStartDraft,
+  createStartDraft,
+  updateStartDraft,
+  deleteStartDraft,
   getCurrentOffer,
   listOffers,
   getOffer,
@@ -417,6 +510,7 @@ module.exports = {
   mapTasks,
   getTask,
   ensureTasks,
+  reconcileTasks,
   setTaskStatus,
   assignTask,
   mapRequirements,

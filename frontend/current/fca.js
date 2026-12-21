@@ -2519,7 +2519,8 @@
     var summary = fcaMissingSummary(
       S.draft ? S.draft.missingFields : [],
       S.draft && S.draft.manifest ? S.draft.manifest.scalarData : {},
-      currentExcluded()
+      // Nor are fields the document does not print: they leave no placeholder.
+      currentExcluded().concat((S.draft && S.draft.unprintedFields) || [])
     );
     var model = fcaPreviewModel(S.draft);
 

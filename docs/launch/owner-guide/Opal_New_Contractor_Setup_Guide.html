@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adding a new contractor to the Opal Portal</title>
+<style>
+  :root {
+    --teal: #0f7c6c; --teal-deep: #0a5d51; --teal-mist: #f1f8f6;
+    --cream: #faf6f0; --ink: #241f1a; --ink-soft: #5d564e; --line: #e6ded2;
+    --coral: #e07a5f; --coral-mist: #fdf0eb; --sun: #f2b544; --sun-mist: #fdf6e6;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--cream); color: var(--ink);
+         font: 16px/1.55 "Plus Jakarta Sans", "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 780px; margin: 0 auto; padding: 32px 20px 64px; }
+  header { background: linear-gradient(160deg, var(--teal), var(--teal-deep)); color: #fff;
+           border-radius: 18px; padding: 28px 28px 24px; margin-bottom: 28px; }
+  header h1 { margin: 0 0 6px; font-size: 28px; line-height: 1.15; }
+  header p { margin: 0; opacity: .92; }
+  .route { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .route span { background: rgba(255,255,255,.18); border-radius: 99px; padding: 4px 12px; font-size: 14px; }
+  h2 { color: var(--teal-deep); font-size: 22px; margin: 36px 0 4px; }
+  .kicker { text-transform: uppercase; letter-spacing: .12em; font-size: 12px; font-weight: 700; color: var(--teal); margin-top: 36px; }
+  .kicker + h2 { margin-top: 2px; }
+  .lead { color: var(--ink-soft); margin: 0 0 14px; }
+  ol.steps { list-style: none; counter-reset: s; padding: 0; margin: 0; }
+  ol.steps > li { counter-increment: s; position: relative; background: #fff; border: 1px solid var(--line);
+                  border-radius: 12px; padding: 14px 16px 14px 58px; margin: 10px 0; }
+  ol.steps > li::before { content: counter(s); position: absolute; left: 14px; top: 12px; width: 30px; height: 30px;
+                  border-radius: 50%; background: var(--teal); color: #fff; font-weight: 800;
+                  display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  ol.steps > li small { display: block; color: var(--ink-soft); margin-top: 4px; font-size: 14px; }
+  .path { font-weight: 700; color: var(--teal-deep); }
+  .box { border-radius: 10px; padding: 12px 16px; margin: 12px 0; font-size: 15px; }
+  .tip  { background: var(--teal-mist); border-left: 5px solid var(--teal); }
+  .warn { background: var(--coral-mist); border-left: 5px solid var(--coral); }
+  .note { background: var(--sun-mist); border-left: 5px solid var(--sun); }
+  .box b:first-child { display: block; margin-bottom: 2px; }
+  ul.check { list-style: none; padding: 0; margin: 0; }
+  ul.check li { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px 10px 44px; margin: 8px 0; position: relative; }
+  ul.check li::before { content: ""; position: absolute; left: 14px; top: 13px; width: 18px; height: 18px;
+                        border: 2px solid var(--teal); border-radius: 5px; background: #fff; }
+  code { background: #fff; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: 14px; }
+  footer { margin-top: 40px; color: var(--ink-soft); font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; }
+  @media print {
+    body { background: #fff; font-size: 12px; }
+    header { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    ol.steps > li, ul.check li, .box { break-inside: avoid; }
+    ul.check li::before, ol.steps > li::before, .box { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Adding a new contractor to the Opal Portal</h1>
+  <p>For the Owner. Set up a test account first. Once it checks out, do Hui Hui's account the same way.</p>
+  <div class="route"><span>1 · Test account</span><span>2 · Assign clients in Splose</span><span>3 · Test it</span><span>4 · Hui Hui</span></div>
+</header>
+
+<div class="kicker">Before you start</div>
+<h2>Three things to have ready</h2>
+<ul class="check">
+  <li>You're <b>signed in as Owner</b> on the live portal.</li>
+  <li>The <b>Opal Therapy admin mailbox</b>. This is the test account's email, and you'll open its invite there.</li>
+  <li>The <b>spare Splose practitioner</b> to link to the test account.</li>
+</ul>
+
+<div class="box warn">
+  <b>Invite the test account as Therapist, not Admin.</b>
+  Admins see <i>every</i> client and get no Timesheets tab, so an Admin account can't show you what Hui Hui will see.
+  It's still the practice's admin mailbox. Only the portal role is Therapist.
+</div>
+
+<!-- PART 1 -->
+<div class="kicker">Part 1</div>
+<h2>Create the test account</h2>
+<p class="lead">This takes about 10 minutes. Use a private/incognito window for the new person's steps so you stay signed in as Owner.</p>
+
+<ol class="steps">
+  <li>Go to <span class="path">Settings → Users &amp; Roles → Invite team member</span>.</li>
+  <li>Fill in the form:
+    <small>Email: the Opal Therapy admin mailbox · Name: e.g. <i>Test Contractor</i> · Role: <b>Therapist</b> · tick <b>Treating therapist</b> · Expiry: <b>7 days</b></small>
+  </li>
+  <li>Press <b>Send invite</b>. You should see <b>"✓ Invite email sent"</b>.
+    <small>If it says <i>"email NOT sent"</i>, press <b>Copy link</b> and send the link yourself.<br>
+    If it says <i>an account already exists</i>, that mailbox already has a portal login. Use another practice address instead.</small>
+  </li>
+  <li><b>As the new person</b> (incognito window): open the invite email and click the link.
+    <small>The email is already filled in. Enter a name and a password: 8+ characters, with an uppercase letter, a lowercase letter and a number.</small>
+  </li>
+  <li>Sign in and work through the short <b>profile wizard</b> to the end.</li>
+  <li><b>Back as Owner:</b> <span class="path">Users &amp; Roles</span> → click the person → <b>Splose practitioner</b> → pick the <b>spare practitioner</b> → <b>Save</b>.
+    <small>Without this link they see no clients at all. The portal shows "not linked to a Splose practitioner".</small>
+  </li>
+  <li>In the same panel, set <b>Contractor / Full time</b> to <b>Contractor</b>.
+    <small>This gives them the <b>Timesheets</b> tab.</small>
+  </li>
+</ol>
+
+
+<!-- PART 2 -->
+<div class="kicker">Part 2</div>
+<h2>Assign clients so they only see their own</h2>
+<p class="lead">You don't tick clients anywhere in the portal. <b>Splose decides.</b> A therapist sees a client only when that client has an <b>open case in Splose with them as the practitioner</b>. Everyone else stays hidden.</p>
+
+<ol class="steps">
+  <li>In <b>Splose</b>, open the client.</li>
+  <li>Go to the client's <b>Cases</b>. Open their current case, or create a new one.</li>
+  <li>Set <b>Practitioner</b> to the new therapist (the spare practitioner, for the test) and save.</li>
+  <li>Repeat for each client on their caseload.</li>
+</ol>
+
+<div class="box note">
+  <b>Removing a client later</b>
+  Change the case's practitioner, or close the case. The client drops off their list in the portal.
+</div>
+
+<div class="box tip">
+  <b>Need the Splose screens?</b> See the <b>Opal Splose Interactive Training Package</b>:
+  <b>Module 01 Practitioner Account Setup</b> (setting up the practitioner) and
+  <b>Module 02 Calendar, Booking &amp; Client Access</b> (cases and client linking).
+  Note that booking an appointment links a client <i>inside Splose</i>, but the <b>portal</b> uses the case's practitioner. Always set the case.
+</div>
+
+<!-- PART 3 -->
+<div class="kicker">Part 3</div>
+<h2>Test it: sign in as the test account</h2>
+<p class="lead">Use an incognito window. Tick each one off.</p>
+<ul class="check">
+  <li><b>Calendar</b> shows only their own diary.</li>
+  <li><b>New booking</b> client picker lists <b>only</b> the clients you assigned in Part 2. Search for one you didn't assign: it shouldn't appear.</li>
+  <li><b>Case notes</b> show only assigned clients.</li>
+  <li>A <b>Timesheets</b> tab is there. Fill in a week and <b>Submit</b>.</li>
+  <li><b>As Owner:</b> open that timesheet and <b>Approve</b> it.</li>
+  <li>Anything wrong or missing? Note it before moving on to Hui Hui.</li>
+</ul>
+
+<!-- PART 4 -->
+<div class="kicker">Part 4</div>
+<h2>Set up Hui Hui</h2>
+<ol class="steps">
+  <li>Repeat <b>Part 1, steps 1–7</b> with <b>Hui Hui's email</b>. She does steps 4–5 herself from the invite email. In step 6, pick <b>her own</b> Splose practitioner.</li>
+  <li>Check her clients' Splose cases name <b>her</b> as practitioner (<b>Part 2</b>). Move back any cases you put on the spare practitioner for testing.</li>
+  <li>When you no longer need the test account: <span class="path">Users &amp; Roles</span> → test account → <b>Deactivate</b>.</li>
+</ol>
+
+<div class="box note">
+  <b>Later, when Hui Hui goes full time</b>
+  Switch her to <b>Full time</b> in the same panel. She keeps the Timesheets tab until any timesheet still waiting on you is dealt with.
+</div>
+
+<footer>Opal Therapy · Owner guide · December 2026. Full detail: <code>docs/launch/ACCOUNTS_AND_SIGN_IN_MANUAL.md</code>.</footer>
+</div>
+</body>
+</html>

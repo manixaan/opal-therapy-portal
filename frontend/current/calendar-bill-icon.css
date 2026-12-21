@@ -1,0 +1,18 @@
+/* Billing-status icon: bottom-right corner of a billable calendar tile. */
+.session > .bill-ico {
+  position: absolute; right: 3px; bottom: 2px; z-index: 2;
+  width: 11px; height: 11px; line-height: 0; pointer-events: auto;
+  color: #8a9099;
+}
+.session > .bill-ico svg { width: 100%; height: 100%; display: block; }
+.session > .bill-ico[data-tone="draft"] { color: #d9822b; }
+.session > .bill-ico[data-tone="sent"]  { color: #2e9e5b; }
+/* Keep wrapped text clear of the corner. */
+.session.has-bill-ico { padding-right: 15px; }
+/* Short tiles: one line, so the icon sits centred on the right edge. */
+.session.s-compact > .bill-ico { bottom: auto; top: 50%; transform: translateY(-50%); width: 9px; height: 9px; }
+/* Bare bars (under 15 min drawn): a small dot only. */
+.session.s-tiny > .bill-ico { width: 7px; height: 7px; right: 2px; }
+.session.s-tiny > .bill-ico svg { display: none; }
+.session.s-tiny > .bill-ico { border-radius: 50%; background: currentColor; }
+.session.s-tiny.has-bill-ico { padding-right: 10px; }

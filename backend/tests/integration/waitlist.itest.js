@@ -2,13 +2,13 @@
 
 /**
  * WAITLIST — integration tests. Real Express routes, real sessions, real SQL
- * (migration 054). Fabricated sample data only.
+ * (migration 126). Fabricated sample data only.
  *
  * Boundary first: the waitlist is owner/admin only and must be refused at the
  * API — a hidden tab is not a control. Then the spreadsheet lifecycle (add,
  * edit, remove), MMM zone switching (All / MM1–MM7 / unzoned) with counts,
  * the therapy-data screen, .eml evidence (off by default, opaque, private
- * download) and the CSV / PDF exports. Then (migration 055) any supported file
+ * download) and the CSV / PDF exports. Then (migration 127) any supported file
  * type checked by content, inline quick-view bytes under a sandbox CSP,
  * attachments pulled out of an email, and import of an email as a new row
  * prefilled from its headers only.

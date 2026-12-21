@@ -33,7 +33,13 @@
   var doc = global.document;
   var API = '/api/templates';
   var SAVE_DEBOUNCE_MS = 700;
+  // The preview follows typing on its own, shorter clock — it composes from
+  // the values on screen (a draft), so it never waits for the save.
+  var PREVIEW_DEBOUNCE_MS = 250;
   var PREVIEW_TIMEOUT_MS = 20000;
+  // A save that meets a transient failure is retried quietly before the user
+  // is told; the typed values are still on screen and still queued.
+  var SAVE_RETRY_MS = [1500, 4000];
 
   var S = {
     view: 'catalogue',
@@ -53,6 +59,8 @@
     saving: false,
     saveErr: '',
     exporting: '',
+    appendixCands: null,    // completed assessments offered as appendices; null = not loaded
+    appendixBusy: false,
     banner: null,
     preview: { rev: 0, status: 'idle', err: '' },
   };
@@ -67,8 +75,10 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  function toast(title, msg) {
-    if (typeof global.showToast === 'function') global.showToast(title, msg);
+  // kind 'warn' keeps a failure red now that a string second argument is a
+  // subtitle (10 Oct 2026 — the one showToast takes (title, sub, kind)).
+  function toast(title, msg, kind) {
+    if (typeof global.showToast === 'function') global.showToast(title, msg, kind);
   }
 
   function fmtDateTime(v) {
@@ -160,7 +170,7 @@
     var r = await api(API + '/clients?q=' + encodeURIComponent(q || ''));
     S.clientsLoading = false;
     if (r.ok) { S.clients = r.clients || []; }
-    else { S.clients = []; toast('Clients unavailable', r.error); }
+    else { S.clients = []; toast('Clients unavailable', r.error, 'warn'); }
     renderClientResults();
   }
 
@@ -307,6 +317,7 @@
           '</div>' +
           '<div id="tpl-pane-content" class="tpl-steppane" hidden>' +
             '<div id="tpl-sectionhost"></div>' +
+            '<div id="tpl-appendixhost"></div>' +
             '<div class="tpl-stepnav tpl-stepnav-back">' +
               '<button type="button" class="tpl-btn tpl-btn-quiet" ' +
                 'onclick="OpalTemplates.setStep(\'details\')">← Back to document details</button>' +
@@ -363,6 +374,12 @@
           // A real calendar picker; the value round-trips as d/mm/yyyy.
           input = '<input class="tpl-input tpl-date" type="date" data-tag="' + esc(f.tag) + '" ' +
             'id="tplf-' + esc(f.tag) + '" value="' + esc(iso) + '">';
+        } else if (f.narrative) {
+          // Long-form writing: a tall box, one paragraph (or bullet) per line.
+          input = '<textarea class="tpl-input tpl-textarea tpl-textarea-long" rows="' + (f.bullets ? 4 : 7) + '" ' +
+            'data-tag="' + esc(f.tag) + '" id="tplf-' + esc(f.tag) + '"' +
+            (f.maxChars ? ' maxlength="' + esc(f.maxChars) + '"' : '') +
+            ' placeholder="' + esc(f.hint || placeholder) + '">' + esc(shown) + '</textarea>';
         } else if (f.multiline) {
           input = '<textarea class="tpl-input tpl-textarea" rows="3" data-tag="' + esc(f.tag) + '" ' +
             'id="tplf-' + esc(f.tag) + '" placeholder="' + esc(placeholder) + '">' + esc(shown) + '</textarea>';
@@ -373,13 +390,19 @@
         return '' +
           '<div class="tpl-field">' +
             '<label class="tpl-label" for="tplf-' + esc(f.tag) + '">' + esc(f.label) + '</label>' +
+            (f.hint ? '<span class="tpl-field-hint">' + esc(f.hint) + '</span>' : '') +
             input +
             '<span class="' + sourceClass(f.source) + '" data-chip="' + esc(f.tag) + '">' +
               esc(SOURCE_LABEL[f.source] || 'Not yet completed') + '</span>' +
           '</div>';
       }).join('');
+      // A group whose fields all print in one section is set aside while that
+      // section is removed (see syncFieldGroups).
+      var sec = g.fields.length && g.fields.every(function (f) { return f.section && f.section === g.fields[0].section; })
+        ? g.fields[0].section : '';
       return '' +
-        '<details class="tpl-group"' + (gi === 0 ? ' open' : '') + '>' +
+        '<details class="tpl-group"' + (gi === 0 ? ' open' : '') +
+          (sec ? ' data-section="' + esc(sec) + '"' : '') + '>' +
           '<summary class="tpl-group-summary">' + esc(g.group) +
             ' <span class="tpl-quiet">(' + g.fields.length + ')</span></summary>' +
           '<div class="tpl-group-body">' + rows + '</div>' +
@@ -392,6 +415,23 @@
     if (!host) return;
     host.innerHTML = fieldsHtml();
     host.addEventListener('input', onFieldInput);
+    syncFieldGroups();
+  }
+
+  /**
+   * Hide the field groups of sections the document no longer includes — a
+   * removed goal's boxes are not something left to fill in. Hidden, not
+   * destroyed: anything already typed is kept and returns with the section.
+   */
+  function syncFieldGroups() {
+    var host = el('tpl-fieldhost');
+    if (!host) return;
+    var out = {};
+    (S.sections || []).forEach(function (s) { if (s.included === false) out[s.tag] = true; });
+    var groups = host.querySelectorAll('details[data-section]');
+    for (var i = 0; i < groups.length; i++) {
+      groups[i].hidden = Boolean(out[groups[i].getAttribute('data-section')]);
+    }
   }
 
   // ── Section structure (templates that offer it — the FCA) ─────────────────
@@ -403,15 +443,63 @@
    * `custom: true` and a server-minted id.
    */
   function seedSections() {
-    S.sections = (S.docu && S.docu.sections) ? S.docu.sections.map(function (s) {
+    // Templates that offer it send the whole outline — every subheading too.
+    var rows = S.docu && (S.docu.outline || S.docu.sections);
+    S.outlineTouched = false;
+    S.sections = rows ? rows.map(function (s) {
       return {
         tag: s.tag, id: s.id || null, label: s.label,
         title: s.title || s.label, description: s.description,
         parent: s.parent, custom: Boolean(s.custom),
         included: s.included, headingLevel: s.headingLevel || null,
         defaultLevel: s.defaultLevel || (s.parent ? 2 : 1),
+        heading: s.kind === 'heading', defaultTitle: s.defaultTitle || s.title || s.label,
       };
     }) : null;
+    syncAppendixRows();
+  }
+
+  /**
+   * Attached appendices print their own headings, so the outline lists them
+   * under the section that holds them. They are managed in the Appendices
+   * card — `fixed` rows have no controls here and are never saved.
+   */
+  function syncAppendixRows() {
+    var parent = S.docu && S.docu.outline && S.docu.appendixParent;
+    if (!S.sections || !parent) return;
+    var rows = S.sections.filter(function (s) { return !s.fixed; });
+    var at = indexOfTag(rows, parent);
+    var list = S.docu.appendices || [];
+    if (at >= 0 && list.length) {
+      rows[at].included = true;
+      var add = list.map(function (a) {
+        var title = 'Appendix ' + a.letter + ' — ' + a.title;
+        return { tag: 'appendix-' + a.id, title: title, label: title, parent: parent,
+          custom: false, fixed: true, included: true, headingLevel: null, defaultLevel: 2 };
+      });
+      var end = blockEnd(rows, at);
+      rows = rows.slice(0, end).concat(add, rows.slice(end));
+    }
+    S.sections = rows;
+  }
+
+  function indexOfTag(rows, tag) {
+    for (var i = 0; i < rows.length; i++) if (rows[i].tag === tag) return i;
+    return -1;
+  }
+
+  /** A row's block: itself and everything nested under it, at any depth. */
+  function blockEnd(rows, start) {
+    var inside = {};
+    inside[rows[start].tag] = true;
+    var end = start + 1;
+    while (end < rows.length && inside[rows[end].parent]) { inside[rows[end].tag] = true; end++; }
+    return end;
+  }
+
+  /** Rows that trade places: same parent, same kind, and not a fixed one. */
+  function isSibling(a, b) {
+    return a.parent === b.parent && a.custom === b.custom && !a.fixed && !b.fixed;
   }
 
   /**
@@ -440,18 +528,33 @@
 
   function sectionsHtml() {
     var all = S.sections || [];
-    var shown = all.filter(function (s) { return s.included; });
-    var removed = all.filter(function (s) { return !s.included; });
+    var shown = shownSections();
+    var visible = {};
+    shown.forEach(function (s) { visible[s.tag] = s; });
+    // What went with a removed section comes back with it, so only the
+    // removal itself is offered.
+    var removed = all.filter(function (s) { return !s.included && (!s.parent || visible[s.parent]); });
 
     var rows = shown.map(function (s) {
       var lvl = effectiveLevel(s);
+      if (s.fixed) {
+        return '<div class="tpl-secrow tpl-secrow-fixed tpl-secrow-l' + lvl + '" data-tag="' + esc(s.tag) + '">' +
+          '<span class="tpl-secrow-title" title="Managed under Appendices below">' + esc(s.title) + '</span></div>';
+      }
+      var canRename = s.custom || !!(S.docu && S.docu.outline);
       return '' +
         '<div class="tpl-secrow tpl-secrow-l' + lvl + '" data-tag="' + esc(s.tag) + '">' +
           '<button type="button" class="tpl-grip" title="Drag to reorder" ' +
             'aria-label="Reorder ' + esc(s.label) + ' — arrow keys move it among its siblings" ' +
             'onkeydown="OpalTemplates.gripKey(event, \'' + esc(s.tag) + '\')"></button>' +
           '<span class="tpl-secrow-title" title="' + esc(s.description || s.title) + '">' +
-            esc(s.title) +
+            (canRename
+              ? '<input type="text" class="tpl-secrow-name" maxlength="120" value="' + esc(s.title) + '" ' +
+                  'aria-label="Heading text for ' + esc(s.label) + '" ' +
+                  'oninput="OpalTemplates.renameHeading(\'' + esc(s.tag) + '\', this.value)" ' +
+                  'onblur="OpalTemplates.renameDone(\'' + esc(s.tag) + '\', this)" ' +
+                  'onkeydown="if (event.key === \'Enter\') this.blur()">'
+              : esc(s.title)) +
             (s.custom ? '<span class="tpl-secrow-yours">yours</span>' : '') +
           '</span>' +
           levelSelectHtml(s) +
@@ -471,7 +574,8 @@
       restore = '<div class="tpl-section-addrow">' +
         '<select id="tpl-restore-pick" class="tpl-level" aria-label="Removed sections">' +
           removed.map(function (s) {
-            return '<option value="' + esc(s.tag) + '">' + esc(s.title) + '</option>';
+            var within = s.parent && visible[s.parent] ? ' (' + visible[s.parent].title + ')' : '';
+            return '<option value="' + esc(s.tag) + '">' + esc(s.title + within) + '</option>';
           }).join('') +
         '</select>' +
         '<button type="button" class="tpl-btn tpl-btn-quiet" onclick="OpalTemplates.restoreSection()">Put back</button>' +
@@ -495,10 +599,10 @@
         '<div class="tpl-contents-head">Report contents' +
           ' <span class="tpl-quiet">(' + shown.length + ')</span></div>' +
         '<p class="tpl-hint">The document follows this outline — its contents page reads the same way. ' +
-          'Drag a section to move it among its neighbours (what belongs to it travels with it), ' +
-          'choose each heading’s size, remove anything with ✕ and put it back below. ' +
+          'Click a heading to rename it, drag it to move it among its neighbours (what belongs to it travels with it), ' +
+          'choose its size, remove anything with ✕ and put it back below. ' +
           'Your own sections are added inside Assessment Results. ' +
-          'The preview and both downloads follow this structure.</p>' +
+          'The preview changes as you do, and both downloads follow it.</p>' +
         '<div id="tpl-outline" class="tpl-outline">' + rows + '</div>' +
         '<div class="tpl-section-actions">' + restore + adder + '</div>' +
       '</div>';
@@ -519,8 +623,15 @@
     var keepLevel = levelBox ? levelBox.value : null;
     var keepPick = pick ? pick.value : null;
     var hadFocus = titleBox && doc.activeElement === titleBox;
+    // Mid-rename: the caret goes back to the same row (by position, because a
+    // new section's tag changes once the server has named it).
+    var names = Array.prototype.slice.call(host.querySelectorAll('.tpl-secrow-name'));
+    var at = names.indexOf(doc.activeElement);
+    var caret = at >= 0 ? [names[at].selectionStart, names[at].selectionEnd] : null;
 
+    syncAppendixRows();
     host.innerHTML = S.sections ? sectionsHtml() : '';
+    syncFieldGroups();
 
     titleBox = el('tpl-newsec-title');
     levelBox = el('tpl-newsec-level');
@@ -536,6 +647,8 @@
       titleBox.focus();
       titleBox.setSelectionRange(titleBox.value.length, titleBox.value.length);
     }
+    var again = caret && host.querySelectorAll('.tpl-secrow-name')[at];
+    if (again) { again.focus({ preventScroll: true }); again.setSelectionRange(caret[0], caret[1]); }
 
     // The drag handler lives on the persistent host, once — the outline
     // inside is rebuilt on every mount, the listener is not.
@@ -543,6 +656,113 @@
       host.dataset.dragWired = '1';
       host.addEventListener('pointerdown', onGripDown);
     }
+  }
+
+
+  // ── Appendices ────────────────────────────────────────────────────────────
+  // Supporting material attached to the document: a PDF from this machine, or
+  // a completed assessment already in Opal. Each becomes "Appendix A — …" in
+  // the report's Appendices section and travels whole in the PDF download.
+
+  var KIND_LABEL = { pdf: 'Attached PDF', whodas: 'WHODAS 2.0 assessment' };
+
+  function appendicesHtml() {
+    var list = (S.docu && S.docu.appendices) || [];
+    var cands = S.appendixCands || [];
+    var rows = list.map(function (a) {
+      var meta = KIND_LABEL[a.kind] || 'Attachment';
+      if (a.kind === 'pdf' && a.filename) meta += ' · ' + a.filename;
+      if (a.pageCount) meta += ' · ' + a.pageCount + ' page' + (a.pageCount === 1 ? '' : 's');
+      return '' +
+        '<div class="tpl-approw" data-id="' + esc(a.id) + '">' +
+          '<span class="tpl-app-letter" aria-hidden="true">' + esc(a.letter) + '</span>' +
+          '<span class="tpl-app-main">' +
+            '<span class="tpl-app-title">' + esc(a.title) + '</span>' +
+            '<span class="tpl-quiet">' + esc(meta) + '</span>' +
+          '</span>' +
+          '<a class="tpl-btn tpl-btn-quiet tpl-app-view" target="_blank" rel="noopener" ' +
+            'href="' + API + '/documents/' + encodeURIComponent(S.docu.id) + '/appendices/' + encodeURIComponent(a.id) + '.pdf">View</a>' +
+          '<button type="button" class="tpl-secrow-remove" title="Remove this appendix" ' +
+            'aria-label="Remove appendix ' + esc(a.letter) + '" ' +
+            'onclick="OpalTemplates.removeAppendix(\'' + esc(a.id) + '\')">✕</button>' +
+        '</div>';
+    }).join('');
+    if (!list.length) {
+      rows = '<p class="tpl-quiet">No appendices yet. Attach a PDF, or a completed assessment for this participant.</p>';
+    }
+
+    var pick = '';
+    if (S.docu.clientId) {
+      pick = cands.length
+        ? '<div class="tpl-section-addrow">' +
+            '<select id="tpl-appx-pick" class="tpl-level" aria-label="Completed assessments">' +
+              cands.map(function (c) {
+                return '<option value="' + esc(c.assessmentId) + '">' + esc(c.label) +
+                  (c.pageCount ? ' (' + c.pageCount + ' pp)' : '') + '</option>';
+              }).join('') +
+            '</select>' +
+            '<button type="button" class="tpl-btn tpl-btn-quiet" onclick="OpalTemplates.addAssessmentAppendix()">Add assessment</button>' +
+          '</div>'
+        : '<p class="tpl-quiet">' + (S.appendixCands === null
+            ? 'Looking for completed assessments…'
+            : 'No completed assessments with a PDF are available for this participant.') + '</p>';
+    } else {
+      pick = '<p class="tpl-quiet">Choose a participant on the document to attach their completed assessments.</p>';
+    }
+
+    return '' +
+      '<div class="tpl-group tpl-contents-card">' +
+        '<div class="tpl-contents-head">Appendices' +
+          ' <span class="tpl-quiet">(' + list.length + ')</span></div>' +
+        '<p class="tpl-hint">Each attachment is listed in the report’s Appendices section and on the ' +
+          'contents page as “Appendix A — …”. The PDF download carries the attached pages in full; ' +
+          'the Word download names each appendix and refers to the PDF.</p>' +
+        '<div id="tpl-appendices" class="tpl-outline">' + rows + '</div>' +
+        '<div class="tpl-section-actions">' +
+          '<label class="tpl-btn tpl-btn-quiet tpl-filebtn">' +
+            (S.appendixBusy ? 'Attaching…' : '+ Attach a PDF') +
+            '<input type="file" accept="application/pdf,.pdf" ' + (S.appendixBusy ? 'disabled ' : '') +
+              'onchange="OpalTemplates.attachPdf(this)" aria-label="Attach a PDF as an appendix">' +
+          '</label>' +
+          pick +
+        '</div>' +
+      '</div>';
+  }
+
+  function mountAppendices() {
+    var host = el('tpl-appendixhost');
+    if (!host) return;
+    host.innerHTML = (S.docu && S.docu.appendicesSupported) ? appendicesHtml() : '';
+  }
+
+  async function loadAppendixCandidates() {
+    if (!S.docu || !S.docu.clientId) { S.appendixCands = []; mountAppendices(); return; }
+    var id = S.docu.id;
+    var r = await api(API + '/documents/' + encodeURIComponent(id) + '/appendices');
+    if (!S.docu || S.docu.id !== id) return;
+    S.appendixCands = r.ok ? (r.candidates || []) : [];
+    if (r.ok && r.appendices) S.docu.appendices = r.appendices;
+    mountAppendices();
+  }
+
+  function applyAppendixResult(r) {
+    if (r.appendices) S.docu.appendices = r.appendices;
+    if (r.candidates) S.appendixCands = r.candidates;
+    mountAppendices();
+    mountSections();
+    refreshPreview();
+  }
+
+  function fileToBase64(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new global.FileReader();
+      reader.onerror = function () { reject(new Error('read failed')); };
+      reader.onload = function () {
+        var s = String(reader.result || '');
+        resolve(s.slice(s.indexOf(',') + 1));
+      };
+      reader.readAsDataURL(file);
+    });
   }
 
   /** Show the pane the user is on; both stay mounted so nothing typed is lost. */
@@ -576,7 +796,12 @@
   var drag = null;
 
   function shownSections() {
-    return (S.sections || []).filter(function (s) { return s.included; });
+    // A removed section takes everything nested in it off the page.
+    var gone = {};
+    return (S.sections || []).filter(function (s) {
+      if (!s.included || gone[s.parent]) { gone[s.tag] = true; return false; }
+      return true;
+    });
   }
 
   function onGripDown(e) {
@@ -604,10 +829,8 @@
     // and kind, and runs to the end of that row's own children.
     var units = [];
     for (var k = 0; k < list.length; k++) {
-      if (list[k].parent !== row.parent || list[k].custom !== row.custom) continue;
-      var end = k + 1;
-      while (end < list.length && list[end].parent === list[k].tag) end++;
-      units.push({ start: k, end: end });
+      if (!isSibling(list[k], row)) continue;
+      units.push({ start: k, end: blockEnd(list, k) });
     }
     if (units.length < 2) return;                // nowhere to move it
 
@@ -695,21 +918,15 @@
     if (i < 0) return;
     var row = rows[i];
 
-    function fullBlockEnd(start) {
-      var end = start + 1;
-      while (end < rows.length && rows[end].parent === rows[start].tag) end++;
-      return end;
-    }
-
     // Sibling block starts, in the full array, matching the drag's units —
     // the same parent-and-kind rule, restricted to included rows.
     var starts = [];
     for (var k2 = 0; k2 < rows.length; k2++) {
       if (!rows[k2].included) continue;
-      if (rows[k2].parent === row.parent && rows[k2].custom === row.custom) starts.push(k2);
+      if (isSibling(rows[k2], row)) starts.push(k2);
     }
 
-    var iEnd = fullBlockEnd(i);
+    var iEnd = blockEnd(rows, i);
     var block = rows.slice(i, iEnd);
     var rest = rows.slice(0, i).concat(rows.slice(iEnd));
 
@@ -718,7 +935,7 @@
     if (t >= otherStarts.length) {
       // After the last sibling block.
       var lastStart = otherStarts[otherStarts.length - 1];
-      var lastEnd = fullBlockEnd(lastStart);
+      var lastEnd = blockEnd(rows, lastStart);
       var anchorTag = rows[lastEnd - 1].tag;
       at = rest.length;
       for (var m = 0; m < rest.length; m++) {
@@ -734,8 +951,7 @@
     }
 
     S.sections = rest.slice(0, at).concat(block, rest.slice(at));
-    mountSections();
-    saveSections();
+    commitOutline();
   }
 
   /**
@@ -746,55 +962,90 @@
    * with the LATEST panel state when it completes — so rapid clicks cannot
    * race each other, and the last click always wins.
    */
-  var sectionsSaving = false;
+  var sectionsSaving = null;        // the running save's promise, or null
   var sectionsDirty = false;
+  var sectionsTimer = null;
 
-  async function saveSections() {
-    if (!S.docu || !S.sections) return;
-    if (sectionsSaving) { sectionsDirty = true; return; }
-    sectionsSaving = true;
-    sectionsDirty = false;
-    var tpl = S.sections.filter(function (s) { return !s.custom; });
-    var customs = S.sections.filter(function (s) { return s.custom; });
+  /** Panel and preview change now; the save follows. */
+  function commitOutline() {
+    S.outlineTouched = true;
+    mountSections();
+    if (S.docu.outline && !showPreview()) refreshPreview();   // something the page does not hold yet
+    saveSections();
+  }
+
+  /** What the panel holds, in the shape the server stores and composes from. */
+  function sectionsBody() {
+    var own = S.sections.filter(function (s) { return !s.custom && !s.fixed; });
+    var tpl = own.filter(function (s) { return !s.heading; });
     var levels = {};
     tpl.forEach(function (s) { levels[s.tag] = s.headingLevel || null; });
     var body = {
-      sections: {
-        selected: tpl.filter(function (s) { return s.included; }).map(function (s) { return s.tag; }),
-        order: tpl.map(function (s) { return s.tag; }),
-        custom: customs.map(function (c) {
-          return {
-            id: c.id || undefined,
-            title: c.label,
-            guidance: c.description || undefined,
-            level: c.headingLevel || undefined,
-          };
-        }),
-        levels: levels,
-      },
+      selected: tpl.filter(function (s) { return s.included; }).map(function (s) { return s.tag; }),
+      order: tpl.map(function (s) { return s.tag; }),
+      custom: S.sections.filter(function (s) { return s.custom; }).map(function (c) {
+        return {
+          id: c.id || undefined,
+          title: c.title,
+          guidance: c.description || undefined,
+          level: c.headingLevel || undefined,
+        };
+      }),
+      levels: levels,
     };
-    setSaveState('Saving…');
-    var r = await api(API + '/documents/' + encodeURIComponent(S.docu.id), {
-      method: 'PATCH', body: body,
-    });
-    sectionsSaving = false;
+    if (S.docu.outline) {
+      var outline = { order: [], titles: {}, levels: {}, removed: [] };
+      own.forEach(function (s) {
+        outline.order.push(s.tag);
+        if (s.title !== s.defaultTitle) outline.titles[s.tag] = s.title;
+        if (!s.heading) return;
+        if (s.headingLevel) outline.levels[s.tag] = s.headingLevel;
+        if (!s.included) outline.removed.push(s.tag);
+      });
+      body.outline = outline;
+    }
+    return body;
+  }
 
-    // A click landed while this save was in flight: the panel state has moved
-    // on, so save THAT rather than showing the reader a stale echo.
-    if (sectionsDirty) { saveSections(); return; }
+  function saveSections() {
+    if (sectionsTimer) { clearTimeout(sectionsTimer); sectionsTimer = null; }
+    if (!S.docu || !S.sections) return Promise.resolve();
+    if (sectionsSaving) { sectionsDirty = true; return sectionsSaving; }
+    sectionsSaving = runSectionSave().then(function () { sectionsSaving = null; });
+    return sectionsSaving;
+  }
+
+  async function runSectionSave() {
+    var id = S.docu.id;
+    var r;
+    setSaveState('Saving…');
+    // A change made while a save is in flight sends the panel again, so the
+    // last change always wins and a stale echo is never shown.
+    do {
+      sectionsDirty = false;
+      r = await api(API + '/documents/' + encodeURIComponent(id), {
+        method: 'PATCH', body: { sections: sectionsBody() },
+      });
+      if (!S.docu || S.docu.id !== id) return;    // closed meanwhile
+    } while (sectionsDirty);
 
     if (!r.ok) {
       setSaveState('Not saved');
-      toast('Could not update sections', r.error);
+      toast('Could not update sections', r.error, 'warn');
       seedSections();       // fall back to the last server state
       mountSections();
+      refreshPreview();
       return;
     }
     S.docu = r.document;
-    seedSections();
-    mountSections();
-    setSaveState('Saved');
+    setSaveState(S.dirty || sectionsTimer ? 'Saving…' : 'Saved');
     repaintChips();
+    if (sectionsTimer) return;                    // still typing a heading
+    // The panel is rebuilt only when the server's view differs from it.
+    var before = JSON.stringify(S.sections);
+    seedSections();
+    if (JSON.stringify(S.sections) !== before) mountSections();
+    mountAppendices();
     refreshPreview();
   }
 
@@ -809,6 +1060,13 @@
     S.dirty = true;
     setSaveState('Saving…');
     scheduleSave();
+    schedulePreview();
+  }
+
+  var previewTimer = null;
+  function schedulePreview() {
+    if (previewTimer) clearTimeout(previewTimer);
+    previewTimer = setTimeout(refreshPreview, PREVIEW_DEBOUNCE_MS);
   }
 
   function setSaveState(text) {
@@ -827,6 +1085,7 @@
    * form. The inputs are left exactly as the user left them — same nodes, same
    * caret — which is the whole reason the form is not re-rendered here.
    */
+  var saveAttempt = 0;
   async function save() {
     if (!S.docu || S.saving) { if (S.dirty) scheduleSave(); return; }
     S.saving = true;
@@ -840,16 +1099,29 @@
     S.saving = false;
 
     if (!r.ok) {
+      // Transient (network, 5xx): keep the values queued and retry quietly.
+      // Only a failure that outlasts the retries is put in front of the user.
+      var transient = r.status === 0 || r.status >= 500;
+      if (transient && saveAttempt < SAVE_RETRY_MS.length) {
+        S.dirty = true;
+        setSaveState('Saving… (retrying)');
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = setTimeout(save, SAVE_RETRY_MS[saveAttempt++]);
+        return;
+      }
+      saveAttempt = 0;
+      S.dirty = true;                              // still unsaved; the next edit retries
       S.saveErr = r.error;
       setSaveState('Not saved');
-      toast('Could not save', r.error);
+      toast('Could not save', r.error, 'warn');
       return;
     }
+    saveAttempt = 0;
     S.saveErr = '';
     S.docu = r.document;
-    setSaveState('Saved');
+    setSaveState(S.dirty ? 'Saving…' : 'Saved');
     repaintChips();
-    refreshPreview();
+    // No preview here: the preview has already been following the typing.
     if (S.dirty) scheduleSave();
   }
 
@@ -983,6 +1255,223 @@
     }
   }
 
+  // ── The preview as pieces ─────────────────────────────────────────────────
+  //
+  // Each render from the server is kept as PIECES: the front matter, then one
+  // piece per outline row (a heading and what belongs to it). The page shown
+  // is always those pieces arranged by the panel as it stands NOW, so a
+  // rename, move, removal or size change is on the page at once; the server's
+  // own composition follows quietly and confirms it. Either way only pages
+  // that actually differ are replaced, so nothing blinks or scrolls away.
+
+  var HEADING_CLASS = /(opal–heading)[123]/;
+  var TOC_CLASS = /(_toc)[123]\b/;
+  var pieces = null;       // { id, front: [block], byTag: {tag: [block]}, styles: [style] }
+
+  function headingWords(n) { return (n.textContent || '').replace(/\s+/g, ' ').trim(); }
+
+  /** Replace a rendered line's words, keeping the element that styles them. */
+  function setWords(n, text) {
+    var walk = doc.createTreeWalker(n, 4);        // text nodes
+    var first = true;
+    var t;
+    while ((t = walk.nextNode())) {
+      if (!t.nodeValue.trim()) continue;
+      t.nodeValue = first ? text : '';
+      first = false;
+    }
+  }
+
+  /** Cut a rendered document into pieces, matched to the rows it was made from. */
+  function takePieces(staged, rows) {
+    var known = !!rows;                           // null: a template without an outline
+    rows = rows || [];
+    var copy = staged.cloneNode(true);            // the renderer still edits its own nodes
+    var wrapper = copy.querySelector('.tpl-docx-render-wrapper');
+    if (!wrapper) return;
+    var blocks = [];
+    Array.prototype.forEach.call(wrapper.children, function (page) {
+      if (page.tagName !== 'SECTION') return;
+      var pageStart = true;
+      Array.prototype.forEach.call(page.children, function (art) {
+        if (art.tagName !== 'ARTICLE') return;
+        var artStart = true;
+        Array.prototype.forEach.call(art.children, function (n) {
+          blocks.push({ node: n, page: page, art: art, pageStart: pageStart, artStart: artStart });
+          pageStart = false;
+          artStart = false;
+        });
+      });
+      if (pageStart) blocks.push({ node: null, page: page, art: null, pageStart: true, artStart: false });
+    });
+
+    var next = { id: S.docu.id, front: [], byTag: {}, styles: [], matched: true };
+    var at = 0;
+    var into = next.front;
+    blocks.forEach(function (b) {
+      if (b.node && at < rows.length && HEADING_CLASS.test(b.node.className || '')
+        && headingWords(b.node) === rows[at].title.replace(/\s+/g, ' ').trim()) {
+        into = next.byTag[rows[at].tag] = [];
+        at++;
+      }
+      into.push(b);
+    });
+    if (!known || at !== rows.length) {                     // not the outline we know: show it as it came
+      next.front = blocks;
+      next.byTag = {};
+      next.matched = false;
+    }
+    // A piece removed from the document stays to hand, so putting it back is
+    // as immediate as taking it out.
+    if (pieces && pieces.id === next.id && next.matched) {
+      Object.keys(pieces.byTag).forEach(function (tag) {
+        if (!next.byTag[tag]) next.byTag[tag] = pieces.byTag[tag];
+      });
+    }
+    next.styles = Array.prototype.slice.call(copy.querySelectorAll('style'));
+    pieces = next;
+  }
+
+  /** The contents page follows the same rows. */
+  function contentsLines(front, rows) {
+    var first = -1;
+    var last = -1;
+    var byLevel = {};
+    front.forEach(function (b, i) {
+      var m = b.node && TOC_CLASS.exec(b.node.className || '');
+      if (!m || !headingWords(b.node)) return;
+      if (first < 0) first = i;
+      last = i;
+      var lvl = m[0].slice(-1);
+      if (!byLevel[lvl]) byLevel[lvl] = b;
+    });
+    if (first < 0) return front;
+    var any = front[first];
+    var lines = rows.filter(function (s) { return !s.fixed; }).map(function (s, i) {
+      var lvl = effectiveLevel(s);
+      var from = byLevel[lvl] || any;
+      var n = from.node.cloneNode(true);
+      n.className = n.className.replace(TOC_CLASS, '$1' + lvl);
+      n.setAttribute('data-contents', s.tag);
+      setWords(n, s.title);
+      return { node: n, page: any.page, art: any.art, pageStart: i === 0 && any.pageStart, artStart: i === 0 && any.artStart };
+    });
+    return front.slice(0, first).concat(lines, front.slice(last + 1));
+  }
+
+  /**
+   * Arrange the pieces by the panel and show them. Returns false when a row
+   * has no piece yet (put back from before this session, or newly added), so
+   * the caller knows to ask the server.
+   */
+  function showPreview() {
+    var host = el('tpl-preview-host');
+    if (!host || !S.docu || !pieces || pieces.id !== S.docu.id) return false;
+    var rows = pieces.matched ? shownSections() : [];
+    var complete = pieces.matched;
+    var flow = pieces.matched ? contentsLines(pieces.front, rows) : pieces.front;
+    rows.forEach(function (s) {
+      var piece = pieces.byTag[s.tag];
+      if (!piece) { complete = false; return; }
+      flow = flow.concat(piece.map(function (b, i) { return i === 0 ? { row: s, b: b } : b; }));
+    });
+
+    var wrapper = doc.createElement('div');
+    wrapper.className = 'tpl-docx-render-wrapper';
+    var page = null;
+    var art = null;
+    flow.forEach(function (item) {
+      var b = item.b || item;
+      if (!page || b.pageStart) {
+        page = b.page.cloneNode(false);
+        Array.prototype.forEach.call(b.page.children, function (n) {
+          if (n.tagName === 'HEADER' || n.tagName === 'FOOTER') page.appendChild(n.cloneNode(true));
+        });
+        wrapper.appendChild(page);
+        art = null;
+      }
+      if (!b.node) return;
+      if (!art || b.artStart) {
+        art = b.art.cloneNode(false);
+        page.insertBefore(art, page.querySelector(':scope > footer'));
+      }
+      var n = b.node.cloneNode(true);
+      if (item.row) {
+        n.setAttribute('data-heading', item.row.tag);
+        n.className = n.className.replace(HEADING_CLASS, '$1' + effectiveLevel(item.row));
+        if (headingWords(n) !== item.row.title) setWords(n, item.row.title);
+      }
+      art.appendChild(n);
+    });
+
+    // Measured off-screen under the same rules, then patched in: one task, so
+    // the reader never sees a half-built page.
+    var styleText = pieces.styles.map(function (n) { return n.textContent; }).join('\n');
+    var restyle = host._styleText !== styleText;
+    var stage = doc.createElement('div');
+    stage.className = 'tpl-preview-host';
+    stage.style.cssText = STAGE_CSS;
+    if (restyle) pieces.styles.forEach(function (n) { stage.appendChild(n.cloneNode(true)); });
+    stage.appendChild(wrapper);
+    (root() || doc.body).appendChild(stage);
+    paginateA4(stage);
+    patchPages(host, stage, restyle);
+    host._styleText = styleText;
+    stage.parentNode.removeChild(stage);
+    return complete;
+  }
+
+  /** Put the new pages in the host, leaving every page that has not changed. */
+  function patchPages(host, stage, restyle) {
+    var top = host.scrollTop;
+    var now = host.querySelector(':scope > .tpl-docx-render-wrapper');
+    var next = stage.querySelector('.tpl-docx-render-wrapper');
+    if (!now || restyle) {
+      host.innerHTML = '';
+      while (stage.firstChild) host.appendChild(stage.firstChild);
+      host.scrollTop = top;
+      return;
+    }
+    // Hold the heading being read where it is, however much changed above it.
+    var edge = host.getBoundingClientRect().top;
+    var anchor = null;
+    var offset = 0;
+    Array.prototype.forEach.call(now.querySelectorAll('[data-heading]'), function (n) {
+      var y = n.getBoundingClientRect().top - edge;
+      if (y <= 60) { anchor = n.getAttribute('data-heading'); offset = y; }
+    });
+
+    var a = Array.prototype.slice.call(now.children);
+    var b = Array.prototype.slice.call(next.children);
+    var head = 0;
+    while (head < a.length && head < b.length && a[head].isEqualNode(b[head])) head++;
+    var tail = 0;
+    while (tail < a.length - head && tail < b.length - head
+      && a[a.length - 1 - tail].isEqualNode(b[b.length - 1 - tail])) tail++;
+    var before = a[a.length - tail] || null;
+    for (var i = head; i < a.length - tail; i++) now.removeChild(a[i]);
+    for (var j = head; j < b.length - tail; j++) now.insertBefore(b[j], before);
+
+    host.scrollTop = top;
+    if (anchor === null) return;
+    Array.prototype.some.call(now.querySelectorAll('[data-heading]'), function (n) {
+      if (n.getAttribute('data-heading') !== anchor) return false;
+      host.scrollTop = top + (n.getBoundingClientRect().top - edge) - offset;
+      return true;
+    });
+  }
+
+  /** Letter by letter: the words change where they stand, nothing is laid out again. */
+  function renameOnPage(tag, title) {
+    var host = el('tpl-preview-host');
+    if (!host) return;
+    Array.prototype.forEach.call(host.querySelectorAll('[data-heading], [data-contents]'), function (n) {
+      if ((n.getAttribute('data-heading') || n.getAttribute('data-contents')) === tag) setWords(n, title);
+    });
+  }
+
+  var STAGE_CSS = 'position:absolute;left:-10000px;top:0;visibility:hidden;pointer-events:none;max-height:none;overflow:visible;';
+
   /** Wait for images (and fonts) so measurement sees real heights. */
   function settled(root) {
     var imgs = Array.prototype.slice.call(root.querySelectorAll('img')).map(function (img) {
@@ -1001,7 +1490,27 @@
    * position, so a refresh never blanks the pane or jumps a long FCA back to
    * page one.
    */
+  /**
+   * One preview in flight at a time. A request asked for while one is running
+   * is not started alongside it (which only queued more server work and
+   * discarded the older result); it is remembered, and exactly one follow-up
+   * runs when the current one lands — always with the latest values.
+   */
+  var previewBusy = false;
+  var previewAgain = false;
   async function refreshPreview() {
+    if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
+    if (previewBusy) { previewAgain = true; return; }
+    previewBusy = true;
+    try {
+      await renderPreviewOnce();
+    } finally {
+      previewBusy = false;
+      if (previewAgain) { previewAgain = false; refreshPreview(); }
+    }
+  }
+
+  async function renderPreviewOnce() {
     if (!S.docu) return;
     if (!global.docx || typeof global.docx.renderAsync !== 'function') {
       previewState('Preview unavailable in this browser.');
@@ -1009,6 +1518,7 @@
     }
     var rev = ++S.preview.rev;
     previewState('Updating…');
+    var staged = null;
 
     var ctrl = global.AbortController ? new global.AbortController() : null;
     var timer = setTimeout(function () {
@@ -1016,9 +1526,23 @@
       if (ctrl) { try { ctrl.abort(); } catch (_) {} }
     }, PREVIEW_TIMEOUT_MS);
 
+    // The values on screen, saved or not. With nothing typed this session the
+    // stored document is previewed as-is (read-only viewers land here).
+    var draft = {};
+    Object.keys(S.values).forEach(function (k) { draft[k] = S.values[k]; });
+    var body = { fieldValues: draft };
+    if (S.outlineTouched && S.docu.outline) body.sections = sectionsBody();
+    var hasDraft = Object.keys(draft).length > 0 || !!body.sections;
+    // The rows this render is composed from, to match its headings against.
+    var rowsThen = S.docu.outline
+      ? shownSections().map(function (s) { return { tag: s.tag, title: s.title }; }) : null;
+
     try {
       var res = await fetch(API + '/documents/' + encodeURIComponent(S.docu.id)
         + '/preview.docx?rev=' + rev, {
+        method: hasDraft ? 'POST' : 'GET',
+        headers: hasDraft ? { 'Content-Type': 'application/json' } : undefined,
+        body: hasDraft ? JSON.stringify(body) : undefined,
         credentials: 'same-origin', cache: 'no-store',
         signal: ctrl ? ctrl.signal : undefined,
       });
@@ -1035,9 +1559,9 @@
       // rule styled the letterheads differently and every split point and
       // pinned page height was computed against geometry the reader never
       // sees.
-      var staged = doc.createElement('div');
+      staged = doc.createElement('div');
       staged.className = 'tpl-preview-host';
-      staged.style.cssText = 'position:absolute;left:-10000px;top:0;visibility:hidden;pointer-events:none;max-height:none;overflow:visible;';
+      staged.style.cssText = STAGE_CSS;
       (root() || doc.body).appendChild(staged);
       try {
         await global.docx.renderAsync(buf, staged, null, {
@@ -1056,19 +1580,15 @@
         if (rev !== S.preview.rev) return;
         await settled(staged);
         if (rev !== S.preview.rev) return;
-        paginateA4(staged);
+        takePieces(staged, rowsThen);
       } finally {
         if (staged.parentNode && rev !== S.preview.rev) staged.parentNode.removeChild(staged);
       }
       clearTimeout(timer);
 
-      var host = el('tpl-preview-host');
-      if (!host) { staged.parentNode.removeChild(staged); return; }
-      var top = host.scrollTop;
-      host.innerHTML = '';
-      while (staged.firstChild) host.appendChild(staged.firstChild);
       staged.parentNode.removeChild(staged);
-      host.scrollTop = top;
+      if (!el('tpl-preview-host')) return;
+      showPreview();
       previewState('Up to date');
     } catch (err) {
       clearTimeout(timer);
@@ -1086,9 +1606,11 @@
     if (S.view === 'editor' && S.docu) {
       host.innerHTML = renderEditorShell();
       mountSections();
+      mountAppendices();
       mountFields();
       syncStep();
       refreshPreview();
+      if (S.docu.appendicesSupported && S.appendixCands === null) loadAppendixCandidates();
       return;
     }
     host.innerHTML = renderCatalogue();
@@ -1098,8 +1620,49 @@
   // ── Public surface ────────────────────────────────────────────────────────
 
   var clientTimer = null;
+  var reflowTimer = null;
 
   var PUBLIC = {
+    attachPdf: async function (input) {
+      var file = input && input.files && input.files[0];
+      if (!file || !S.docu) return;
+      if (file.size > 15 * 1024 * 1024) { toast('Too large', 'Attach a PDF under 15 MB.', 'warn'); input.value = ''; return; }
+      S.appendixBusy = true;
+      mountAppendices();
+      var fileData;
+      try { fileData = await fileToBase64(file); }
+      catch (_) { S.appendixBusy = false; mountAppendices(); toast('Could not read the file', '', 'warn'); return; }
+      var r = await api(API + '/documents/' + encodeURIComponent(S.docu.id) + '/appendices', {
+        method: 'POST',
+        body: { kind: 'pdf', fileName: file.name, title: file.name.replace(/\.pdf$/i, ''), fileData: fileData },
+      });
+      S.appendixBusy = false;
+      if (!r.ok) { mountAppendices(); toast('Could not attach', r.error, 'warn'); return; }
+      applyAppendixResult(r);
+      setSaveState('Saved');
+    },
+
+    addAssessmentAppendix: async function () {
+      var pick = el('tpl-appx-pick');
+      if (!pick || !pick.value || !S.docu) return;
+      var r = await api(API + '/documents/' + encodeURIComponent(S.docu.id) + '/appendices', {
+        method: 'POST', body: { kind: 'whodas', assessmentId: pick.value },
+      });
+      if (!r.ok) { toast('Could not attach', r.error, 'warn'); return; }
+      applyAppendixResult(r);
+      setSaveState('Saved');
+    },
+
+    removeAppendix: async function (id) {
+      if (!S.docu) return;
+      var r = await api(API + '/documents/' + encodeURIComponent(S.docu.id) + '/appendices/' + encodeURIComponent(id), {
+        method: 'DELETE',
+      });
+      if (!r.ok) { toast('Could not remove', r.error, 'warn'); return; }
+      applyAppendixResult(r);
+      setSaveState('Saved');
+    },
+
     startNew: function (templateId) {
       var tpl = (S.templates || []).filter(function (x) { return x.id === templateId; })[0];
       S.creating = { templateId: templateId, title: tpl ? tpl.name : '', clientId: '', clientLabel: '' };
@@ -1151,11 +1714,12 @@
       var body = { templateId: S.creating.templateId, title: title };
       if (S.creating.clientId) body.clientId = S.creating.clientId;
       var r = await api(API + '/documents', { method: 'POST', body: body });
-      if (!r.ok) { toast('Could not create', r.error); return; }
+      if (!r.ok) { toast('Could not create', r.error, 'warn'); return; }
       S.creating = null;
       S.docu = r.document;
       S.values = {};
       seedSections();
+      S.appendixCands = null;
       S.addingSection = false;
       S.step = 'details';
       S.view = 'editor';
@@ -1165,7 +1729,7 @@
 
     open: async function (id) {
       var r = await api(API + '/documents/' + encodeURIComponent(id));
-      if (!r.ok) { toast('Could not open', r.error); return; }
+      if (!r.ok) { toast('Could not open', r.error, 'warn'); return; }
       S.docu = r.document;
       S.values = {};
       // Seed the model from the answers already stored, so a save never blanks
@@ -1174,6 +1738,7 @@
         g.fields.forEach(function (f) { if (f.entered) S.values[f.tag] = f.value || ''; });
       });
       seedSections();
+      S.appendixCands = null;
       S.addingSection = false;
       S.step = 'details';
       S.view = 'editor';
@@ -1210,8 +1775,7 @@
         else rows[i].included = false;
         break;
       }
-      mountSections();
-      saveSections();
+      commitOutline();
     },
 
     /** Put a removed template section back where it was. */
@@ -1221,8 +1785,7 @@
       for (var i = 0; i < S.sections.length; i++) {
         if (S.sections[i].tag === pick.value) { S.sections[i].included = true; break; }
       }
-      mountSections();
-      saveSections();
+      commitOutline();
     },
 
     setSectionLevel: function (tag, value) {
@@ -1235,8 +1798,7 @@
       }
       // The row's indent and weight follow its level — repaint the outline
       // so the hierarchy is visible immediately, not after the save echoes.
-      mountSections();
-      saveSections();
+      commitOutline();
     },
 
     addSectionStart: function () { S.addingSection = true; mountSections(); var t = el('tpl-newsec-title'); if (t) t.focus(); },
@@ -1254,23 +1816,16 @@
       var row = {
         tag: 'tpl-pending-' + Date.now(), id: null, label: title, title: title,
         description: '', parent: anchorParent, custom: true,
-        included: true, headingLevel: parseInt(levelRaw, 10) || 2, defaultLevel: 2,
+        included: true, headingLevel: parseInt(levelRaw, 10) || 2, defaultLevel: 2, defaultTitle: title,
       };
       // In place: after the last row of the anchor-parent family, which is
       // where the document will actually render it.
       var rows = S.sections;
-      var at = rows.length;
-      for (var i = rows.length - 1; i >= 0; i--) {
-        var r = rows[i];
-        if (anchorParent && (r.tag === anchorParent || r.parent === anchorParent)) {
-          at = i + 1;
-          break;
-        }
-      }
+      var host = anchorParent ? indexOfTag(rows, anchorParent) : -1;
+      var at = host >= 0 ? blockEnd(rows, host) : rows.length;
       rows.splice(at, 0, row);
       S.addingSection = false;
-      mountSections();
-      saveSections();
+      commitOutline();
     },
 
     /**
@@ -1281,54 +1836,49 @@
      */
     moveSection: function (tag, dir) {
       var rows = S.sections;
-      if (!rows) return;
-      var i = -1;
-      var k;
-      for (k = 0; k < rows.length; k++) if (rows[k].tag === tag) { i = k; break; }
+      var i = rows ? indexOfTag(rows, tag) : -1;
       if (i < 0) return;
-
-      // A block is a row plus its contiguous children (the server keeps
-      // children directly after their parent).
-      function blockEnd(start) {
-        var end = start + 1;
-        while (end < rows.length && rows[end].parent === rows[start].tag) end++;
-        return end;
-      }
-
-      // Siblings share a parent AND a kind: a custom section renders at the
-      // document's custom anchor, so it can only reorder among customs. A
-      // removed (hidden) sibling is skipped — swapping with an invisible row
-      // would look like the button did nothing.
-      var sibs = [];
-      for (k = 0; k < rows.length; k++) {
-        if (!rows[k].included) continue;
-        if (rows[k].parent === rows[i].parent && rows[k].custom === rows[i].custom) sibs.push(k);
-      }
-      var pos = sibs.indexOf(i);
-      var target = pos + dir;
+      // A removed sibling is skipped — swapping with an invisible row would
+      // look like the key did nothing.
+      var sibs = shownSections().filter(function (s) { return isSibling(s, rows[i]); });
+      var target = sibs.indexOf(rows[i]) + dir;
       if (target < 0 || target >= sibs.length) return;
-      var j = sibs[target];
+      moveBlockToSlot(tag, target);
+    },
 
-      var aStart = Math.min(i, j); var aEnd = blockEnd(aStart);
-      var bStart = Math.max(i, j); var bEnd = blockEnd(bStart);
+    /** A heading's words, letter by letter; the page re-flows once typing rests. */
+    renameHeading: function (tag, value) {
+      var i = S.sections ? indexOfTag(S.sections, tag) : -1;
+      if (i < 0) return;
+      var row = S.sections[i];
+      row.title = value.replace(/\s+/g, ' ').trim() || row.defaultTitle;
+      if (row.custom) row.label = row.title;
+      S.outlineTouched = true;
+      renameOnPage(tag, row.title);
+      setSaveState('Saving…');
+      if (reflowTimer) clearTimeout(reflowTimer);
+      reflowTimer = setTimeout(showPreview, PREVIEW_DEBOUNCE_MS);
+      if (sectionsTimer) clearTimeout(sectionsTimer);
+      sectionsTimer = setTimeout(saveSections, SAVE_DEBOUNCE_MS);
+    },
 
-      S.sections = rows.slice(0, aStart)
-        .concat(rows.slice(bStart, bEnd), rows.slice(aEnd, bStart),
-          rows.slice(aStart, aEnd), rows.slice(bEnd));
-      mountSections();
-      saveSections();
+    /** Leaving the box shows what the document prints — blank means the original. */
+    renameDone: function (tag, box) {
+      var i = S.sections ? indexOfTag(S.sections, tag) : -1;
+      if (i >= 0 && box.value !== S.sections[i].title) box.value = S.sections[i].title;
     },
 
     remove: async function (id) {
-      if (!global.confirm('Delete this document? The template itself is not affected.')) return;
+      if (!await portalConfirm('Delete this document? The template itself is not affected.', { danger: true })) return;
       var r = await api(API + '/documents/' + encodeURIComponent(id), { method: 'DELETE' });
-      if (!r.ok) { toast('Could not delete', r.error); return; }
+      if (!r.ok) { toast('Could not delete', r.error, 'warn'); return; }
       loadDocuments();
     },
 
     back: function () {
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
       if (S.dirty) save();
+      if (sectionsTimer) saveSections();
       S.view = 'catalogue';
       S.docu = null;
       S.values = {};
@@ -1347,6 +1897,7 @@
       if (!S.docu) return;
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
       if (S.dirty || S.saving) await save();
+      if (sectionsTimer || sectionsSaving) await saveSections();
 
       var btn = el(format === 'pdf' ? 'tpl-dl-pdf' : 'tpl-dl-docx');
       if (btn) { btn.disabled = true; btn.textContent = 'Preparing…'; }
@@ -1356,7 +1907,7 @@
         if (!res.ok) {
           var msg = 'The download could not be prepared.';
           try { var j = await res.json(); if (j && j.message) msg = j.message; } catch (_) {}
-          toast('Download failed', msg);
+          toast('Download failed', msg, 'warn');
           return;
         }
         var blob = await res.blob();

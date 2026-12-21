@@ -26,6 +26,8 @@ const FRONTEND = path.join(__dirname, '..', '..', 'frontend', 'current');
 const SHELL_SOURCES = [
   'mockup_v3.html', 'resourcehub.js', 'scheduler.js', 'opa.js',
   'supportpop.js', 'navigation.js', 'induction.js', 'casenotes.js',
+  // 22 Sep 2026: Users & Roles renders from people.js — its data-help anchors live there.
+  'people.js',
 ].map((f) => fs.readFileSync(path.join(FRONTEND, f), 'utf8')).join('\n');
 
 const KNOWN_ROLES = ['owner', 'admin', 'therapist', 'read_only'];
@@ -275,6 +277,30 @@ describe('the Splose induction group', () => {
   });
 });
 
+describe('a step appears whole', () => {
+  const src = fs.readFileSync(path.join(FRONTEND, 'induction.js'), 'utf8');
+  const css = fs.readFileSync(path.join(FRONTEND, 'induction.css'), 'utf8');
+  const show = src.slice(src.indexOf('async function showStep'), src.indexOf('function blocked()'));
+
+  test('the picture is ready before the card is drawn, and nothing shows until then', () => {
+    expect(show.indexOf('await pictureReady(step)')).toBeGreaterThan(-1);
+    expect(show.indexOf('await pictureReady(step)')).toBeLessThan(show.indexOf('renderCard()'));
+    expect(show.indexOf('renderCard()')).toBeLessThan(show.indexOf("classList.remove('ind-waiting')"));
+    expect(css).toMatch(/#ind-layer\.ind-waiting \{ visibility: hidden; \}/);
+    expect(src.slice(src.indexOf('function renderCard'), src.indexOf('function positionOverlay'))).not.toContain('loading="lazy"');
+  });
+
+  test('the step on screen is left alone while the next one is prepared', () => {
+    const repos = src.slice(src.indexOf('function scheduleReposition'), src.indexOf('function watchDom'));
+    expect(repos).toContain('S.pending');
+    expect(show).toContain('S.pending !== turn');
+  });
+
+  test('a reading step fills the screen', () => {
+    expect(css).toMatch(/\.ind-card\.ind-card-reader \{[^}]*height: 100dvh/);
+  });
+});
+
 // ── 4. Engine pure helpers ──────────────────────────────────────────────────
 
 describe('indFormat', () => {
@@ -285,6 +311,12 @@ describe('indFormat', () => {
   test('bold and paragraphs only', () => {
     expect(engine.indFormat('One **two**\n\nThree'))
       .toBe('<p>One <strong>two</strong></p><p>Three</p>');
+  });
+  test('http(s) links open in a new tab; anything else stays text', () => {
+    expect(engine.indFormat('See [the page](https://example.test/a?b=1&c=2).'))
+      .toBe('<p>See <a href="https://example.test/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">the page</a>.</p>');
+    expect(engine.indFormat('[x](javascript:alert(1))')).not.toContain('<a');
+    expect(engine.indFormat('[x](https://example.test/"onclick="alert(1))')).not.toContain('"onclick');
   });
   test('single newlines become line breaks', () => {
     expect(engine.indFormat('a\nb')).toBe('<p>a<br>b</p>');

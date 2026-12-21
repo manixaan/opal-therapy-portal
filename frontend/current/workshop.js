@@ -15,7 +15,8 @@
    anchor resolution, same card. "As a new starter sees it" is the same call
    with the dock hidden.
 
-   Everything writes to the DRAFT. Nothing reaches a learner until Publish.
+   Save writes the draft and makes it the live version in one step; anyone
+   part-way through a walkthrough stays on the version they started.
 
    Backend: backend/walkthrough-routes.js (owner only). Globals on window, no
    modules, matching every other file here.
@@ -44,6 +45,25 @@
     { type: 'acknowledgement', name: 'Sign here', hint: 'A statement they agree to. Recorded against their name.' },
     { type: 'complete',   name: 'Finish',    hint: 'Ends the walkthrough. Exactly one, at the end.' },
   ];
+  /** Which of the two picker groups a block belongs to. */
+  var BLOCK_GROUP = { quiz: 'ask', checkpoint: 'ask', acknowledgement: 'ask' };
+  /** A small line icon per block, so the rail reads at a glance. */
+  function blockGlyph(type) {
+    var o = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">';
+    switch (type) {
+      case 'intro': return o + '<path d="M4 12h12M11 7l5 5-5 5"/><path d="M20 5v14"/></svg>';
+      case 'highlight': return o + '<circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></svg>';
+      case 'action': return o + '<path d="M6 4l12 8-6 1-3 6z"/></svg>';
+      case 'warning': return o + '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg>';
+      case 'screenshot': return o + '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 15l5-4 4 3 4-5 5 6"/></svg>';
+      case 'quiz': return o + '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 015 0c0 1.5-2.5 2-2.5 4"/><path d="M12 17v.5"/></svg>';
+      case 'checkpoint': return o + '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>';
+      case 'acknowledgement': return o + '<path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6"/><path d="M8 20l4-3 4 3"/></svg>';
+      case 'page': return o + '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>';
+      case 'complete': return o + '<path d="M5 4v16"/><path d="M5 4h12l-3 4 3 4H5"/></svg>';
+      default: return o + '<rect x="4" y="5" width="16" height="12" rx="3"/><path d="M8 17l-2 4 5-4"/></svg>';
+    }
+  }
   var BLOCK_BY_TYPE = {};
   BLOCKS.forEach(function (b) { BLOCK_BY_TYPE[b.type] = b; });
 
@@ -68,6 +88,7 @@
     picking: null,      // live target picker state
     recording: null,    // { steps: [], banner } while recording a skeleton
     hidden: false,      // dock hidden for "as a new starter sees it"
+    railOpen: true,     // the step list, folded to give the pane room
   };
 
   // ── Utilities ─────────────────────────────────────────────────────────────
@@ -80,7 +101,7 @@
 
   function toast(title, msg, kind) {
     if (typeof global.showToast === 'function') global.showToast(title, msg, kind);
-    else if (kind === 'error') global.alert(title + '\n\n' + msg);
+    else if (kind === 'error') portalAlert(title + '\n\n' + msg);
   }
 
   async function api(path, opts) {
@@ -146,12 +167,22 @@
     h += '<div class="wk-shelf-inner">';
     h += '<div class="wk-shelf-head">' +
          '<div><h2 class="wk-h2">Walkthroughs</h2>' +
-         '<p class="wk-muted">Built once, reusable in any induction. Editing changes nothing for staff until you publish.</p></div>' +
+         '<p class="wk-muted">Built once, reusable in any induction. Saving makes the latest version the one staff and inductions use.</p></div>' +
          '<div class="wk-head-actions">' +
          '<button type="button" class="wk-btn" onclick="OpalWorkshop.report()">Check my walkthroughs</button>' +
          '<button type="button" class="wk-btn wk-btn-primary" onclick="OpalWorkshop.createNew()">New walkthrough</button>' +
          '<button type="button" class="wk-btn wk-btn-quiet" onclick="OpalWorkshop.closeShelf()">Close</button>' +
          '</div></div>';
+
+    if (W.naming) {
+      h += '<form class="wk-field wk-new" onsubmit="event.preventDefault();OpalWorkshop.createNew(this.elements.title.value)">' +
+           '<label for="wk-new-title">What is this walkthrough called?</label>' +
+           '<input type="text" id="wk-new-title" name="title" autocomplete="off" placeholder="e.g. Booking a client appointment">' +
+           '<div class="wk-new-row">' +
+           '<button type="submit" class="wk-btn wk-btn-primary">Create</button>' +
+           '<button type="button" class="wk-btn wk-btn-quiet" onclick="OpalWorkshop.cancelNew()">Cancel</button>' +
+           '</div></form>';
+    }
 
     if (!d.seeded) {
       h += '<div class="wk-empty">' +
@@ -180,8 +211,8 @@
 
   function shelfCard(w) {
     var state = w.status === 'archived' ? 'Archived'
-      : w.current_version < 1 ? 'Never published'
-      : w.has_unpublished_changes ? ('v' + w.current_version + ' · unpublished changes')
+      : w.current_version < 1 ? 'Not saved yet'
+      : w.has_unpublished_changes ? ('v' + w.current_version + ' · unsaved changes')
       : ('v' + w.current_version + ' · up to date');
     var tone = w.status === 'archived' ? 'muted'
       : w.current_version < 1 ? 'draft'
@@ -214,9 +245,21 @@
     open();
   }
 
-  async function createNew() {
-    var title = global.prompt('What is this walkthrough called?', '');
-    if (!title || !title.trim()) return;
+  /**
+   * Create a walkthrough. With a title (the New induction dialog collects
+   * one) it is created straight away; without one the shelf shows its own
+   * name field — never the browser's own dialog, which ignores the theme.
+   */
+  async function createNew(title) {
+    title = String(title || '').trim();
+    if (!title) {
+      W.naming = true;
+      if (!doc.getElementById('wk-shelf')) { await open(); } else { renderShelf(); }
+      var el = doc.getElementById('wk-new-title');
+      if (el) { try { el.focus(); } catch (e) { /* not painted yet */ } }
+      return;
+    }
+    W.naming = false;
     var res = await api('/api/walkthroughs', {
       method: 'POST',
       body: {
@@ -229,10 +272,15 @@
         ],
       },
     });
-    if (!res.ok) { fail(res, 'The walkthrough could not be created.'); return; }
+    if (!res.ok) { fail(res, 'The walkthrough could not be created.'); return null; }
     closeShelf();
     edit(res.data.walkthrough.id);
+    // Handed back so the caller (the New induction dialog) can wrap it in an
+    // induction that appears on the catalogue and can be assigned.
+    return res.data.walkthrough;
   }
+
+  function cancelNew() { W.naming = false; renderShelf(); }
 
   async function duplicate(id) {
     var res = await api('/api/walkthroughs/' + encodeURIComponent(id) + '/duplicate', { method: 'POST' });
@@ -241,7 +289,7 @@
   }
 
   async function archive(id) {
-    if (!global.confirm('Archive this walkthrough? Staff stop seeing it immediately. Completions are kept.')) return;
+    if (!await portalConfirm('Archive this walkthrough? Staff stop seeing it immediately. Completions are kept.')) return;
     var res = await api('/api/walkthroughs/' + encodeURIComponent(id) + '/archive', { method: 'POST' });
     if (!res.ok) { fail(res, 'The walkthrough could not be archived.'); return; }
     open();
@@ -254,7 +302,7 @@
   }
 
   async function remove(id) {
-    if (!global.confirm('Delete this walkthrough permanently? Only one that was never published and never taken can be deleted.')) return;
+    if (!await portalConfirm('Delete this walkthrough permanently? Only one that was never published and never taken can be deleted.', { danger: true })) return;
     var res = await api('/api/walkthroughs/' + encodeURIComponent(id), { method: 'DELETE' });
     if (!res.ok) { fail(res, 'The walkthrough could not be deleted.'); return; }
     open();
@@ -283,8 +331,8 @@
     playCurrent();
   }
 
-  function closeDock() {
-    if (W.dirty && !global.confirm('You have unsaved changes. Close the editor anyway?')) return;
+  async function closeDock() {
+    if (W.dirty && !await portalConfirm('You have unsaved changes. Close the editor anyway?')) return;
     stopPicking();
     if (global.OpalInduction) global.OpalInduction.close();
     var el = doc.getElementById('wk-dock');
@@ -330,9 +378,9 @@
   function renderDock() {
     if (!W.wt) return;
     var w = W.wt;
-    var state = w.current_version < 1 ? 'Never published'
+    var state = w.current_version < 1 ? 'Not saved yet'
       : (W.dirty || w.has_unpublished_changes)
-        ? ('Staff see v' + w.current_version + ' · your changes are not published')
+        ? ('Staff see v' + w.current_version + ' · unsaved changes')
         : ('Staff see v' + w.current_version + ' · up to date');
 
     var h = '';
@@ -348,30 +396,41 @@
     h += '<div class="wk-dock-bar">' +
       '<button type="button" class="wk-btn wk-btn-primary" onclick="OpalWorkshop.save()"' +
         (W.dirty ? '' : ' disabled') + '>Save</button>' +
-      '<button type="button" class="wk-btn" onclick="OpalWorkshop.publish()">Publish to staff</button>' +
       '<button type="button" class="wk-btn wk-btn-quiet" onclick="OpalWorkshop.previewAsLearner()">As a new starter sees it</button>' +
       '<button type="button" class="wk-btn wk-btn-quiet" onclick="OpalWorkshop.startRecording()">Record steps</button>' +
+      (global.OpalInductionAssistant
+        ? '<button type="button" class="wk-btn wk-btn-quiet wk-btn-ai" onclick="OpalInductionAssistant.toggle()"><span class="wk-ai-spark" aria-hidden="true">&#10022;</span> Assistant</button>'
+        : '') +
     '</div>';
 
-    h += '<div class="wk-rail">';
+    // The steps, as a curriculum rail: a grip to drag, the block's icon, its
+    // heading, and a quiet delete. Moving with the keyboard lives in the pane.
+    var cur = W.steps[W.idx];
+    h += '<button type="button" class="wk-rail-toggle" aria-expanded="' + (W.railOpen ? 'true' : 'false') + '" onclick="OpalWorkshop.toggleRail()">' +
+      '<span class="wk-rail-toggle-l">Steps <span class="wk-rail-count">' + W.steps.length + '</span></span>' +
+      (W.railOpen ? '' : '<span class="wk-rail-toggle-cur">' + (W.idx + 1) + '. ' + esc(cur ? (cur.title || '(untitled)') : '') + '</span>') +
+      '<span aria-hidden="true">' + (W.railOpen ? '&#8963;' : '&#8964;') + '</span></button>';
+    h += '<div class="wk-rail' + (W.railOpen ? '' : ' is-folded') + '" role="list" aria-label="Steps">';
     W.steps.forEach(function (s, i) {
       var block = BLOCK_BY_TYPE[s.type] || { name: s.type };
-      h += '<div class="wk-rail-row' + (i === W.idx ? ' is-current' : '') + '" ' +
+      h += '<div class="wk-rail-row' + (i === W.idx ? ' is-current' : '') + '" role="listitem" draggable="true" ' +
+             'ondragstart="OpalWorkshop.dragStart(event,' + i + ')" ondragend="OpalWorkshop.dragEnd()" ' +
+             'ondragover="OpalWorkshop.dragOver(event)" ondragleave="OpalWorkshop.dragLeave(event)" ondrop="OpalWorkshop.drop(event,' + i + ')" ' +
              'onclick="OpalWorkshop.select(' + i + ')">' +
+        '<span class="wk-grip" aria-hidden="true" title="Drag to reorder">&#8942;&#8942;</span>' +
         '<span class="wk-rail-n">' + (i + 1) + '</span>' +
-        '<span class="wk-rail-body"><span class="wk-rail-type">' + esc(block.name) + '</span>' +
-        '<span class="wk-rail-title">' + esc(s.title || '(untitled)') + '</span></span>' +
+        '<span class="wk-rail-icon">' + blockGlyph(s.type) + '</span>' +
+        '<span class="wk-rail-body"><span class="wk-rail-title">' + esc(s.title || '(untitled)') + '</span>' +
+        '<span class="wk-rail-type">' + esc(block.name) + '</span></span>' +
         '<span class="wk-rail-tools">' +
-          '<button type="button" class="wk-mini" title="Move up" onclick="event.stopPropagation();OpalWorkshop.move(' + i + ',-1)"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
-          '<button type="button" class="wk-mini" title="Move down" onclick="event.stopPropagation();OpalWorkshop.move(' + i + ',1)"' + (i === W.steps.length - 1 ? ' disabled' : '') + '>↓</button>' +
-          '<button type="button" class="wk-mini" title="Delete this step" onclick="event.stopPropagation();OpalWorkshop.removeStep(' + i + ')">×</button>' +
+          '<button type="button" class="wk-mini" title="Delete this step" aria-label="Delete step ' + (i + 1) + '" onclick="event.stopPropagation();OpalWorkshop.removeStep(' + i + ')">×</button>' +
         '</span></div>';
     });
-    h += '<div class="wk-rail-add"><button type="button" class="wk-btn wk-btn-quiet" onclick="OpalWorkshop.togglePalette()">+ Add a block here</button></div>';
-    h += paletteHtml();
     h += '</div>';
+    h += '<div class="wk-rail-add"><button type="button" class="wk-btn wk-btn-primary wk-btn-block" aria-expanded="' + (paletteOpen ? 'true' : 'false') + '" onclick="OpalWorkshop.togglePalette()">' +
+      (paletteOpen ? 'Cancel' : '+ Add a block') + '</button></div>';
 
-    h += '<div class="wk-editor">' + stepEditorHtml() + '</div>';
+    h += '<div class="wk-editor">' + (paletteOpen ? paletteHtml() : stepEditorHtml()) + '</div>';
 
     dockLayer().innerHTML = h;
   }
@@ -379,15 +438,72 @@
   var paletteOpen = false;
 
   function paletteHtml() {
-    if (!paletteOpen) return '';
-    var h = '<div class="wk-palette">';
-    BLOCKS.forEach(function (b) {
-      h += '<button type="button" class="wk-palette-item" onclick="OpalWorkshop.addStep(\'' + b.type + '\')">' +
-        '<strong>' + esc(b.name) + '</strong><span>' + esc(b.hint) + '</span></button>';
-    });
-    h += '</div>';
-    return h;
+    var after = W.steps[W.idx];
+    var group = function (key, heading) {
+      return '<h3 class="wk-palette-h">' + heading + '</h3><div class="wk-palette">' +
+        BLOCKS.filter(function (b) { return (BLOCK_GROUP[b.type] || 'show') === key; }).map(function (b) {
+          return '<button type="button" class="wk-palette-item" onclick="OpalWorkshop.addStep(\'' + b.type + '\')">' +
+            '<span class="wk-palette-icon" aria-hidden="true">' + blockGlyph(b.type) + '</span>' +
+            '<span class="wk-palette-body"><strong>' + esc(b.name) + '</strong><span>' + esc(b.hint) + '</span></span></button>';
+        }).join('') + '</div>';
+    };
+    return '<div class="wk-editor-head"><h2 class="wk-editor-title">Blocks</h2></div>' +
+      '<p class="wk-hint">' + (after ? 'Added after <strong>' + esc(after.title || 'step ' + (W.idx + 1)) + '</strong>.' : 'The first step of the walkthrough.') + '</p>' +
+      group('show', 'Show and tell') +
+      group('ask', 'Ask them');
   }
+
+  // ── Rich text for "what it says" ────────────────────────────────────────
+  // The player renders exactly two things: **bold** and blank-line paragraphs.
+  // The Owner should never have to type the markers, so the field is a
+  // contenteditable box with a Bold button, and these two functions carry the
+  // text between the box and the stored form without inventing anything the
+  // player cannot show.
+  function richHtml(text) {
+    var paras = String(text || '').replace(/\r/g, '').split(/\n\s*\n/);
+    return paras.map(function (p) {
+      var h = esc(p).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
+      return '<div>' + (h || '<br>') + '</div>';
+    }).join('');
+  }
+  function richText(el) {
+    var out = [];
+    function walk(node, acc) {
+      for (var i = 0; i < node.childNodes.length; i++) {
+        var n = node.childNodes[i];
+        if (n.nodeType === 3) { acc.push(n.nodeValue); continue; }
+        if (n.nodeType !== 1) continue;
+        var tag = n.tagName.toLowerCase();
+        if (tag === 'br') { acc.push('\n'); continue; }
+        var block = tag === 'div' || tag === 'p' || tag === 'li';
+        var bold = tag === 'strong' || tag === 'b' || (n.style && (n.style.fontWeight === 'bold' || parseInt(n.style.fontWeight, 10) >= 600));
+        var inner = [];
+        walk(n, inner);
+        var text = inner.join('');
+        if (bold && text.trim()) text = '**' + text.trim() + '**' + (/\s$/.test(text) ? ' ' : '');
+        if (block) out.push(text); else acc.push(text);
+      }
+    }
+    var top = [];
+    walk(el, top);
+    if (top.length) out.unshift(top.join(''));
+    return out.map(function (p) { return p.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').trim(); })
+      .filter(function (p, i, a) { return p || (i > 0 && a[i - 1]); })
+      .join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  function richField(id, label, field, text, rows) {
+    return '<div class="wk-field"><label>' + label + '</label>' +
+      '<div class="wk-richwrap">' +
+        '<div class="wk-richbar" role="toolbar" aria-label="Formatting">' +
+          '<button type="button" class="wk-mini wk-richbtn" title="Bold (Cmd+B)" aria-label="Bold" onmousedown="event.preventDefault();document.execCommand(\'bold\')"><strong>B</strong></button>' +
+'' +
+        '</div>' +
+        '<div class="wk-rich" contenteditable="true" id="' + id + '" style="min-height:' + (rows * 24) + 'px" ' +
+          'oninput="OpalWorkshop._rich(this,\'' + field + '\')" onblur="OpalWorkshop._richDone(this,\'' + field + '\')">' + richHtml(text) + '</div>' +
+      '</div></div>';
+  }
+  function _rich(el, field) { _live('step', field, richText(el)); }
+  function _richDone(el, field) { _step(field, richText(el)); }
 
   function stepEditorHtml() {
     var s = W.steps[W.idx];
@@ -395,49 +511,58 @@
     var block = BLOCK_BY_TYPE[s.type] || { name: s.type, hint: '' };
     var h = '';
 
-    h += '<div class="wk-field"><label>Block</label>' +
-      '<select onchange="OpalWorkshop._step(\'type\', this.value)">';
-    BLOCKS.forEach(function (b) {
-      h += '<option value="' + b.type + '"' + (b.type === s.type ? ' selected' : '') + '>' + esc(b.name) + '</option>';
-    });
-    h += '</select><p class="wk-hint">' + esc(block.hint) + '</p></div>';
+    h += '<div class="wk-editor-head">' +
+      '<h2 class="wk-editor-title">Edit: ' + esc(s.title || 'step ' + (W.idx + 1)) + '</h2>' +
+      '<span class="wk-editor-tools">' +
+        (global.OpalInductionAssistant
+          ? '<button type="button" class="wk-btn wk-btn-quiet wk-btn-ai" title="Ask the assistant about this step" onclick="OpalInductionAssistant.toggle()"><span class="wk-ai-spark" aria-hidden="true">&#10022;</span> Ask AI</button>'
+          : '') +
+        '<button type="button" class="wk-btn wk-btn-quiet" title="Show this step in the pop-up" onclick="OpalWorkshop.playCurrent()">Show it</button>' +
+        '<button type="button" class="wk-mini" title="Move up" aria-label="Move step up" onclick="OpalWorkshop.move(' + W.idx + ',-1)"' + (W.idx === 0 ? ' disabled' : '') + '>↑</button>' +
+        '<button type="button" class="wk-mini" title="Move down" aria-label="Move step down" onclick="OpalWorkshop.move(' + W.idx + ',1)"' + (W.idx === W.steps.length - 1 ? ' disabled' : '') + '>↓</button>' +
+        '<button type="button" class="wk-btn wk-btn-primary" onclick="OpalWorkshop.save()"' + (W.dirty ? '' : ' disabled') + '>Save</button>' +
+      '</span></div>';
+
+    // The block type reads as a quiet line under the title; changing it
+    // lives in "More options" below, since it is rare.
+    h += '<p class="wk-blockline">' + esc(block.name) + ' &middot; ' + esc(block.hint) + '</p>';
+    var typeSelect = '<select onchange="OpalWorkshop._step(\'type\', this.value)">' +
+      BLOCKS.map(function (b) { return '<option value="' + b.type + '"' + (b.type === s.type ? ' selected' : '') + '>' + esc(b.name) + '</option>'; }).join('') +
+      '</select>';
 
     h += '<div class="wk-field"><label>Heading</label>' +
-      '<input type="text" value="' + esc(s.title || '') + '" onchange="OpalWorkshop._step(\'title\', this.value)"></div>';
+      '<input type="text" value="' + esc(s.title || '') + '" oninput="OpalWorkshop._live(\'step\',\'title\',this.value)" onchange="OpalWorkshop._step(\'title\', this.value)"></div>';
 
     if (s.type === 'quiz' || s.type === 'checkpoint') {
       var q = s.quiz || { question: '', options: ['', ''], correctIndex: 0, explain: '' };
       h += '<div class="wk-field"><label>Question</label>' +
-        '<textarea rows="2" onchange="OpalWorkshop._quiz(\'question\', this.value)">' + esc(q.question) + '</textarea></div>';
+        '<textarea rows="2" oninput="OpalWorkshop._live(\'quiz\',\'question\',this.value)" onchange="OpalWorkshop._quiz(\'question\', this.value)">' + esc(q.question) + '</textarea></div>';
       h += '<div class="wk-field"><label>Answers <span class="wk-hint-inline">tick the right one</span></label>';
       (q.options || []).forEach(function (opt, i) {
         h += '<div class="wk-opt">' +
           '<input type="radio" name="wk-correct" ' + (q.correctIndex === i ? 'checked' : '') +
             ' onchange="OpalWorkshop._quiz(\'correctIndex\', ' + i + ')" aria-label="Answer ' + (i + 1) + ' is correct">' +
-          '<input type="text" value="' + esc(opt) + '" onchange="OpalWorkshop._quizOption(' + i + ', this.value)">' +
+          '<input type="text" value="' + esc(opt) + '" oninput="OpalWorkshop._live(\'option\',' + i + ',this.value)" onchange="OpalWorkshop._quizOption(' + i + ', this.value)">' +
           '<button type="button" class="wk-mini" onclick="OpalWorkshop._quizRemove(' + i + ')"' +
             ((q.options || []).length <= 2 ? ' disabled title="A question needs at least two answers"' : '') + '>×</button>' +
           '</div>';
       });
       h += '<button type="button" class="wk-btn wk-btn-quiet" onclick="OpalWorkshop._quizAdd()">Add an answer</button></div>';
       h += '<div class="wk-field"><label>Why that answer</label>' +
-        '<textarea rows="2" onchange="OpalWorkshop._quiz(\'explain\', this.value)">' + esc(q.explain || '') + '</textarea>' +
+        '<textarea rows="2" oninput="OpalWorkshop._live(\'quiz\',\'explain\',this.value)" onchange="OpalWorkshop._quiz(\'explain\', this.value)">' + esc(q.explain || '') + '</textarea>' +
         (s.type === 'checkpoint'
           ? '<p class="wk-hint">A checkpoint is marked by the server, so the answer never travels to the ' +
             'browser and the gate is real. They cannot move on until they get it right.</p>' : '') +
         '</div>';
     } else if (s.type === 'acknowledgement') {
       h += '<div class="wk-field"><label>The statement they agree to</label>' +
-        '<textarea rows="4" onchange="OpalWorkshop._step(\'ack_statement\', this.value)">' +
+        '<textarea rows="4" oninput="OpalWorkshop._live(\'step\',\'ack_statement\',this.value)" onchange="OpalWorkshop._step(\'ack_statement\', this.value)">' +
         esc(s.ack_statement || '') + '</textarea>' +
         '<p class="wk-hint">Recorded against their name with the date. The wording that is stored is the ' +
         'wording you publish, so say exactly what is being agreed to.</p></div>';
-      h += '<div class="wk-field"><label>Anything to read first (optional)</label>' +
-        '<textarea rows="3" onchange="OpalWorkshop._step(\'body\', this.value)">' + esc(s.body || '') + '</textarea></div>';
+      h += richField('wk-body', 'Anything to read first (optional)', 'body', s.body || '', 3);
     } else {
-      h += '<div class="wk-field"><label>What it says</label>' +
-        '<textarea rows="6" onchange="OpalWorkshop._step(\'body\', this.value)">' + esc(s.body || '') + '</textarea>' +
-        '<p class="wk-hint">Plain text. **Bold** works, and a blank line starts a new paragraph.</p></div>';
+      h += richField('wk-body', 'What it says', 'body', s.body || '', 7);
     }
 
     if (TARGETED[s.type]) h += targetFieldHtml(s);
@@ -468,19 +593,12 @@
         'onchange="OpalWorkshop._image(\'alt\', this.value)"></div>';
     }
 
-    h += '<div class="wk-field"><label>Show it to</label><div class="wk-roles">';
-    ['owner', 'admin', 'therapist', 'read_only'].forEach(function (r) {
-      var on = !s.roles || s.roles.indexOf(r) !== -1;
-      var admitted = (W.wt.roles || []).indexOf(r) !== -1;
-      h += '<label class="wk-role' + (admitted ? '' : ' is-off') + '">' +
-        '<input type="checkbox" ' + (on && admitted ? 'checked' : '') + (admitted ? '' : ' disabled') +
-        ' onchange="OpalWorkshop._stepRole(\'' + r + '\', this.checked)"> ' + esc(r.replace('_', ' ')) + '</label>';
-    });
-    h += '</div><p class="wk-hint">Greyed-out roles are not part of this walkthrough at all.</p></div>';
-
-    h += '<div class="wk-editor-actions">' +
-      '<button type="button" class="wk-btn" onclick="OpalWorkshop.playCurrent()">Play from here</button>' +
-      '</div>';
+    h += '<details class="wk-more"><summary>More options</summary>' +
+      '<div class="wk-field"><label>Block type</label>' + typeSelect + '</div>';
+    // No per-step role gate here. Who sees a walkthrough is decided by whom
+    // the Owner assigns its induction to, not by ticking roles on each step;
+    // steps stay visible to everyone the module admits (the stored default).
+    h += '</details>';
 
     return h;
   }
@@ -529,7 +647,9 @@
   function touch(replay) {
     W.dirty = true;
     renderDock();
-    if (replay) playCurrent();
+    // A change replays the pop-up only when it is already open. Opening it
+    // is the Owner's act: clicking a step in the rail, or Show it.
+    if (replay && previewOpen()) playCurrent();
   }
 
   function select(i) {
@@ -559,12 +679,44 @@
     touch(true);
   }
 
-  function removeStep(i) {
+  async function removeStep(i) {
     if (W.steps.length <= 1) { toast('Not removed', 'A walkthrough needs at least one step.'); return; }
-    if (!global.confirm('Delete this step?')) return;
+    if (!await portalConfirm('Delete this step?', { danger: true })) return;
     W.steps.splice(i, 1);
     if (W.idx >= W.steps.length) W.idx = W.steps.length - 1;
     touch(true);
+  }
+
+  var dragFrom = null;
+  function dragStart(ev, i) {
+    dragFrom = i;
+    if (ev && ev.dataTransfer) { try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', 'wk'); } catch (e) { /* IE */ } }
+    if (ev && ev.currentTarget && ev.currentTarget.classList) ev.currentTarget.classList.add('is-dragging');
+  }
+  function dragOver(ev) {
+    if (dragFrom === null) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    if (ev.currentTarget && ev.currentTarget.classList) ev.currentTarget.classList.add('is-dropover');
+  }
+  function dragLeave(ev) {
+    if (ev.currentTarget && ev.currentTarget.classList) ev.currentTarget.classList.remove('is-dropover');
+  }
+  function dragEnd() {
+    dragFrom = null;
+    var els = doc.querySelectorAll('.wk-rail-row.is-dragging, .wk-rail-row.is-dropover');
+    for (var i = 0; i < els.length; i++) els[i].classList.remove('is-dragging', 'is-dropover');
+  }
+  /** Drop a step onto another: it takes that step's place. */
+  function drop(ev, to) {
+    ev.preventDefault();
+    var from = dragFrom;
+    dragEnd();
+    if (from === null || from === to || !W.steps[from]) return;
+    var s = W.steps.splice(from, 1)[0];
+    W.steps.splice(to, 0, s);
+    W.idx = to;
+    touch(false);
   }
 
   function move(i, delta) {
@@ -603,6 +755,47 @@
     s[field] = value;
     touch(field === 'title' || field === 'body');
   }
+
+  /**
+   * Live typing: the field lands in the draft on every keystroke and the
+   * preview on screen repaints a moment later — without re-rendering the
+   * dock, which would tear the field out from under the caret. The rail row
+   * and the Save buttons are updated by hand for the same reason. The blur
+   * handler that follows still does the full re-render.
+   */
+  var liveTimer = null;
+  function _live(kind, a, b) {
+    var s = W.steps[W.idx];
+    if (!s) return;
+    if (kind === 'step') s[a] = b;
+    else if (kind === 'quiz' && s.quiz) s.quiz[a] = b;
+    else if (kind === 'option' && s.quiz) s.quiz.options[a] = b;
+    else if (kind === 'image') { s.image = s.image || { src: '', alt: '' }; s.image[a] = b; }
+    W.dirty = true;
+    if (kind === 'step' && a === 'title') {
+      var row = doc.querySelector('.wk-rail-row.is-current .wk-rail-title');
+      if (row) row.textContent = b || '(untitled)';
+      var head = doc.querySelector('.wk-editor-title');
+      if (head) head.textContent = 'Edit: ' + (b || 'step ' + (W.idx + 1));
+    }
+    var saves = doc.querySelectorAll('.wk-dock .wk-btn-primary[disabled]');
+    for (var i = 0; i < saves.length; i++) if (/Save/.test(saves[i].textContent)) saves[i].disabled = false;
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(refreshPreview, 250);
+  }
+
+  /** Is the walkthrough pop-up on screen right now? */
+  function previewOpen() { return !!doc.getElementById('ind-layer'); }
+
+  /** Repaint the preview from the draft — only if it is already showing.
+   *  Typing must never OPEN the pop-up; clicking a step does that. */
+  function refreshPreview() {
+    if (!W.wt || !W.steps.length || !global.OpalInduction) return;
+    if (!previewOpen()) return;
+    if (global.OpalInduction.refresh) global.OpalInduction.refresh(draftModule(), W.idx);
+  }
+
+  function toggleRail() { W.railOpen = !W.railOpen; renderDock(); }
 
   function _target(value) {
     var s = W.steps[W.idx];
@@ -782,22 +975,22 @@
     W.wt = res.data.walkthrough;
     W.steps = res.data.steps;
     W.dirty = false;
+    // Saving IS making it usable: the saved draft becomes the version staff
+    // and inductions run. Anyone part-way through stays on the version they
+    // started. There is no separate publish step to forget.
+    var pub = await api('/api/walkthroughs/' + encodeURIComponent(W.wt.id) + '/publish', { method: 'POST' });
+    if (!pub.ok) {
+      renderDock();
+      fail(pub, 'The walkthrough was saved but could not be made available to staff.');
+      return false;
+    }
+    if (pub.data.published) {
+      W.wt.current_version = pub.data.version;
+      W.wt.has_unpublished_changes = false;
+    }
     renderDock();
-    toast('Saved', 'Your draft is saved. Staff still see the published version.');
+    toast('Saved', 'Staff and inductions now use v' + (W.wt.current_version || 1) + '.');
     return true;
-  }
-
-  async function publish() {
-    if (!W.wt) return;
-    if (W.dirty && !await save()) return;
-    if (!global.confirm('Publish this walkthrough to staff? Anyone part-way through stays on the version they started.')) return;
-    var res = await api('/api/walkthroughs/' + encodeURIComponent(W.wt.id) + '/publish', { method: 'POST' });
-    if (!res.ok) { fail(res, 'This walkthrough could not be published.'); return; }
-    if (!res.data.published) { toast('Nothing to publish', 'Staff already have this version.'); return; }
-    W.wt.current_version = res.data.version;
-    W.wt.has_unpublished_changes = false;
-    renderDock();
-    toast('Published', 'Staff now see v' + res.data.version + '.');
   }
 
   /** The same player, with the dock out of the way. */
@@ -1100,7 +1293,11 @@
     closeShelf: closeShelf,
     seed: seed,
     createNew: createNew,
+    cancelNew: cancelNew,
     edit: edit,
+    /** For the assistant: which walkthrough is open, and whether it has unsaved edits. */
+    currentId: function () { return W.wt ? W.wt.id : null; },
+    isDirty: function () { return !!W.dirty; },
     closeDock: closeDock,
     duplicate: duplicate,
     archive: archive,
@@ -1110,6 +1307,15 @@
     move: move,
     addStep: addStep,
     removeStep: removeStep,
+    _live: _live,
+    _rich: _rich,
+    _richDone: _richDone,
+    toggleRail: toggleRail,
+    dragStart: dragStart,
+    dragOver: dragOver,
+    dragLeave: dragLeave,
+    dragEnd: dragEnd,
+    drop: drop,
     togglePalette: togglePalette,
     pickTarget: pickTarget,
     report: report,
@@ -1120,7 +1326,6 @@
     playCurrent: playCurrent,
     previewAsLearner: previewAsLearner,
     save: save,
-    publish: publish,
     _meta: _meta,
     _step: _step,
     _target: _target,

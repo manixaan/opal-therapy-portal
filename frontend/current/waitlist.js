@@ -585,9 +585,10 @@
   }
 
   /* ── Quick view (as Resource Hub) ─────────────────────────────────────── */
-  // PDF and Word open in the portal's shared DocPreview viewer, exactly as in
-  // the Resource Hub. Emails, images and text open in the same-styled waitlist
-  // viewer; email is TEXT ONLY and every value goes through esc()/textContent.
+  // PDF, Word, images and text open in the portal's shared DocPreview viewer,
+  // exactly as in the Resource Hub. Emails (and those types, if DocPreview is
+  // not loaded) open in the same-styled waitlist viewer; email is TEXT ONLY and
+  // every value goes through esc()/textContent.
 
   function findEvidence(evId) {
     var all = [];
@@ -634,7 +635,7 @@
   async function previewEvidence(evId) {
     var f = findEvidence(evId);
     if (!f) return;
-    if ((f.previewKind === 'pdf' || f.previewKind === 'docx') && global.DocPreview && typeof global.DocPreview.open === 'function') {
+    if (['pdf', 'docx', 'image', 'text'].indexOf(f.previewKind) !== -1 && global.DocPreview && typeof global.DocPreview.open === 'function') {
       global.DocPreview.open({
         kind: f.previewKind, url: f.previewUrl, downloadUrl: f.downloadUrl, title: f.fileName,
         meta: [f.typeLabel, wlFileSize(f.sizeBytes), f.label].filter(Boolean).join(' · '),

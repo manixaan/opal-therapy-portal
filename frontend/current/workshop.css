@@ -273,3 +273,91 @@ body.wk-picking, body.wk-picking * { cursor: crosshair !important; }
 @media (prefers-reduced-motion: reduce) {
   .wk-rec-dot { animation: none; }
 }
+
+/* Naming a new walkthrough, inline on the shelf. */
+.wk-new { margin: 0 0 16px; }
+.wk-new-row { display: flex; gap: 8px; margin-top: 8px; }
+
+/* ── Builder-style rail: grips, icons, drag states, grouped block picker ── */
+.wk-rail { max-height: 42%; }
+.wk-rail-row { gap: 6px; padding: 7px 10px 7px 6px; cursor: grab; }
+.wk-rail-row:active { cursor: grabbing; }
+.wk-rail-row.is-dragging { opacity: .45; }
+.wk-rail-row.is-dropover { box-shadow: inset 0 2px 0 var(--accent, #2f6f4f); }
+.wk-grip { color: var(--text-muted, #9ca3af); font-size: 12px; letter-spacing: -3px; width: 12px; flex-shrink: 0; user-select: none; }
+.wk-rail-icon { display: inline-flex; width: 18px; height: 18px; flex-shrink: 0; color: var(--ink-soft, #5d564e); }
+.wk-rail-icon svg, .wk-palette-icon svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.wk-rail-row.is-current .wk-rail-icon { color: var(--accent, #2f6f4f); }
+.wk-rail-body { gap: 1px; }
+.wk-rail-title { font-size: 13px; font-weight: 500; }
+.wk-rail-add { padding: 10px 14px; border-bottom: 1px solid var(--border, #e5e7eb); }
+.wk-btn-block { width: 100%; justify-content: center; min-height: 38px; text-transform: uppercase; letter-spacing: .06em; font-size: 12px; font-weight: 600; }
+.wk-editor-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 10px; }
+.wk-editor-title { margin: 0; font-size: 16px; font-weight: 600; flex: 1 1 100%; min-width: 0; line-height: 1.3; }
+.wk-editor-tools { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.wk-palette-h { margin: 12px 0 6px; font-size: 13px; font-weight: 600; }
+.wk-palette { padding: 0; grid-template-columns: 1fr; gap: 6px; }
+.wk-palette .wk-palette-item { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 8px 10px; text-align: left; }
+.wk-palette-icon { flex-shrink: 0; width: 34px; height: 34px; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 7px; box-sizing: border-box; color: var(--ink, #241f1a); background: var(--panel, #fff); }
+.wk-palette-body { display: flex; flex-direction: column; gap: 2px; }
+.wk-palette-item strong { color: var(--accent-deep, #0a5d51); }
+
+/* ── Room to edit: a wider dock, a foldable step list, a live-preview note ── */
+:root { --wk-dock-w: 460px; }
+@media (max-width: 1100px) { :root { --wk-dock-w: 400px; } }
+@media (max-width: 900px) { :root { --wk-dock-w: 340px; } }
+.wk-rail-toggle {
+  appearance: none; width: 100%; display: flex; align-items: center; gap: 8px; background: var(--bg, #f6f7f9);
+  border: 0; border-bottom: 1px solid var(--border, #e5e7eb); padding: 8px 14px; font: inherit; font-size: 12px;
+  font-weight: 600; color: var(--ink-soft, #5d564e); cursor: pointer; text-align: left;
+}
+.wk-rail-toggle:hover { color: var(--ink, #241f1a); }
+.wk-rail-toggle-l { flex-shrink: 0; }
+.wk-rail-count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--panel, #fff); border: 1px solid var(--border, #e5e7eb); text-align: center; font-size: 11px; }
+.wk-rail-toggle-cur { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.wk-rail { max-height: 34%; }
+.wk-rail.is-folded { display: none; }
+.wk-live {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 8px 10px; border-radius: 8px;
+  background: var(--accent-soft, #e4f2ec); color: var(--accent-deep, #0a5d51); font-size: 12px; line-height: 1.4;
+}
+.wk-live-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--accent, #0f7c6c); box-shadow: 0 0 0 3px rgba(15, 124, 108, .2); }
+.wk-live-btn { margin-left: auto; flex-shrink: 0; }
+.wk-field textarea { font-size: 14px; line-height: 1.5; }
+.wk-field input[type="text"] { font-size: 14px; }
+
+.wk-ai-spark { color: var(--accent, #0f7c6c); }
+.wk-blockline { margin: -6px 0 12px; font-size: 12px; color: var(--text-muted, #6b7280); }
+.wk-more { margin-top: 6px; border-top: 1px solid var(--border, #e5e7eb); padding-top: 8px; }
+.wk-more > summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-muted, #6b7280); padding: 4px 0 10px; list-style: none; }
+.wk-more > summary::-webkit-details-marker { display: none; }
+.wk-more > summary::before { content: "\25B8  "; }
+.wk-more[open] > summary::before { content: "\25BE  "; }
+.wk-richbar { justify-content: flex-start; }
+
+/* ── Rich text for "what it says" ────────────────────────────────────────── */
+.wk-richwrap { border: 1px solid var(--border, #e5e7eb); border-radius: 8px; background: var(--card, #fff); overflow: hidden; }
+.wk-richwrap:focus-within { border-color: var(--accent, #2f6f4f); box-shadow: 0 0 0 3px rgba(15, 124, 108, .15); }
+.wk-richbar { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-bottom: 1px solid var(--border, #e5e7eb); background: var(--bg, #f6f7f9); }
+.wk-richbtn { width: 28px; height: 26px; font-size: 13px; }
+.wk-richhint { font-size: 11px; color: var(--text-muted, #9ca3af); margin-left: auto; }
+.wk-rich { padding: 10px 12px; font-size: 14px; line-height: 1.5; outline: none; color: var(--ink, #241f1a); }
+.wk-rich > div { margin: 0 0 10px; }
+.wk-rich > div:last-child { margin-bottom: 0; }
+.wk-rich:empty::before { content: "Say what this step is for."; color: var(--text-muted, #9ca3af); }
+.wk-field-roles .wk-roles { gap: 6px; }
+.wk-field-roles .wk-role { border: 1px solid var(--border, #e5e7eb); border-radius: 999px; padding: 4px 10px 4px 6px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
+.wk-field-roles .wk-role.is-off { opacity: .45; }
+
+/* ── Night mode ──────────────────────────────────────────────────────────
+   The light washes, pale chips and dark inks above, re-valued for
+   <html data-theme="dark"> from the theme tokens: lifted warm surfaces,
+   tinted status chips with their *-ink text, low-contrast borders.
+   Night-only (one extra type selector of weight, so state rules still win);
+   day mode is untouched. */
+html:where([data-theme="dark"]) .wk-pill-ok { background: var(--ok-soft); color: var(--accent-ink); }
+html:where([data-theme="dark"]) .wk-pill-draft { background: var(--warn-soft); color: var(--warn-ink); }
+html:where([data-theme="dark"]) .wk-pill-muted { background: var(--panel-soft); color: var(--ink-soft); }
+html:where([data-theme="dark"]) .wk-tone-ok { color: var(--accent-ink); }
+html:where([data-theme="dark"]) .wk-tone-warn { color: var(--warn-ink); }
+html:where([data-theme="dark"]) .wk-tone-bad { color: var(--danger-ink); }

@@ -23,14 +23,18 @@
  */
 
 const express = require('express');
+const { contentDisposition } = require('./content-disposition');
 const router = express.Router();
 
 const odb = require('./onboarding-db');
 const wdb = require('./onboarding-workflow-db');
 const pdb = require('./onboarding-pack-db');
 const pack = require('./onboarding-pack');
+const { PACK_SECTIONS } = pack;
+const placeholderPdf = require('./onboarding-placeholder-pdf');
 const packEmail = require('./onboarding-pack-email');
 const graphMail = require('./graph-mail');
+const emailLayout = require('./onboarding-email-layout');
 const { auditOnboarding } = require('./onboarding-audit');
 const { requireAuth, requirePermission, hasPermission } = require('./permissions');
 const log = require('./logger').createLogger('onboarding-pack');
@@ -88,7 +92,7 @@ const packEditable = (a, phase = 'documentation') => PHASES[phase].editable(a);
 
 // ── Shaping ─────────────────────────────────────────────────────────────────
 
-function itemRow(row, assignmentId) {
+function itemRow(row, assignmentId, attachments = []) {
   const file = pdb.describeItemFile(row);
   const base = `/api/onboarding/journey/records/${assignmentId}/pack/items/${row.id}`;
   return {
@@ -96,6 +100,7 @@ function itemRow(row, assignmentId) {
     sendsDocument: row.sends_document, employeeReturns: row.employee_returns,
     requiresVerification: row.requires_verification, required: row.required,
     origin: row.origin, requirementCode: row.requirement_code || null,
+    group: row.origin === 'added' ? 'added' : pack.groupOf(row.code), parentCode: pack.parentOf(row.code),
     status: row.status, removedReason: row.removed_reason || null, sortOrder: row.sort_order,
     library: row.document_id ? {
       documentId: row.document_id, code: row.library_code, title: row.library_title,
@@ -105,6 +110,7 @@ function itemRow(row, assignmentId) {
     officialSourceUrl: row.official_source_url || row.library_source_url || null,
     file: {
       ...file,
+      placeholder: placeholderPdf.isPlaceholderName(file.fileName),
       ownCopy: row.file_name ? {
         fileName: row.file_name, size: row.file_size_bytes, sha256: row.file_sha256,
         uploadedAt: row.file_uploaded_at, uploadedByName: row.file_uploaded_by_name || null,
@@ -112,6 +118,12 @@ function itemRow(row, assignmentId) {
       previewUrl: file.source === 'none' || file.source === 'link' ? null : `${base}/preview`,
       downloadUrl: file.source === 'none' || file.source === 'link' ? null : `${base}/download`,
     },
+    // Extra files alongside the document's own file; each removable on its own.
+    attachments: attachments.map((a) => ({
+      id: a.id, fileName: a.file_name, mime: a.file_mime, size: a.file_size_bytes, uploadedAt: a.uploaded_at, uploadedByName: a.uploaded_by_name || null,
+      previewKind: a.file_mime === 'application/pdf' ? 'pdf' : String(a.file_mime || '').includes('wordprocessingml') ? 'docx' : String(a.file_mime || '').startsWith('image/') ? 'image' : null,
+      previewUrl: `${base}/attachments/${a.id}/preview`, downloadUrl: `${base}/attachments/${a.id}/download`,
+    })),
     returnedAt: row.returned_at || null, returnedDocumentId: row.returned_document_id || null,
     verifiedAt: row.verified_at || null, verifiedByName: row.verified_by_name || null,
     verificationNote: row.verification_note || null,
@@ -123,6 +135,7 @@ function itemRow(row, assignmentId) {
     progress: row.status !== 'included' ? 'removed'
       : row.item_kind && row.item_kind !== 'document' ? (row.completed_at ? 'verified' : 'awaiting')
       : !row.employee_returns ? (row.sends_document ? 'sent' : 'n/a')
+      : row.verification_status === 'not_applicable' ? 'not_applicable'
       : row.verification_status === 'verified' ? 'verified'
       : row.verification_status === 'attention' || row.verification_status === 'rejected' ? 'attention'
       : row.returned_at ? 'received' : 'awaiting_return',
@@ -133,15 +146,18 @@ function itemRow(row, assignmentId) {
 async function packDetail(req, assignment, phase = 'documentation') {
   const P = PHASES[phase]; const C = P.cols;
   const rows = await pdb.listItems(assignment.id, undefined, phase);
-  const items = rows.map((r) => itemRow(r, assignment.id));
+  const attachments = await pdb.mapAttachments(assignment.id);
+  const items = rows.map((r) => itemRow(r, assignment.id, attachments[r.id] || []));
   const included = items.filter((i) => i.status === 'included');
   const zip = await wdb.getLiveStarterPack(assignment.id);
   const zipIsOurs = zip && Array.isArray(zip.manifest) && (zip.manifest.length === 0 || zip.manifest[0].phase === phase);
+  const signOff = require('./onboarding-practice').practiceProfile(await odb.getOnboardingSettings()).signOff;
   const emailDefault = phase === 'induction'
-    ? induction.composeInductionEmail({ applicantName: assignment.applicant_name })
-    : packEmail.composePackEmail({ applicantName: assignment.applicant_name });
+    ? induction.composeInductionEmail({ applicantName: assignment.applicant_name, signOff })
+    : packEmail.composePackEmail({ applicantName: assignment.applicant_name, signOff });
   const base = `/api/onboarding/journey/records/${assignment.id}/${P.prefix}`;
-  const tracked = included.filter((i) => i.employeeReturns || i.itemKind !== 'document');
+  // A document marked not applicable is set aside: it is neither tracked nor expected back.
+  const tracked = included.filter((i) => (i.employeeReturns || i.itemKind !== 'document') && i.progress !== 'not_applicable');
   return {
     phase,
     prepared: !!assignment[C.prepared],
@@ -159,7 +175,14 @@ async function packDetail(req, assignment, phase = 'documentation') {
       sending: included.filter((i) => i.sendsDocument).length,
       sendable: included.filter((i) => i.sendsDocument && i.file.previewUrl).length,
       missingFiles: included.filter((i) => i.sendsDocument && !i.file.previewUrl).length,
-      returns: included.filter((i) => i.employeeReturns).length,
+      placeholders: included.filter((i) => i.sendsDocument && i.file.placeholder).length,
+      returns: included.filter((i) => i.employeeReturns && i.progress !== 'not_applicable').length,
+      notApplicable: included.filter((i) => i.progress === 'not_applicable').length,
+      // The forms the employee fills in (contract, super choice, New Employee
+      // Details) as against the copies they attach. Stage 3 opens once the forms
+      // are verified, even while supporting copies are still to come back.
+      formsOpen: included.filter((i) => i.employeeReturns && i.group === 'attachment' && i.progress !== 'verified' && i.progress !== 'not_applicable').length,
+      returnsOpen: included.filter((i) => i.employeeReturns && i.progress !== 'verified' && i.progress !== 'not_applicable').length,
       verifies: included.filter((i) => i.requiresVerification).length,
       removed: items.length - included.length,
       awaitingReturn: included.filter((i) => i.progress === 'awaiting_return').length,
@@ -181,7 +204,7 @@ async function packDetail(req, assignment, phase = 'documentation') {
       dueAt: assignment[C.dueAt] || null,
       outlook: { available: graphMail.isAvailable(req.user), reason: graphMail.unavailableReason(req.user) },
     },
-    can: { assign: hasPermission(req.user, 'onboarding.assign'), review: hasPermission(req.user, 'onboarding.review') },
+    can: { assign: hasPermission(req.user, 'onboarding.assign'), review: hasPermission(req.user, 'onboarding.review'), verify: hasPermission(req.user, 'onboarding.verify') },
   };
 }
 
@@ -195,6 +218,7 @@ async function preparePack(assignment) {
   // when it comes, is what sets one) and an employment profile from the offer.
   await ensureProfileOwner(assignment);
   const version = await odb.getPackageVersion(assignment.package_version_id);
+  await ensurePlaceholderDocuments(assignment.organisation_id);
   const library = await odb.listDocuments(assignment.organisation_id);
   const byCode = new Map(library.map((d) => [d.code, d]));
   const out = { inserted: 0, total: 0 };
@@ -211,19 +235,167 @@ async function preparePack(assignment) {
   return out;
 }
 
+/**
+ * Every attachment in the documentation pack has a file behind it: where the
+ * library holds none yet, a placeholder PDF is published against the library
+ * document, so the pack assembles and sends end to end and Edit Onboarding
+ * replaces it once with the real form.
+ */
+// One publication pass per organisation at a time. The defaults page asks
+// for both phases in parallel (Promise.all) and each asks for the same
+// shipped files; two concurrent passes both saw "no version yet" and both
+// inserted version 1 — uq_onboarding_document_version, a 500 on Edit
+// Onboarding and a pack that never assembled (18 Sep 2026). The second
+// caller now waits for the first and finds the file already there.
+const _ensureChains = new Map();
+function ensurePlaceholderDocuments(organisationId) {
+  const key = String(organisationId || '');
+  const prev = _ensureChains.get(key) || Promise.resolve();
+  const run = prev.then(() => ensurePlaceholderDocumentsUnlocked(organisationId));
+  _ensureChains.set(key, run.catch(() => {}));
+  run.finally(() => { if (_ensureChains.get(key) === run) _ensureChains.delete(key); }).catch(() => {});
+  return run;
+}
+
+async function ensurePlaceholderDocumentsUnlocked(organisationId) {
+  const fs = require('fs'); const path = require('path');
+  const SHIPPED_DIRS = { documentation: path.join(__dirname, 'onboarding-templates', 'stage2'), induction: path.join(__dirname, 'onboarding-templates', 'stage3') };
+  const MIME = { pdf: 'application/pdf', docx: offerDocxMime() };
+  const library = await odb.listDocuments(organisationId);
+  const byCode = new Map(library.map((d) => [d.code, d]));
+  // Stage 2 attachments always get a file (shipped or placeholder); Stage 3 only where the portal ships one.
+  const candidates = [
+    ...pack.DOCUMENTATION_PACK.map((item) => ({ ...item, stage: 'documentation' })),
+    ...pack.INDUCTION_SUPPLEMENT.filter((item) => item.shippedFile).map((item) => ({ ...item, stage: 'induction' })),
+  ];
+  for (const item of candidates) {
+    if (!item.sends || !item.documentCode) continue;
+    let doc = byCode.get(item.documentCode);
+    const current = doc ? doc.current_file_name : null;
+    // A file the practice uploaded stays. A placeholder gives way to a shipped file once one exists.
+    // …and so does a shipped file the portal itself published, once the portal ships a newer one (refreshShipped).
+    const replaceable = current && item.shippedFile && (placeholderPdf.isPlaceholderName(current) || (item.refreshShipped && await shippedFileSuperseded(doc, path.join(SHIPPED_DIRS[item.stage], item.shippedFile))));
+    if (current && !replaceable) continue;
+    const shippedPath = item.shippedFile ? path.join(SHIPPED_DIRS[item.stage], item.shippedFile) : null;
+    const shipped = shippedPath && fs.existsSync(shippedPath) ? shippedPath : null;
+    if (current && !shipped) continue; // a placeholder already, nothing better shipped
+    if (!doc) {
+      doc = await odb.upsertDocument(organisationId, {
+        code: item.documentCode, title: item.title, category: 'Employment', classification: 'OPAL_FORM', audience: 'employee',
+        ownerControlled: true, contentStatus: 'available', status: 'published',
+      }, null);
+    }
+    let fileName; let fileMime; let bytes; let note;
+    if (shipped) {
+      bytes = fs.readFileSync(shipped);
+      fileName = `${item.title.replace(/[\\/:*?"<>|]+/g, ' ').trim()}.${item.shippedFile.split('.').pop()}`;
+      fileMime = MIME[item.shippedFile.split('.').pop()] || 'application/octet-stream';
+      note = `${SHIPPED_NOTE} ${item.stage === 'induction' ? 'Stage 3' : 'Stage 2'} documents — replace in Edit Onboarding when the practice document changes`;
+    } else {
+      bytes = await placeholderPdf.buildPlaceholderPdf({ title: item.title, note: item.description || '' });
+      fileName = `${placeholderPdf.PLACEHOLDER_PREFIX}${item.title}.pdf`; fileMime = 'application/pdf';
+      note = 'Placeholder published by the portal — replace with the practice document';
+    }
+    const version = await odb.createDocumentVersion(doc.id, {
+      title: item.title, fileName, fileMime, fileData: bytes.toString('base64'), fileSizeBytes: bytes.length,
+      fileSha256: require('crypto').createHash('sha256').update(bytes).digest('hex'),
+      effectiveDate: new Date().toISOString().slice(0, 10), changeNote: note,
+    }, null);
+    await odb.publishDocumentVersion(doc.id, version.id, null);
+    await odb.pool.query(`UPDATE onboarding_documents SET content_status = 'available', status = 'published', updated_at = NOW() WHERE id = $1`, [doc.id]);
+    log.info(shipped ? 'shipped file published for a pack document' : 'placeholder published for a pack document', { code: item.documentCode });
+  }
+}
+/** True when the library's current file is one the portal published from its shipped documents, and the shipped file has since changed. */
+const SHIPPED_NOTE = 'Published by the portal from the shipped';
+async function shippedFileSuperseded(doc, shippedPath) {
+  const fs = require('fs');
+  if (!doc || !fs.existsSync(shippedPath)) return false;
+  const current = (await odb.listDocumentVersions(doc.id)).find((v) => v.version === doc.current_version);
+  if (!current || !String(current.change_note || '').startsWith(SHIPPED_NOTE)) return false;
+  const shipped = fs.readFileSync(shippedPath);
+  // Versions published before the hash was recorded are compared by size.
+  if (!current.file_sha256) return Number(current.file_size_bytes) !== shipped.length;
+  return current.file_sha256 !== require('crypto').createHash('sha256').update(shipped).digest('hex');
+}
+function offerDocxMime() { return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'; }
+
+/**
+ * The attachments in the pack that cannot go to a starter — no file at all,
+ * a "PLACEHOLDER - …" stand-in, or a file still holding "[TO CONFIRM …]"
+ * gaps (owner decision 4). Nothing is sent while any remain; each is named.
+ */
+async function missingFilesFor(assignment, phase) {
+  const placeholder = require('./onboarding-placeholder-check');
+  const rows = (await pdb.listItems(assignment.id, undefined, phase)).filter((r) => r.status === 'included' && r.sends_document);
+  const out = [];
+  for (const r of rows) {
+    const f = pdb.describeItemFile(r);
+    if (f.source === 'none' || f.source === 'link') { out.push(r.title); continue; }
+    if (placeholder.isPlaceholderName(f.fileName)) { out.push(`${r.title} (a placeholder, not the practice document)`); continue; }
+    const file = await pdb.readItemFile(r).catch(() => null);
+    const why = file ? await placeholder.fileProblem({ buffer: file.bytes, mime: file.mime, fileName: file.fileName }) : null;
+    if (why) out.push(`${r.title} (${why})`);
+  }
+  return out;
+}
+
+/**
+ * The record's contract, composed from the practice's contract template (the
+ * library copy of DOC_CONTRACT_TEMPLATE, else the shipped master) and the
+ * agreed terms. Null when no template with the portal's fields exists.
+ */
+async function generateContractFor(assignment) {
+  const fs = require('fs'); const path = require('path');
+  const contractDocx = require('./onboarding-contract-docx');
+  let templateBytes = null;
+  const doc = await odb.getDocumentByCode(assignment.organisation_id, 'DOC_CONTRACT_TEMPLATE').catch(() => null);
+  if (doc) {
+    const v = await odb.getCurrentDocumentVersion(doc.id).catch(() => null);
+    if (v && v.file_data) templateBytes = Buffer.from(v.file_data, 'base64');
+  }
+  if (!templateBytes || !(await contractDocx.isContractTemplate(templateBytes))) {
+    const shipped = path.join(__dirname, 'onboarding-templates', 'stage2', 'contract-of-employment.docx');
+    templateBytes = fs.existsSync(shipped) ? fs.readFileSync(shipped) : null;
+  }
+  if (!templateBytes || !(await contractDocx.isContractTemplate(templateBytes))) return null;
+  const file = await personaliseItemFile(assignment, { code: 'PACK_CONTRACT' }, {
+    bytes: templateBytes, mime: offerDocxMime(), fileName: 'Contract of Employment.docx',
+  });
+  return { buffer: file.bytes, fileName: file.fileName, fileMime: offerDocxMime() };
+}
+
 /** A users row for the record, created once; the employment profile from the offer terms. */
 async function ensureProfileOwner(assignment) {
-  if (!assignment.user_id) {
-    const { rows } = await odb.pool.query(
-      `INSERT INTO users (email, name, role, organisation_id, is_active, account_status, email_verified, profile_completed, is_treating_therapist)
-       VALUES (LOWER($1), $2, 'pre_employee', $3, TRUE, 'active', FALSE, TRUE, $4)
-       ON CONFLICT (email) DO UPDATE SET role = CASE WHEN users.role = 'pre_employee' THEN 'pre_employee' ELSE users.role END, organisation_id = COALESCE(users.organisation_id, $3)
-       RETURNING id, role`,
-      [assignment.applicant_email, assignment.applicant_name, assignment.organisation_id, assignment.is_treating_therapist === true]
-    );
-    await odb.pool.query('UPDATE onboarding_assignments SET user_id = $2, updated_at = NOW() WHERE id = $1 AND user_id IS NULL', [assignment.id, rows[0].id]);
-    assignment.user_id = rows[0].id;
-  }
+  // Only ever this record's OWN pre-employee (audit B-1). This used to be
+  // INSERT … ON CONFLICT (email) DO UPDATE, which adopted any account that
+  // shared the applicant's email — an Admin or the Owner included — and then
+  // overwrote its employment profile. Re-checked even when the link exists.
+  const guard = require('./onboarding-account-guard');
+  await odb.withTransaction(async (q) => {
+    if (assignment.user_id) {
+      await guard.assertOwnPreEmployee(q, assignment, assignment.user_id, { lock: true });
+      return;
+    }
+    const found = await guard.adoptableByEmail(q, assignment, assignment.applicant_email, { lock: true });
+    let userId;
+    if (found.exists) {
+      if (!found.ok) throw new guard.AccountGuardError(found.code, found.error);
+      userId = found.user.id;
+    } else {
+      // Created INACTIVE: nobody signs in to a pre-release account (B-29).
+      // The invitation (or a temporary password) activates it.
+      const { rows } = await q.query(
+        `INSERT INTO users (email, name, role, organisation_id, is_active, account_status, email_verified, profile_completed, is_treating_therapist)
+         VALUES (LOWER($1), $2, 'pre_employee', $3, FALSE, 'active', FALSE, TRUE, $4)
+         RETURNING id`,
+        [assignment.applicant_email, assignment.applicant_name, assignment.organisation_id, assignment.is_treating_therapist === true]
+      );
+      userId = rows[0].id;
+    }
+    await q.query('UPDATE onboarding_assignments SET user_id = $2, updated_at = NOW() WHERE id = $1 AND user_id IS NULL', [assignment.id, userId]);
+    assignment.user_id = userId;
+  });
   await odb.upsertEmploymentProfile(assignment.user_id, assignment.organisation_id, {
     assignmentId: assignment.id, jobTitle: assignment.job_title, employmentType: assignment.employment_type, roleCategory: assignment.role_category,
     startDate: assignment.start_date, endDate: assignment.end_date, hoursPerWeek: assignment.hours_per_week ?? undefined,
@@ -238,22 +410,57 @@ async function ensureProfileOwner(assignment) {
   await require('./onboarding-journey-routes')._internals.ensureInduction(assignment, [], { force: true });
 }
 
+/**
+ * The Contract of Employment goes out filled: where the file behind the item
+ * is the fillable master (OPAL_COE_* controls), it is composed from the
+ * Stage 1 offer terms — the same facts as the Letter of Offer. A contract the
+ * practice uploaded without the controls is sent exactly as uploaded.
+ */
+async function personaliseItemFile(assignment, row, file) {
+  if (!file || row.code !== 'PACK_CONTRACT' || !String(file.mime || '').includes('wordprocessingml')) return file;
+  const contractDocx = require('./onboarding-contract-docx');
+  if (!(await contractDocx.isContractTemplate(file.bytes))) return file;
+  const offer = await require('./onboarding-journey-db').getCurrentOffer(assignment.id);
+  const st = (await odb.getOnboardingSettings()) || {};
+  const bytes = await contractDocx.buildContractDocx({
+    templateBuffer: file.bytes,
+    terms: {
+      positionTitle: assignment.job_title, employmentType: assignment.employment_type, startDate: assignment.start_date, endDate: assignment.end_date,
+      hoursPerWeek: assignment.hours_per_week, awardClassification: assignment.award_classification, workLocation: assignment.work_location,
+      payBasis: assignment.pay_basis, payRate: assignment.pay_rate,
+      ...Object.fromEntries(Object.entries((offer && offer.terms) || {}).filter(([, v]) => v != null && v !== '')),
+    },
+    applicant: { name: assignment.applicant_name, email: assignment.applicant_email, mobile: assignment.mobile },
+    signatory: { name: st.offerSignatoryName, title: st.offerSignatoryTitle, email: st.offerSignatoryEmail, phone: st.offerSignatoryPhone },
+    noticesEmail: require('./onboarding-practice').practiceProfile(st).email,
+    issuedAt: new Date(),
+    isTreatingTherapist: assignment.is_treating_therapist === true || assignment.role_category === 'occupational_therapist',
+  });
+  return { ...file, bytes, fileName: contractDocx.contractFileName(assignment.applicant_name) };
+}
+
 /** Resolve every included, sendable item to bytes and build the ZIP. */
 async function buildZipForRecord(req, assignment, phase = 'documentation') {
   const rows = (await pdb.listItems(assignment.id, undefined, phase)).filter((r) => r.status === 'included');
+  const attachments = await pdb.mapAttachments(assignment.id);
   const resolved = [];
   for (const r of rows) {
     let file = null; let unavailableReason = null;
     if (r.sends_document) {
-      try { file = await pdb.readItemFile(r); } catch (err) { log.warn('pack item unreadable', { error: err, itemId: r.id }); }
+      try { file = await personaliseItemFile(assignment, r, await pdb.readItemFile(r)); } catch (err) { log.warn('pack item unreadable', { error: err, itemId: r.id }); }
       if (!file) unavailableReason = pdb.describeItemFile(r).unavailableReason || 'No file behind this document';
     }
-    resolved.push({ ...r, file, unavailableReason });
+    const extras = [];
+    for (const a of attachments[r.id] || []) {
+      try { const f = await pdb.readAttachment(a); if (f) extras.push({ ...f, attachmentId: a.id }); } catch (err) { log.warn('pack attachment unreadable', { error: err, attachmentId: a.id }); }
+    }
+    resolved.push({ ...r, file, unavailableReason, attachments: extras });
   }
   const org = await orgName(assignment.organisation_id);
   const built = await pack.buildPackZip(resolved, {
     orgName: org, employeeName: assignment.applicant_name, roleTitle: assignment.job_title,
-    dueDate: assignment[PHASES[phase].cols.dueAt], returnEmail: req.user.email, packName: PHASES[phase].zipName,
+    // Returns go to the practice's configured address, not to whoever pressed the button.
+    dueDate: assignment[PHASES[phase].cols.dueAt], returnEmail: require('./onboarding-practice').practiceProfile(await odb.getOnboardingSettings()).returnEmail, packName: PHASES[phase].zipName,
   });
   built.manifest = built.manifest.map((m) => ({ ...m, phase }));
   built.fileName = built.fileName.replace('Onboarding Documentation Pack', PHASES[phase].zipName);
@@ -309,7 +516,16 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
     const assignment = await loadRecord(req);
     if (!assignment) return notFound(res);
     if (!(await phase1Settled(assignment))) return res.status(409).json({ error: 'The letter of offer has not been verified yet.', code: 'phase1_open' });
-    const out = await preparePack(assignment);
+    // The paper pack is the secondary route (owner decision 1): never laid
+    // over a record already released to the starter through the portal.
+    if (assignment.released_at && !assignment.pack_prepared_at) {
+      return res.status(409).json({ error: 'This onboarding has been released to the starter through the portal. The paper pack is not used for it.', code: 'portal_route' });
+    }
+    let out;
+    try { out = await preparePack(assignment); } catch (err) {
+      if (err instanceof require('./onboarding-account-guard').AccountGuardError) return res.status(409).json({ error: err.message, code: 'account_exists' });
+      throw err;
+    }
     await auditOnboarding(req, P.auditPrefix + '_prepared', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, inserted: out.inserted, total: out.total } });
     await respond(req, res, assignment, 200, phase);
   }));
@@ -345,12 +561,14 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
       title = title || doc.title;
     }
     if (!title) return res.status(400).json({ error: 'A document name is required' });
+    // The section the document files under — a file dropped on a section lands there.
+    const section = PACK_SECTIONS.has(b.section) ? b.section : null;
     const version = doc ? await odb.getCurrentDocumentVersion(doc.id) : null;
     const row = await pdb.addItem({
       organisationId: orgOf(req), assignmentId: assignment.id, title, description: b.description,
       sends: b.sendsDocument !== false, returns: b.employeeReturns === true, verifies: b.requiresVerification === true,
       required: b.required !== false, documentId: doc ? doc.id : null, documentVersionId: version ? version.id : null,
-      officialSourceUrl: doc ? doc.official_source_url : null, phase,
+      officialSourceUrl: doc ? doc.official_source_url : null, phase, section,
     });
     let stored = row;
     if (b.fileData) {
@@ -433,19 +651,98 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
     await respond(req, res, assignment, 200, phase);
   }));
   
+  // ── Attachments: several files on one document, each removable on its own ──
+
+  router.post(`${BASE}/items/:itemId/attachments`, requirePermission('onboarding.assign'), safe(async (req, res) => {
+    const assignment = await loadRecord(req);
+    if (!assignment) return notFound(res);
+    if (!packEditable(assignment, phase)) return res.status(409).json({ error: 'The pack has been sent and can no longer be changed.', code: 'sent' });
+    const item = await pdb.getItem(assignment.id, req.params.itemId);
+    if (!item) return notFound(res);
+    const up = readUpload(req.body);
+    if (up.error) return res.status(400).json({ error: up.error });
+    const stored = await pdb.addAttachment({ organisationId: orgOf(req), assignmentId: assignment.id, itemId: item.id, ...up, uploadedBy: req.user.id });
+    await clearDraft(assignment.id, phase);
+    await auditOnboarding(req, P.auditPrefix + '_item_attachment_added', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: item.id, attachmentId: stored.id, sha256: stored.file_sha256, bytes: stored.file_size_bytes } });
+    await respond(req, res, assignment, 201, phase);
+  }));
+
+  router.patch(`${BASE}/items/:itemId/attachments/:attachmentId`, requirePermission('onboarding.assign'), safe(async (req, res) => {
+    const assignment = await loadRecord(req);
+    if (!assignment) return notFound(res);
+    if (!packEditable(assignment, phase)) return res.status(409).json({ error: 'The pack has been sent and can no longer be changed.', code: 'sent' });
+    const fileName = String((req.body || {}).fileName || '').trim().replace(/[\\/\u0000-\u001f]/g, '');
+    if (!fileName || fileName.length > 255) return res.status(400).json({ error: 'Give the attachment a name (up to 255 characters).' });
+    const renamed = await pdb.renameAttachment(assignment.id, req.params.itemId, req.params.attachmentId, fileName);
+    if (!renamed) return notFound(res);
+    await clearDraft(assignment.id, phase);
+    await auditOnboarding(req, P.auditPrefix + '_item_attachment_renamed', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: req.params.itemId, attachmentId: req.params.attachmentId } });
+    await respond(req, res, assignment, 200, phase);
+  }));
+
+  router.patch(`${BASE}/items/:itemId/file`, requirePermission('onboarding.assign'), safe(async (req, res) => {
+    const assignment = await loadRecord(req);
+    if (!assignment) return notFound(res);
+    if (!packEditable(assignment, phase)) return res.status(409).json({ error: 'The pack has been sent and can no longer be changed.', code: 'sent' });
+    const item = await pdb.getItem(assignment.id, req.params.itemId);
+    if (!item) return notFound(res);
+    const fileName = String((req.body || {}).fileName || '').trim().replace(/[\\/\u0000-\u001f]/g, '');
+    if (!fileName || fileName.length > 255) return res.status(400).json({ error: 'Give the file a name (up to 255 characters).' });
+    let renamed = null; let scope = 'own';
+    if (item.file_name) renamed = await pdb.renameItemFile(assignment.id, item.id, fileName);
+    else if (item.document_id) {
+      scope = 'library';
+      renamed = item.document_version_id ? await odb.renameVersionFile(item.document_id, item.document_version_id, fileName) : null;
+      if (!renamed) renamed = await odb.renameCurrentVersionFile(item.document_id, fileName);
+    }
+    if (!renamed) return res.status(400).json({ error: 'This document has no file to rename yet.' });
+    await clearDraft(assignment.id, phase);
+    await auditOnboarding(req, P.auditPrefix + '_item_file_renamed', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: item.id, scope } });
+    await respond(req, res, assignment, 200, phase);
+  }));
+
+  router.delete(`${BASE}/items/:itemId/attachments/:attachmentId`, requirePermission('onboarding.assign'), safe(async (req, res) => {
+    const assignment = await loadRecord(req);
+    if (!assignment) return notFound(res);
+    if (!packEditable(assignment, phase)) return res.status(409).json({ error: 'The pack has been sent and can no longer be changed.', code: 'sent' });
+    const gone = await pdb.deleteAttachment(assignment.id, req.params.itemId, req.params.attachmentId);
+    if (!gone) return notFound(res);
+    await clearDraft(assignment.id, phase);
+    await auditOnboarding(req, P.auditPrefix + '_item_attachment_removed', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: req.params.itemId, attachmentId: req.params.attachmentId } });
+    await respond(req, res, assignment, 200, phase);
+  }));
+
+  async function serveAttachment(req, res, disposition) {
+    const assignment = await loadRecord(req);
+    if (!assignment) return notFound(res);
+    const a = await pdb.getAttachment(assignment.id, req.params.itemId, req.params.attachmentId);
+    if (!a) return notFound(res);
+    let file = null;
+    try { file = await pdb.readAttachment(a); } catch (err) { log.warn('pack attachment unreadable', { error: err, attachmentId: a.id }); }
+    if (!file) return notFound(res);
+    noStore(res);
+    res.set('Content-Type', file.mime);
+    res.set('Content-Length', String(file.bytes.length));
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Content-Disposition', contentDisposition(disposition, file.fileName));
+    res.send(file.bytes);
+  }
+  router.get(`${BASE}/items/:itemId/attachments/:attachmentId/preview`, requirePermission('onboarding.view'), safe((req, res) => serveAttachment(req, res, 'inline')));
+  router.get(`${BASE}/items/:itemId/attachments/:attachmentId/download`, requirePermission('onboarding.view'), safe((req, res) => serveAttachment(req, res, 'attachment')));
+
   async function serveItem(req, res, disposition) {
     const assignment = await loadRecord(req);
     if (!assignment) return notFound(res);
     const item = await pdb.getItem(assignment.id, req.params.itemId);
     if (!item) return notFound(res);
     let file = null;
-    try { file = await pdb.readItemFile(item); } catch (err) { log.warn('pack item unreadable', { error: err, itemId: item.id }); }
+    try { file = await personaliseItemFile(assignment, item, await pdb.readItemFile(item)); } catch (err) { log.warn('pack item unreadable', { error: err, itemId: item.id }); }
     if (!file) return res.status(404).json({ error: 'There is no file behind this document yet.' });
     noStore(res);
     res.set('Content-Type', file.mime);
     res.set('Content-Length', String(file.bytes.length));
     res.set('X-Content-Type-Options', 'nosniff');
-    res.set('Content-Disposition', `${disposition}; filename="${encodeURIComponent(file.fileName)}"`);
+    res.set('Content-Disposition', contentDisposition(disposition, file.fileName));
     res.send(file.bytes);
   }
   router.get(`${BASE}/items/:itemId/preview`, requirePermission('onboarding.view'), safe((req, res) => serveItem(req, res, 'inline')));
@@ -467,7 +764,7 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
     noStore(res);
     res.set('Content-Type', 'application/zip');
     res.set('Content-Length', String(bytes.length));
-    res.set('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
+    res.set('Content-Disposition', contentDisposition('attachment', fileName));
     res.send(bytes);
   }));
   
@@ -492,6 +789,27 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
     await respond(req, res, assignment, 200, phase);
   }));
   
+  /** The pack email exactly as the draft would carry it, due date stamped from `now`. */
+  async function packEmailAsSent(req, assignment, phase, now) {
+    const E = P.email;
+    const dueAt = E.dueDateFrom(now);
+    const profile = require('./onboarding-practice').practiceProfile(await odb.getOnboardingSettings());
+    const signOff = profile.signOff;
+    const d = phase === 'induction' ? E.composeInductionEmail({ applicantName: assignment.applicant_name, sentAt: now, signOff }) : E.composePackEmail({ applicantName: assignment.applicant_name, sentAt: now, signOff });
+    const subject = str(req.body?.subject, 250) || assignment[C.subject] || d.subject;
+    const rawBody = (typeof req.body?.body === 'string' && req.body.body.trim()) ? req.body.body.slice(0, 20000) : (assignment[C.body] || d.body);
+    const body = E.restampDueDate(rawBody, assignment[C.dueAt], dueAt);
+    return { subject, body, dueAt, profile };
+  }
+
+  /** PREVIEW the pack email — what the applicant will receive, and whether it may be sent. Nothing is saved. */
+  router.post(`${BASE}/email/preview`, requirePermission('onboarding.assign'), safe(async (req, res) => {
+    const assignment = await loadRecord(req);
+    if (!assignment) return notFound(res);
+    const { subject, body, profile } = await packEmailAsSent(req, assignment, phase, new Date());
+    res.json({ preview: emailLayout.previewPayload({ to: assignment.applicant_email, subject, body, applicantName: assignment.applicant_name, practice: profile }) });
+  }));
+
   /**
    * PREPARE ONBOARDING EMAIL → the Outlook draft. Builds the ZIP from the
    * items as they stand, stores it, fixes the due date (today + 7) into the
@@ -508,19 +826,20 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
       if (!readiness.ready) return res.status(409).json({ error: 'Phase 3 is not ready.', code: 'not_ready', blockers: readiness.blockers, readiness });
     }
   
+    const now = new Date();
+    const { subject, body, dueAt, profile } = await packEmailAsSent(req, assignment, phase, now);
+
+    // Always addressed to the applicant by name — never "[Name]", "Candidate" or blank.
+    const addressee = emailLayout.checkAddressee({ applicantName: assignment.applicant_name, body });
+    if (!addressee.ok) return res.status(422).json({ error: addressee.error, code: addressee.code });
+
     const reason = graphMail.unavailableReason(req.user);
     if (reason) return res.status(409).json({ error: reason, code: 'graph_unavailable' });
     const accessToken = await graphMail.getAccessToken(req.user);
     if (!accessToken) return res.status(409).json({ error: 'Your Microsoft connection needs renewing. Reconnect Outlook in Settings and try again.', code: 'graph_no_token' });
   
-    const now = new Date();
-    const E = P.email;
-    const dueAt = E.dueDateFrom(now);
-    const d = phase === 'induction' ? E.composeInductionEmail({ applicantName: assignment.applicant_name, sentAt: now }) : E.composePackEmail({ applicantName: assignment.applicant_name, sentAt: now });
-    const subject = str(req.body?.subject, 250) || assignment[C.subject] || d.subject;
-    const rawBody = (typeof req.body?.body === 'string' && req.body.body.trim()) ? req.body.body.slice(0, 20000) : (assignment[C.body] || d.body);
-    const body = E.restampDueDate(rawBody, assignment[C.dueAt], dueAt);
-  
+    const missing = await missingFilesFor(assignment, phase);
+    if (missing.length) return res.status(409).json({ error: `Attach a file for every document before sending: ${missing.join(', ')}.`, code: 'missing_files', missing });
     const built = await buildZipForRecord(req, { ...assignment, [C.dueAt]: dueAt }, phase);
     if (!built.manifest.length) {
       return res.status(409).json({ error: 'None of the documents in the pack has a file to send. Upload files or remove those items first.', code: 'empty_pack', omissions: built.omissions });
@@ -536,8 +855,9 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
       manifest: built.manifest, omissions: built.omissions, fileName: built.fileName, buffer: built.buffer, generatedBy: req.user.id,
     });
   
+    const rendered = emailLayout.renderEmail({ body, practice: profile, logo: 'cid' });
     const draft = await graphMail.createDraft({
-      accessToken, to: assignment.applicant_email, subject, html: packEmail.bodyToHtml(body),
+      accessToken, to: assignment.applicant_email, subject, html: rendered.html, inlineImages: rendered.inlineImages,
       attachment: built.buffer, attachmentName: built.fileName, attachmentMime: 'application/zip',
     });
     await wdb.recordDispatch({
@@ -568,6 +888,8 @@ router.get(`${BASE}`, requirePermission('onboarding.view'), safe(async (req, res
     if (!assignment) return notFound(res);
     if (!packEditable(assignment, phase)) return res.status(409).json({ error: 'This pack is not waiting to be sent.', code: 'not_sendable' });
     if (!(await phase1Settled(assignment))) return res.status(409).json({ error: 'The letter of offer has not been verified yet.', code: 'phase1_open' });
+    const missing = await missingFilesFor(assignment, phase);
+    if (missing.length) return res.status(409).json({ error: `Attach a file for every document before marking the pack as sent: ${missing.join(', ')}.`, code: 'missing_files', missing });
     const dueAt = assignment[C.dueAt] || P.email.dueDateFrom(new Date());
     await markSent(assignment.id, phase, { actorId: req.user.id, toEmail: assignment.applicant_email, dueAt });
     await wdb.recordDispatch({
@@ -646,4 +968,4 @@ registerPackRoutes('documentation');
 registerPackRoutes('induction');
 
 module.exports = router;
-module.exports._internals = { PHASES, preparePack, ensureProfileOwner, packDetail, buildZipForRecord, itemRow, readUpload, packEditable, readinessFor };
+module.exports._internals = { PHASES, preparePack, ensureProfileOwner, generateContractFor, missingFilesFor, ensurePlaceholderDocuments, packDetail, buildZipForRecord, itemRow, readUpload, packEditable, readinessFor };

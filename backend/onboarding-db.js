@@ -272,13 +272,15 @@ async function upsertDocument(orgId, data, actorId, q = pool) {
  * Create the next DRAFT version of a document.
  * Bytes go through the same storage abstraction as employee documents.
  */
-async function createDocumentVersion(documentId, data, actorId, q = pool) {
+async function createDocumentVersion(documentId, data, actorId, q = pool, attempt = 0) {
   const { rows: maxRows } = await q.query(
     'SELECT COALESCE(MAX(version), 0) AS v FROM onboarding_document_versions WHERE document_id = $1',
     [documentId]
   );
   const version = Number(maxRows[0].v) + 1;
-  const { rows } = await q.query(
+  let rows;
+  try {
+    ({ rows } = await q.query(
     `INSERT INTO onboarding_document_versions
        (document_id, version, title, summary, body, file_name, file_mime, file_size_bytes,
         file_sha256, storage_backend, storage_key, file_data, source_url,
@@ -293,7 +295,16 @@ async function createDocumentVersion(documentId, data, actorId, q = pool) {
       dateOrNull(data.sourceLastModified), dateOrNull(data.effectiveDate),
       str(data.changeNote, 1000),
     ]
-  );
+  ));
+  } catch (err) {
+    // Two writers read the same MAX and raced for the same number. Outside a
+    // transaction the loser simply takes the next one; inside one the caller's
+    // transaction is already aborted, so the error stands.
+    if (err && err.code === '23505' && q === pool && attempt < 3) {
+      return createDocumentVersion(documentId, data, actorId, q, attempt + 1);
+    }
+    throw err;
+  }
   return rows[0];
 }
 
@@ -303,6 +314,24 @@ async function createDocumentVersion(documentId, data, actorId, q = pool) {
  * Superseding NEVER touches acknowledgement history: an acknowledgement is
  * pinned to a version id, so "who agreed to v1" stays answerable forever.
  */
+/** Rename the file on a document's current published version; the bytes stay. */
+async function renameCurrentVersionFile(documentId, fileName, q = pool) {
+  const { rows } = await q.query(
+    `UPDATE onboarding_document_versions v SET file_name = $2
+       FROM onboarding_documents d
+      WHERE d.id = $1 AND v.document_id = d.id AND v.version = d.current_version AND v.file_name IS NOT NULL
+      RETURNING v.id`, [documentId, str(fileName, 255)]);
+  return rows[0] || null;
+}
+
+/** Rename the file on one specific version (a pack item pinned to it). */
+async function renameVersionFile(documentId, versionId, fileName, q = pool) {
+  const { rows } = await q.query(
+    `UPDATE onboarding_document_versions SET file_name = $3 WHERE document_id = $1 AND id = $2 AND file_name IS NOT NULL RETURNING id`,
+    [documentId, versionId, str(fileName, 255)]);
+  return rows[0] || null;
+}
+
 async function publishDocumentVersion(documentId, versionId, actorId, q = pool) {
   const { rows: vRows } = await q.query(
     'SELECT * FROM onboarding_document_versions WHERE id = $1 AND document_id = $2',
@@ -1516,6 +1545,8 @@ async function claimExpiryNotice(data, q = pool) {
 
 module.exports = {
   pool,
+  renameCurrentVersionFile,
+  renameVersionFile,
   isUuid,
   str,
   bool,

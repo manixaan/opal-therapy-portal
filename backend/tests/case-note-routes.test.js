@@ -24,7 +24,11 @@ jest.mock('../email', () => ({
   sendPasswordResetEmail: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('../outlook-oauth', () => ({}));
-jest.mock('../splose-api',    () => ({}));
+jest.mock('../splose-api',    () => ({
+  getPatient:    jest.fn(),
+  getPatients:   jest.fn(),
+  fetchAllCases: jest.fn(),
+}));
 
 const request = require('supertest');
 const bcrypt  = require('bcryptjs');
@@ -33,6 +37,7 @@ const session = require('express-session');
 const bodyParser = require('body-parser');
 const db = require('../database');
 const provider = require('../clinical-note-provider');
+const sploseApi = require('../splose-api');
 const caseNoteRoutes = require('../case-note-routes');
 
 function buildApp() {
@@ -60,8 +65,9 @@ const USER_A = {
   role: 'therapist', is_active: true, account_status: 'active', email_verified: true,
   organisation_id: 'cccccccc-2222-4222-8222-222222222222',
   therapist_profile_id: TP_A, permissions: null, name: 'Therapist A',
+  tp_splose_practitioner_id: 'prac-A',
 };
-const USER_B = { ...USER_A, id: 'bbbbbbbb-1111-4111-8111-111111111111', email: 'cn.b@opal.test', therapist_profile_id: TP_B, name: 'Therapist B' };
+const USER_B = { ...USER_A, id: 'bbbbbbbb-1111-4111-8111-111111111111', email: 'cn.b@opal.test', therapist_profile_id: TP_B, name: 'Therapist B', tp_splose_practitioner_id: 'prac-B' };
 const USERS = { [USER_A.id]: USER_A, [USER_B.id]: USER_B };
 
 const EVENT_A = {
@@ -126,6 +132,12 @@ function installPoolMock() {
       Object.assign(row, { review_status: params[0], reviewed_by: params[1], reviewed_at: new Date().toISOString() });
       return { rows: [], rowCount: 1 };
     }
+    if (q.includes('UPDATE ai_interactions') && q.includes("SET review_status = 'review_required', reviewed_by = NULL")) { // reopenReview
+      const row = interactionStore.get(params[0]);
+      if (!row || row.user_id !== params[1]) return { rows: [], rowCount: 0 };
+      Object.assign(row, { review_status: 'review_required', reviewed_by: null, reviewed_at: null });
+      return { rows: [], rowCount: 1 };
+    }
     if (q.includes('UPDATE ai_interactions') && q.includes("status = 'provider_error'")) { // markOrphaned
       const row = interactionStore.get(params[0]);
       if (!row || row.review_status !== 'review_required') return { rows: [], rowCount: 0 };
@@ -144,6 +156,8 @@ function installPoolMock() {
         warnings: JSON.parse(params[9]), note_body: params[10],
         style_version: params[11], provider_id: params[12], model_id: params[13],
         ai_interaction_id: params[14] || null,
+        splose_patient_id: params[15] || null,
+        deidentification: params[16] ? JSON.parse(params[16]) : null,
         generation_source: 'ai_assisted', review_status: 'review_required',
         reviewed_by: null, reviewed_at: null,
         status: 'draft', generated_at: new Date().toISOString(),
@@ -161,6 +175,7 @@ function installPoolMock() {
         plan: JSON.parse(params[5]), warnings: JSON.parse(params[6]), note_body: params[7],
         style_version: params[8], provider_id: params[9], model_id: params[10],
         ai_interaction_id: params[11] || null,
+        deidentification: params[12] ? JSON.parse(params[12]) : null,
         review_status: 'review_required', reviewed_by: null, reviewed_at: null,
         generated_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       });
@@ -184,6 +199,7 @@ function installPoolMock() {
     if (q.includes('UPDATE case_note_drafts SET review_status = $1')) { // human review
       const row = draftStore.get(params[2]);
       if (!row || row.user_id !== params[1]) return { rows: [] };
+      if (row.status !== 'draft' || row.review_status === 'approved') return { rows: [] }; // ACCOUNTS-11 guard
       Object.assign(row, {
         review_status: params[0], reviewed_by: params[1],
         reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
@@ -200,6 +216,10 @@ function installPoolMock() {
         let v = params[Number(n) - 1];
         if (col === 'plan') v = JSON.parse(v);
         row[col] = v;
+      }
+      // Literal resets (an edit voiding an approval).
+      if (q.includes("review_status = 'review_required'")) {
+        Object.assign(row, { review_status: 'review_required', reviewed_by: null, reviewed_at: null });
       }
       row.updated_at = new Date().toISOString();
       return { rows: [row] };
@@ -387,7 +407,9 @@ test('client name is stripped from the service label sent to the provider', asyn
   expect(seen.session.serviceLabel).not.toMatch(/Liam/i);
   expect(seen.session.serviceLabel).not.toMatch(/Carter/i);
   expect(seen.session.serviceLabel).toContain('Therapy Session');
-  expect(JSON.stringify(seen)).not.toContain('Liam Carter');
+  // identity is the in-process de-identification map (see the names-check
+  // tests); everything else the provider is handed must be name-free.
+  expect(JSON.stringify({ ...seen, identity: undefined })).not.toContain('Liam Carter');
   // The header (never sent to the model) keeps the full title.
   const d = (await generate(agent, { linkedEventId: named.id })).body.caseNoteDraft;
   expect(d.header.serviceLine).toContain('Liam Carter');
@@ -528,7 +550,7 @@ test('provider receives only transcript + date/service context — no names, ids
     dateLabel: '10/08/2026',
     serviceLabel: EVENT_A.title,
   });
-  const flat = JSON.stringify(seen);
+  const flat = JSON.stringify({ ...seen, identity: undefined }); // identity = in-process de-identification map
   expect(flat).not.toContain('Liam Carter');               // full client name not sent
   expect(flat).not.toContain('Example Street');            // address not sent
   expect(flat).not.toContain(EVENT_A.id);                  // ids not sent
@@ -801,7 +823,7 @@ describe('the deprecated alias POST /api/mobile/ai/case-note', () => {
     });
     expect(seen.session.dateLabel).toBe('10/08/2026');
     expect(seen.session.serviceLabel).toContain('Therapy Session');
-    const flat = JSON.stringify(seen);
+    const flat = JSON.stringify({ ...seen, identity: undefined }); // identity = in-process de-identification map
     expect(flat).not.toContain('01/01/1999');
     expect(flat).not.toContain('Client-invented label');
     expect(flat).not.toContain(EVENT_A.id);
@@ -900,6 +922,21 @@ describe('human review resolves the draft AND its interaction together', () => {
     expect(res.status).toBe(200);
     expect(res.body.caseNoteDraft.reviewStatus).toBe('rejected');
     expect(interactionStore.get(INTERACTION_1).review_status).toBe('rejected');
+  });
+
+  test('ACCOUNTS-11 an approved draft cannot be reviewed again: 409, approval and interaction untouched', async () => {
+    const agent = await loginAs(USER_A);
+    const draft = await generateLinked(agent);
+    expect((await agent.post(`/api/mobile/case-note-drafts/${draft.id}/review`).send({ decision: 'approved' })).status).toBe(200);
+    const before = { ...draftStore.get(draft.id) };
+    for (const decision of ['rejected', 'approved']) {
+      const res = await agent.post(`/api/mobile/case-note-drafts/${draft.id}/review`).send({ decision });
+      expect(res.status).toBe(409);
+    }
+    const after = draftStore.get(draft.id);
+    expect(after.review_status).toBe('approved');
+    expect(after.reviewed_at).toBe(before.reviewed_at);
+    expect(interactionStore.get(INTERACTION_1).review_status).toBe('approved');
   });
 
   test('an invalid decision is 400 and changes nothing', async () => {
@@ -1028,5 +1065,384 @@ describe('persistence-failure containment — no dangling review_required, no fa
     expect(interactionStore.get(INTERACTION_2).review_status).toBe('ai_generated');
     // The ORIGINAL interaction is untouched — nothing was superseded.
     expect(interactionStore.get(INTERACTION_1).review_status).toBe('review_required');
+  });
+});
+
+// ═══ Client link (migration 059) — a Splose client instead of an appointment ═
+
+const CLIENT_A = {
+  id: 'pt-1', firstname: 'Liam', lastname: 'Carter', fullName: 'Liam Carter',
+  ndisNumber: '430000001', mobilePhone: '0400000000', email: 'liam@example.test',
+  suburb: 'Testville', formattedAddress: '7 Example Street, Testville WA 6000', _raw: {},
+};
+const CLIENT_B = { ...CLIENT_A, id: 'pt-2', fullName: 'Ava Nguyen', firstname: 'Ava', lastname: 'Nguyen' };
+const CASES = [
+  { id: 'c1', patientId: 'pt-1', practitionerId: 'prac-A', isOpen: true },
+  { id: 'c2', patientId: 'pt-2', practitionerId: 'prac-B', isOpen: true },
+  { id: 'c3', patientId: 'pt-3', practitionerId: 'prac-A', isOpen: false }, // closed → not on caseload
+];
+const PATIENTS = { 'pt-1': CLIENT_A, 'pt-2': CLIENT_B, 'pt-3': { ...CLIENT_A, id: 'pt-3', fullName: 'Closed Case' } };
+
+function installSploseMock() {
+  sploseApi.fetchAllCases.mockResolvedValue(CASES);
+  sploseApi.getPatients.mockResolvedValue(Object.values(PATIENTS));
+  sploseApi.getPatient.mockImplementation(async (id) => {
+    if (!PATIENTS[id]) { const err = new Error('not found'); err.response = { status: 404 }; throw err; }
+    return PATIENTS[id];
+  });
+}
+
+const generateForClient = (agent, clientId, body = {}) => agent
+  .post('/api/mobile/case-note-drafts/generate')
+  .send({ transcript: TRANSCRIPT, linkedClientId: clientId, ...body });
+
+describe('client-linked drafts', () => {
+  beforeEach(() => installSploseMock());
+
+  test('a caseload client links: header from Splose, dictation date, generic service, NO billing line', async () => {
+    let seen = null;
+    provider._setProviderForTests(async (args) => { seen = args; return { ...SECTIONS, plan: [...SECTIONS.plan], warnings: [] }; });
+    const agent = await loginAs(USER_A);
+    const res = await generateForClient(agent, 'pt-1');
+    expect(res.status).toBe(201);
+    const d = res.body.caseNoteDraft;
+    expect(d.linkedClientId).toBe('pt-1');
+    expect(d.linkedEventId).toBeNull();
+    expect(d.header.clientName).toBe('Liam Carter');
+    expect(d.header.clientAddress).toBe('7 Example Street, Testville WA 6000');
+    expect(d.header.serviceLine).toMatch(/Therapy Session$/);
+    expect(d.header.sessionDateLabel).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+    expect(d.noteBody.startsWith('Liam Carter\n7 Example Street, Testville WA 6000')).toBe(true);
+    expect(d.noteBody).not.toMatch(/time billed/i); // nothing to derive it from
+    expect(d.noteBody).toContain('Identify:');
+    expect(d.noteBody).toContain('Session details:');
+    expect(d.noteBody).toContain('Plan:');
+    // Provider saw a date and the generic label only — no name, no id, no address.
+    expect(seen.session.serviceLabel).toBe('Therapy Session');
+    // (The transcript itself is the therapist's dictation and may carry the
+    // name — that is by design. Everything ELSE sent must be identity-free.)
+    // `identity` is the de-identification map: it names the client so the
+    // PROVIDER can hide them, and never leaves the process (pinned in
+    // tests/clinical-note-deidentify.test.js). Everything else handed to the
+    // provider must already be name-free.
+    const { transcript: _t, identity, ...rest } = seen;
+    expect(identity.people[0]).toEqual({ name: 'Liam Carter', role: 'client' });
+    const wire = JSON.stringify(rest);
+    expect(wire).not.toContain('Liam');
+    expect(wire).not.toContain('pt-1');
+    expect(wire).not.toContain('Example Street');
+    // Listed for the portal's Case Notes tab under the same account.
+    const list = await agent.get('/api/mobile/case-note-drafts');
+    expect(list.body.caseNoteDrafts.map((x) => x.id)).toContain(d.id);
+    // Audit carries ids only.
+    const evt = db.logAuditEvent.mock.calls.find((c) => c[0].action === 'mobile.case_note_generated')[0];
+    expect(evt.metadata.linkedClientId).toBe('pt-1');
+    expect(JSON.stringify(evt)).not.toContain('Liam');
+  });
+
+  test("a client on another practitioner's caseload, a closed case, and an unknown id are all invalid_link — and Splose is never asked about them", async () => {
+    const agent = await loginAs(USER_A);
+    const foreign = await generateForClient(agent, 'pt-2');
+    const closed = await generateForClient(agent, 'pt-3');
+    const unknown = await generateForClient(agent, 'pt-404');
+    for (const r of [foreign, closed, unknown]) {
+      expect(r.status).toBe(400);
+      expect(r.body.code).toBe('invalid_link');
+    }
+    expect(foreign.body).toEqual(unknown.body);
+    expect(sploseApi.getPatient).not.toHaveBeenCalled();
+    expect(draftStore.size).toBe(0);
+  });
+
+  test('exactly one link: both ids or neither is invalid_link before any lookup', async () => {
+    const agent = await loginAs(USER_A);
+    const both = await generate(agent, { linkedClientId: 'pt-1' });
+    const neither = await agent.post('/api/mobile/case-note-drafts/generate').send({ transcript: TRANSCRIPT });
+    expect(both.status).toBe(400);
+    expect(both.body.code).toBe('invalid_link');
+    expect(neither.status).toBe(400);
+    expect(neither.body.code).toBe('invalid_link');
+    expect(sploseApi.fetchAllCases).not.toHaveBeenCalled();
+    expect(draftStore.size).toBe(0);
+  });
+
+  test('read_only and unmapped therapists are refused with a policy code, not a missing-client 400', async () => {
+    const RO = { ...USER_A, id: 'aaaaaaaa-1111-4111-8111-11111111ro01', email: 'cn.ro@opal.test', role: 'read_only' };
+    const UNMAPPED = { ...USER_A, id: 'aaaaaaaa-1111-4111-8111-11111111un01', email: 'cn.un@opal.test', tp_splose_practitioner_id: null };
+    USERS[RO.id] = RO; USERS[UNMAPPED.id] = UNMAPPED;
+    // read_only never reaches the route: requireAuth's single write choke
+    // point refuses every non-auth POST for that role first.
+    const ro = await generateForClient(await loginAs(RO), 'pt-1');
+    expect(ro.status).toBe(403);
+    expect(ro.body.error).toMatch(/read-only/i);
+    const un = await generateForClient(await loginAs(UNMAPPED), 'pt-1');
+    expect(un.status).toBe(403);
+    expect(un.body.code).toBe('practitioner_mapping_required');
+    expect(sploseApi.getPatient).not.toHaveBeenCalled();
+    expect(draftStore.size).toBe(0);
+  });
+
+  test('owner links any practice client without a caseload filter', async () => {
+    const OWNER = { ...USER_A, id: 'aaaaaaaa-1111-4111-8111-11111111ow01', email: 'cn.owner@opal.test', role: 'owner', tp_splose_practitioner_id: null };
+    USERS[OWNER.id] = OWNER;
+    const res = await generateForClient(await loginAs(OWNER), 'pt-2');
+    expect(res.status).toBe(201);
+    expect(res.body.caseNoteDraft.header.clientName).toBe('Ava Nguyen');
+    expect(sploseApi.fetchAllCases).not.toHaveBeenCalled();
+  });
+
+  test('Splose unreachable is a retryable 502 client_lookup_failed with no row, not a 400', async () => {
+    sploseApi.fetchAllCases.mockRejectedValue(new Error('ECONNRESET splose.example'));
+    const agent = await loginAs(USER_A);
+    const res = await generateForClient(agent, 'pt-1');
+    expect(res.status).toBe(502);
+    expect(res.body.code).toBe('client_lookup_failed');
+    expect(res.body.error).toContain('transcript is safe');
+    expect(res.body.error).not.toContain('splose.example');
+    expect(draftStore.size).toBe(0);
+  });
+
+  test('regenerating a client-linked draft reuses the stored snapshot — no Splose call, still no billing', async () => {
+    const agent = await loginAs(USER_A);
+    const created = (await generateForClient(agent, 'pt-1')).body.caseNoteDraft;
+    sploseApi.getPatient.mockClear();
+    sploseApi.fetchAllCases.mockClear();
+    let seen = null;
+    provider._setProviderForTests(async (args) => { seen = args; return { ...SECTIONS, sessionDetails: 'Regenerated detail.', plan: [], warnings: [] }; });
+    const res = await agent.post(`/api/mobile/case-note-drafts/${created.id}/regenerate`).send({ instruction: 'more_concise' });
+    expect(res.status).toBe(200);
+    const d = res.body.caseNoteDraft;
+    expect(d.header).toEqual(created.header);
+    expect(d.linkedClientId).toBe('pt-1');
+    expect(d.noteBody).toContain('Regenerated detail.');
+    expect(d.noteBody).not.toMatch(/time billed/i);
+    expect(seen.session.serviceLabel).toBe('Therapy Session');
+    expect(sploseApi.getPatient).not.toHaveBeenCalled();
+    expect(sploseApi.fetchAllCases).not.toHaveBeenCalled();
+  });
+});
+
+
+// ═══ De-identification (migration 060) ══════════════════════════════════════
+//
+// The route builds the identity (client + therapist + staff) and hands it to
+// the provider; the provider is overridden here, so what these pin is the
+// contract at the seam: which people travel, how the therapist's names-check
+// decisions are validated, that they are persisted with the draft, and that
+// regeneration replays them.
+
+describe('names check and de-identification', () => {
+  const NAMED = 'Liam arrived with his mum Priya. He played with Tobias. Mrs Delacroix from school called.';
+
+  test('names-check answers hidden tokens and candidates without touching the provider', async () => {
+    process.env.CLINICAL_NOTE_AI_ENABLED = 'true';
+    let providerCalls = 0;
+    provider._setProviderForTests(async () => { providerCalls++; throw new Error('should not be called'); });
+    const agent = await loginAs(USER_A);
+    const res = await agent.post('/api/mobile/case-note-drafts/names-check')
+      .send({ transcript: NAMED, linkedEventId: EVENT_A.id });
+    expect(res.status).toBe(200);
+    expect(providerCalls).toBe(0);
+    expect(res.body.preview).toBe('[CLIENT] arrived with his mum Priya. He played with Tobias. Mrs Delacroix from school called.');
+    expect(res.body.hidden).toEqual([{ token: 'CLIENT', label: 'Client', count: 1 }]);
+    expect(res.body.candidates.map((c) => c.word).sort()).toEqual(['Delacroix', 'Priya', 'Tobias']);
+  });
+
+  test('names-check requires auth and exactly one link', async () => {
+    const anon = await request(app).post('/api/mobile/case-note-drafts/names-check').send({ transcript: NAMED, linkedEventId: EVENT_A.id });
+    expect(anon.status).toBe(401);
+    const agent = await loginAs(USER_A);
+    const none = await agent.post('/api/mobile/case-note-drafts/names-check').send({ transcript: NAMED });
+    expect(none.status).toBe(400);
+    expect(none.body.code).toBe('invalid_link');
+    const notMine = await agent.post('/api/mobile/case-note-drafts/names-check').send({ transcript: NAMED, linkedEventId: EVENT_B.id });
+    expect(notMine.status).toBe(400);
+  });
+
+  test('generate passes client + therapist + decisions to the provider and stores them on the draft', async () => {
+    process.env.CLINICAL_NOTE_AI_ENABLED = 'true';
+    let seen = null;
+    provider._setProviderForTests(async (opts) => {
+      seen = opts.identity;
+      return {
+        identify: 'Client attended.', sessionDetails: 'Worked on transfers.', plan: [], warnings: [],
+        metadata: { interactionId: null },
+        deidentification: { tokens: [{ token: 'CLIENT', role: 'client', count: 1 }, { token: 'PERSON', role: 'person', count: 1 }], candidateCount: 0, version: 1 },
+      };
+    });
+    const agent = await loginAs(USER_A);
+    const res = await generate(agent, {
+      transcript: NAMED,
+      confirmedNames: ['Tobias', 'Priya', 42, '', 'x'.repeat(200)],
+      ignoredWords: ['Delacroix'],
+    });
+    expect(res.status).toBe(201);
+    expect(seen.people.map((p) => p.role)).toEqual(['client', 'therapist']);
+    expect(seen.people[0].name).toBe('Liam Carter');
+    expect(seen.people[1].name).toBe('Therapist A');
+    // Cleaned: non-strings dropped, empties dropped, long values capped.
+    expect(seen.confirmedNames).toEqual(['Tobias', 'Priya', 'x'.repeat(60)]);
+    expect(seen.ignoredWords).toEqual(['Delacroix']);
+
+    const row = draftStore.get(res.body.draftId);
+    expect(row.deidentification).toMatchObject({
+      version: 1, confirmedNames: ['Tobias', 'Priya', 'x'.repeat(60)], ignoredWords: ['Delacroix'],
+      tokens: [{ token: 'CLIENT', count: 1 }, { token: 'PERSON', count: 1 }],
+    });
+    // The audit carries counts only.
+    const auditCall = db.logAuditEvent.mock.calls.find((c) => c[0].action === 'mobile.case_note_generated');
+    expect(auditCall[0].metadata).toMatchObject({ namesHidden: 2, namesConfirmed: 3, namesIgnored: 1 });
+    expect(JSON.stringify(auditCall[0].metadata)).not.toMatch(/Tobias|Priya|Liam/);
+  });
+
+  test('regenerate replays the stored decisions', async () => {
+    process.env.CLINICAL_NOTE_AI_ENABLED = 'true';
+    const identities = [];
+    provider._setProviderForTests(async (opts) => {
+      identities.push(opts.identity);
+      return { identify: 'A.', sessionDetails: 'B.', plan: [], warnings: [], metadata: { interactionId: null }, deidentification: { tokens: [], candidateCount: 0, version: 1 } };
+    });
+    const agent = await loginAs(USER_A);
+    const gen = await generate(agent, { transcript: NAMED, confirmedNames: ['Tobias'], ignoredWords: ['Delacroix'] });
+    expect(gen.status).toBe(201);
+    const re = await agent.post(`/api/mobile/case-note-drafts/${gen.body.draftId}/regenerate`).send({});
+    expect(re.status).toBe(200);
+    expect(identities).toHaveLength(2);
+    expect(identities[1].confirmedNames).toEqual(['Tobias']);
+    expect(identities[1].ignoredWords).toEqual(['Delacroix']);
+    expect(identities[1].people[0]).toEqual({ name: 'Liam Carter', role: 'client' });
+  });
+
+  test('a names_not_hidden refusal is a 422 with no draft row', async () => {
+    process.env.CLINICAL_NOTE_AI_ENABLED = 'true';
+    provider._setProviderForTests(async () => { throw new Error('names_not_hidden'); });
+    const agent = await loginAs(USER_A);
+    const res = await generate(agent, { transcript: NAMED });
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('names_not_hidden');
+    expect(res.body.status).toBe('blocked');
+    expect(draftStore.size).toBe(0);
+  });
+});
+
+// ═══ PDF export — the saved note on letterhead ═══════════════════════════════
+
+describe('GET /api/mobile/case-note-drafts/:id/pdf', () => {
+  const pdfReq = (agent, id) => agent.get(`/api/mobile/case-note-drafts/${id}/pdf`)
+    .buffer(true).parse((res, cb) => { const c = []; res.on('data', (d) => c.push(d)); res.on('end', () => cb(null, Buffer.concat(c))); });
+
+  test('signed out is 401', async () => {
+    const res = await request(app).get('/api/mobile/case-note-drafts/cafecafe-5555-4555-8555-000000000001/pdf');
+    expect(res.status).toBe(401);
+  });
+
+  test('the owner gets a PDF of the saved note; the audit entry carries no note text', async () => {
+    const agent = await loginAs(USER_A);
+    const draft = (await generate(agent)).body.caseNoteDraft;
+    const res = await pdfReq(agent, draft.id);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('application/pdf');
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['content-disposition']).toBe('attachment; filename="Therapy Session - Liam Carter - 10-08-2026.pdf"');
+    expect(res.body.slice(0, 5).toString()).toBe('%PDF-');
+    const exported = db.logAuditEvent.mock.calls.map((c) => c[0]).find((e) => e.action === 'mobile.case_note_pdf_exported');
+    expect(exported.targetId).toBe(draft.id);
+    expect(JSON.stringify(exported)).not.toContain('Liam');
+    expect(JSON.stringify(exported)).not.toContain('jumper');
+  });
+
+  test("another therapist's draft is 404, identical to a missing one", async () => {
+    const agentA = await loginAs(USER_A);
+    const draft = (await generate(agentA)).body.caseNoteDraft;
+    const agentB = await loginAs(USER_B);
+    const foreign = await agentB.get(`/api/mobile/case-note-drafts/${draft.id}/pdf`);
+    const missing = await agentB.get('/api/mobile/case-note-drafts/99999999-9999-4999-8999-999999999999/pdf');
+    expect(foreign.status).toBe(404);
+    expect(foreign.body).toEqual(missing.body);
+  });
+});
+
+describe('case-note PDF layout reads the note without rewriting it', () => {
+  const { parseNote } = require('../case-note-pdf');
+  test('letterhead lines are lifted out; headings, bullets and paragraphs keep their text', () => {
+    const header = { clientName: 'Liam Carter', clientAddress: '7 Example Street, Testville', serviceLine: 'svc' };
+    const n = parseNote([
+      'Liam Carter', '7 Example Street, Testville', '', 'Therapy Session', '', 'Service: 11:50 am', '',
+      'Identify:', '', 'He attended.', '', 'Plan:', '', '- Keep going.', 'Time billed for 50-minute session.',
+    ].join('\n'), header);
+    expect(n.name).toBe('Liam Carter');
+    expect(n.addressLines).toEqual(['7 Example Street', 'Testville']);
+    expect(n.service).toBe('11:50 am');
+    expect(n.blocks.filter((b) => b.type !== 'gap')).toEqual([
+      { type: 'heading', text: 'Identify' }, { type: 'para', text: 'He attended.' },
+      { type: 'heading', text: 'Plan' }, { type: 'bullet', text: 'Keep going.' },
+      { type: 'para', text: 'Time billed for 50-minute session.' },
+    ]);
+  });
+});
+
+// ═══ Editing an APPROVED note voids the approval ═════════════════════════════
+//
+// The approval was given to the old words. Left in place it would attest to
+// text the therapist never approved — so a real edit sends the note back to
+// review, on the draft AND on its AI interaction, and says so in the audit.
+
+describe('editing an approved case note', () => {
+  async function approvedDraft(agent) {
+    seedInteraction(INTERACTION_1, USER_A.id);
+    provider._setProviderForTests(providerWithInteraction(INTERACTION_1));
+    const draft = (await generate(agent)).body.caseNoteDraft;
+    await agent.post(`/api/mobile/case-note-drafts/${draft.id}/review`).send({ decision: 'approved' });
+    expect(draftStore.get(draft.id).review_status).toBe('approved');
+    return draft;
+  }
+
+  test('is allowed, and returns the note to review — draft and AI interaction', async () => {
+    const agent = await loginAs(USER_A);
+    const draft = await approvedDraft(agent);
+    const res = await agent.patch(`/api/mobile/case-note-drafts/${draft.id}`)
+      .send({ noteBody: `${draft.noteBody}\n\nCorrected after approval.` });
+    expect(res.status).toBe(200);
+    expect(res.body.caseNoteDraft.reviewStatus).toBe('review_required');
+    const stored = draftStore.get(draft.id);
+    expect(stored).toMatchObject({ review_status: 'review_required', reviewed_by: null, reviewed_at: null });
+    expect(interactionStore.get(INTERACTION_1).review_status).toBe('review_required');
+  });
+
+  test('is audited as approvalVoided', async () => {
+    const agent = await loginAs(USER_A);
+    const draft = await approvedDraft(agent);
+    await agent.patch(`/api/mobile/case-note-drafts/${draft.id}`).send({ noteBody: 'Corrected.' });
+    const call = db.logAuditEvent.mock.calls.map((c) => c[0]).find((e) => e && e.action === 'mobile.case_note_updated');
+    expect(JSON.stringify(call)).toContain('approvalVoided');
+  });
+
+  test('a save that changes nothing keeps the approval', async () => {
+    const agent = await loginAs(USER_A);
+    const draft = await approvedDraft(agent);
+    const same = draftStore.get(draft.id).note_body;
+    const res = await agent.patch(`/api/mobile/case-note-drafts/${draft.id}`).send({ noteBody: same });
+    expect(res.status).toBe(200);
+    expect(draftStore.get(draft.id).review_status).toBe('approved');
+    expect(interactionStore.get(INTERACTION_1).review_status).toBe('approved');
+  });
+
+  test('approving again after the edit records a fresh approval', async () => {
+    const agent = await loginAs(USER_A);
+    const draft = await approvedDraft(agent);
+    await agent.patch(`/api/mobile/case-note-drafts/${draft.id}`).send({ noteBody: 'Corrected.' });
+    const again = await agent.post(`/api/mobile/case-note-drafts/${draft.id}/review`).send({ decision: 'approved' });
+    expect(again.status).toBe(200);
+    expect(draftStore.get(draft.id).review_status).toBe('approved');
+    expect(interactionStore.get(INTERACTION_1).review_status).toBe('approved');
+  });
+
+  test('another therapist still cannot edit it (404, nothing changes)', async () => {
+    const agent = await loginAs(USER_A);
+    const draft = await approvedDraft(agent);
+    const other = await loginAs(USER_B);
+    const res = await other.patch(`/api/mobile/case-note-drafts/${draft.id}`).send({ noteBody: 'Hijack.' });
+    expect(res.status).toBe(404);
+    expect(draftStore.get(draft.id).review_status).toBe('approved');
   });
 });

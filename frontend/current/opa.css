@@ -1,8 +1,10 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    OPA AI — Phase 1 shell styles.
    Native to the Opal design system: warm neutrals, opal teal/terracotta,
-   soft radii, restrained shadows. The mascot is the living-cell pebble
-   already used in the app header (same gradient + morph animation).
+   soft radii, restrained shadows. The AI's mark is the golden-angle seed
+   spiral (/icons/opal-assist.svg, scripts/build-ai-icons.py) — the cell
+   pebble is the portal's own mark and stays in the app header only.
+   (The .opa-*-pebble class names are kept so opa.js need not change.)
    ═══════════════════════════════════════════════════════════════════════════ */
 
 /* ── Collapsed floating button ── */
@@ -13,7 +15,13 @@
   background: var(--panel);
   box-shadow: var(--shadow-md);
   cursor: pointer; display: flex; align-items: center; justify-content: center;
-  transition: transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast);
+  transition: transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast), opacity var(--t-fast);
+}
+/* While the event drawer or the booking panel is open the button would sit on
+   the sheet's footer (Close / Create appointment) — step aside (U-01). */
+body.bsp-open #opa-fab, body.dd-open #opa-fab {
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transition: opacity var(--t-fast), visibility 0s linear var(--t-fast);
 }
 #opa-fab:hover { transform: translateY(-2px) scale(1.05); box-shadow: var(--shadow-lg); }
 #opa-fab:focus-visible { outline: none; box-shadow: var(--focus-ring), var(--shadow-md); }
@@ -21,17 +29,12 @@
 
 .opa-fab-pebble {
   width: 30px; height: 30px; display: inline-block; position: relative; flex-shrink: 0;
-  background: linear-gradient(135deg, #2aa792 0%, #0f7c6c 58%, #cf7b57 108%);
-  border-radius: 58% 42% 52% 48% / 50% 58% 42% 50%;
-  animation: pebbleMorph 8s ease-in-out infinite, pebbleSway 13s ease-in-out infinite;
+  /* The living mark animates itself (seeds breathe, the spiral turns) and
+     honours reduced motion inside the SVG — no CSS animation needed here. */
+  background: url("/icons/opal-assist-live.svg?v=1") center / contain no-repeat;
 }
-.opa-fab-pebble::after {
-  content: ""; position: absolute; left: 30%; top: 26%;
-  width: 34%; height: 30%;
-  background: rgba(255, 255, 255, 0.55);
-  border-radius: 60% 40% 55% 45% / 55% 60% 40% 45%;
-  animation: pebbleDrift 8s ease-in-out infinite;
-}
+/* While Opa writes a reply: the same mark, breathing faster (opa.js sets the class). */
+.opa-thinking-now .opa-fab-pebble { background-image: url("/icons/opal-assist-thinking.svg?v=1"); }
 
 /* ── Panel ── */
 #opa-panel {

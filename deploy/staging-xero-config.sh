@@ -5,7 +5,7 @@
 #  Prereq: az login + staging provisioned (deploy/staging-resources.txt) AND
 #          the owner has created the Xero app (deploy/XERO_OWNER_ACTIONS_CHECKLIST.md).
 #  Usage:  XERO_CLIENT_ID=... XERO_CLIENT_SECRET=... XERO_WEBHOOK_KEY=... \
-#            bash deploy/staging-xero-config.sh
+#            bash deploy/staging-xero-config.sh [staging|prod]   (default staging)
 #
 #  Stores the Xero secrets in Key Vault (never printed) and sets the App
 #  Service settings (Key Vault references for secrets; fail-closed flags).
@@ -13,7 +13,13 @@
 # ═══════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source deploy/staging-resources.txt  # APP / RG / KV / BASE
+ENV_NAME="${1:-staging}"
+case "$ENV_NAME" in
+  staging) source deploy/staging-resources.txt ;;  # APP / RG / KV / BASE
+  prod|production) ENV_NAME=prod; source deploy/prod-resources.txt ;;
+  *) echo "usage: bash deploy/staging-xero-config.sh [staging|prod]" >&2; exit 2 ;;
+esac
+echo "── Xero config for $ENV_NAME: app $APP ($BASE) ──"
 
 : "${XERO_CLIENT_ID:?set XERO_CLIENT_ID in the environment (not on the command line history if avoidable)}"
 : "${XERO_CLIENT_SECRET:?set XERO_CLIENT_SECRET}"
@@ -46,7 +52,7 @@ az webapp config appsettings set -g "$RG" -n "$APP" -o none --settings \
 # Rewrite forces Key Vault reference re-resolution (a restart alone may serve
 # a cached value — learned during the Splose key rotation).
 echo ""
-echo "✓ Xero staging config applied (read-only; all writes fail-closed)."
+echo "✓ Xero $ENV_NAME config applied (read-only; all writes fail-closed)."
 echo "  Redirect URI to register in the Xero app: $BASE/api/accounting/xero/callback"
 echo "  Next: connect from the portal → Accounting → Xero Connection → Connect Xero,"
 echo "        then run a read-only sync. Do NOT enable writes until validated."

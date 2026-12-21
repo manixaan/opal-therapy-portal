@@ -1,0 +1,49 @@
+/* Adjust travel (Invoicing, 4 Dec 2026). Tokens only (theme.css re-values them for night mode). */
+.ta-overlay { position: fixed; inset: 0; z-index: 1150; background: rgba(15, 23, 42, .35); display: none; align-items: stretch; justify-content: center; }
+.ta-overlay.open { display: flex; }
+.ta-sheet { background: var(--bg); color: var(--ink); width: min(1360px, 100%); margin: 24px; border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
+.ta-head { display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.ta-head h2 { margin: 0; font-size: 17px; }
+.ta-pick { display: flex; align-items: center; gap: 6px; }
+.ta-pick input, .ta-pick select { font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); }
+.ta-body { flex: 1; overflow: auto; display: grid; grid-template-columns: minmax(240px, 300px) 1fr; gap: 16px; padding: 16px; }
+.ta-day, .ta-card, .ta-inv { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md, 10px); padding: 12px 14px; }
+.ta-day h3, .ta-card h3, .ta-invoices h3 { margin: 0 0 4px; font-size: 14px; }
+.ta-dim { color: var(--muted); font-size: 12px; font-weight: 400; }
+.ta-bad { color: var(--danger-ink, #b42318); font-size: 12.5px; }
+.ta-empty { padding: 18px; color: var(--muted); }
+.ta-timeline { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ta-ev { display: flex; flex-direction: column; gap: 1px; padding: 7px 9px; border-radius: 7px; border-left: 4px solid var(--border); background: var(--panel-sunk, #f6f3ee); font-size: 12.5px; }
+.ta-ev-time { font-variant-numeric: tabular-nums; color: var(--ink-soft); font-size: 11.5px; }
+.ta-ev-title { font-weight: 600; }
+.ta-ev-loc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ta-ev-client { border-left-color: var(--accent); background: var(--accent-soft); }
+.ta-ev-travel { border-left-color: #d97706; }
+.ta-ev-desk { border-left-color: #6b7fd7; }
+.ta-ev-cancelled { opacity: .55; text-decoration: line-through; }
+.ta-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ta-card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.ta-badge { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-deep); }
+.ta-totals { display: flex; gap: 22px; flex-wrap: wrap; margin: 4px 0 8px; }
+.ta-totals > div { display: flex; flex-direction: column; gap: 1px; }
+.ta-totals b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.ta-k { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.ta-bar { height: 8px; border-radius: 999px; background: var(--panel-sunk, #eee); overflow: hidden; margin-bottom: 10px; }
+.ta-bar-fill { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+.ta-bar-fill.over { background: var(--danger, #d92d20); }
+.ta-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ta-table th, .ta-table td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+.ta-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ta-slide input { width: 100%; min-width: 120px; accent-color: var(--accent); }
+.ta-num { width: 76px; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); text-align: right; }
+.ta-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+.ta-actions input[type="text"] { flex: 1; min-width: 200px; font: inherit; font-size: 13px; padding: 6px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); }
+.ta-note { margin-top: 8px; font-size: 12.5px; color: var(--warn-ink, #8a5a00); background: var(--warn-soft, #fff4dd); padding: 7px 10px; border-radius: 7px; }
+.ta-invoices { display: flex; flex-direction: column; gap: 8px; }
+.ta-inv-head { margin-bottom: 6px; }
+.ta-lines { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ta-lines td { padding: 4px 6px; border-bottom: 1px dashed var(--border); color: var(--ink-soft); }
+.ta-lines .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ta-line-travel td { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+.ta-line-removed td { text-decoration: line-through; opacity: .6; }
+@media (max-width: 860px) { .ta-body { grid-template-columns: 1fr; } .ta-sheet { margin: 0; border-radius: 0; } }

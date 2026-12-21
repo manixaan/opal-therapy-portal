@@ -45,8 +45,12 @@ function buildApp() {
   app.use('/', require('../../auth'));
   app.use('/', require('../../onboarding-employee-routes'));
   app.use('/', require('../../onboarding-assignment-routes'));
+  app.use('/', require('../../onboarding-journey-routes'));
   app.use('/', require('../../onboarding-library-routes'));
   app.use('/', require('../../onboarding-routes'));
+  // Users & Roles + /api/invites — for the M-2 exclusion test.
+  app.use('/', require('../../invite-routes'));
+  app.use('/', require('../../app-routes'));
   return app;
 }
 
@@ -71,6 +75,26 @@ async function agentFor(overrides) {
     .send({ email: user.email, password: PASSWORD });
   expect(res.status).toBe(200);
   return { agent, user };
+}
+
+/** A small, real PDF with words in it — a finished practice document. */
+async function finishedPdf(title) {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([595, 842]);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  page.drawText(title, { x: 50, y: 780, size: 16, font });
+  page.drawText('The final wording agreed by the practice for this employee and this role.', { x: 50, y: 750, size: 10, font });
+  return Buffer.from(await pdf.save()).toString('base64');
+}
+
+/** The record's own contract and position description (migration 079, audit B-5). */
+async function attachRecordDocuments(owner, assignmentId) {
+  for (const [kind, title] of [['contract', 'Employment contract'], ['position_description', 'Position description']]) {
+    const res = await owner.post(`/api/onboarding/journey/records/${assignmentId}/documents/${kind}`)
+      .send({ fileName: `${title}.pdf`, fileMime: 'application/pdf', fileData: await finishedPdf(title) });
+    expect(res.status).toBe(201);
+  }
 }
 
 /** Seed the catalogue for this organisation. */
@@ -408,6 +432,13 @@ describe('the complete workflow', () => {
     for (const s of mine.body.sections) for (const r of s.requirements) byCode[r.code] = r;
 
     // ── Acknowledgements ──────────────────────────────────────────────────
+    // Nothing is acknowledged without a document behind it (audit B-5): the
+    // contract and position description are attached to the record first.
+    const unattached = await applicant.post(`/api/onboarding/me/requirements/${byCode.REQ_CONTRACT.id}/acknowledge`)
+      .send({ acknowledged: true, typedLegalName: 'Test OT Casual' });
+    expect(unattached.status).toBe(409);
+    expect(unattached.body.code).toBe('document_not_attached');
+    await attachRecordDocuments(owner, assignmentId);
     for (const code of Object.keys(byCode)) {
       const r = byCode[code];
       if (r.handler !== 'document_ack') continue;
@@ -433,19 +464,19 @@ describe('the complete workflow', () => {
     })).status).toBe(200);
 
     const bank = await form('REQ_BANK_DETAILS', {
-      accountHolderName: 'Test Casual', bsb: '062-000', accountNumber: '12345678',
+      payrollNoticeAccepted: true, accountHolderName: 'Test Casual', bsb: '062-000', accountNumber: '12345678',
     });
     expect(bank.status).toBe(200);
 
     const tax = await form('REQ_TAX_SETUP', {
       taxSubmissionMethod: 'employer_electronic_form',
       residencyStatus: 'australian_resident',
-      tfn: VALID_TFN, claimsTaxFreeThreshold: true, hasStudyLoan: false,
+      payrollNoticeAccepted: true, tfn: VALID_TFN, claimsTaxFreeThreshold: true, hasStudyLoan: false,
     });
     expect(tax.status).toBe(200);
 
     expect((await form('REQ_SUPER_SETUP', {
-      superChoiceType: 'apra_fund', superFundName: 'Test Super',
+      payrollNoticeAccepted: true, superChoiceType: 'apra_fund', superFundName: 'Test Super',
       superFundAbn: VALID_ABN, superFundUsi: 'TST0100AU',
       superMemberNumber: 'M123456', superAccountName: 'Test Casual',
     })).status).toBe(200);
@@ -636,23 +667,41 @@ describe('the complete workflow', () => {
     expect(fixed.body.actionRequired).toBe(0);
   }, 60000);
 
-  test('marking a requirement not applicable requires a reason', async () => {
+  test('marking a requirement not applicable is the Owner\'s, needs a reason, and never clears a clinician\'s statutory check', async () => {
     const { agent: owner } = await agentFor({ role: 'owner' });
     const { assignmentId } = await releaseOtCasual(owner);
     const detail = await owner.get(`/api/onboarding/assignments/${assignmentId}`);
-    const wwcc = detail.body.sections.flatMap((s) => s.requirements).find((r) => r.code === 'REQ_WWCC');
+    const all = detail.body.sections.flatMap((s) => s.requirements);
+    const wwcc = all.find((r) => r.code === 'REQ_WWCC');
 
-    const noReason = await owner
+    // Owner decision 3: an OT is a clinician — the WWCC can never be set aside.
+    const statutory = await owner
       .post(`/api/onboarding/assignments/${assignmentId}/requirements/${wwcc.id}/not-applicable`)
+      .send({ reason: 'Role does not involve child-related work.' });
+    expect(statutory.status).toBe(409);
+    expect(statutory.body.code).toBe('statutory_not_waivable');
+
+    // A non-statutory item: a reason is required.
+    const other = all.find((r) => !['REQ_WWCC', 'REQ_AHPRA', 'REQ_NDIS_SCREENING'].includes(r.code)
+      && ['not_started', 'in_progress'].includes(r.status));
+    const noReason = await owner
+      .post(`/api/onboarding/assignments/${assignmentId}/requirements/${other.id}/not-applicable`)
       .send({});
     expect(noReason.status).toBe(400);
 
+    // A reviewer who is not the Owner cannot set anything aside (audit B-22).
+    const { agent: reviewer } = await agentFor({ role: 'admin', permissions: ['onboarding.view', 'onboarding.review', 'onboarding.verify'] });
+    const byReviewer = await reviewer
+      .post(`/api/onboarding/assignments/${assignmentId}/requirements/${other.id}/not-applicable`)
+      .send({ reason: 'Not needed.' });
+    expect(byReviewer.status).toBe(403);
+
     const withReason = await owner
-      .post(`/api/onboarding/assignments/${assignmentId}/requirements/${wwcc.id}/not-applicable`)
-      .send({ reason: 'Role does not involve child-related work.' });
+      .post(`/api/onboarding/assignments/${assignmentId}/requirements/${other.id}/not-applicable`)
+      .send({ reason: 'Not part of this role.' });
     expect(withReason.status).toBe(200);
     expect(withReason.body.requirement.status).toBe('not_applicable');
-    expect(withReason.body.requirement.reviewReason).toContain('child-related');
+    expect(withReason.body.requirement.reviewReason).toContain('Not part of this role');
   });
 
   test('a statutory requirement cannot be waived into a clearance', async () => {
@@ -768,6 +817,98 @@ describe('invitation security', () => {
     });
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('account_exists');
+  });
+
+  // ── Accounts & access hardening, 18 Oct 2026 ───────────────────────────────
+
+  test('H-2: an onboarding can never propose the Owner role', async () => {
+    const { agent: owner } = await agentFor({ role: 'owner' });
+    const pkgs = (await owner.get('/api/onboarding/packages')).body.packages;
+    const pkg = pkgs.find((p) => p.code === 'PKG_ADMIN_CASUAL');
+    const res = await owner.post('/api/onboarding/assignments').send({
+      applicantName: 'Would-be Owner', applicantEmail: 'me2@test.invalid',
+      packageId: pkg.id, employmentType: 'casual', roleCategory: 'administration', proposedRole: 'owner',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_role');
+    const { rows } = await db.pool.query("SELECT COUNT(*)::int AS n FROM onboarding_assignments WHERE applicant_email = 'me2@test.invalid'");
+    expect(rows[0].n).toBe(0);
+  });
+
+  test('H-2: activation refuses an assignment that (from older data) proposes Owner', async () => {
+    const { agent: owner } = await agentFor({ role: 'owner' });
+    const { assignmentId } = await makeInvite(owner);
+    await db.pool.query("UPDATE onboarding_assignments SET proposed_role = 'owner' WHERE id = $1", [assignmentId]);
+    const res = await owner.post(`/api/onboarding/assignments/${assignmentId}/activate`).send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('role_not_grantable');
+    const { rows } = await db.pool.query("SELECT role FROM users WHERE email = 'invite@test.invalid'");
+    expect(rows[0].role).toBe('pre_employee');
+  });
+
+  test('H-3: release refuses — and never demotes — an account that appeared after the onboarding was created', async () => {
+    const { agent: owner } = await agentFor({ role: 'owner' });
+    await publishAllDocuments(owner);
+    const pkgs = (await owner.get('/api/onboarding/packages')).body.packages;
+    const pkg = pkgs.find((p) => p.code === 'PKG_ADMIN_CASUAL');
+    const created = await owner.post('/api/onboarding/assignments').send({
+      applicantName: 'Jane', applicantEmail: 'jane@test.invalid',
+      packageId: pkg.id, employmentType: 'casual', roleCategory: 'administration',
+    });
+    expect(created.status).toBe(201);
+    // Meanwhile Jane registered through an ordinary invite.
+    const jane = await seedUser({ organisation_id: org.id, role: 'therapist', email: 'Jane@Test.Invalid' });
+
+    const released = await owner.post(`/api/onboarding/assignments/${created.body.assignment.id}/release`).send({});
+    expect(released.status).toBe(409);
+    expect(released.body.code).toBe('account_exists');
+    const after = await db.getUser(jane.id);
+    expect(after.role).toBe('therapist');
+    expect(after.organisation_id).toBe(org.id);
+    const { rows } = await db.pool.query('SELECT status FROM onboarding_assignments WHERE id = $1', [created.body.assignment.id]);
+    expect(rows[0].status).toBe('created');
+    const inv = await db.pool.query('SELECT COUNT(*)::int AS n FROM user_invites WHERE onboarding_assignment_id = $1', [created.body.assignment.id]);
+    expect(inv.rows[0].n).toBe(0);
+  });
+
+  test('M-2: onboarding invitations are not exposed through Users & Roles or /api/invites', async () => {
+    const { agent: owner } = await agentFor({ role: 'owner' });
+    const { invite } = await makeInvite(owner);
+
+    const people = await owner.get('/api/admin/people');
+    expect(people.status).toBe(200);
+    expect(people.body.people.some((p) => p.invite && p.invite.id === invite.id)).toBe(false);
+
+    const list = await owner.get('/api/invites');
+    expect(list.body.invites.some((i) => i.id === invite.id)).toBe(false);
+    expect((await owner.get(`/api/invites/${invite.id}/link`)).status).toBe(404);
+    expect((await owner.post(`/api/invites/${invite.id}/resend`)).status).toBe(404);
+    expect((await owner.delete(`/api/invites/${invite.id}`)).status).toBe(404);
+    const { rows } = await db.pool.query('SELECT status FROM user_invites WHERE id = $1', [invite.id]);
+    expect(rows[0].status).toBe('pending');
+  });
+
+  test('M-8: accepting an invitation issues a new session id; the old one is not signed in', async () => {
+    const { agent: owner } = await agentFor({ role: 'owner' });
+    const { invite } = await makeInvite(owner);
+
+    // A browser that already holds a session (planted or left over).
+    const other = await seedUser({ organisation_id: org.id, password_hash: await bcrypt.hash(PASSWORD, 4) });
+    const login = await request(app).post('/api/auth/login').set('X-Forwarded-For', nextIp())
+      .send({ email: other.email, password: PASSWORD });
+    const oldCookie = login.headers['set-cookie'][0].split(';')[0];
+
+    const accept = await request(app).post('/api/onboarding-invite/accept').set('Cookie', oldCookie)
+      .send({ token: invite.invite_token, password: 'NewStarter1!' });
+    expect(accept.status).toBe(200);
+    const newCookie = (accept.headers['set-cookie'] || [])[0]?.split(';')[0];
+    expect(newCookie).toBeTruthy();
+    expect(newCookie).not.toBe(oldCookie);
+
+    // The new session is the new starter; the old id carries nobody.
+    const mine = await request(app).get('/api/onboarding/me').set('Cookie', newCookie);
+    expect(mine.status).toBe(200);
+    expect((await request(app).get('/api/onboarding/me').set('Cookie', oldCookie)).status).toBe(401);
   });
 });
 
@@ -951,11 +1092,11 @@ describe('sensitive data handling', () => {
     for (const s of mine.body.sections) for (const r of s.requirements) byCode[r.code] = r;
 
     await applicant.post(`/api/onboarding/me/requirements/${byCode.REQ_BANK_DETAILS.id}/form`).send({
-      accountHolderName: 'Payroll Subject', bsb: '062-000', accountNumber: '12345678',
+      payrollNoticeAccepted: true, accountHolderName: 'Payroll Subject', bsb: '062-000', accountNumber: '12345678',
     }).expect(200);
     await applicant.post(`/api/onboarding/me/requirements/${byCode.REQ_TAX_SETUP.id}/form`).send({
       taxSubmissionMethod: 'employer_electronic_form',
-      residencyStatus: 'australian_resident', tfn: VALID_TFN, claimsTaxFreeThreshold: true,
+      payrollNoticeAccepted: true, residencyStatus: 'australian_resident', tfn: VALID_TFN, claimsTaxFreeThreshold: true,
     }).expect(200);
 
     return { owner, applicant, assignmentId };
@@ -1076,13 +1217,13 @@ describe('sensitive data handling', () => {
     const badTfn = await applicant.post(`/api/onboarding/me/requirements/${byCode.REQ_TAX_SETUP.id}/form`)
       .send({
         taxSubmissionMethod: 'employer_electronic_form',
-        residencyStatus: 'australian_resident', tfn: '111111111',
+        payrollNoticeAccepted: true, residencyStatus: 'australian_resident', tfn: '111111111',
       });
     expect(badTfn.status).toBe(400);
     expect(badTfn.body.error).toMatch(/tax file number/i);
 
     const badBsb = await applicant.post(`/api/onboarding/me/requirements/${byCode.REQ_BANK_DETAILS.id}/form`)
-      .send({ accountHolderName: 'X', bsb: '123', accountNumber: '12345678' });
+      .send({ payrollNoticeAccepted: true, accountHolderName: 'X', bsb: '123', accountNumber: '12345678' });
     expect(badBsb.status).toBe(400);
 
     const { rows: none } = await db.pool.query('SELECT COUNT(*)::int AS n FROM payroll_profiles');

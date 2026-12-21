@@ -150,8 +150,10 @@
     }
   }
 
-  function toast(title, msg) {
-    if (typeof global.showToast === 'function') global.showToast(title, msg);
+  // kind 'warn' keeps a failure red now that a string second argument is a
+  // subtitle (10 Oct 2026 — the one showToast takes (title, sub, kind)).
+  function toast(title, msg, kind) {
+    if (typeof global.showToast === 'function') global.showToast(title, msg, kind);
   }
 
   // ── Safe markdown-ish renderer ────────────────────────────────────────────
@@ -163,6 +165,7 @@
     var out = escaped.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
       '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
     return out;
   }
 
@@ -346,7 +349,7 @@
     // `step` is the cursor into the section flow (0 = overview).
     assignment: {
       id: null, data: null, loading: false, err: '', backView: 'learning',
-      step: 0, quizAnswers: {}, quizResult: null, ackArmed: false,
+      quizAnswers: {}, quizResult: null, ackArmed: false,
       busy: false, preview: false, previewDone: {}, celebrate: false,
     },
     // Owner learning console (Admin → Learning). Sub-tabs: library |
@@ -367,7 +370,7 @@
     },
     // Owner-only: the Assign Learning catalogue search. There is no
     // collection cursor — the catalogue is one unified list.
-    asl: { q: '' },
+    asl: { q: '', tab: 'inductions', view: 'grid', category: '', filterOpen: false, menu: null },
     // The Library. `folders`/`folderId` are the semantic shelving added in
     // migration 039; everything else is the flat-list state it was before, and
     // is still used unchanged by Saved, All Resources and every search.
@@ -376,10 +379,9 @@
       sort: 'relevant', saved: false, rows: null, loading: false, offset: 0, hasMore: false, loadingMore: false,
       browse: 'folders', folders: null, foldersLoading: false, foldersErr: '', organised: false,
       totalResources: 0, folderId: '', folderMeta: null, folderSearch: false,
-      orgErr: '', busy: '',
-      selMode: false, sel: {}, moveOpen: false, moveErr: '', moveNote: '', folderForm: null,
-      // Uploading, right-click and renaming.
-      uploads: null, dropTarget: '', wsDrop: false, menu: null, renaming: null,
+      // Folder browsing, uploads, menus, selection and the recycle bin are
+      // resourcelibrary.js's (window.RHLib); folderId mirrors its open folder
+      // so a search can offer "this folder only".
     },
     detail: { id: null, data: null, loading: false, ackConfirm: false, fbKind: '', fbDone: false, showVersions: false, quizResult: null, backView: 'home', files: null, filesLoading: false, filesErr: '' },
     learning: { data: null, loading: false, cpdOpen: false, cpd: null, pd: null, pdPastOpen: false },
@@ -428,6 +430,9 @@
       try { selStart = prev.selectionStart; selEnd = prev.selectionEnd; } catch (e) { /* not a text field */ }
     }
 
+    // The editor notices its own changes here, on the way to the screen.
+    if (S.la && S.la.editor) laTrack();
+
     var body = '';
     if (S.view === 'home') body = renderHome();
     else if (S.view === 'library') body = renderLibrary();
@@ -443,6 +448,9 @@
     else if (S.view === 'instruments') body = renderInstruments();
     else if (S.view === 'admin') body = renderAdmin();
     host.innerHTML = renderNav() + body;
+    // The document library draws into its own mount inside the Library view.
+    var lib = doc.getElementById('rhl-root');
+    if (lib && global.RHLib) global.RHLib.mount(lib);
 
     if (focusId) {
       var next = doc.getElementById(focusId);
@@ -502,13 +510,23 @@
         q: '', kind: '', type: '', topic: '', cost: '', population: '', setting: '', authority: '',
         sort: 'relevant', saved: true, rows: null, loading: false, offset: 0, hasMore: false,
         folderId: '', folderMeta: null, folderSearch: false, browse: 'folders',
-        selMode: false, sel: {}, moveOpen: false, folderForm: null,
-        menu: null, renaming: null, uploads: null, dropTarget: '', wsDrop: false,
       });
       view = 'library';
-    } else if (view === 'library' && S.lib.saved) {
-      S.lib.saved = false;
-      S.lib.rows = null;
+    } else if (view === 'library') {
+      // The Library tab returns to the document library — in the folder the
+      // reader was last in this session, or the one remembered from last time.
+      if (S.lib.saved) { S.lib.saved = false; S.lib.rows = null; }
+      Object.assign(S.lib, {
+        q: '', kind: '', type: '', topic: '', cost: '', population: '', setting: '', authority: '',
+        browse: 'folders', collection: '', folderSearch: false,
+      });
+      if (global.RHLib) {
+        var last = global.RHLib.current() || (!S.lib.visited ? global.RHLib.remembered() : '');
+        S.lib.visited = true;
+        global.RHLib.open(last);
+        S.lib.folderId = last === 'recycle-bin' ? '' : last;
+        if (S.lib.folderId) loadFolderMeta(S.lib.folderId);
+      }
     }
     // 'assignment' is only addressable with an id: re-enter the one that is
     // open (or the Owner preview that is open), otherwise degrade to
@@ -518,12 +536,20 @@
       if (S.assignment.id) return openAssignment(S.assignment.id);
       view = 'learning';
     }
+    // The workflow editor has an address of its own ('lwedit/<id>', see
+    // navigation.js) but it is not a view: it renders over the Learning
+    // console. Navigating anywhere else — Back included — must close it,
+    // otherwise the editor stays on screen and Back appears to do nothing.
+    // Leaving saves whatever is unsaved and says so; nothing is asked.
+    if (view === 'lwedit') {
+      if (S.la.editor) return;
+      view = 'learning';
+    } else if (S.la.editor) {
+      laEditorLeave();
+    }
     S.view = view;
     if (view === 'home' && !S.home) loadHome();
-    if (view === 'library') {
-      if (!S.lib.rows) loadLibrary();
-      loadFolders();
-    }
+    if (view === 'library') loadFolders();
     if (view === 'learning') {
       if (isOwner()) {
         // The library and the staff list; Home supplies the PD panel.
@@ -1065,439 +1091,41 @@
     if (S.lib.folderId) loadFolderMeta(S.lib.folderId);
   }
 
-  /* ── Uploading ────────────────────────────────────────────────────────────
-     Two ways in, one path: drag files onto a folder, or press Upload and pick
-     them. Both end up in libUploadFiles, so the two doors cannot behave
-     differently.
-
-     Files are read one at a time rather than all at once. A person dropping
-     twenty PDFs would otherwise have twenty base64 copies in memory
-     simultaneously, and the browser tab is not the place to discover that. */
-
-  var UPLOAD_EXT = ['pdf', 'docx', 'xlsx', 'pptx', 'png', 'jpg', 'jpeg'];
-  var UPLOAD_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg';
-  var UPLOAD_MAX = 25 * 1024 * 1024;
-
-  function readAsBase64(file) {
-    return new Promise(function (resolve, reject) {
-      var reader = new FileReader();
-      reader.onerror = function () { reject(new Error('unreadable')); };
-      reader.onload = function () { resolve(String(reader.result).split(',')[1] || ''); };
-      reader.readAsDataURL(file);
-    });
-  }
-
   /**
-   * Send each file to the folder, one after another, reporting as it goes.
-   *
-   * Rejections are per FILE, not per batch: an Excel sheet with client details
-   * in it stops that file and nothing else. The server decides — the checks
-   * here only save a round trip on the obvious cases.
+   * Open a Library folder ('' is the top, 'recycle-bin' the bin). This is the
+   * one door: the tree, the breadcrumbs, the folder rows and a deep link all
+   * come through here, and navigation.js hooks it so each folder gets its own
+   * history entry. The folder itself is drawn by resourcelibrary.js.
    */
-  async function libUploadFiles(folderId, fileList) {
-    var files = [].slice.call(fileList || []);
-    if (!files.length || !folderId) return;
-
-    S.lib.uploads = files.map(function (f) { return { name: f.name, state: 'waiting' }; });
-    S.lib.dropTarget = '';
-    S.lib.wsDrop = false;
-    render();
-
-    for (var i = 0; i < files.length; i++) {
-      var file = files[i];
-      var entry = S.lib.uploads[i];
-      var ext = String(file.name.split('.').pop() || '').toLowerCase();
-
-      if (UPLOAD_EXT.indexOf(ext) === -1) {
-        entry.state = 'error';
-        entry.message = 'Not a supported file type.';
-        render();
-        continue;
-      }
-      if (file.size > UPLOAD_MAX) {
-        entry.state = 'error';
-        entry.message = 'Larger than 25 MB.';
-        render();
-        continue;
-      }
-
-      entry.state = 'uploading';
-      render();
-      try {
-        var base64 = await readAsBase64(file);
-        var d = await api('/api/rh2/library/folders/' + encodeURIComponent(folderId) + '/upload', {
-          method: 'POST',
-          body: { fileName: file.name, fileData: base64 },
-        });
-        if (d.ok) {
-          entry.state = 'done';
-          entry.message = (d.warnings || []).join(' ');
-        } else {
-          entry.state = 'error';
-          entry.message = d.error || 'Upload failed.';
-        }
-      } catch (e) {
-        entry.state = 'error';
-        entry.message = 'Could not read that file.';
-      }
-      render();
-    }
-
-    // The folder counts and the open list are both stale now.
-    libRefreshFolders();
-    if (S.lib.folderId) loadLibrary();
-  }
-
-  function libPickFiles(folderId) {
-    var input = doc.createElement('input');
-    input.type = 'file';
-    input.multiple = true;
-    input.accept = UPLOAD_ACCEPT;
-    input.onchange = function () { libUploadFiles(folderId, input.files); };
-    input.click();
-  }
-
-  function libUploadsDismiss() { S.lib.uploads = null; render(); }
-
-  /**
-   * A drag only counts when it is carrying files from outside the browser.
-   *
-   * Dragging selected text, an image already on the page or a card across the
-   * workspace must not raise an upload affordance the drop could never
-   * satisfy — the promise has to be one the drop can keep.
-   */
-  function dragHasFiles(dt) {
-    if (!dt) return false;
-    var types = dt.types;
-    if (!types) return false;
-    for (var i = 0; i < types.length; i++) if (types[i] === 'Files') return true;
-    return false;
-  }
-
-  /* Drag state is kept as the id of the folder currently under the pointer, so
-     only that card highlights. dragleave is unreliable across child elements,
-     so entering another card simply replaces the value. */
-  function libDragOver(ev, folderId) {
-    if (!isOwner() || !dragHasFiles(ev.dataTransfer)) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
-    if (S.lib.dropTarget !== folderId) { S.lib.dropTarget = folderId; render(); }
-  }
-
-  function libDragLeave(ev, folderId) {
-    if (S.lib.dropTarget === folderId) { S.lib.dropTarget = ''; render(); }
-  }
-
-  function libDrop(ev, folderId) {
-    if (!isOwner()) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    S.lib.dropTarget = '';
-    var dt = ev.dataTransfer;
-    if (dt && dt.files && dt.files.length) libUploadFiles(folderId, dt.files);
-    else render();
-  }
-
-  /* ── The workspace itself as a drop target ────────────────────────────────
-     Inside a folder the whole page takes a file, not just the strip: somebody
-     dragging a PDF out of Finder aims at the window, not at a band of it. The
-     destination is still the folder they are looking at and the route is still
-     libUploadFiles, so widening the target widens nothing else — the server
-     decides exactly as it did before.
-
-     On the folder grid there is no single destination, so the workspace does
-     not invent one; the cards keep their own drop handlers and each names the
-     folder it would file into.
-
-     Unlike every other state on this surface, the drag class is written
-     straight onto the node instead of going through render(). Re-rendering
-     replaces the whole subtree, which would tear out the element the pointer
-     is currently over mid-drag; the flag is mirrored into S.lib.wsDrop so a
-     render triggered by something else still paints the right state. */
-
-  function libWsCanDrop() { return isOwner() && !!S.lib.folderId; }
-
-  function libWsMark(on) {
-    S.lib.wsDrop = !!on;
-    var el = doc.getElementById('rh2-lib-ws');
-    if (el && el.classList) el.classList.toggle('is-dropping', !!on);
-  }
-
-  function libWsDragOver(ev) {
-    if (!libWsCanDrop() || !dragHasFiles(ev.dataTransfer)) return;
-    ev.preventDefault();
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
-    if (!S.lib.wsDrop) libWsMark(true);
-  }
-
-  /* dragleave fires at every child boundary. Only a leave whose destination is
-     outside the workspace is a real one; anything else is the pointer crossing
-     between two cards inside it. */
-  function libWsDragLeave(ev) {
-    if (!S.lib.wsDrop) return;
-    var to = ev.relatedTarget;
-    var host = ev.currentTarget;
-    if (to && host && host.contains && host.contains(to)) return;
-    libWsMark(false);
-  }
-
-  function libWsDrop(ev) {
-    if (!libWsCanDrop()) return;
-    ev.preventDefault();
-    libWsMark(false);
-    var dt = ev.dataTransfer;
-    if (dt && dt.files && dt.files.length) libUploadFiles(S.lib.folderId, dt.files);
-  }
-
-  function uploadPanel() {
-    var ups = S.lib.uploads;
-    if (!ups || !ups.length) return '';
-    var done = ups.filter(function (u) { return u.state === 'done'; }).length;
-    var failed = ups.filter(function (u) { return u.state === 'error'; });
-    var busy = ups.some(function (u) { return u.state === 'uploading' || u.state === 'waiting'; });
-    return '<div class="rh2-uploads" role="status" aria-live="polite">'
-      + '<div class="rh2-uploads-head">'
-      + '<strong>' + (busy ? 'Uploading…' : ('Uploaded ' + done + ' of ' + ups.length)) + '</strong>'
-      + (busy ? '' : '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.libUploadsDismiss()">Dismiss</button>')
-      + '</div>'
-      + ups.map(function (u) {
-        var mark = u.state === 'done' ? '✓' : u.state === 'error' ? '✗' : '·';
-        return '<div class="rh2-upload-row rh2-upload-' + esc(u.state) + '">'
-          + '<span class="rh2-upload-mark" aria-hidden="true">' + mark + '</span>'
-          + '<span class="rh2-upload-name">' + esc(u.name) + '</span>'
-          + (u.message ? '<span class="rh2-upload-msg">' + esc(u.message) + '</span>' : '')
-          + '</div>';
-      }).join('')
-      + (failed.length
-        ? '<p class="rh2-libnote">Files that were refused have not been stored. Nothing else was affected.</p>'
-        : '')
-      + '</div>';
-  }
-
-  /* ── Right-click ──────────────────────────────────────────────────────────
-     One menu, three kinds of target: a folder, a document, and the workspace
-     behind them. It is Owner-only because every action on it is: a therapist
-     right-clicking gets their browser's own menu, which is the correct outcome
-     rather than a menu of buttons that would all be refused.
-
-     Nothing on the menu is an authority. Every entry calls the handler its
-     toolbar equivalent already calls, so the menu can do nothing the surface
-     could not do without it, and the server refuses the same things either
-     way. */
-
-  /* Where a right-click still belongs to the browser: copy, paste and
-     spell-check on a field are not ours to take away, and the menu's own
-     surfaces must not re-open it on top of itself. */
-  var MENU_KEEP_NATIVE = 'input, textarea, select, a[href], .rh2-menu, .rh2-menu-veil';
-
-  function libMenu(ev, kind, id, name, review) {
-    if (!isOwner()) return true;
-    ev.preventDefault();
-    ev.stopPropagation();
-    S.lib.menu = { kind: kind, id: id, name: name, review: !!review, x: ev.clientX, y: ev.clientY };
-    render();
-    // Measured, not guessed: the workspace menu is a different height from the
-    // folder one, so one fixed clamp would put one of them off the short edge.
-    libMenuPlace();
-    var first = doc.querySelector('.rh2-menu .rh2-menu-item:not([aria-disabled="true"])');
-    if (first) { try { first.focus({ preventScroll: true }); } catch (e) { /* gone */ } }
-    return false;
-  }
-
-  /**
-   * The background menu: what can be made HERE.
-   *
-   * Only blank workspace opens it. A folder or a document stops the event on
-   * its own handler long before it reaches here, so an item's menu always wins
-   * over the room's — right-clicking a folder still offers the folder's actions.
-   */
-  function libWorkspaceMenu(ev) {
-    if (!isOwner()) return true;
-    var t = ev.target;
-    if (t && t.closest && t.closest(MENU_KEEP_NATIVE)) return true;
-    return libMenu(ev, 'workspace', S.lib.folderId || '', libHereName(), false);
-  }
-
-  /** The name of the place the reader is standing in. */
-  function libHereName() {
-    var meta = S.lib.folderMeta;
-    if (S.lib.folderId && meta && meta.folder) return meta.folder.name;
-    return 'Library';
-  }
-
-  /** Keep the whole menu on screen, whichever edge the pointer was near. */
-  function libMenuPlace() {
-    var m = S.lib.menu;
-    var el = doc.querySelector('.rh2-menu');
-    if (!m || !el) return;
-    var box = el.getBoundingClientRect();
-    var vw = global.innerWidth || 1200;
-    var vh = global.innerHeight || 800;
-    el.style.left = Math.round(Math.max(8, Math.min(m.x, vw - box.width - 8))) + 'px';
-    el.style.top = Math.round(Math.max(8, Math.min(m.y, vh - box.height - 8))) + 'px';
-  }
-
-  function libMenuClose() { S.lib.menu = null; render(); }
-
-  function renderMenu() {
-    var m = S.lib.menu;
-    if (!m) return '';
-    // Each entry is [label, handler, icon, disabled].
-    var items = [];
-    var note = '';
-    if (m.kind === 'workspace') {
-      var here = S.lib.folderId || '';
-      items.push(['New document', 'RH2.libNewDocument()', 'doc', false]);
-      items.push(['New folder', 'RH2.libFolderForm(true)', 'folder', false]);
-      items.push(['Upload…', here ? "RH2.libPickFiles('" + esc(here) + "')" : '', 'plus', !here]);
-      // Said rather than hidden. On the folder grid there is no one folder to
-      // upload into; a greyed entry with the reason beats a menu that quietly
-      // changes shape depending on where it was opened.
-      if (!here) note = 'Open a folder to upload into it.';
-    } else if (m.kind === 'folder') {
-      items.push(['Open', "RH2.libOpenFolder('" + esc(m.id) + "')", 'forward', false]);
-      items.push(['Rename…', "RH2.libRenameStart('folder','" + esc(m.id) + "')", 'edit', false]);
-      items.push(['Upload files here…', "RH2.libPickFiles('" + esc(m.id) + "')", 'plus', false]);
-      // Needs Review is fixed — the server refuses to remove it (400
-      // review_bucket_fixed) — so the menu stops offering it. Until libMenu
-      // carried the flag this test could never be true and the entry always
-      // showed, on a folder where it could only ever fail.
-      if (!m.review) items.push(['Remove folder…', "RH2.libFolderArchive('" + esc(m.id) + "','" + esc(String(m.name).replace(/'/g, '')) + "')", 'trash', false]);
-    } else {
-      items.push(['Open', "RH2.openDetail('" + esc(m.id) + "','library')", 'forward', false]);
-      items.push(['Rename…', "RH2.libRenameStart('resource','" + esc(m.id) + "')", 'edit', false]);
-      items.push(['Move to folder…', "RH2.libMoveOne('" + esc(m.id) + "')", 'folder', false]);
-    }
-    return '<div class="rh2-menu-veil" onclick="RH2.libMenuClose()" oncontextmenu="RH2.libMenuClose();return false;"></div>'
-      + '<div class="rh2-menu" role="menu" aria-label="Actions for ' + esc(m.name) + '" '
-      + 'style="left:' + Math.round(m.x) + 'px; top:' + Math.round(m.y) + 'px;">'
-      + '<div class="rh2-menu-title">' + esc(m.name) + '</div>'
-      + items.map(function (it, i) {
-        var face = '<span class="rh2-menu-icon" aria-hidden="true">' + icn(it[2], 'doc', 15) + '</span>'
-          + '<span class="rh2-menu-label">' + esc(it[0]) + '</span>';
-        if (it[3]) {
-          return '<span class="rh2-menu-item is-disabled" role="menuitem" aria-disabled="true">' + face + '</span>';
-        }
-        return '<button type="button" role="menuitem" class="rh2-menu-item" id="rh2-menu-i' + i + '" '
-          + 'onclick="RH2.libMenuClose();' + it[1] + '">' + face + '</button>';
-      }).join('')
-      + (note ? '<p class="rh2-menu-note">' + esc(note) + '</p>' : '')
-      + '</div>';
-  }
-
-  /**
-   * The open menu owns the keyboard.
-   *
-   * One document-level listener rather than a per-render binding, for the same
-   * reason the learning dialogs give further down: this module replaces its
-   * whole subtree on every render, so a handler attached to the menu would be
-   * thrown away and rebuilt constantly. Escape closes it, the arrows walk it,
-   * and Tab cannot wander off and leave it hanging over the page.
-   */
-  doc.addEventListener('keydown', function (e) {
-    if (!S.lib || !S.lib.menu) return;
-    if (e.key === 'Escape') { e.preventDefault(); libMenuClose(); return; }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Tab') return;
-    var menu = doc.querySelector('.rh2-menu');
-    if (!menu) return;
-    var items = menu.querySelectorAll('.rh2-menu-item:not([aria-disabled="true"])');
-    if (!items.length) return;
-    var at = -1;
-    for (var i = 0; i < items.length; i++) if (items[i] === doc.activeElement) at = i;
-    e.preventDefault();
-    var back = e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey);
-    at = back ? at - 1 : at + 1;
-    if (at < 0) at = items.length - 1;
-    if (at >= items.length) at = 0;
-    try { items[at].focus({ preventScroll: true }); } catch (err) { /* gone */ }
-  });
-
-  /* ── Renaming ─────────────────────────────────────────────────────────────
-     An inline panel rather than window.prompt: prompt cannot be styled, cannot
-     show the server's refusal, and is blocked outright in some browsers. */
-
-  function libRenameStart(kind, id) {
-    var name = '';
-    if (kind === 'folder') {
-      (S.lib.folders || []).forEach(function (f) {
-        if (f.id === id) name = f.name;
-        (f.children || []).forEach(function (c) { if (c.id === id) name = c.name; });
-      });
-    } else {
-      (S.lib.rows || []).forEach(function (r) { if (pick(r, 'id') === id) name = pick(r, 'title'); });
-    }
-    S.lib.renaming = { kind: kind, id: id, name: name, err: '' };
-    render();
-  }
-
-  function libRenameField(v) { if (S.lib.renaming) S.lib.renaming.name = v; }
-  function libRenameCancel() { S.lib.renaming = null; render(); }
-
-  async function libRenameSave() {
-    var r = S.lib.renaming;
-    if (!r || S.lib.busy) return;
-    S.lib.busy = 'rename';
-    render();
-    var d = r.kind === 'folder'
-      ? await api('/api/rh2/library/folders/' + encodeURIComponent(r.id), {
-        method: 'PATCH', body: { name: r.name },
-      })
-      : await api('/api/rh2/library/resources/' + encodeURIComponent(r.id), {
-        method: 'PATCH', body: { title: r.name },
-      });
-    S.lib.busy = '';
-    if (!d.ok) { r.err = d.error || 'That name could not be saved.'; render(); return; }
-    S.lib.renaming = null;
-    libRefreshFolders();
-    if (r.kind === 'resource') loadLibrary();
-    render();
-  }
-
-  function renameDialog() {
-    var r = S.lib.renaming;
-    if (!r) return '';
-    return '<div class="rh2-folderform" role="group" aria-label="Rename">'
-      + '<h2 class="rh2-h2">Rename ' + (r.kind === 'folder' ? 'folder' : 'document') + '</h2>'
-      + '<label class="rh2-label" for="rh2-rename">Name</label>'
-      + '<input id="rh2-rename" class="rh2-input" maxlength="300" value="' + esc(r.name) + '" '
-      + 'oninput="RH2.libRenameField(this.value)">'
-      + (r.err ? '<p class="rh2-libnote rh2-libnote-warn" role="status">' + esc(r.err) + '</p>' : '')
-      + '<div class="rh2-folderform-actions">'
-      + '<button type="button" class="rh2-btn rh2-btn-primary" ' + (S.lib.busy ? 'disabled' : '') + ' onclick="RH2.libRenameSave()">Save</button>'
-      + '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.libRenameCancel()">Cancel</button>'
-      + '</div></div>';
-  }
-
-  /** Move a single resource — the right-click counterpart to bulk selection. */
-  function libMoveOne(id) {
-    S.lib.sel = {};
-    S.lib.sel[id] = true;
-    S.lib.selMode = true;
-    S.lib.moveOpen = true;
-    render();
-  }
-
   function libOpenFolder(id) {
     var f = S.lib;
-    f.folderId = id || '';
+    id = String(id || '');
+    S.view = 'library';
+    f.saved = false;
+    f.browse = 'folders';
+    f.folderId = id === 'recycle-bin' ? '' : id;
     f.folderMeta = null;
     f.folderSearch = false;
-    f.browse = 'folders';
     f.q = ''; f.kind = ''; f.type = ''; f.topic = ''; f.cost = '';
     f.population = ''; f.setting = ''; f.authority = '';
-    // A collection left over from wherever the reader came from would narrow
-    // the list this folder returns while its count stayed unnarrowed — the
-    // folder would look emptier than its card, with nothing on screen saying
-    // why. Opening a folder asks one question: what is filed in here.
     f.collection = '';
-    f.sel = {}; f.selMode = false;
-    f.menu = null; f.renaming = null; f.wsDrop = false;
-    // The shelves are needed inside a folder too — the move picker reads them,
-    // and a reader who arrived here without passing the grid has none. It is
-    // cached, so this is free on every path that already loaded them.
-    loadFolders();
-    if (id) loadFolderMeta(id);
+    f.rows = null;
+    // Its name is needed for "New document" filing and "search this folder only".
+    if (f.folderId) loadFolderMeta(f.folderId);
+    if (global.RHLib) global.RHLib.open(id);
+    render();
+  }
+
+  /** The folder the Library is showing (for the address bar). */
+  function libCurrentFolder() {
+    return global.RHLib ? global.RHLib.current() : (S.lib.folderId || '');
+  }
+
+  /** A library-wide search, started from the document library's search box. */
+  function libSearch(q) {
+    S.lib.q = String(q || '');
+    S.lib.folderSearch = false;
+    if (S.lib.folderId) loadFolderMeta(S.lib.folderId);
     loadLibrary();
   }
 
@@ -1512,10 +1140,13 @@
     S.lib.browse = mode;
     S.lib.folderId = '';
     S.lib.folderMeta = null;
-    S.lib.sel = {}; S.lib.selMode = false;
-    // Moving is leaving: a menu opened in the old place must not survive into
-    // the new one, where its target may no longer be on screen.
-    S.lib.menu = null; S.lib.wsDrop = false;
+    S.lib.saved = false;
+    if (mode === 'folders' && global.RHLib) {
+      // Back to the document library, where the reader was.
+      S.lib.q = ''; S.lib.kind = ''; S.lib.type = ''; S.lib.topic = ''; S.lib.cost = '';
+      S.lib.population = ''; S.lib.setting = ''; S.lib.authority = ''; S.lib.collection = '';
+      return libOpenFolder(global.RHLib.current());
+    }
     // All Resources states the library's size from the same tree read the
     // "All Resources · 653" row uses, so the row and the page it opens cannot
     // give two answers. Cached, so this costs nothing on the usual path.
@@ -1526,57 +1157,6 @@
   /** Search this folder instead of the whole library — the reader's choice (§21). */
   function libScopeSearch(on) {
     S.lib.folderSearch = !!on;
-    loadLibrary();
-  }
-
-  // ── Owner: selection and moving ─────────────────────────────────────────
-
-  function libSelectMode(on) {
-    S.lib.selMode = !!on;
-    if (!on) S.lib.sel = {};
-    render();
-  }
-
-  function libToggleSel(id) {
-    if (S.lib.sel[id]) delete S.lib.sel[id];
-    else S.lib.sel[id] = true;
-    render();
-  }
-
-  function libSelCount() { return Object.keys(S.lib.sel || {}).length; }
-
-  function libMoveOpen(on) {
-    S.lib.moveOpen = !!on;
-    S.lib.moveErr = '';
-    render();
-  }
-
-  /** Every folder as a flat list, for the move picker. */
-  function libFolderOptions() {
-    var out = [];
-    (S.lib.folders || []).forEach(function (p) {
-      out.push({ id: p.id, label: p.name });
-      (p.children || []).forEach(function (c) {
-        out.push({ id: c.id, label: p.name + ' → ' + c.name });
-      });
-    });
-    return out;
-  }
-
-  async function libMoveTo(folderId) {
-    if (!folderId) return;
-    var ids = Object.keys(S.lib.sel || {});
-    if (!ids.length) return;
-    S.lib.busy = 'move';
-    render();
-    var d = await api('/api/rh2/library/move', {
-      method: 'POST', body: { folderId: folderId, resourceIds: ids },
-    });
-    S.lib.busy = '';
-    if (!d.ok) { S.lib.moveErr = d.error || 'Those resources could not be moved.'; render(); return; }
-    S.lib.sel = {}; S.lib.selMode = false; S.lib.moveOpen = false; S.lib.moveErr = '';
-    S.lib.moveNote = d.moved + (d.moved === 1 ? ' resource moved to ' : ' resources moved to ') + d.folder;
-    libRefreshFolders();
     loadLibrary();
   }
 
@@ -1599,7 +1179,6 @@
    * a tampered value buys nothing a hand-typed one would not have.
    */
   function libNewDocument() {
-    S.lib.menu = null;
     S.admin.fileInto = S.lib.folderId || '';
     S.admin.fileIntoName = libHereName();
     S.admin.tab = 'content';
@@ -1607,342 +1186,67 @@
     adminNew();
   }
 
-  function libFolderForm(open, folder) {
-    S.lib.folderForm = open ? {
-      id: folder ? folder.id : '',
-      name: folder ? folder.name : '',
-      description: folder ? (folder.description || '') : '',
-      parentId: folder ? (folder.parentId || '') : (S.lib.folderId || ''),
-      err: '',
-    } : null;
-    render();
-  }
-
-  function libFolderFormField(k, v) {
-    if (S.lib.folderForm) S.lib.folderForm[k] = v;
-  }
-
-  async function libFolderSave() {
-    var form = S.lib.folderForm;
-    if (!form || S.lib.busy) return;
-    S.lib.busy = 'folder';
-    render();
-    var body = { name: form.name, description: form.description };
-    var d;
-    if (form.id) {
-      d = await api('/api/rh2/library/folders/' + encodeURIComponent(form.id), {
-        method: 'PATCH', body: body,
-      });
-    } else {
-      body.parentId = form.parentId || null;
-      d = await api('/api/rh2/library/folders', { method: 'POST', body: body });
-    }
-    S.lib.busy = '';
-    if (!d.ok) { form.err = d.error || 'That folder could not be saved.'; render(); return; }
-    S.lib.folderForm = null;
-    libRefreshFolders();
-    render();
-  }
-
-  async function libFolderArchive(id, name) {
-    if (S.lib.busy) return;
-    if (!global.confirm('Remove the folder "' + name + '"? Its resources move to Needs Review — nothing is deleted.')) return;
-    S.lib.busy = 'folder';
-    render();
-    var d = await api('/api/rh2/library/folders/' + encodeURIComponent(id), { method: 'DELETE' });
-    S.lib.busy = '';
-    if (!d.ok) { S.lib.orgErr = d.error || 'That folder could not be removed.'; render(); return; }
-    if (S.lib.folderId === id) { S.lib.folderId = ''; S.lib.folderMeta = null; }
-    libRefreshFolders();
-    loadLibrary();
+  /** The name of the folder the reader is standing in. */
+  function libHereName() {
+    var meta = S.lib.folderMeta;
+    if (S.lib.folderId && meta && meta.folder) return meta.folder.name;
+    return 'Library';
   }
 
   // ── Rendering ───────────────────────────────────────────────────────────
-
-  function folderIcon() {
-    return '<span class="rh2-folder-glyph" aria-hidden="true">' + icn('folder', 'doc', 18) + '</span>';
-  }
 
   function countLabel(n) {
     return n + (n === 1 ? ' resource' : ' resources');
   }
 
-  /**
-   * A folder row. The name is the heading and the count is the fact; there is
-   * deliberately nothing else on it. Metadata belongs on the resource, not on
-   * the shelf (§18).
-   */
-  function folderCard(node, owner) {
-    var kids = (node.children || []).length;
-    var dropping = owner && S.lib.dropTarget === node.id;
-    // The drop handlers are only attached for an Owner: a therapist dragging a
-    // file onto a folder they cannot write to should get the browser's default
-    // (open the file), not a silent no-op that looks broken.
-    var dnd = owner
-      ? ' ondragover="RH2.libDragOver(event,\'' + esc(node.id) + '\')"'
-        + ' ondragleave="RH2.libDragLeave(event,\'' + esc(node.id) + '\')"'
-        + ' ondrop="RH2.libDrop(event,\'' + esc(node.id) + '\')"'
-        + ' oncontextmenu="return RH2.libMenu(event,\'folder\',\'' + esc(node.id) + '\',\''
-        + esc(String(node.name).replace(/'/g, '')) + '\',' + (node.isReviewBucket ? 'true' : 'false') + ')"'
-      : '';
-    return '<div class="rh2-folder' + (node.isReviewBucket ? ' rh2-folder-review' : '')
-      + (dropping ? ' is-dropping' : '') + '"' + dnd + '>'
-      + '<button type="button" class="rh2-folder-open" onclick="RH2.libOpenFolder(\'' + esc(node.id) + '\')">'
-      + folderIcon()
-      + '<span class="rh2-folder-body">'
-      + '<span class="rh2-folder-name">' + esc(node.name) + '</span>'
-      + (node.description ? '<span class="rh2-folder-desc">' + esc(node.description) + '</span>' : '')
-      + '<span class="rh2-folder-count">' + esc(countLabel(node.count))
-      + (kids ? ' · ' + kids + (kids === 1 ? ' subfolder' : ' subfolders') : '') + '</span>'
-      + '</span></button>'
-      + (dropping ? '<span class="rh2-folder-dropmsg" aria-hidden="true">Drop to upload</span>' : '')
-      + (owner ? '<span class="rh2-folder-tools">'
-        + '<button type="button" class="rh2-iconbtn" title="Upload files here" aria-label="Upload files into ' + esc(node.name) + '" '
-        + 'onclick="RH2.libPickFiles(\'' + esc(node.id) + '\')">' + icn('plus', 'doc', 14) + '</button>'
-        + '<button type="button" class="rh2-iconbtn" title="Rename folder" aria-label="Rename ' + esc(node.name) + '" '
-        + 'onclick="RH2.libRenameStart(\'folder\',\'' + esc(node.id) + '\')">' + icn('edit', 'doc', 14) + '</button>'
-        + (node.isReviewBucket ? '' : '<button type="button" class="rh2-iconbtn" title="Remove folder" aria-label="Remove ' + esc(node.name) + '" '
-          + 'onclick="RH2.libFolderArchive(\'' + esc(node.id) + '\',\'' + esc(String(node.name).replace(/'/g, '')) + '\')">'
-          + icn('trash', 'x', 14) + '</button>')
-        + '</span>' : '')
-      + '</div>';
-  }
-
-  /** Where the reader is. Always present once they are inside a folder (§20). */
-  function libCrumbs() {
-    var meta = S.lib.folderMeta;
-    var parts = ['<button type="button" class="rh2-crumb-link" onclick="RH2.libOpenFolder(\'\')">Library</button>'];
-    if (meta) {
-      (meta.breadcrumb || []).forEach(function (b) {
-        parts.push('<button type="button" class="rh2-crumb-link" onclick="RH2.libOpenFolder(\'' + esc(b.id) + '\')">' + esc(b.name) + '</button>');
-      });
-      parts.push('<span class="rh2-crumb-here" aria-current="page">' + esc(meta.folder.name) + '</span>');
-    }
-    return '<nav class="rh2-crumbs" aria-label="Library location">'
-      + parts.join('<span class="rh2-crumb-sep" aria-hidden="true">›</span>')
-      + '</nav>';
-  }
-
-  /**
-   * The Owner's controls.
-   *
-   * Everything here acts on the folder the reader is actually looking at, so
-   * "Upload files" inside Assessments puts them in Assessments. On the folder
-   * grid there is no single target, so uploading is offered per folder instead
-   * — by dropping onto a card or right-clicking it.
-   *
-   * These read as buttons and not as prose. They used to be rh2-btn-quiet,
-   * which is a transparent border on the page's own background and muted text:
-   * correct for a Cancel sitting beside a primary action, wrong for the only
-   * two things you can do to a folder. They now carry the standard button
-   * surface, an icon, and a pressed state, because a control nobody recognises
-   * as a control is not a control.
-   */
-  function libOwnerBar() {
-    if (!isOwner()) return '';
-    var f = S.lib;
-    var out = '<div class="rh2-libtools" role="group" aria-label="Library actions">';
-
-    if (f.folderId) {
-      out += '<button type="button" class="rh2-btn rh2-btn-primary" '
-        + 'onclick="RH2.libPickFiles(\'' + esc(f.folderId) + '\')">'
-        + '<span class="rh2-btn-icon" aria-hidden="true">' + icn('plus', 'doc', 15) + '</span>Upload files</button>';
-    }
-    out += '<button type="button" class="rh2-btn" onclick="RH2.libFolderForm(true)">'
-      + '<span class="rh2-btn-icon" aria-hidden="true">' + icn('folder', 'doc', 15) + '</span>New folder</button>';
-    if ((f.folders || []).length) {
-      out += '<button type="button" class="rh2-btn" aria-pressed="' + (f.selMode ? 'true' : 'false') + '" '
-        + 'onclick="RH2.libSelectMode(' + (f.selMode ? 'false' : 'true') + ')">'
-        + '<span class="rh2-btn-icon" aria-hidden="true">' + icn('check', 'doc', 15) + '</span>'
-        + (f.selMode ? 'Done selecting' : 'Select resources') + '</button>';
-    }
-    out += '<span class="rh2-libhint">Right-click the workspace to add something here, or a folder or document to act on it.</span>';
-
-    if (f.orgErr) out += '<p class="rh2-libnote rh2-libnote-warn" role="status">' + esc(f.orgErr) + '</p>';
-    if (f.moveNote) out += '<p class="rh2-libnote" role="status">' + esc(f.moveNote) + '</p>';
-    return out + '</div>';
-  }
-
-  /** The move panel: a folder list, not a tree widget. */
-  function libMovePanel() {
-    if (!S.lib.moveOpen) return '';
-    var options = libFolderOptions();
-    return '<div class="rh2-movebar" role="group" aria-label="Move selected resources">'
-      + '<span class="rh2-movebar-count">' + esc(countLabel(libSelCount())) + ' selected</span>'
-      + '<label class="rh2-visually-hidden" for="rh2-move-to">Move to folder</label>'
-      + '<select id="rh2-move-to" class="rh2-select" onchange="RH2.libMoveTo(this.value)">'
-      + '<option value="">Move to folder…</option>'
-      + options.map(function (o) { return '<option value="' + esc(o.id) + '">' + esc(o.label) + '</option>'; }).join('')
-      + '</select>'
-      + '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.libMoveOpen(false)">Cancel</button>'
-      + (S.lib.moveErr ? '<span class="rh2-libnote rh2-libnote-warn">' + esc(S.lib.moveErr) + '</span>' : '')
-      + '</div>';
-  }
-
-  function libFolderDialog() {
-    var form = S.lib.folderForm;
-    if (!form) return '';
-    var parents = (S.lib.folders || []).filter(function (p) { return !p.isReviewBucket; });
-    return '<div class="rh2-folderform" role="group" aria-label="' + (form.id ? 'Rename folder' : 'New folder') + '">'
-      + '<h2 class="rh2-h2">' + (form.id ? 'Rename folder' : 'New folder') + '</h2>'
-      + '<label class="rh2-label" for="rh2-ff-name">Name</label>'
-      + '<input id="rh2-ff-name" class="rh2-input" maxlength="60" value="' + esc(form.name) + '" '
-      + 'oninput="RH2.libFolderFormField(\'name\',this.value)">'
-      + '<label class="rh2-label" for="rh2-ff-desc">Short description</label>'
-      + '<input id="rh2-ff-desc" class="rh2-input" maxlength="200" value="' + esc(form.description) + '" '
-      + 'oninput="RH2.libFolderFormField(\'description\',this.value)">'
-      + (form.id ? '' : '<label class="rh2-label" for="rh2-ff-parent">Inside</label>'
-        + '<select id="rh2-ff-parent" class="rh2-select" onchange="RH2.libFolderFormField(\'parentId\',this.value)">'
-        + '<option value="">Top level</option>'
-        + parents.map(function (p) {
-          return '<option value="' + esc(p.id) + '"' + (form.parentId === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>';
-        }).join('') + '</select>')
-      + (form.err ? '<p class="rh2-libnote rh2-libnote-warn" role="status">' + esc(form.err) + '</p>' : '')
-      + '<div class="rh2-folderform-actions">'
-      + '<button type="button" class="rh2-btn rh2-btn-primary" ' + (S.lib.busy ? 'disabled' : '') + ' onclick="RH2.libFolderSave()">Save</button>'
-      + '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.libFolderForm(false)">Cancel</button>'
-      + '</div></div>';
-  }
-
-  /** The default screen: folders, then the way out to the flat list (§48, §49). */
-  function renderFolderGrid() {
-    var f = S.lib;
-    if (f.foldersLoading || f.folders === null) {
-      if (f.folders === null && !f.foldersLoading) loadFolders();
-      return '<div class="rh2-folders">' + skel(4, 44) + '</div>';
-    }
-    if (f.foldersErr) {
-      return '<div class="rh2-empty">' + esc(f.foldersErr)
-        + ' <button type="button" class="rh2-btn" onclick="RH2.libReloadFolders()">Retry</button></div>';
-    }
-    if (!f.folders.length) {
-      return '<div class="rh2-empty">'
-        + (isOwner()
-          ? 'No folders yet. Choose <strong>New folder</strong> to make one, then drag documents onto it or use <strong>Upload files</strong>.'
-          : 'No folders yet. Search, or open All Resources to browse everything.')
-        + '</div>' + allResourcesRow();
-    }
-    var owner = isOwner();
-    return '<div class="rh2-folders">'
-      + f.folders.map(function (n) { return folderCard(n, owner); }).join('')
-      + '</div>' + allResourcesRow();
-  }
-
-  function allResourcesRow() {
-    var n = S.lib.totalResources || 0;
-    return '<div class="rh2-allrow">'
-      + '<button type="button" class="rh2-allrow-btn" onclick="RH2.libBrowse(\'all\')">'
-      + '<span class="rh2-allrow-name">All Resources</span>'
-      + '<span class="rh2-folder-count">' + esc(countLabel(n)) + '</span>'
-      + '</button></div>';
-  }
-
-  /**
-   * Subfolders of the open folder, above its own resources.
-   *
-   * Counts come from the folder route with the subfolders themselves. Looking
-   * them up in the folder tree meant a reader who had not passed the grid was
-   * shown "0 resources" on a shelf that was full, and the number changed under
-   * them the moment the tree happened to load.
-   */
-  function renderSubfolders() {
-    var meta = S.lib.folderMeta;
-    if (!meta || !(meta.children || []).length) return '';
-    var owner = isOwner();
-    return '<div class="rh2-folders rh2-folders-sub">'
-      + meta.children.map(function (c) {
-        return folderCard({
-          id: c.id, name: c.name, description: c.description,
-          count: c.count || 0, children: [], parentId: meta.folder.id,
-        }, owner);
-      }).join('') + '</div>';
-  }
-
   var KINDS = [['hosted', 'Documents'], ['external', 'External links'], ['guide', 'Guides']];
 
   /**
-   * One card, optionally with a selection box in front of it.
+   * The Library has two faces.
    *
-   * The card itself is untouched — same markup, same handler, same everything
-   * (§19). Selection is a wrapper the Owner turns on, so a therapist's Library
-   * is exactly the Library it always was.
+   *   browsing   the document library — folder tree, breadcrumbs, list/tiles,
+   *              command bar, recycle bin — drawn by resourcelibrary.js into
+   *              #rhl-root after this render (see render()).
+   *   a list     Saved, All Resources, or any search or filter: the flat card
+   *              list below, which spans the WHOLE library (§21) unless the
+   *              reader deliberately narrows a search back to their folder.
    */
-  function selectableCard(r, backView) {
-    var id = pick(r, 'id');
-    // Right-click is Owner-only, so a therapist keeps the browser's own menu.
-    if (!S.lib.selMode) {
-      if (!isOwner()) return resourceCard(r, backView);
-      return '<div class="rh2-ctxwrap" oncontextmenu="return RH2.libMenu(event,\'resource\',\''
-        + esc(id) + '\',\'' + esc(String(pick(r, 'title') || '').replace(/'/g, '')) + '\')">'
-        + resourceCard(r, backView) + '</div>';
-    }
-    var on = !!S.lib.sel[id];
-    return '<div class="rh2-selwrap' + (on ? ' is-selected' : '') + '">'
-      + '<label class="rh2-selbox">'
-      + '<input type="checkbox"' + (on ? ' checked' : '')
-      + ' onchange="RH2.libToggleSel(\'' + esc(id) + '\')">'
-      + '<span class="rh2-visually-hidden">Select ' + esc(pick(r, 'title')) + '</span>'
-      + '</label>' + resourceCard(r, backView) + '</div>';
-  }
-
   function renderLibrary() {
     var f = S.lib;
     var searching = libSearching(f);
+    if (!f.saved && f.browse !== 'all' && !searching && !f.collection) {
+      return '<div class="rh2-page rh2-library"><div id="rhl-root" class="rhl-root"></div></div>';
+    }
     var inFolder = !!f.folderId;
-    // Saved, All Resources and any search are all "a list of resources".
-    // Only an unqualified browse shows folders.
-    var flat = f.saved || f.browse === 'all' || searching || inFolder;
 
     var title = 'Library';
     if (f.saved) title = 'Saved';
-    else if (f.browse === 'all' && !searching) title = 'All Resources';
-    else if (inFolder && f.folderMeta && !searching) title = f.folderMeta.folder.name;
+    else if (searching) title = 'Search results';
+    else if (f.browse === 'all') title = 'All Resources';
 
-    /* The workspace.
-       Right-click anywhere blank in here offers what can be made here, and —
-       once the reader is inside a folder — the whole surface accepts a dropped
-       file rather than only the strip below the filters. Both are Owner-only,
-       both end in handlers that already existed, and neither is attached
-       outside this element, so a drag across the nav or another tab does
-       nothing. */
-    var ws = isOwner()
-      ? ' oncontextmenu="return RH2.libWorkspaceMenu(event)"'
-        + (inFolder
-          ? ' ondragover="RH2.libWsDragOver(event)" ondragleave="RH2.libWsDragLeave(event)"'
-            + ' ondrop="RH2.libWsDrop(event)"'
-          : '')
-      : '';
-    var out = '<div id="rh2-lib-ws" class="rh2-page rh2-library'
-      + (isOwner() ? ' rh2-ws' : '') + (f.wsDrop ? ' is-dropping' : '') + '"' + ws + '>';
-    if (isOwner() && inFolder) {
-      out += '<div class="rh2-wsdrop" aria-hidden="true"><span class="rh2-wsdrop-face">'
-        + icn('plus', 'doc', 22) + 'Drop files here to upload</span></div>';
-    }
-    out += renderMenu();
+    var out = '<div id="rh2-lib-ws" class="rh2-page rh2-library">';
     out += '<h1 class="rh2-h1">' + esc(title) + '</h1>';
 
-    // Breadcrumbs whenever the reader is anywhere other than the front page.
-    if (!f.saved && (inFolder || f.browse === 'all')) {
-      out += (inFolder ? libCrumbs()
-        : '<nav class="rh2-crumbs" aria-label="Library location">'
-          + '<button type="button" class="rh2-crumb-link" onclick="RH2.libBrowse(\'folders\')">Library</button>'
-          + '<span class="rh2-crumb-sep" aria-hidden="true">›</span>'
-          + '<span class="rh2-crumb-here" aria-current="page">All Resources</span></nav>');
-    }
-    if (inFolder && f.folderMeta && f.folderMeta.folder.description && !searching) {
-      out += '<p class="rh2-folder-lede">' + esc(f.folderMeta.folder.description) + '</p>';
+    if (!f.saved) {
+      var back = inFolder && f.folderMeta && f.folderMeta.folder
+        ? '<button type="button" class="rh2-crumb-link" onclick="RH2.libOpenFolder(\'' + esc(f.folderId) + '\')">'
+          + esc(f.folderMeta.folder.name) + '</button><span class="rh2-crumb-sep" aria-hidden="true">›</span>'
+        : '';
+      out += '<nav class="rh2-crumbs" aria-label="Library location">'
+        + '<button type="button" class="rh2-crumb-link" onclick="RH2.libBrowse(\'folders\')">Library</button>'
+        + '<span class="rh2-crumb-sep" aria-hidden="true">›</span>' + back
+        + '<span class="rh2-crumb-here" aria-current="page">' + esc(title) + '</span></nav>';
     }
 
     // ── search and filters ────────────────────────────────────────────────
-    // The search box is always the first control, and it always searches the
-    // whole library. A reader inside a folder is offered the narrower search
-    // rather than given it (§21).
+    // The search box always searches the whole library. A reader who started
+    // inside a folder is offered the narrower search rather than given it (§21).
     out += '<div class="rh2-filters">'
       + '<input type="search" id="rh2-lib-q" class="rh2-search" '
       + 'placeholder="Search all resources..." aria-label="Search all resources" value="' + esc(f.q) + '" '
       + 'oninput="RH2.libInput(this.value)">';
 
-    if (flat && !f.saved) {
+    if (!f.saved) {
       out += sel('rh2-f-kind', 'All kinds', KINDS, f.kind, "RH2.libFilter('kind',this.value)")
         + sel('rh2-f-type', 'All types', CONTENT_TYPES, f.type, "RH2.libFilter('type',this.value)")
         + sel('rh2-f-topic', 'All topics', (S.topics || []).map(function (t) { return [t.id, t.name]; }), f.topic, "RH2.libFilter('topic',this.value)")
@@ -1975,37 +1279,6 @@
         + '</p>';
     }
 
-    out += libOwnerBar();
-    out += uploadPanel();
-    out += libFolderDialog();
-    out += renameDialog();
-    if (f.selMode) {
-      out += libSelCount()
-        ? (S.lib.moveOpen ? libMovePanel()
-          : '<div class="rh2-movebar"><span class="rh2-movebar-count">' + esc(countLabel(libSelCount())) + ' selected</span>'
-            + '<button type="button" class="rh2-btn rh2-btn-primary" onclick="RH2.libMoveOpen(true)">Move to folder</button>'
-            + '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.libSelectMode(false)">Cancel</button></div>')
-        : '<p class="rh2-libnote" role="status">Tick the resources you want to move.</p>';
-    }
-
-    // ── the folder front page ─────────────────────────────────────────────
-    if (!flat) return out + renderFolderGrid() + '</div>';
-
-    // ── a list of resources ───────────────────────────────────────────────
-    if (inFolder && !searching) out += renderSubfolders();
-    /* The strip stays as the resting explanation — what may be dropped, and
-       the way in for anyone not dragging anything. It no longer carries its
-       own drag handlers: the workspace around it does, so there is one drop
-       state instead of two competing ones, and no flicker as the pointer
-       crosses the strip's edge. Its highlight comes from the workspace class
-       in CSS. */
-    if (inFolder && isOwner()) {
-      out += '<div class="rh2-dropzone">'
-        + 'Drop files here, or <button type="button" class="rh2-linkbtn" onclick="RH2.libPickFiles(\''
-        + esc(f.folderId) + '\')">choose files</button> — PDF, Word, Excel, PowerPoint or images'
-        + '</div>';
-    }
-
     if (f.loading || f.rows === null) {
       out += '<div class="rh2-grid">' + skelCards(8) + '</div>';
       if (f.rows === null && !f.loading) loadLibrary();
@@ -2026,25 +1299,15 @@
           + '<div class="rh2-grid">' + tools.map(toolCard).join('') + '</div></div>';
       }
       if (f.saved) return out + '<div class="rh2-empty">Save resources you use often and they will appear here.</div></div>';
-      if (inFolder && !searching) {
-        return out + '<div class="rh2-empty">Nothing is filed here yet.'
-          + (isOwner() ? ' Select resources elsewhere in the Library and move them in.' : '') + '</div></div>';
-      }
       return out + '<div class="rh2-empty">No resources match. Try clearing a filter, or tell us what is missing via feedback on any related resource.</div></div>';
     }
 
     /* BROWSING STATES THE SIZE OF THE SHELF; SEARCHING STATES THE HITS.
-       A page is 48 cards, and counting them made a folder of 451 announce
-       "48+ resources" one line below the card that had just said 451 — then a
-       third number as soon as Load more ran. Whenever the reader is browsing
-       a known set, the tally is that set's server count: the folder's, sent
-       with the folder, or the library's, sent with the tree. A search or a
-       filter is a different question — how many matched — and keeps counting
-       what came back. */
+       A page is 48 cards. Browsing All Resources states the library's size
+       from the same tree read the Library uses; a search or a filter is a
+       different question — how many matched — and counts what came back. */
     var known = null;
-    if (inFolder && !searching && f.folderMeta && f.folderMeta.folder
-      && typeof f.folderMeta.folder.count === 'number') known = f.folderMeta.folder.count;
-    else if (!inFolder && !searching && !f.saved && !f.collection
+    if (!inFolder && !searching && !f.saved && !f.collection
       && f.browse === 'all' && typeof f.totalResources === 'number') known = f.totalResources;
 
     var tally = known !== null ? countLabel(known)
@@ -2053,7 +1316,7 @@
     out += '<p class="rh2-count" role="status">' + esc(tally) + '</p>';
     out += '<div class="rh2-grid">'
       + tools.map(toolCard).join('')
-      + f.rows.map(function (r) { return selectableCard(r, backView); }).join('') + '</div>';
+      + f.rows.map(function (r) { return resourceCard(r, backView); }).join('') + '</div>';
     if (f.hasMore) {
       out += '<div class="rh2-loadmore"><button type="button" class="rh2-btn" '
         + (f.loadingMore ? 'disabled' : '') + ' onclick="RH2.libMore()">'
@@ -2094,7 +1357,7 @@
     render();
     var d = await api('/api/rh2/resources/' + encodeURIComponent(id));
     S.detail.loading = false;
-    S.detail.data = d.ok ? d : { ok: false, error: d.error };
+    S.detail.data = d.ok ? d : { ok: false, error: d.error, status: d.status };
     render();
     loadDetailFiles(id);
   }
@@ -2299,7 +1562,7 @@
     for (var i = 0; i < files.length; i++) if (files[i].id === fileId) f = files[i];
     if (!f || !f.regenerateUrl) return;
     var d = await api(f.regenerateUrl, { method: 'POST' });
-    if (!d.ok) { toast('Preview rebuild failed', d.error || ''); return; }
+    if (!d.ok) { toast('Preview rebuild failed', d.error || '', 'warn'); return; }
     toast('Preview rebuilt', (d.results || []).map(function (r) { return r.kind + ': ' + r.outcome; }).join(', '));
     if (S.detail && S.detail.id) loadDetailFiles(S.detail.id);
   }
@@ -2381,10 +1644,19 @@
 
   function renderDetail() {
     var st = S.detail;
+    // A small "← Back" link on the left, not a full-width button (Oct 2026).
     var out = '<div class="rh2-page">' +
-      '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.nav(\'' + esc(st.backView === 'detail' ? 'library' : st.backView) + '\')">Back</button>';
+      '<button type="button" class="rh2-backlink" onclick="RH2.nav(\'' + esc(st.backView === 'detail' ? 'library' : st.backView) + '\')">&larr; Back</button>';
     if (st.loading || !st.data) return out + '<div class="rh2-card" style="margin-top:12px;">' + skel(4, 40) + '</div></div>';
-    if (!st.data.ok) return out + '<div class="rh2-empty">' + esc(st.data.error || 'This resource could not be loaded.') + '</div></div>';
+    // A document deleted from the Library (or withdrawn) answers 404. Said
+    // plainly, because a learner following an induction link lands here.
+    if (!st.data.ok) {
+      return out + '<div class="rh2-empty" role="status">'
+        + (st.data.status === 404
+          ? '<strong>This resource was removed.</strong> It is no longer in the Library. If you need it, ask the practice owner or an admin.'
+          : esc(st.data.error || 'This resource could not be loaded.'))
+        + '</div></div>';
+    }
 
     var d = st.data, r = detailRes();
     var authority = pick(r, 'authority_level') || 'internal';
@@ -2466,22 +1738,16 @@
     else if (!external && !(st.files || []).length) out += '<p class="rh2-quiet">No content yet.</p>';
     out += '</div>';
 
-    // Info panel
-    out += '<aside class="rh2-info" aria-label="Resource information">' +
-      kvRow('Owner', esc(pick(r, 'content_owner_name') || pick(r, 'owner_name') || '')) +
-      kvRow('Version', esc(version)) +
-      kvRow('Last reviewed', esc(fmtDate(pick(r, 'last_reviewed_at')))) +
-      kvRow('Next review', esc(fmtDate(pick(r, 'review_due_at') || pick(r, 'next_review_at')))) +
-      (external ? kvRow('Official source', '<a href="' + esc(extUrl) + '" target="_blank" rel="noopener noreferrer">Check current source</a>') : '') +
-      kvRow('Source', esc([pick(r, 'source_publisher'), pick(r, 'source_title')].filter(Boolean).join(' — '))) +
-      kvRow('Source verified', esc(fmtDate(pick(r, 'source_verified_at'))));
+    // The document page is the document: Preview and Download (the hero
+    // above). Version, source, owner and review dates, the Files list,
+    // Governance and Feedback were duplication on this page and are gone
+    // (owner decision, Oct 2026); governance is managed in the Library.
     if (regulatory) {
       out += '<p class="rh2-disclaimer">This summary is provided for convenience. The official source remains the authoritative version — always check it for current requirements.</p>';
     }
-    out += '</aside>';
 
-    out += renderDetailFiles();
-    out += renderGovernance(r);
+    // Files list only when there is no single main file to preview/download.
+    if (!primaryFile()) out += renderDetailFiles();
 
     // Quiz
     var quiz = pick(d, 'quiz');
@@ -2494,45 +1760,8 @@
         related.map(function (rr) { return homeResRow(rr); }).join('') + '</section>';
     }
 
-    // Feedback
-    if (canWrite()) {
-      out += '<section class="rh2-card" aria-labelledby="rh2-h-fb"><h2 id="rh2-h-fb">Feedback</h2>' +
-        '<p class="rh2-quiet">Do not include participant-identifying information in Resource Hub feedback.</p>';
-      if (st.fbDone) out += '<p class="rh2-quiet">Thanks — your feedback has been recorded.</p>';
-      else {
-        out += '<div class="rh2-fb-row">' + [['helpful', 'Helpful'], ['needs_update', 'Needs updating'], ['missing', 'Something missing']].map(function (k) {
-          return '<button type="button" class="rh2-btn' + (st.fbKind === k[0] ? ' rh2-btn-primary' : '') + '" aria-pressed="' + (st.fbKind === k[0]) + '" onclick="RH2.fbSelect(\'' + k[0] + '\')">' + k[1] + '</button>';
-        }).join('') + '</div>';
-        if (st.fbKind) {
-          out += '<label class="rh2-lbl" for="rh2-fb-comment">Comment (optional)</label>' +
-            '<textarea id="rh2-fb-comment" class="rh2-input" rows="2" maxlength="1000"></textarea>' +
-            '<button type="button" class="rh2-btn rh2-btn-primary" style="margin-top:8px;" onclick="RH2.fbSubmit()">Send feedback</button>';
-          // Support bridge: content problems can become a tracked ticket.
-          // Guarded so the hub keeps working if the support module is absent.
-          if ((st.fbKind === 'needs_update' || st.fbKind === 'missing') &&
-              typeof window.OpalSupport !== 'undefined' && window.OpalSupport.openReport) {
-            out += '<p class="rh2-quiet" style="margin-top:8px;">Needs a fix rather than a note? ' +
-              '<a href="#" onclick="RH2.raiseTicket();return false;">Raise a support ticket</a></p>';
-          }
-        }
-      }
-      out += '</section>';
-    }
-
-    // Version history
-    var versions = pick(d, 'versions') || [];
-    if (versions.length) {
-      out += '<section class="rh2-card"><button type="button" class="rh2-collapse" aria-expanded="' + st.showVersions + '" onclick="RH2.toggleVersions()">Version history (' + versions.length + ')</button>';
-      if (st.showVersions) {
-        out += versions.map(function (v) {
-          return '<div class="rh2-ver"><span class="rh2-ver-no">v' + esc(pick(v, 'version')) + '</span>' +
-            '<span class="rh2-ver-date">' + esc(fmtDate(pick(v, 'created_at'))) + '</span>' +
-            '<span class="rh2-chip">' + esc(pick(v, 'change_kind') || 'minor') + '</span>' +
-            (pick(v, 'change_note') ? '<span class="rh2-row-sub">' + esc(pick(v, 'change_note')) + '</span>' : '') + '</div>';
-        }).join('');
-      }
-      out += '</section>';
-    }
+    // Feedback and version history were removed from the document page
+    // (owner decision, Oct 2026). Versions live in the Library's "…" menu.
 
     return out + '</article></div>';
   }
@@ -2596,7 +1825,7 @@
     us.favourited = on; // optimistic; reverted on failure
     render();
     var d = await api('/api/rh2/resources/' + encodeURIComponent(id) + '/favourite', { method: on ? 'POST' : 'DELETE' });
-    if (!d.ok) { us.favourited = !on; render(); toast('Could not update', d.error || 'Please try again.'); return; }
+    if (!d.ok) { us.favourited = !on; render(); toast('Could not update', d.error || 'Please try again.', 'warn'); return; }
     registerToggleUndo(on ? 'Favourite added' : 'Favourite removed', id, 'favourite', on, 'favourited');
   }
 
@@ -2608,7 +1837,7 @@
     us.completed = on; // optimistic; reverted on failure
     render();
     var d = await api('/api/rh2/resources/' + encodeURIComponent(id) + '/complete', { method: on ? 'POST' : 'DELETE' });
-    if (!d.ok) { us.completed = !on; render(); toast('Could not update', d.error || 'Please try again.'); return; }
+    if (!d.ok) { us.completed = !on; render(); toast('Could not update', d.error || 'Please try again.', 'warn'); return; }
     registerToggleUndo(on ? 'Marked complete' : 'Marked incomplete', id, 'complete', on, 'completed');
   }
 
@@ -2623,7 +1852,7 @@
       // client never infers acknowledgement state.
       await openDetail(st.id, st.backView);
     } else {
-      toast('Could not acknowledge', d.error || 'Please try again.');
+      toast('Could not acknowledge', d.error || 'Please try again.', 'warn');
       render();
     }
   }
@@ -2636,7 +1865,7 @@
       method: 'POST', body: { kind: st.fbKind, comment: comment.trim() || undefined },
     });
     if (d.ok) { st.fbDone = true; render(); }
-    else toast('Could not send feedback', d.error || 'Please try again.');
+    else toast('Could not send feedback', d.error || 'Please try again.', 'warn');
   }
 
   function toggleVersions() { S.detail.showVersions = !S.detail.showVersions; render(); }
@@ -2661,14 +1890,14 @@
     var answers = [];
     for (var i = 0; i < qs.length; i++) {
       var checked = doc.querySelector('input[name="rh2-q' + i + '"]:checked');
-      if (!checked) { toast('Not finished', 'Answer every question before submitting.'); return; }
+      if (!checked) { toast('Not finished', 'Answer every question before submitting.', 'warn'); return; }
       answers.push(Number(checked.value));
     }
     var d = await api('/api/rh2/resources/' + encodeURIComponent(st.id) + '/quiz-attempt', {
       method: 'POST', body: { answers: answers },
     });
     if (d.ok) { st.quizResult = { score: pick(d, 'score'), total: pick(d, 'total'), passed: !!pick(d, 'passed') }; render(); }
-    else toast('Could not submit', d.error || 'Please try again.');
+    else toast('Could not submit', d.error || 'Please try again.', 'warn');
   }
   function quizRetry() { S.detail.quizResult = null; render(); }
 
@@ -2826,10 +2055,10 @@
       interactiveHours: Number(val('rh2-cpd-int') || 0),
       reflection: val('rh2-cpd-reflection').trim() || undefined,
     };
-    if (!body.activityDate || !body.activity) { toast('Missing details', 'A date and activity are required.'); return; }
+    if (!body.activityDate || !body.activity) { toast('Missing details', 'A date and activity are required.', 'warn'); return; }
     var d = await api('/api/rh2/cpd', { method: 'POST', body: body });
     if (d.ok) { S.learning.cpdOpen = false; toast('CPD entry added', 'Your CPD record has been updated.'); loadLearning(); }
-    else toast('Could not save', d.error || 'Please try again.');
+    else toast('Could not save', d.error || 'Please try again.', 'warn');
   }
 
   // ── ADMIN ─────────────────────────────────────────────────────────────────
@@ -3858,7 +3087,7 @@
     if (rights) body.rightsStatus = rights;
 
     var d = await api('/api/rh2/admin/source-review/' + encodeURIComponent(id), { method: 'POST', body: body });
-    if (!d.ok) { toast('Not recorded', d.error || 'Please try again.'); return; }
+    if (!d.ok) { toast('Not recorded', d.error || 'Please try again.', 'warn'); return; }
     toast('Recorded', d.note || 'Decision recorded.');
     loadSourceReview();
     loadClinicalVocabulary();
@@ -4192,7 +3421,7 @@
       body.externalUrl = val('rh2-form-srcurl').trim() || undefined;
       body.sourceEffectiveDate = val('rh2-form-srcdate') || undefined;
     }
-    if (!body.title) { toast('Missing title', 'A title is required.'); return; }
+    if (!body.title) { toast('Missing title', 'A title is required.', 'warn'); return; }
     if (editing && pick(r, 'status') === 'approved') {
       var kindEl = doc.querySelector('input[name="rh2-form-kind"]:checked');
       body.changeKind = kindEl ? kindEl.value : 'minor';
@@ -4201,7 +3430,7 @@
     var d = editing
       ? await api('/api/rh2/resources/' + encodeURIComponent(pick(r, 'id')), { method: 'PATCH', body: body })
       : await api('/api/rh2/resources', { method: 'POST', body: body });
-    if (!d.ok) { toast('Could not save', d.error || 'Please try again.'); return; }
+    if (!d.ok) { toast('Could not save', d.error || 'Please try again.', 'warn'); return; }
     var id = pick(r, 'id') || pick(d.resource || d, 'id');
     if (then === 'submit' && id) await api('/api/rh2/resources/' + encodeURIComponent(id) + '/submit', { method: 'POST' });
     if (then === 'approve' && id) await api('/api/rh2/resources/' + encodeURIComponent(id) + '/approve', { method: 'POST' });
@@ -4235,8 +3464,12 @@
   }
 
   async function adminAction(id, action) {
+    // Archiving withdraws a live document from every reader in one click, so
+    // it asks first. Submit and approve move a record forward and do not.
+    if (action === 'archive' && typeof global.portalConfirm === 'function'
+      && !await global.portalConfirm('Archive this resource? Staff will no longer see it. An owner can return it to review later.', { danger: true })) return;
     var d = await api('/api/rh2/resources/' + encodeURIComponent(id) + '/' + action, { method: 'POST' });
-    if (!d.ok) { toast('Could not ' + action, d.error || 'Please try again.'); return; }
+    if (!d.ok) { toast('Could not ' + action, d.error || 'Please try again.', 'warn'); return; }
     toast('Done', action === 'approve' ? 'Resource approved. It remains unpublished.' : action === 'submit' ? 'Submitted for review.' : 'Archived.');
     loadAdminContent();
   }
@@ -4266,12 +3499,12 @@
   async function sourcesCheck() {
     toast('Checking sources', 'This can take a moment.');
     var d = await api('/api/rh2/sources/check-now', { method: 'POST' });
-    if (!d.ok) toast('Check failed', d.error || 'Please try again.');
+    if (!d.ok) toast('Check failed', d.error || 'Please try again.', 'warn');
     loadAdminSources();
   }
   async function sourceVerify(id) {
     var d = await api('/api/rh2/sources/' + encodeURIComponent(id) + '/verify', { method: 'POST' });
-    if (!d.ok) toast('Could not verify', d.error || 'Please try again.');
+    if (!d.ok) toast('Could not verify', d.error || 'Please try again.', 'warn');
     else toast('Verified', 'Source marked as verified today.');
     loadAdminSources();
   }
@@ -4352,11 +3585,11 @@
       registrationUrl: val('rh2-pd-url').trim() || undefined,
       description: val('rh2-pd-desc').trim() || undefined,
     };
-    if (!body.title) { toast('Missing title', 'A title is required.'); return; }
+    if (!body.title) { toast('Missing title', 'A title is required.', 'warn'); return; }
     var d = pick(e, 'id')
       ? await api('/api/rh2/pd/' + encodeURIComponent(pick(e, 'id')), { method: 'PATCH', body: body })
       : await api('/api/rh2/pd', { method: 'POST', body: body });
-    if (!d.ok) { toast('Could not save', d.error || 'Please try again.'); return; }
+    if (!d.ok) { toast('Could not save', d.error || 'Please try again.', 'warn'); return; }
     S.admin.pdEditing = null;
     toast('Saved', 'PD event saved.');
     loadAdminPd();
@@ -4407,12 +3640,12 @@
       return;
     }
     var d = await api('/api/rh2/quick-links', { method: 'POST', body: { label: label, url: url } });
-    if (!d.ok) { toast('Could not save', d.error || 'Please try again.'); return; }
+    if (!d.ok) { toast('Could not save', d.error || 'Please try again.', 'warn'); return; }
     loadAdminLinks();
   }
   async function qlToggle(id, on) {
     var d = await api('/api/rh2/quick-links/' + encodeURIComponent(id), { method: 'PATCH', body: { isActive: !!on } });
-    if (!d.ok) toast('Could not update', d.error || 'Please try again.');
+    if (!d.ok) toast('Could not update', d.error || 'Please try again.', 'warn');
     loadAdminLinks();
   }
 
@@ -4560,7 +3793,7 @@
     if (a.status === 'completed') return '<span class="rh2-chip rh2-chip-ok">Completed</span>';
     if (a.status === 'cancelled') return '<span class="rh2-chip rh2-chip-quiet">Cancelled</span>';
     if (a.overdue) return '<span class="rh2-chip rh2-chip-warn">Overdue</span>';
-    if (a.status === 'in_progress') return '<span class="rh2-chip">In progress</span>';
+    if (a.status === 'in_progress') return '<span class="rh2-chip rh2-chip-doing">In progress</span>';
     return '<span class="rh2-chip rh2-chip-quiet">Not started</span>';
   }
 
@@ -4627,16 +3860,12 @@
       return '<section class="rh2-card" aria-labelledby="rh2-h-myl"><h2 id="rh2-h-myl">Assigned learning</h2>' +
         '<div class="rh2-empty">You’re all up to date — no outstanding learning has been assigned to you.</div></section>';
     }
-    var todo = rows.filter(function (a) { return a.status === 'assigned'; });
-    var doing = rows.filter(function (a) { return a.status === 'in_progress'; });
-    var doneRows = rows.filter(function (a) { return a.status === 'completed'; });
-    var group = function (label, list) {
-      if (!list.length) return '';
-      return '<h3 class="rh2-learn-group">' + label + '</h3>' +
-        '<div class="rh2-learn-cards">' + list.map(myAssignmentCard).join('') + '</div>';
-    };
+    // One list, in the order the server gives it (active first, then by due
+    // date). Starting an induction used to move its card into an "In
+    // progress" group above the rest — it jumped. Now the card stays where
+    // it was and only its status chip changes colour.
     return '<section class="rh2-card" aria-labelledby="rh2-h-myl"><h2 id="rh2-h-myl">Assigned learning</h2>' +
-      group('In progress', doing) + group('To do', todo) + group('Completed', doneRows) +
+      '<div class="rh2-learn-cards">' + rows.map(myAssignmentCard).join('') + '</div>' +
     '</section>';
   }
 
@@ -4665,25 +3894,11 @@
     return 'edit';
   }
 
-  /** The state object that owns the step cursor for the active mode. */
-  function indState(mode) { return (mode || indMode()) === 'edit' ? S.la.editor : S.assignment; }
-
+  /** The sections a mode reads: the editor's draft, else the assignment's content. */
   function indSections(mode) {
     if ((mode || indMode()) === 'edit') return (S.la.editor && S.la.editor.sections) || [];
     var d = S.assignment && S.assignment.data;
     return (d && d.content && d.content.sections) || [];
-  }
-
-  /** Overview (edit only) + one screen per section + the closing screen. */
-  function indStepCount(sections) { return (sections ? sections.length : 0) + 2; }
-
-  /** The first step a mode can stand on: readers have no overview to stand on. */
-  function indFirstStep(mode) { return (mode || indMode()) === 'edit' ? 0 : 1; }
-
-  function indStep(mode, sections) {
-    var st = indState(mode);
-    if (!st) return indFirstStep(mode);
-    return Math.max(indFirstStep(mode), Math.min(indStepCount(sections) - 1, Number(st.step) || 0));
   }
 
   /** A step change is a page change: start it at the top, not mid-paragraph. */
@@ -4694,86 +3909,13 @@
     } catch (e) { /* rendering must never depend on scrolling */ }
   }
 
-  function indGo(delta) {
-    var mode = indMode();
-    var st = indState(mode);
-    if (!st) return;
-    var n = indStepCount(indSections(mode));
-    var first = indFirstStep(mode);
-    var from = Math.max(first, Math.min(n - 1, Number(st.step) || 0));
-    var to = Math.max(first, Math.min(n - 1, from + Number(delta || 0)));
-    st.step = to;
-    if (st.choice) st.choice = null;
-    // Reading past a section IS doing it: one Next forward records the
-    // section's passive readings and tasks. Arriving at the closing screen
-    // never records anything — completing is that screen's own deliberate act.
-    if (mode === 'learner' && to === from + 1 && to <= indSections(mode).length) {
-      alAutoSection(from);
-    }
-    indScrollTop();
-    render();
-  }
-
-  function indJump(i) {
-    var mode = indMode();
-    var st = indState(mode);
-    if (!st) return;
-    st.step = Math.max(indFirstStep(mode), Math.min(indStepCount(indSections(mode)) - 1, Number(i) || 0));
-    if (st.choice) st.choice = null;
-    indScrollTop();
-    render();
-  }
-
-  function indStepLabel(step, secCount, mode) {
-    if (step === 0) return 'Overview';
-    if (step > secCount) return mode === 'edit' ? 'Finish' : 'Complete';
-    return 'Section ' + step + ' of ' + secCount;
-  }
-
-  /** The rail: where the reader is, and every step they may jump to. */
-  function indRail(mode, step, sections) {
-    var last = sections.length + 1;
-    var entries = mode === 'edit' ? [{ i: 0, no: '&bull;', label: 'Overview' }] : [];
-    sections.forEach(function (s, i) {
-      entries.push({ i: i + 1, no: String(i + 1), label: String((s && s.title) || ('Section ' + (i + 1))) });
-    });
-    entries.push({ i: last, no: '&#10003;', label: mode === 'edit' ? 'Finish' : 'Complete' });
-    return '<ol class="rh2-ind-rail">' + entries.map(function (e) {
-      return '<li class="rh2-ind-railitem"><button type="button" class="rh2-ind-railbtn' +
-        (e.i === step ? ' is-on' : '') + (e.i < step ? ' is-past' : '') + '"' +
-        (e.i === step ? ' aria-current="step"' : '') +
-        ' onclick="RH2.indJump(' + e.i + ')">' +
-        '<span class="rh2-ind-railno" aria-hidden="true">' + e.no + '</span>' +
-        '<span class="rh2-ind-raillbl">' + esc(e.label) + '</span></button></li>';
-    }).join('') + '</ol>';
-  }
-
-  /** Back / where-am-I / Next. The same control in all three modes. */
-  function indNav(mode, step, secCount) {
-    var last = secCount + 1;
-    // A reader's Back always goes somewhere: from the first section it leaves
-    // the induction the way it was entered. Only the editor's settings step
-    // has nothing before it.
-    var backOut = mode !== 'edit' && step <= indFirstStep(mode);
-    var backClick = backOut ? 'RH2.alBack()' : 'RH2.indGo(-1)';
-    return '<nav class="rh2-ind-nav" aria-label="Induction navigation">' +
-      '<button type="button" class="rh2-btn rh2-ind-back" ' +
-        (mode === 'edit' ? (step === 0 ? 'disabled ' : '') : '') +
-        'onclick="' + backClick + '">&larr; Back</button>' +
-      '<span class="rh2-ind-count" role="status" aria-live="polite">' +
-        esc(indStepLabel(step, secCount, mode)) + '</span>' +
-      '<button type="button" class="rh2-btn rh2-btn-primary rh2-ind-next" ' + (step === last ? 'disabled ' : '') +
-        'onclick="RH2.indGo(1)">Next &rarr;</button>' +
-    '</nav>';
-  }
-
   /**
    * The head every mode shares: what this induction is, where the reader is in
    * it, and — learner only — how much of it is done. In edit mode the title IS
    * the input: a heading you type straight into is the whole point of opening
    * the learner's own screen to edit rather than a form beside it.
    */
-  function indHeader(mode, meta, sections, step) {
+  function indHeader(mode, meta) {
     var title = mode === 'edit'
       ? '<input class="rh2-input rh2-ind-title-in" id="la-ed-title" value="' + esc(meta.title || '') + '"' +
         ' placeholder="Learning title" aria-label="Learning title" oninput="RH2.laMeta(\'title\',this.value)">'
@@ -4785,16 +3927,7 @@
           '<div class="rh2-row-sub">' + meta.progress.done + ' of ' + meta.progress.total +
             ' required modules &middot; ' + meta.progress.percent + '%</div>'
         : '') +
-      indRail(mode, step, sections) +
     '</header>';
-  }
-
-  /** A section row in a contents list — used by every mode's overview. */
-  function indTocRow(title, sub, stepIndex, no) {
-    return '<li><button type="button" class="rh2-ind-tocbtn" onclick="RH2.indJump(' + stepIndex + ')">' +
-      '<span class="rh2-ind-item-no">' + no + '</span>' +
-      '<span class="rh2-row-main"><span class="rh2-row-title">' + esc(title) + '</span>' +
-      '<span class="rh2-row-sub">' + esc(sub) + '</span></span></button></li>';
   }
 
   // ── Employee: assigned learning, and the Owner's read-only twin ────────────
@@ -4810,27 +3943,69 @@
     return req.length ? req : all;
   }
 
-  /** Where an in-progress reader left off: the first section still owing work. */
-  function alResumeStep(sections) {
-    var counted = alCountedItems(sections);
-    for (var i = 0; i < counted.length; i++) {
-      if (!alItemDone(counted[i].item.key)) return counted[i].section;
+  /**
+   * Sections that unlock in order (content.sequential): the index of the
+   * furthest section the reader may open. Mirrors the server's
+   * openSectionLimit, which is what actually refuses a locked item — this
+   * only decides what to draw. Non-sequential content opens everything.
+   */
+  function alOpenLimit(content) {
+    var sections = (content && content.sections) || [];
+    if (!(content && content.sequential)) return sections.length;
+    var counted = {};
+    alCountedItems(sections).forEach(function (e) { counted[e.item.key] = true; });
+    for (var i = 0; i < sections.length; i++) {
+      var pending = (sections[i].items || []).some(function (it) { return counted[it.key] && !alItemDone(it.key); });
+      if (pending) return i;
     }
-    return (sections || []).length || 1;
+    return sections.length;
+  }
+
+  /** What still stands between the reader and the next section: the counted
+   *  items not yet done, split into what Continue may record for them
+   *  (readings, plain tasks, resources) and what only they can do
+   *  (a walkthrough to finish, a knowledge check, a sign-off). */
+  function alSectionOwed(sections, si) {
+    var counted = {};
+    alCountedItems(sections).forEach(function (e) { counted[e.item.key] = true; });
+    var owed = ((sections[si] && sections[si].items) || []).filter(function (it) {
+      return counted[it.key] && !alItemDone(it.key);
+    });
+    var blocking = owed.filter(function (it) {
+      return it.type === 'quiz' || it.type === 'acknowledgement' || (it.type === 'task' && !!alWalkModule(it));
+    });
+    return { owed: owed, blocking: blocking, sweep: owed.filter(function (it) { return blocking.indexOf(it) === -1; }) };
+  }
+
+  /** Close the open section: record its readings and plain tasks, then bring
+   *  the newly unlocked section into view. */
+  async function alContinue(si) {
+    var st = S.assignment;
+    if (!st || !st.data || st.busy) return;
+    var sections = indSections(indMode());
+    var o = alSectionOwed(sections, si);
+    if (o.blocking.length) return;
+    for (var i = 0; i < o.sweep.length; i++) {
+      var d = await alComplete(o.sweep[i].key, {}, { stay: true });
+      if (!d) return;
+    }
+    render();
+    try {
+      var next = global.document.getElementById('rh2-sec-' + (si + 1));
+      if (next && next.scrollIntoView) next.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    } catch (e) { /* scrolling is a courtesy */ }
   }
 
   async function openAssignment(id) {
     // Re-entering the induction that is already open — back from a resource,
-    // back from a walkthrough, a history restore — keeps the reader's place.
-    // A fresh open starts on the first section and may ask continue-or-restart.
+    // back from a walkthrough, a history restore — keeps its loaded data.
     var sameId = !!(S.assignment && !S.assignment.preview &&
       S.assignment.id === String(id || '') && S.assignment.data);
     S.assignment = {
       id: String(id || ''), data: sameId ? S.assignment.data : null,
       loading: !sameId, err: '', backView: 'learning',
-      step: sameId ? S.assignment.step : 1,
       quizAnswers: sameId ? S.assignment.quizAnswers : {}, quizResult: null, ackArmed: false,
-      busy: false, preview: false, previewDone: {}, celebrate: false, choice: null,
+      busy: false, preview: false, previewDone: {}, celebrate: false,
     };
     S.view = 'assignment';
     render();
@@ -4849,10 +4024,6 @@
     // A previously started induction asks ONCE: continue where you left off,
     // or restart from the beginning. Never on re-entry, never for a fresh
     // start, never for a completed one being revisited.
-    if (!sameId && d.assignment && d.assignment.status === 'in_progress') {
-      var resume = alResumeStep((d.content && d.content.sections) || []);
-      if (resume > 1) S.assignment.choice = { resume: resume };
-    }
     // Opening an untouched assignment starts it — deliberate, visible in the
     // owner's dashboard as In progress from the first real look.
     if (d.assignment && d.assignment.status === 'assigned') {
@@ -4865,17 +4036,6 @@
           loadMyLearning();
         });
     }
-    render();
-  }
-
-  /** The continue-or-restart answer. Restart replays from the first section —
-   *  it navigates; it never touches or resets the recorded progress. */
-  function alChoice(which) {
-    var st = S.assignment;
-    if (!st || !st.choice) return;
-    st.step = which === 'continue' ? st.choice.resume : 1;
-    st.choice = null;
-    indScrollTop();
     render();
   }
 
@@ -4898,11 +4058,10 @@
       // the Admin > Learning tab.
       id: null, data: null, loading: true, err: '',
       backView: again ? S.assignment.backView : (S.view === 'learning' ? 'learning' : 'admin'),
-      step: again ? S.assignment.step : 1,
       // Un-submitted quiz picks survive a detour, exactly as the learner's do.
       quizAnswers: again ? S.assignment.quizAnswers : {}, quizResult: null, ackArmed: false,
       busy: false, preview: true, previewWfId: String(wfId || ''),
-      previewDone: again ? S.assignment.previewDone : {}, celebrate: false, choice: null,
+      previewDone: again ? S.assignment.previewDone : {}, celebrate: false,
     };
     S.view = 'assignment';
     render();
@@ -4963,7 +4122,7 @@
       st.err = '';
       // Background recording (reading past a section) fails silently — the
       // closing screen's own completion still covers whatever was missed.
-      if (!(opts && opts.quiet)) alert(d.error || 'Saving your progress failed — please try again.');
+      if (!(opts && opts.quiet)) portalAlert(d.error || 'Saving your progress failed — please try again.');
       render();
       return null;
     }
@@ -4971,44 +4130,11 @@
       if (st.data.completed_items) st.data.completed_items[key] = new Date().toISOString();
       if (d.assignment) st.data.assignment = d.assignment;
       st.ackArmed = false;
-      if (d.assignment_completed && !(opts && opts.stay)) {
-        st.celebrate = true;
-        // Finishing the last required step earns the closing screen rather
-        // than leaving the reader on a section that has nothing left in it.
-        st.step = indStepCount(indSections('learner')) - 1;
-      }
+      if (d.assignment_completed && !(opts && opts.stay)) st.celebrate = true;
       loadMyLearning();
     }
     render();
     return d;
-  }
-
-  /**
-   * Reading past a section records its passive items — readings and tasks. No
-   * button asked for this; the reading itself was the work. Resources record
-   * when they are opened, walkthroughs when they finish, and acknowledgements
-   * and knowledge checks only ever through their own interactions.
-   */
-  function alAutoSection(sectionStep) {
-    var st = S.assignment;
-    if (!st || st.preview || !st.data) return;
-    var a = st.data.assignment;
-    if (!a || a.status === 'completed') return;
-    var s = (indSections('learner') || [])[sectionStep - 1];
-    if (!s) return;
-    var todo = (s.items || []).filter(function (it) {
-      // A task that carries a walkthrough records like a resource — when its
-      // walkthrough finishes, or at the deliberate closing sweep — never by
-      // merely paging past it.
-      return (it.type === 'content' || it.type === 'task') && !it.walkthrough_key && !alItemDone(it.key);
-    });
-    if (!todo.length) return;
-    (async function () {
-      for (var i = 0; i < todo.length; i++) {
-        var d = await alComplete(todo[i].key, {}, { quiet: true, stay: true });
-        if (!d) break;
-      }
-    })();
   }
 
   /**
@@ -5035,6 +4161,39 @@
     render();
   }
 
+  /**
+   * The learner's own reset. The server clears every recorded item on this
+   * assignment and zeroes the counters; it stays theirs and stays In progress.
+   * Deliberate and confirmed — it is the one action here that undoes work.
+   */
+  async function alRestart() {
+    var st = S.assignment;
+    if (!st || st.preview || !st.data || st.busy) return;
+    var a = st.data.assignment;
+    if (!a || a.status !== 'in_progress') return;
+    if (!await portalConfirm('Restart this induction? Everything you have ticked off in it is cleared and you start again from the top.')) return;
+    st.busy = true;
+    render();
+    var d = await api('/api/learning/my/' + encodeURIComponent(st.id) + '/restart', { method: 'POST' });
+    st.busy = false;
+    if (!d.ok) { portalAlert(d.error || 'The induction could not be restarted.'); return render(); }
+    st.data = { assignment: d.assignment, content: d.content, completed_items: {} };
+    st.quizAnswers = {};
+    st.quizResult = null;
+    st.ackArmed = false;
+    loadMyLearning();
+    indScrollTop();
+    render();
+  }
+
+  /** Bring one item into view — the closing block lists what is still owed. */
+  function alJumpItem(key) {
+    try {
+      var el = global.document.getElementById('rh2-item-' + String(key || ''));
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch (e) { /* scrolling is never fatal */ }
+  }
+
   function alAckArm(key) { S.assignment.ackArmed = String(key); render(); }
   function alAckCancel() { S.assignment.ackArmed = false; render(); }
   function alAckConfirm(key) { alComplete(key, { acknowledged: true }); }
@@ -5052,7 +4211,7 @@
     var answers = [];
     for (var i = 0; i < questionCount; i++) {
       if (picks[i] === undefined) {
-        alert('Please answer every question before submitting.');
+        portalAlert('Please answer every question before submitting.');
         return;
       }
       answers.push(picks[i]);
@@ -5127,7 +4286,7 @@
       // its own preview mode (nothing saved — not even the Owner's place),
       // and the tile ticks only when it is finished, the learner's contract.
       if (mod) {
-        var pLaunch = { preview: true, itemKey: key, moduleKey: mod.key, wfId: st.previewWfId, step: st.step };
+        var pLaunch = { preview: true, itemKey: key, moduleKey: mod.key, wfId: st.previewWfId };
         Promise.resolve(global.OpalInduction.start(mod.key, { preview: true })).then(function () {
           if (doc.getElementById('ind-layer')) pendingWalk = pLaunch;
         });
@@ -5146,7 +4305,7 @@
       }
       return openDetail(item.resource_id, 'assignment');
     }
-    var launch = { itemKey: key, moduleKey: mod.key, assignmentId: st.id, step: st.step };
+    var launch = { itemKey: key, moduleKey: mod.key, assignmentId: st.id };
     Promise.resolve(global.OpalInduction.start(mod.key)).then(function () {
       if (doc.getElementById('ind-layer')) pendingWalk = launch;
     });
@@ -5164,7 +4323,6 @@
     } else if (!st.id || st.preview || String(st.id) !== String(p.assignmentId)) {
       return;
     }
-    st.step = p.step;
     try { if (typeof global.switchTab === 'function') global.switchTab('resources'); } catch (e) { /* the player renders regardless */ }
     try { if (typeof global.rhSwitch === 'function') global.rhSwitch('shared'); } catch (e) { /* as above */ }
     if (p.preview) {
@@ -5244,26 +4402,17 @@
     return out + '</div>';
   }
 
-  /** The one question a previously started induction asks — then gets out of
-   *  the way. Both answers only move the cursor; nothing is reset. */
-  function indChoiceRead(a) {
-    var pct = pick(a, 'progress_percent') || 0;
-    return '<div class="rh2-ind-steplbl">Welcome back</div>' +
-      '<h2 class="rh2-ind-sectitle">Pick up where you left off?</h2>' +
-      '<p class="rh2-quiet">Your progress is saved' + (pct ? ' — ' + pct + '% done' : '') +
-        '. Restarting replays the induction from the first section; nothing you have done is lost.</p>' +
-      '<div class="rh2-learn-actions">' +
-        '<button type="button" class="rh2-btn rh2-btn-primary" onclick="RH2.alChoice(\'continue\')">Continue where you left off</button>' +
-        '<button type="button" class="rh2-btn" onclick="RH2.alChoice(\'restart\')">Restart from beginning</button>' +
-      '</div>';
-  }
-
-  /** One section, one screen. The unit of an induction in every mode. */
-  function indSectionRead(s, step, secCount) {
+  /** One section's items. A reader (`flat`) sees the induction as ONE
+   *  continuous list: sections are how the Owner organises the editor, not
+   *  headings the learner has to step through — the knowledge check and the
+   *  sign-off simply come where they come, inside the induction. */
+  function indSectionRead(s, step, secCount, flat) {
     if (!s) return '<div class="rh2-empty">This section is empty.</div>';
     var items = s.items || [];
-    var out = '<div class="rh2-ind-steplbl">Section ' + step + ' of ' + secCount + '</div>' +
-      '<h2 class="rh2-ind-sectitle">' + esc(s.title) + '</h2>';
+    var out = flat
+      ? ''
+      : '<div class="rh2-ind-steplbl">Section ' + step + ' of ' + secCount + '</div>' +
+        '<h2 class="rh2-ind-sectitle">' + esc(s.title) + '</h2>';
     if (!items.length) return out + '<p class="rh2-quiet">There is nothing in this section yet.</p>';
     return out + '<ol class="rh2-ind-items">' + items.map(function (it) {
       var done = alItemDone(it.key);
@@ -5280,17 +4429,29 @@
       // Tasks join the launch-tile club only when they name a walkthrough
       // this user can actually run; otherwise a task is plain content.
       var mod = alWalkModule(it);
+      // A linked document deleted from the Library (the server flags it) is
+      // said to be gone, not offered as a link that opens nothing.
+      if (it.type === 'resource' && it.resource_removed && !mod) {
+        return '<li class="rh2-ind-item rh2-ind-item-removed' + (done ? ' is-done' : '') + '" id="rh2-item-' + esc(it.key) + '">' +
+          '<div class="rh2-ind-item-head">' + head + '</div>' +
+          '<p class="rh2-quiet" role="note">This resource was removed from the Library. Ask the practice owner if you still need it.</p>' +
+          alItemBody(it, done) + '</li>';
+      }
       if (it.type === 'resource' || mod) {
         var verb = mod
           ? ((done ? 'Replay' : 'Open') + ' the interactive walkthrough')
           : ('Open' + (it.resource_title ? ': ' + it.resource_title : ' the resource'));
-        return '<li class="rh2-ind-item rh2-ind-item-launch' + (done ? ' is-done' : '') + '">' +
-          '<button type="button" class="rh2-ind-launch" onclick="RH2.alOpenWalk(\'' + esc(it.key) + '\')">' +
+        // The click lives on the whole tile — title, hint and description —
+        // and the button inside keeps it reachable by keyboard (its click
+        // bubbles to the tile, so it is one launch, not two).
+        return '<li class="rh2-ind-item rh2-ind-item-launch' + (done ? ' is-done' : '') + '" id="rh2-item-' + esc(it.key) + '" ' +
+          'onclick="RH2.alOpenWalk(\'' + esc(it.key) + '\')">' +
+          '<button type="button" class="rh2-ind-launch">' +
             '<span class="rh2-ind-item-head">' + head + '</span>' +
             '<span class="rh2-ind-launch-hint">' + esc(verb) + ' &rarr;</span>' +
           '</button>' + alItemBody(it, done) + '</li>';
       }
-      return '<li class="rh2-ind-item' + (done ? ' is-done' : '') + '">' +
+      return '<li class="rh2-ind-item' + (done ? ' is-done' : '') + '" id="rh2-item-' + esc(it.key) + '">' +
         '<div class="rh2-ind-item-head">' + head + '</div>' + alItemBody(it, done) + '</li>';
     }).join('') + '</ol>';
   }
@@ -5317,7 +4478,11 @@
       out += '<h2 class="rh2-ind-sectitle">Nearly there</h2>' +
         '<p class="rh2-quiet">' + interactive.length + ' step' + (interactive.length === 1 ? ' needs' : 's need') +
         ' you before this can be completed:</p><ol class="rh2-ind-toc">' + interactive.map(function (e, i) {
-          return indTocRow(e.item.title, (sections[e.section - 1] || {}).title || '', e.section, i + 1);
+          // Everything is on this page: the row scrolls to the item itself.
+          return '<li><button type="button" class="rh2-ind-tocbtn" onclick="RH2.alJumpItem(\'' + esc(e.item.key) + '\')">' +
+            '<span class="rh2-ind-item-no">' + (i + 1) + '</span>' +
+            '<span class="rh2-row-main"><span class="rh2-row-title">' + esc(e.item.title) + '</span>' +
+            '<span class="rh2-row-sub">' + esc((sections[e.section - 1] || {}).title || '') + '</span></span></button></li>';
         }).join('') + '</ol>';
     } else {
       out += '<h2 class="rh2-ind-sectitle">That is the whole induction</h2>' +
@@ -5326,8 +4491,14 @@
           (S.assignment.busy ? 'disabled ' : '') +
           'onclick="RH2.alFinish()">Mark as Complete</button></div>';
     }
+    // A started induction can be restarted by the person doing it: every
+    // recorded item is cleared server-side and they begin again from the top.
+    var restart = (mode === 'learner' && a.status === 'in_progress')
+      ? '<button type="button" class="rh2-btn" ' + (S.assignment.busy ? 'disabled ' : '') +
+        'onclick="RH2.alRestart()">Restart induction</button>'
+      : '';
     return out + '<div class="rh2-learn-actions"><button type="button" class="rh2-btn" onclick="RH2.alBack()">' +
-      (mode === 'preview' ? 'Close preview' : 'Back to My Learning') + '</button></div>';
+      (mode === 'preview' ? 'Close preview' : 'Back to My Learning') + '</button>' + restart + '</div>';
   }
 
   function renderAssignment() {
@@ -5341,13 +4512,17 @@
 
     var a = st.data.assignment || {};
     var sections = (st.data.content && st.data.content.sections) || [];
-    var step = indStep(mode, sections);
 
-    out += '<div class="rh2-learn-player-top">' + backBtn +
-      (st.preview
-        ? '<span class="rh2-chip rh2-chip-warn">Preview &mdash; read only, nothing is saved</span>'
-        : laStatusChip(a)) +
-      '</div>';
+    // A preview announces itself as a full-width banner, the way a course
+    // player does — not a chip a reader can miss.
+    if (st.preview) {
+      out += '<div class="rh2-player-banner" role="status">' +
+        '<span>Preview &mdash; read only, nothing is saved. This is exactly what the learner receives.</span>' +
+        '<button type="button" class="rh2-btn rh2-btn-quiet rh2-player-banner-btn" onclick="RH2.alBack()">&larr; Back to Learning</button>' +
+        '</div>';
+    } else {
+      out += '<div class="rh2-learn-player-top">' + backBtn + laStatusChip(a) + '</div>';
+    }
 
     var sub = esc(laCatLabel(pick(a, 'category'))) +
       (pick(a, 'version') ? ' &middot; Version ' + esc(pick(a, 'version')) : '') +
@@ -5365,20 +4540,127 @@
         done: pick(a, 'required_done') || 0,
         total: pick(a, 'required_total') || 0,
       },
-    }, sections, step);
+    });
 
     if (!st.preview && pick(a, 'owner_note')) {
       out += '<p class="rh2-quiet rh2-learn-note">' + esc(pick(a, 'owner_note')) + '</p>';
     }
 
-    out += '<section class="rh2-card rh2-ind-stage">';
-    if (st.choice) out += indChoiceRead(a);
-    else if (step > sections.length) out += indFinishRead(a, sections, mode);
-    else out += indSectionRead(sections[step - 1], step, sections.length);
-    out += '</section>';
+    // The whole induction on one page: every section's items in order, then
+    // the closing block (Mark as Complete, or what is still owed). No steps,
+    // no tabs — a reader scrolls, and their place is simply what is ticked.
+    // Beside it, the player rail: the course outline with progress, a lesson
+    // search and a way to jump — it never replaces the page, it indexes it.
+    out += '<div class="rh2-player">' + alRail(a, sections, mode) +
+      '<section class="rh2-card rh2-ind-stage rh2-ind-flat rh2-player-stage">';
+    // Sequential inductions open one section at a time: the sections after
+    // the open one show only their title and what unlocks them, and the
+    // closing block waits until the last section is open.
+    var limit = alOpenLimit(st.data.content);
+    out += sections.length
+      ? sections.map(function (s, i) {
+          if (i > limit) {
+            return '<div class="rh2-ind-flatsec rh2-ind-locked" id="rh2-sec-' + i + '">' +
+              '<h2 class="rh2-ind-chapter"><span class="rh2-ind-chapter-no rh2-ind-chapter-lock" aria-hidden="true">' + icn('lock', 'lock', 14) + '</span>' +
+                esc(s.title) + '<span class="rh2-visually-hidden"> (locked)</span></h2>' +
+              '<p class="rh2-ind-lockline">Unlocks when you finish &ldquo;' + esc((sections[i - 1] || {}).title || 'the section before') + '&rdquo;.</p></div>';
+          }
+          return '<div class="rh2-ind-flatsec" id="rh2-sec-' + i + '">' +
+            '<h2 class="rh2-ind-chapter"><span class="rh2-ind-chapter-no">' + (i + 1) + '</span>' + esc(s.title) + '</h2>' +
+            indSectionRead(s, i + 1, sections.length, true) +
+            (i === limit && i < sections.length - 1 ? alContinueBlock(sections, i) : '') + '</div>';
+        }).join('')
+      : '<div class="rh2-empty">There is nothing in this induction yet.</div>';
+    if (limit >= sections.length - 1) {
+      out += '<div class="rh2-ind-flatsec rh2-ind-flatclose">' + indFinishRead(a, sections, mode) + '</div>';
+    }
+    out += '</section></div>';
+    return out + '</div>';
+  }
 
-    // While the continue-or-restart question is up, it is the only control.
-    return out + (st.choice ? '' : indNav(mode, step, sections.length)) + '</div>';
+  /** The foot of the open section in a sequential induction: what is still
+   *  needed, or the button that records the readings and opens the next. */
+  function alContinueBlock(sections, si) {
+    var o = alSectionOwed(sections, si);
+    var nextTitle = (sections[si + 1] || {}).title || 'the next section';
+    if (o.blocking.length) {
+      return '<div class="rh2-ind-continue is-waiting" role="status">' + icn('lock', 'lock', 14) +
+        '<span>Finish <strong>' + esc(o.blocking[0].title) + '</strong> to unlock &ldquo;' + esc(nextTitle) + '&rdquo;.</span></div>';
+    }
+    return '<div class="rh2-ind-continue">' +
+      '<button type="button" class="rh2-btn rh2-btn-primary rh2-ind-continue-btn" ' + (S.assignment.busy ? 'disabled ' : '') +
+        'onclick="RH2.alContinue(' + si + ')">Done &mdash; continue to &ldquo;' + esc(nextTitle) + '&rdquo; &rarr;</button></div>';
+  }
+
+  // ── The player rail ───────────────────────────────────────────────────────
+
+  /** The outline of the induction: progress, a lesson search, every chapter
+   *  with its done count, every lesson as a jump. Reads the same
+   *  completed_items the page reads, so the two cannot disagree. */
+  function alRail(a, sections, mode) {
+    var st = S.assignment;
+    var q = String(st.railQ || '').trim().toLowerCase();
+    var fold = st.railFold || {};
+    var counted = {};
+    alCountedItems(sections).forEach(function (e) { counted[e.item.key] = true; });
+    var out = '<aside class="rh2-player-rail" aria-label="Induction outline">' +
+      '<div class="rh2-player-rail-head">' +
+        '<div class="rh2-player-rail-title">' + esc(pick(a, 'title')) + '</div>' +
+        (mode === 'preview'
+          ? '<div class="rh2-row-sub">Preview</div>'
+          : laBar(pick(a, 'progress_percent') || 0, 'Overall progress') +
+            '<div class="rh2-row-sub">' + (pick(a, 'progress_percent') || 0) + '% complete</div>') +
+      '</div>' +
+      '<label class="rh2-visually-hidden" for="al-rail-q">Search by lesson title</label>' +
+      '<input class="rh2-input rh2-player-rail-q" id="al-rail-q" type="search" placeholder="Search by lesson title" value="' +
+        esc(st.railQ || '') + '" oninput="RH2.alRailSearch(this.value)">';
+    if (!sections.length) return out + '<p class="rh2-quiet">Nothing here yet.</p></aside>';
+    var limit = alOpenLimit(st.data && st.data.content);
+    out += sections.map(function (s, si) {
+      if (si > limit) {
+        return '<section class="rh2-player-chapter is-locked">' +
+          '<div class="rh2-player-chead" aria-disabled="true">' +
+            '<span class="rh2-player-ctick" aria-hidden="true">' + icn('lock', 'lock', 12) + '</span>' +
+            '<span class="rh2-player-ctitle">' + esc(s.title) + '</span>' +
+            '<span class="rh2-player-ccount">Locked</span>' +
+          '</div></section>';
+      }
+      var items = s.items || [];
+      var shown = q ? items.filter(function (it) { return String(it.title || '').toLowerCase().indexOf(q) !== -1; }) : items;
+      if (q && !shown.length) return '';
+      var total = items.filter(function (it) { return counted[it.key]; }).length;
+      var done = items.filter(function (it) { return counted[it.key] && alItemDone(it.key); }).length;
+      var folded = !q && !!fold[si];
+      return '<section class="rh2-player-chapter' + (total && done === total ? ' is-done' : '') + '">' +
+        '<button type="button" class="rh2-player-chead" aria-expanded="' + (!folded) + '" onclick="RH2.alRailFold(' + si + ')">' +
+          '<span class="rh2-player-ctick" aria-hidden="true">' + (total && done === total ? icn('check', 'check', 12) : '') + '</span>' +
+          '<span class="rh2-player-ctitle">' + esc(s.title) + '</span>' +
+          '<span class="rh2-player-ccount">' + done + '/' + total + '</span>' +
+          '<span class="rh2-player-cfold" aria-hidden="true">' + (folded ? '&#8964;' : '&#8963;') + '</span>' +
+        '</button>' +
+        (folded ? '' : '<ol class="rh2-player-lessons">' + shown.map(function (it) {
+          var d = alItemDone(it.key);
+          return '<li><button type="button" class="rh2-player-lesson' + (d ? ' is-done' : '') + '" onclick="RH2.alJumpItem(\'' + esc(it.key) + '\')">' +
+            '<span class="rh2-cb-licon">' + laTypeGlyph(it.type) + '</span>' +
+            '<span class="rh2-player-ltext">' + esc(it.title) +
+              '<span class="rh2-player-lmeta">' + esc(LA_ITEM_TYPE_LABELS[it.type] || it.type) +
+                (it.minutes ? ' &middot; ' + esc(it.minutes) + ' min' : '') +
+                (it.required === false ? ' &middot; Optional' : '') + '</span></span>' +
+            (d ? '<span class="rh2-player-ltick" aria-label="Completed">' + icn('check', 'check', 12) + '</span>' : '') +
+          '</button></li>';
+        }).join('') + '</ol>') +
+      '</section>';
+    }).join('');
+    if (q && !out.match(/rh2-player-chapter/)) out += '<p class="rh2-quiet">No lesson matches.</p>';
+    return out + '</aside>';
+  }
+  function alRailSearch(v) { if (S.assignment) { S.assignment.railQ = v; render(); } }
+  function alRailFold(si) {
+    var st = S.assignment;
+    if (!st) return;
+    st.railFold = st.railFold || {};
+    if (st.railFold[si]) delete st.railFold[si]; else st.railFold[si] = true;
+    render();
   }
 
   // ── Owner: learning console (Admin → Learning) ─────────────────────────────
@@ -5443,11 +4725,7 @@
     // tabs while one is open would highlight a tab that shows nothing —
     // close them first (the editor close warns about unsaved changes and can
     // be declined, in which case the tab stays put).
-    if (S.la.editor) {
-      if (S.la.editor._dirty && !confirm('Discard unsaved changes to this workflow?')) return;
-      S.la.editor = null;
-      S.la.resPick = null;
-    }
+    laEditorLeave();
     S.la.assign = null;
     S.la.tab = t;
     S.la.err = '';
@@ -5466,7 +4744,7 @@
           (la.tab === t[0] ? ' active' : '') + '" onclick="RH2.laNav(\'' + t[0] + '\')">' + t[1] + '</button>';
       }).join('') + '</div>';
     if (la.err) out += '<div class="rh2-empty">' + esc(la.err) + '</div>';
-    if (la.editor) return out + renderLaEditor() + '</div>';
+    if (la.editor) return out + renderLaEditor() + renderLaAssign() + renderLaCreate() + '</div>';
     // The dialog goes ON TOP of the library rather than replacing it: the
     // Owner keeps sight of what they were working through, and closing it
     // returns them exactly where they were.
@@ -5490,83 +4768,139 @@
     if (!rows.length) {
       return out + '<div class="rh2-empty">No learning workflows yet. Create your first learning workflow to begin assigning staff learning.</div>';
     }
-    out += rows.map(laLibraryCard).join('');
+    out += '<div class="rh2-course-grid">' + rows.map(laLibraryCard).join('') + '</div>';
     return out;
   }
 
   /**
-   * One learning item, rendered once for both Owner surfaces.
+   * One learning item, rendered once for both Owner surfaces as a COURSE
+   * CARD: a thumbnail, the title, one line of metadata, then a footer that
+   * carries the publication state and the actions.
    *
-   * `opts.actions` decides WHICH actions the card offers, never how the item
-   * is described — the title, state, counts and warnings are identical
-   * wherever it appears, so the two surfaces cannot drift.
+   * `opts.actions` decides WHICH actions the card's menu offers, never how
+   * the item is described — the title, state, counts and warnings are
+   * identical wherever it appears, so the two surfaces cannot drift.
    *
-   *   'primary'   Assign Learning: the three things the Owner came to do —
-   *               Assign, Edit, Preview. Nothing else: the second-stage Edit,
-   *               Assignments, Duplicate, Archive and Delete draft each sent
+   *   'primary'   Assign Learning: Assign, Edit, Preview (+ Unarchive when
+   *               archived). Nothing else: the lifecycle actions each sent
    *               the Owner somewhere other than the job in hand.
-   *   'lifecycle' Admin > Learning: the same three plus the lifecycle actions.
-   *               Removing them from Assign Learning hides the buttons, not
-   *               the capability — the routes, the records and the history are
-   *               untouched, and this console is still where they live.
+   *   'lifecycle' Admin > Learning: the same plus Assignments, Duplicate,
+   *               Archive and Delete draft. Removing them from Assign
+   *               Learning hides menu entries, not the capability — the
+   *               routes, the records and the history are untouched.
    *
-   * `Assign` leads because assigning is what the Owner came to do, but it is
-   * withheld from an archived item and from one with nothing in it — a button
-   * the server would refuse is worse than no button.
+   * Assign is the one action that is not behind the menu: assigning is what
+   * the Owner came to do. It is withheld from an archived item and from one
+   * with nothing in it — a button the server would refuse is worse than no
+   * button — and the status chip says why.
    */
   function laWorkflowCard(w, opts) {
     var lifecycle = !!(opts && opts.actions === 'lifecycle');
+    var list = !!(opts && opts.layout === 'list');
     var archived = w.status === 'archived';
     var empty = !(w.module_count || 0);
     var assignable = !archived && !empty;
     var duration = aslDuration(w);
+    var st = aslStatus(w);
     // The selection checkbox belongs to the Assign Learning page only — the
     // Admin > Learning tab shares this card but has no batch assignment bar.
     var selectable = S.view === 'learning' && assignable;
     var selOn = selectable && !!aslSel()[w.id];
-    return '<section class="rh2-card rh2-learn-wf' + (archived ? ' rh2-learn-wf-archived' : '') +
-      (selOn ? ' rh2-learn-wf-sel' : '') + '">' +
-      '<div class="rh2-learn-card-head">' +
-      (selectable
-        ? '<input type="checkbox" class="rh2-learn-selbox" ' + (selOn ? 'checked ' : '') +
-          'aria-label="Select ' + esc(w.title) + ' for assignment" ' +
-          'onchange="RH2.aslToggleSel(\'' + esc(w.id) + '\')">'
-        : '') +
-      '<span class="rh2-row-title">' + esc(w.title) + '</span>' +
-        (archived ? '<span class="rh2-chip rh2-chip-quiet">Archived</span>'
-          : (w.has_unpublished_changes ? '<span class="rh2-chip rh2-chip-warn">Draft changes</span>' : '<span class="rh2-chip rh2-chip-ok">Up to date</span>')) +
-      '</div>' +
-      '<div class="rh2-row-sub">' + esc(aslCatLabel(w.category)) +
-        ' · ' + (w.module_count || 0) + ' modules' +
-        (duration ? ' · ' + esc(duration) : '') +
-        (w.current_version ? ' · Version ' + w.current_version : ' · Never assigned') +
-        ' · ' + (w.active_assignments || 0) + ' active / ' + (w.completed_assignments || 0) + ' completed' +
-        ' · Updated ' + esc(fmtDate(w.updated_at)) + '</div>' +
-      (w.description ? '<p class="rh2-quiet">' + esc(w.description) + '</p>' : '') +
-      (!archived && empty
-        ? '<p class="rh2-quiet rh2-learn-cannot">Add at least one module before this can be assigned.</p>'
-        : '') +
-      '<div class="rh2-learn-card-actions">' +
-        (assignable ? '<button type="button" class="rh2-btn rh2-btn-primary" id="asl-assign-' + esc(w.id) +
-          '" onclick="RH2.laAssignOpen(\'' + esc(w.id) + '\')">Assign</button>' : '') +
-        (!archived ? '<button type="button" class="rh2-btn" onclick="RH2.laEdit(\'' + esc(w.id) + '\')">Edit</button>' : '') +
-        '<button type="button" class="rh2-btn" onclick="RH2.laPreview(\'' + esc(w.id) + '\')">Preview</button>' +
+    var menuOpen = S.asl.menu === w.id;
+    var id = esc(w.id);
+    var meta = esc(aslCatLabel(w.category)) +
+      ' &middot; ' + (w.module_count || 0) + ' module' + ((w.module_count || 0) === 1 ? '' : 's') +
+      (duration ? ' &middot; ' + esc(duration) : '');
+    var sub = 'Updated ' + esc(fmtDate(w.updated_at)) +
+      (w.current_version ? ' &middot; v' + esc(w.current_version) : '') +
+      ' &middot; ' + (w.active_assignments || 0) + ' active / ' + (w.completed_assignments || 0) + ' completed';
+
+    var menuItem = function (label, fn, danger) {
+      return '<button type="button" role="menuitem" class="rh2-course-mi' + (danger ? ' rh2-course-mi-danger' : '') +
+        '" onclick="RH2.aslMenuClose();' + fn + '">' + label + '</button>';
+    };
+    var menu = '';
+    if (menuOpen) {
+      menu = '<div class="rh2-course-menu" role="menu" aria-label="Actions for ' + esc(w.title) + '">' +
+        (assignable ? menuItem('Assign', 'RH2.laAssignOpen(\'' + id + '\')') : '') +
+        (!archived ? menuItem('Edit', 'RH2.laEdit(\'' + id + '\')') : '') +
+        menuItem('Preview as a learner', 'RH2.laPreview(\'' + id + '\')') +
         // An archived row needs a way back on EVERY surface — hiding both the
         // archive action and its undo would leave the item unreachable.
-        (archived ? '<button type="button" class="rh2-btn" onclick="RH2.laUnarchive(\'' + esc(w.id) + '\')">Unarchive</button>' : '') +
+        (archived ? menuItem('Unarchive', 'RH2.laUnarchive(\'' + id + '\')') : '') +
         (lifecycle
-          ? '<button type="button" class="rh2-btn" onclick="RH2.laViewAssignments(\'' + esc(w.id) + '\')">Assignments</button>' +
-            '<button type="button" class="rh2-btn" onclick="RH2.laDuplicate(\'' + esc(w.id) + '\')">Duplicate</button>' +
-            (archived ? ''
-              : '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laArchive(\'' + esc(w.id) + '\')">Archive</button>') +
+          ? menuItem('Assignments', 'RH2.laViewAssignments(\'' + id + '\')') +
+            menuItem('Duplicate', 'RH2.laDuplicate(\'' + id + '\')') +
+            (archived ? '' : menuItem('Archive', 'RH2.laArchive(\'' + id + '\')', true)) +
             (!w.active_assignments && !w.completed_assignments && !w.current_version
-              ? '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laDelete(\'' + esc(w.id) + '\')">Delete draft</button>' : '')
+              ? menuItem('Delete draft', 'RH2.laDelete(\'' + id + '\')', true) : '')
           : '') +
-      '</div></section>';
+        '</div>';
+    }
+    // The whole card opens the induction — thumbnail, title and body alike.
+    // The controls in the footer and the selection tick stop the click.
+    var openFn = !archived ? 'RH2.laEdit(\'' + id + '\')' : 'RH2.laPreview(\'' + id + '\')';
+    var openAttr = ' onclick="' + openFn + '" title="' + (!archived ? 'Open in the builder' : 'Preview') + '"';
+
+    return '<article class="rh2-course rh2-course-st-' + st.key + (list ? ' rh2-course-list' : '') +
+      (archived ? ' rh2-course-archived' : '') + (selOn ? ' rh2-course-sel' : '') +
+      (menuOpen ? ' rh2-course-menu-open' : '') + '">' +
+      '<div class="rh2-course-thumb"' + openAttr + '>' +
+        aslThumbSvg() +
+        '<span class="rh2-course-ribbon">' + st.label + '</span>' +
+        (selectable
+          ? '<label class="rh2-course-pick" onclick="event.stopPropagation()">' +
+            '<input type="checkbox" class="rh2-learn-selbox" ' + (selOn ? 'checked ' : '') +
+              'aria-label="Select ' + esc(w.title) + ' for assignment" ' +
+              'onchange="RH2.aslToggleSel(\'' + id + '\')"></label>'
+          : '') +
+      '</div>' +
+      '<div class="rh2-course-body rh2-course-clickable"' + openAttr + '>' +
+        '<h3 class="rh2-course-title"><button type="button" class="rh2-course-open" onclick="event.stopPropagation();' + openFn + '">' +
+          esc(w.title) + '</button></h3>' +
+        '<div class="rh2-course-meta">' + meta + '</div>' +
+        '<div class="rh2-course-sub">' + sub + '</div>' +
+        (!archived && empty
+          ? '<p class="rh2-learn-cannot">Add at least one module before this can be assigned.</p>'
+          : '') +
+      '</div>' +
+      '<div class="rh2-course-foot" onclick="event.stopPropagation()">' +
+        '<span class="rh2-course-status rh2-course-status-' + st.key + '">' + st.label + '</span>' +
+        '<span class="rh2-course-acts">' +
+          (assignable ? '<button type="button" class="rh2-btn rh2-btn-primary rh2-course-assign" id="asl-assign-' + id +
+            '" onclick="RH2.laAssignOpen(\'' + id + '\')">Assign</button>' : '') +
+          '<span class="rh2-course-menuwrap">' +
+            '<button type="button" class="rh2-course-kebab" aria-haspopup="menu" aria-expanded="' + (menuOpen ? 'true' : 'false') +
+              '" aria-label="More actions for ' + esc(w.title) + '" onclick="RH2.aslMenu(event,\'' + id + '\')">' +
+              '<span aria-hidden="true">&#8942;</span></button>' +
+            menu +
+          '</span>' +
+        '</span>' +
+      '</div></article>';
+  }
+
+  /** The publication state a card prints — one word, derived from the record. */
+  function aslStatus(w) {
+    if (w.status === 'archived') return { key: 'archived', label: 'Archived' };
+    if (!(w.module_count || 0)) return { key: 'empty', label: 'Empty' };
+    if (!w.current_version) return { key: 'draft', label: 'Draft' };
+    if (w.has_unpublished_changes) return { key: 'changed', label: 'Draft changes' };
+    return { key: 'published', label: 'Published' };
+  }
+
+  /** The placeholder thumbnail: a presenter at a board. No image is stored. */
+  function aslThumbSvg() {
+    return '<svg class="rh2-course-glyph" viewBox="0 0 72 48" aria-hidden="true" focusable="false">' +
+      '<rect x="22" y="5" width="44" height="28" rx="2.5"/>' +
+      '<circle cx="13" cy="19" r="5.5"/>' +
+      '<path d="M4 44c0-7.5 4-12 9.5-12S23 36.5 23 44"/>' +
+      '<path d="M23 30l16-15"/>' +
+      '<circle cx="58" cy="12" r="2" class="rh2-course-glyph-dot"/>' +
+      '</svg>';
   }
 
   /** Assign Learning: Assign, Edit, Preview — nothing else. */
-  function aslWorkflowCard(w) { return laWorkflowCard(w, { actions: 'primary' }); }
+  function aslWorkflowCard(w) { return laWorkflowCard(w, { actions: 'primary', layout: S.asl.view }); }
 
   /** Admin > Learning: the same card, plus the lifecycle actions. */
   function laLibraryCard(w) { return laWorkflowCard(w, { actions: 'lifecycle' }); }
@@ -5644,6 +4978,8 @@
    */
   function aslVisible() {
     var rows = (S.la.workflows || []).slice();
+    var cat = String(S.asl.category || '');
+    if (cat) rows = rows.filter(function (w) { return String(w.category || '') === cat; });
     var q = String(S.asl.q || '').trim().toLowerCase();
     if (!q) return rows;
     return rows.filter(function (w) {
@@ -5654,7 +4990,7 @@
   }
 
   function aslSearch(v) { S.asl.q = v; render(); }
-  function aslResetFilters() { S.asl.q = ''; render(); }
+  function aslResetFilters() { S.asl.q = ''; S.asl.category = ''; render(); }
   function aslReload() { loadLa(); }
 
   // ── Library multi-select (checkbox per card → one Assign for the batch) ────
@@ -5711,10 +5047,27 @@
   function renderAssignLearning() {
     var la = S.la;
     var a = S.asl;
-    var out = '<div class="rh2-page">' +
-      '<h1 class="rh2-h1">Assign Learning</h1>' +
-      '<p class="rh2-page-intro">Every induction and learning item the practice holds, in one list. ' +
-      'Assign one to the people who need it, edit it exactly as they will see it, or preview it first.</p>';
+    // The builder takes the whole page: no catalogue heading above it.
+    if (la.editor && la.workflows) {
+      return '<div class="rh2-page rh2-asl">' + renderLaEditor() + renderLaAssign() + renderLaCreate() + '</div>';
+    }
+    var out = '<div class="rh2-page rh2-asl">' +
+      '<div class="rh2-asl-head">' +
+        '<div>' +
+          '<h1 class="rh2-h1">Assign Learning</h1>' +
+          '<p class="rh2-page-intro">Every induction and learning item the practice holds. ' +
+          'Assign one to the people who need it, edit it exactly as they will see it, or preview it first.</p>' +
+        '</div>' +
+        // One way in. The dialog asks what kind of induction it is, and
+        // offers the import of the practice's existing inductions as one of
+        // the templates — several buttons up here was several decisions
+        // before starting.
+        '<span class="rh2-asl-head-acts">' +
+          '<button type="button" class="rh2-btn rh2-asl-ai" onclick="RH2.aslAssistant()">' +
+            '<span class="rh2-asl-ai-spark" aria-hidden="true">&#10022;</span> Assistant</button>' +
+          '<button type="button" class="rh2-btn rh2-btn-primary rh2-asl-new" onclick="RH2.laCreate()">+ New induction</button>' +
+        '</span>' +
+      '</div>';
 
     if (la.loading && !la.workflows) {
       return out + '<div class="rh2-card">' + skel(3, 72) + '</div></div>';
@@ -5723,205 +5076,289 @@
       return out + '<div class="rh2-empty">' + esc(la.err) +
         ' <button type="button" class="rh2-btn" onclick="RH2.aslReload()">Retry</button></div></div>';
     }
-    // Edit opens the induction itself, in place, and takes the whole page.
-    if (la.editor) return out + renderLaEditor() + '</div>';
 
-    // ── The catalogue ───────────────────────────────────────────────────────
-    // One unified list. Collections used to stand between the Owner and their
-    // own library: a shelf had to be opened before anything could be seen, and
-    // an item filed under a category nobody thought to click was invisible.
-    // Category still exists on the record (and still shows on every card) —
-    // it just no longer decides what the Owner is allowed to look at.
-    var all = la.workflows || [];
-    var rows = aslVisible();
+    // ── Tabs: the library, then the two questions that follow from it ─────
+    var tabs = [['inductions', 'Inductions'], ['assignments', 'Assignments'], ['staff', 'Staff progress']];
+    out += '<div class="rh2-asl-tabs" role="tablist" aria-label="Assign Learning">' + tabs.map(function (t) {
+      return '<button type="button" role="tab" id="asl-tab-' + t[0] + '" aria-selected="' + (a.tab === t[0]) +
+        '" class="rh2-asl-tab' + (a.tab === t[0] ? ' active' : '') + '" onclick="RH2.aslTab(\'' + t[0] + '\')">' + t[1] + '</button>';
+    }).join('') + '</div>';
 
-    out += '<section class="rh2-card" aria-labelledby="asl-h-lib">' +
-      '<div class="rh2-learn-cat-head">' +
-      '<div class="rh2-learn-cat-heading">' +
-        '<h2 class="rh2-h2" id="asl-h-lib">All learning</h2>' +
-        (all.length
-          ? '<p class="rh2-row-sub">' + (a.q ? rows.length + ' of ' + all.length : all.length) +
-            ' item' + ((a.q ? rows.length : all.length) === 1 ? '' : 's') + '</p>'
-          : '') +
-      '</div>' +
-      // Search, the archived toggle and the create actions filter or add to a
-      // list. With no items they are controls that cannot do anything, so only
-      // the empty state below survives — where the eye already is.
-      (all.length
-        ? '<div class="rh2-learn-cat-actions">' +
-            '<label class="rh2-learn-inline-check"><input type="checkbox" ' + (la.includeArchived ? 'checked ' : '') +
-              'onchange="RH2.laToggleArchived(this.checked)"> Show archived</label>' +
-            '<button type="button" class="rh2-btn" ' + (la.importing ? 'disabled ' : '') +
-              'onclick="RH2.laImport()" title="Bring the Resource Hub learning paths and the portal ' +
-              'induction in as editable, assignable items">' +
-              (la.importing ? 'Importing…' : 'Import existing') + '</button>' +
-            // The walkthrough workshop is a sibling of this console, not a
-            // child of any one learning item: a tour built here goes on the
-            // shelf and can be used by any induction.
-            '<button type="button" class="rh2-btn" onclick="OpalWorkshop.open()" ' +
-              'title="Build and edit the interactive walkthroughs — the pop-ups and spotlights">' +
-              'Walkthroughs</button>' +
-            '<button type="button" class="rh2-btn rh2-btn-primary" onclick="RH2.laCreate()">+ New learning item</button>' +
-          '</div>' +
-          // Its own full-width row beneath the heading, so the field lines up
-          // with the cards it filters instead of floating off to the right.
-          '<div class="rh2-learn-cat-search">' +
-            '<label class="rh2-visually-hidden" for="asl-q">Search learning</label>' +
-            '<span class="rh2-learn-cat-search-icn" aria-hidden="true">' + icn('search', 'search', 16) + '</span>' +
-            '<input class="rh2-input" id="asl-q" type="search" placeholder="Search learning…" value="' + esc(a.q) + '"' +
-              ' oninput="RH2.aslSearch(this.value)">' +
-            (a.q ? '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.aslResetFilters()">Clear</button>' : '') +
-          '</div>'
-        : '') +
-      '</div>' +
-      (la.importNote
-        ? '<div class="rh2-learn-done-banner" role="status">' + esc(la.importNote) +
-          ' <button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laImportDismiss()">Dismiss</button></div>'
-        : '');
-
-    if (!all.length) {
-      // The practice almost certainly HAS inductions already — as Resource Hub
-      // learning paths and the portal walkthroughs. Offering to import them is
-      // more use than an empty page that implies none exist.
-      out += '<div class="rh2-empty">No learning items here yet. Import the practice&rsquo;s existing ' +
-        'inductions to edit and assign them, or start something new.' +
-        '<div class="rh2-empty-act">' +
-        '<button type="button" class="rh2-btn rh2-btn-primary" ' + (la.importing ? 'disabled ' : '') +
-          'onclick="RH2.laImport()">' + (la.importing ? 'Importing…' : 'Import existing inductions') + '</button>' +
-        '<button type="button" class="rh2-btn" onclick="RH2.laCreate()">+ New learning item</button>' +
-        '</div></div>';
-    } else if (!rows.length) {
-      out += '<div class="rh2-empty">Nothing matches &ldquo;' + esc(a.q) + '&rdquo;.' +
-        ' <button type="button" class="rh2-btn" onclick="RH2.aslResetFilters()">Clear search</button></div>';
-    } else {
-      // Batch bar: tick several items, assign them all in one pass. Lives
-      // above the cards so the count and the action stay in view together.
-      var selCount = aslSelCount();
-      var selectable = aslSelectable();
-      var allOn = selectable.length > 0 && selectable.every(function (w) { return aslSel()[w.id]; });
-      out += '<div class="rh2-learn-selbar">' +
-        (selectable.length > 1
-          ? '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.aslSelectAllShown()">' +
-            (allOn ? 'Clear shown' : 'Select all shown (' + selectable.length + ')') + '</button>'
-          : '') +
-        '<span class="rh2-learn-assign-count" role="status" aria-live="polite">' +
-          (selCount ? selCount + ' selected' : 'Tick items to assign several at once') + '</span>' +
-        (selCount
-          ? '<button type="button" class="rh2-btn rh2-btn-primary" id="asl-bulk-assign" ' +
-            'onclick="RH2.laAssignOpenMulti()">Assign selected (' + selCount + ')</button>' +
-            '<button type="button" class="rh2-btn" onclick="RH2.aslClearSel()">Clear selection</button>'
-          : '') +
-        '</div>';
-      out += rows.map(aslWorkflowCard).join('');
+    if (la.importNote) {
+      out += '<div class="rh2-learn-done-banner" role="status">' + esc(la.importNote) +
+        ' <button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laImportDismiss()">Dismiss</button></div>';
     }
-    out += '</section>';
 
-    // ── Assignment status ───────────────────────────────────────────────────
-    // The same monitor the Admin > Learning tab carries, rendered here in
-    // place. Assigning and checking who is behind on what are one job, and
-    // splitting them across two tabs meant the Owner had to leave this page to
-    // answer the obvious follow-up question.
-    //
-    // Shared renderer, shared `S.la` state, shared endpoint — deliberately no
-    // second assignments view that could drift from this one.
-    //
-    // An empty library with no assignments has nothing to monitor, and the
-    // library's own empty state is already the invitation; but assignments can
-    // outlive a library filtered down to nothing (everything archived), so the
-    // section stays whenever there is something to show.
-    if (all.length || (la.assignments && la.assignments.length)) {
+    if (a.tab === 'assignments') {
+      // The same monitor the Admin > Learning tab carries — shared renderer,
+      // shared `S.la` state, shared endpoint — deliberately no second
+      // assignments view that could drift from this one.
       out += '<section class="rh2-card" id="asl-assignments" aria-labelledby="asl-h-assign">' +
         '<h2 class="rh2-h2" id="asl-h-assign">Assignment status</h2>' +
         '<p class="rh2-page-intro">Who has been assigned what, how far they have got, ' +
         'and what has passed its due date.</p>' +
         renderLaAssignments() +
         '</section>';
+      return out + renderLaAssign() + renderLaCreate() + '</div>';
+    }
+    if (a.tab === 'staff') {
+      out += '<section class="rh2-card" aria-labelledby="asl-h-staff">' +
+        '<h2 class="rh2-h2" id="asl-h-staff">Staff progress</h2>' +
+        renderLaStaff() +
+        '</section>';
+      return out + renderLaAssign() + renderLaCreate() + '</div>';
     }
 
-    out += '<div class="rh2-grid-2">';
+    // ── The catalogue ───────────────────────────────────────────────────────
+    // One unified grid. Category is on every record and can narrow the grid
+    // from the filter, but nothing has to be opened before the library is
+    // visible.
+    var all = la.workflows || [];
+    var rows = aslVisible();
 
-    // ── Upcoming professional development ───────────────────────────────────
-    var pd = (S.home && (pick(S.home, 'upcoming_pd') || pick(S.home, 'upcomingPd'))) || [];
-    out += '<section class="rh2-card rh2-pd-preview" aria-labelledby="asl-h-pd">' +
-      '<h2 class="rh2-h-link"><button type="button" class="rh2-heading-btn" onclick="RH2.nav(\'pd\')">' +
-      '<span id="asl-h-pd">Upcoming professional development</span>' +
-      '<span class="rh2-heading-more" aria-hidden="true">&rsaquo;</span>' +
-      '<span class="rh2-visually-hidden"> — open the professional development page</span>' +
-      '</button></h2>';
-    if (S.homeLoading && !S.home) out += skel(2);
-    else if (!pd.length) out += '<p class="rh2-quiet">No upcoming professional development is scheduled.</p>';
-    else out += pd.map(function (e) {
-      return '<div class="rh2-pd-row"><div class="rh2-pd-date">' + esc(fmtDateTime(pick(e, 'starts_at'))) + '</div>' +
-        '<div class="rh2-row-title">' + esc(pick(e, 'title')) + '</div>' +
-        '<div class="rh2-row-sub">' + esc(pick(e, 'provider') || '') + '</div></div>';
-    }).join('');
-    out += '</section>';
+    if (!all.length) {
+      // The practice almost certainly HAS inductions already — as Resource Hub
+      // learning paths and the portal walkthroughs. Offering to import them is
+      // more use than an empty page that implies none exist.
+      out += '<div class="rh2-empty rh2-empty-hero"><span class="rh2-empty-art" aria-hidden="true">' + aslThumbSvg() + '</span>' +
+        '<h2 class="rh2-empty-h">Build your first induction</h2>' +
+        'No learning items here yet. Import the practice&rsquo;s existing ' +
+        'inductions to edit and assign them, or start something new.' +
+        '<div class="rh2-empty-act">' +
+        '<button type="button" class="rh2-btn rh2-btn-primary" ' + (la.importing ? 'disabled ' : '') +
+          'onclick="RH2.laImport()">' + (la.importing ? 'Importing…' : 'Import existing inductions') + '</button>' +
+        '<button type="button" class="rh2-btn" onclick="RH2.laCreate()">+ New induction</button>' +
+        '</div></div>';
+      return out + renderLaAssign() + renderLaCreate() + '</div>';
+    }
 
-    // ── Recently added ──────────────────────────────────────────────────────
-    // A plain list, not a way in: the catalogue above already shows every item,
-    // so these rows report what changed rather than filtering anything.
-    var recent = all.slice().sort(function (x, y) {
-      return String(y.updated_at || '').localeCompare(String(x.updated_at || ''));
-    }).slice(0, ASL_RECENT_LIMIT);
-    out += '<section class="rh2-card" aria-labelledby="asl-h-recent">' +
-      '<h2 id="asl-h-recent">Recently added</h2>';
-    if (!recent.length) out += '<p class="rh2-quiet">Nothing has been added yet.</p>';
-    else out += recent.map(function (w) {
-      return '<div class="rh2-row"><span class="rh2-row-main">' +
-        '<span class="rh2-row-title">' + esc(w.title) + '</span>' +
-        '<span class="rh2-row-sub">' + esc(aslCatLabel(w.category)) +
-        ' · Updated ' + esc(fmtDate(w.updated_at)) + '</span></span></div>';
-    }).join('');
-    out += '</section></div>';
+    // Toolbar: search, filter, grid/list.
+    var cats = aslCategories(all);
+    var filtering = !!(a.category || la.includeArchived);
+    out += '<div class="rh2-asl-tools">' +
+      '<div class="rh2-learn-cat-search">' +
+        '<label class="rh2-visually-hidden" for="asl-q">Search inductions by name</label>' +
+        '<span class="rh2-learn-cat-search-icn" aria-hidden="true">' + icn('search', 'search', 16) + '</span>' +
+        '<input class="rh2-input" id="asl-q" type="search" placeholder="Search inductions by name" value="' + esc(a.q) + '"' +
+          ' oninput="RH2.aslSearch(this.value)">' +
+      '</div>' +
+      '<div class="rh2-asl-filter">' +
+        '<button type="button" class="rh2-btn rh2-asl-filter-btn' + (filtering ? ' rh2-asl-filter-on' : '') +
+          '" aria-expanded="' + (a.filterOpen ? 'true' : 'false') + '" aria-controls="asl-filter-pop" ' +
+          'onclick="RH2.aslFilterToggle()">Filter' + (filtering ? ' &middot; on' : '') +
+          ' <span aria-hidden="true">&#9662;</span></button>' +
+        (a.filterOpen
+          ? '<div class="rh2-asl-filter-pop" id="asl-filter-pop">' +
+              '<label class="rh2-lbl" for="asl-cat">Category</label>' +
+              '<select class="rh2-select" id="asl-cat" onchange="RH2.aslCategory(this.value)">' +
+                '<option value=""' + (a.category ? '' : ' selected') + '>All categories</option>' +
+                cats.map(function (c) {
+                  return '<option value="' + esc(c) + '"' + (a.category === c ? ' selected' : '') + '>' + esc(aslCatLabel(c)) + '</option>';
+                }).join('') +
+              '</select>' +
+              '<label class="rh2-learn-inline-check"><input type="checkbox" ' + (la.includeArchived ? 'checked ' : '') +
+                'onchange="RH2.laToggleArchived(this.checked)"> Show archived</label>' +
+              (filtering
+                ? '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.aslResetFilters()">Clear filters</button>'
+                : '') +
+            '</div>'
+          : '') +
+      '</div>' +
+      '<div class="rh2-asl-view" role="group" aria-label="Layout">' +
+        '<button type="button" class="rh2-asl-view-btn' + (a.view !== 'list' ? ' active' : '') +
+          '" aria-pressed="' + (a.view !== 'list') + '" onclick="RH2.aslView(\'grid\')">' +
+          '<span aria-hidden="true">&#9638;</span> Grid</button>' +
+        '<button type="button" class="rh2-asl-view-btn' + (a.view === 'list' ? ' active' : '') +
+          '" aria-pressed="' + (a.view === 'list') + '" onclick="RH2.aslView(\'list\')">' +
+          '<span aria-hidden="true">&#8801;</span> List</button>' +
+      '</div>' +
+    '</div>';
 
-    // The assignment dialog goes ON TOP of the page rather than replacing it,
-    // so closing it returns the Owner exactly where they were.
+    // Batch bar: tick several items, assign them all in one pass. Only shown
+    // once something is ticked, so the grid is the first thing on the page.
+    var selCount = aslSelCount();
+    var selectable = aslSelectable();
+    var allOn = selectable.length > 0 && selectable.every(function (w) { return aslSel()[w.id]; });
+    if (selCount) {
+      out += '<div class="rh2-learn-selbar" role="region" aria-label="Selection">' +
+        '<span class="rh2-learn-assign-count" role="status" aria-live="polite">' + selCount + ' selected</span>' +
+        (selectable.length > 1
+          ? '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.aslSelectAllShown()">' +
+            (allOn ? 'Clear shown' : 'Select all shown (' + selectable.length + ')') + '</button>'
+          : '') +
+        '<button type="button" class="rh2-btn rh2-btn-primary" id="asl-bulk-assign" ' +
+          'onclick="RH2.laAssignOpenMulti()">Assign selected (' + selCount + ')</button>' +
+        '<button type="button" class="rh2-btn" onclick="RH2.aslClearSel()">Clear selection</button>' +
+        '</div>';
+    }
+
+    if (!rows.length) {
+      out += '<div class="rh2-empty">Nothing matches' + (a.q ? ' &ldquo;' + esc(a.q) + '&rdquo;' : ' these filters') + '.' +
+        ' <button type="button" class="rh2-btn" onclick="RH2.aslResetFilters()">Clear</button></div>';
+    } else {
+      out += '<p class="rh2-asl-count">' + (a.q || filtering ? rows.length + ' of ' + all.length : all.length) +
+        ' induction' + ((a.q || filtering ? rows.length : all.length) === 1 ? '' : 's') + '</p>';
+      out += '<div class="' + (a.view === 'list' ? 'rh2-course-rows' : 'rh2-course-grid') + '">' +
+        rows.map(aslWorkflowCard).join('') + '</div>';
+    }
+
+    // The dialogs go ON TOP of the page rather than replacing it, so closing
+    // one returns the Owner exactly where they were.
     return out + renderLaAssign() + renderLaCreate() + '</div>';
   }
+
+  /** The categories actually in use, for the filter. */
+  function aslCategories(rows) {
+    var seen = {};
+    (rows || []).forEach(function (w) { if (w.category) seen[w.category] = true; });
+    return Object.keys(seen).sort();
+  }
+
+  function aslTab(t) {
+    S.asl.tab = t;
+    S.asl.menu = null;
+    S.la.assign = null;
+    if (t === 'assignments' && !S.la.assignments) loadLaAssignments();
+    render();
+  }
+  function aslView(v) { S.asl.view = v === 'list' ? 'list' : 'grid'; render(); }
+  function aslCategory(v) { S.asl.category = String(v || ''); render(); }
+  function aslFilterToggle() { S.asl.filterOpen = !S.asl.filterOpen; render(); }
+
+  /** One card menu open at a time; a click anywhere else closes it. */
+  function aslMenu(ev, id) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    S.asl.menu = S.asl.menu === id ? null : id;
+    render();
+  }
+  /** The assistant dock lives in induction-assistant.js; this is the way in. */
+  function aslAssistant() {
+    if (global.OpalInductionAssistant && global.OpalInductionAssistant.toggle) global.OpalInductionAssistant.toggle();
+  }
+  /** Which induction the builder has open, for the assistant's "this one". */
+  function laEditorId() { return S.la.editor ? S.la.editor.id : null; }
+
+  function aslMenuClose() {
+    if (!S.asl.menu) return;
+    S.asl.menu = null;
+    render();
+  }
+  doc.addEventListener('click', function (e) {
+    if (S.asl && S.asl.menu && !(e.target.closest && e.target.closest('.rh2-course-menuwrap'))) aslMenuClose();
+    if (S.asl && S.asl.filterOpen && !(e.target.closest && e.target.closest('.rh2-asl-filter'))) {
+      S.asl.filterOpen = false;
+      render();
+    }
+  });
 
   function laToggleArchived(on) { S.la.includeArchived = !!on; loadLa(); }
 
   async function laDuplicate(id) {
     var d = await api('/api/learning/workflows/' + encodeURIComponent(id) + '/duplicate', { method: 'POST' });
-    if (!d.ok) { alert(d.error || 'Duplicating failed.'); return; }
+    if (!d.ok) { portalAlert(d.error || 'Duplicating failed.'); return; }
     await loadLa();
     laEdit(d.workflow.id);
   }
 
   async function laArchive(id) {
-    if (!confirm('Archive this workflow? It can no longer be assigned; existing assignments and completion history are kept.')) return;
+    if (!await portalConfirm('Archive this workflow? It can no longer be assigned; existing assignments and completion history are kept.')) return;
     var d = await api('/api/learning/workflows/' + encodeURIComponent(id) + '/archive', { method: 'POST' });
-    if (!d.ok) alert(d.error || 'Archiving failed.');
+    if (!d.ok) portalAlert(d.error || 'Archiving failed.');
     loadLa();
   }
 
   async function laUnarchive(id) {
     var d = await api('/api/learning/workflows/' + encodeURIComponent(id) + '/unarchive', { method: 'POST' });
-    if (!d.ok) alert(d.error || 'Unarchiving failed.');
+    if (!d.ok) portalAlert(d.error || 'Unarchiving failed.');
     loadLa();
   }
 
   async function laDelete(id) {
-    if (!confirm('Delete this draft workflow permanently? Only drafts that were never assigned can be deleted.')) return;
+    if (!await portalConfirm('Delete this draft workflow permanently? Only drafts that were never assigned can be deleted.', { danger: true })) return;
     var d = await api('/api/learning/workflows/' + encodeURIComponent(id), { method: 'DELETE' });
-    if (!d.ok) alert(d.error || 'Deleting failed.');
+    if (!d.ok) portalAlert(d.error || 'Deleting failed.');
     loadLa();
   }
 
   /**
    * Naming a new learning item.
    *
-   * This used to be window.prompt(). A native prompt is unstyled, ignores the
-   * portal's design language, cannot show a category or a validation message,
-   * and on some browsers is suppressed entirely — which made the primary
-   * "create" action look broken. It is a portal dialog now, the same component
-   * the assignment flow uses.
+   * Two screens, like a course builder: first "choose a template" (blank,
+   * a starter induction with the usual chapters, an interactive
+   * walkthrough, or the import of the practice's existing inductions), then
+   * "name it". This used to be window.prompt(). A native prompt is unstyled,
+   * ignores the portal's design language, cannot show a category or a
+   * validation message, and on some browsers is suppressed entirely — which
+   * made the primary "create" action look broken. It is a portal dialog now,
+   * the same component the assignment flow uses.
    */
   function laCreate() {
-    S.la.create = { title: '', category: 'induction', busy: false, err: '' };
+    // `kind` is the first question: null until the Owner picks a template.
+    // Only a document or a starter goes on to the name-and-category form.
+    S.la.create = { kind: null, title: '', category: 'induction', busy: false, err: '' };
+    render();
+  }
+
+  /** The templates on offer, in the order the dialog shows them. */
+  var LA_TEMPLATES = [
+    { kind: 'document', title: 'Blank', glyph: 'blank',
+      text: 'Start fresh and build your own induction to match exactly what this role needs.' },
+    { kind: 'starter', title: 'Standard induction', glyph: 'starter',
+      text: 'Begin with the usual chapters &mdash; welcome, policies, systems, sign-off &mdash; and fill them in.' },
+    { kind: 'walkthrough', title: 'Interactive walkthrough', glyph: 'walk',
+      text: 'A guided tour of the portal itself &mdash; pop-ups and spotlights on the real screens.' },
+    { kind: 'import', title: 'Import existing', glyph: 'import',
+      text: 'Bring the practice&rsquo;s existing inductions and learning paths in, ready to edit and assign.' },
+  ];
+
+  /** The chapters a starter induction opens with. Empty steps, named. */
+  function laStarterContent() {
+    var step = function (type, title) {
+      var it = { type: type, title: title, body: '', required: true };
+      if (type === 'quiz') it.quiz = { passThreshold: 80, questions: [{ question: 'Which of these is the first thing to do when you start a shift?', options: ['Sign in and check the schedule for the day', 'Start seeing clients straight away'], correctIndex: 0 }] };
+      if (type === 'acknowledgement') it.ack_statement = 'I have read the code of conduct and agree to work to it.';
+      return it;
+    };
+    return { sections: [
+      { title: 'Welcome to the practice', items: [step('content', 'Who we are and how we work'), step('content', 'Your first week')] },
+      { title: 'Policies and compliance', items: [step('content', 'The policies that apply to your role'), step('acknowledgement', 'Code of conduct')] },
+      { title: 'Systems and tools', items: [step('task', 'Set up your accounts'), step('task', 'Book your first appointment')] },
+      { title: 'Check your understanding', items: [step('quiz', 'Knowledge check')] },
+    ] };
+  }
+
+  /** The Owner's answer to "what are you making?". */
+  function laCreateKind(kind) {
+    var c = S.la.create;
+    if (!c || c.busy) return;
+    if (kind === 'walkthrough') {
+      // Named here, in the portal's own dialog; the workshop then creates it
+      // and opens its editor. It sits on the shelf for any induction to use.
+      c.kind = 'walkthrough';
+      render();
+      var wIn = doc.getElementById('la-new-title');
+      if (wIn) { try { wIn.focus(); } catch (e) { /* not yet painted */ } }
+      return;
+    }
+    if (kind === 'import') {
+      S.la.create = null;
+      render();
+      laImport();
+      return;
+    }
+    c.kind = kind === 'starter' ? 'starter' : 'document';
     render();
     var input = doc.getElementById('la-new-title');
     if (input) { try { input.focus(); } catch (e) { /* not yet painted */ } }
+  }
+
+  /** Back to the template screen, keeping whatever was typed. */
+  function laCreateBack() {
+    var c = S.la.create;
+    if (!c || c.busy) return;
+    c.kind = null;
+    c.err = '';
+    render();
   }
 
   function laCreateClose() {
@@ -5983,17 +5420,54 @@
       if (input) { try { input.focus(); } catch (e) { /* gone */ } }
       return;
     }
+    if (c.kind === 'walkthrough') {
+      // The workshop owns walkthroughs: it creates this one and opens its
+      // editor. But a walkthrough on its own lives on the workshop shelf,
+      // not in the induction library — it never appeared as a tile and
+      // could not be assigned. Since it was asked for as an induction, it
+      // becomes one: an induction of one task lesson that runs the
+      // walkthrough, created as a draft alongside it.
+      var category = c.category;
+      S.la.create = null;
+      render();
+      if (!(global.OpalWorkshop && global.OpalWorkshop.createNew)) return;
+      var wk = await global.OpalWorkshop.createNew(title);
+      if (wk && wk.key) {
+        var made = await api('/api/learning/workflows', {
+          method: 'POST',
+          body: {
+            title: title, category: category,
+            content: { sections: [{ title: title, items: [{
+              type: 'task', title: 'Complete the interactive walkthrough',
+              body: 'Work through the guided tour of the portal. It opens on the real screens.',
+              walkthrough_key: wk.key, required: true,
+            }] }] },
+          },
+        });
+        if (!made.ok) toast('Not added to the library', made.error || 'The walkthrough was created, but its induction could not be.', 'warn');
+        loadLa();
+      }
+      return;
+    }
     c.busy = true;
     c.err = '';
     render();
     var d = await api('/api/learning/workflows', {
       method: 'POST', body: { title: title, category: c.category },
     });
+    if (d.ok && c.kind === 'starter') {
+      // The starter's chapters go in as the first draft — the same PUT the
+      // builder saves through, so nothing about the record is special.
+      var put = await api('/api/learning/workflows/' + encodeURIComponent(d.workflow.id), {
+        method: 'PUT', body: { title: title, category: c.category, description: '', content: laStarterContent() },
+      });
+      if (!put.ok) d = put;
+    }
     c.busy = false;
     if (!d.ok) { c.err = d.error || 'The learning item could not be created.'; return render(); }
     S.la.create = null;
     await loadLa();
-    // Straight into the editor: naming it is the start of building it.
+    // Straight into the builder: naming it is the start of building it.
     laEdit(d.workflow.id);
   }
 
@@ -6002,23 +5476,79 @@
     if (!c) return '';
     var cats = S.la.categories || ['induction', 'clinical', 'compliance', 'safety',
       'administration', 'rural_remote', 'professional_development', 'policy_update', 'other'];
+    var naming = c.kind === 'walkthrough' || c.kind === 'document' || c.kind === 'starter';
     return '<div class="rh2-dialog-backdrop" onclick="RH2.laCreateBackdrop(event)">' +
-      '<section class="rh2-dialog rh2-dialog-sm" role="dialog" aria-modal="true"' +
+      '<section class="rh2-dialog' + (naming ? ' rh2-dialog-sm' : ' rh2-dialog-tpl') + '" role="dialog" aria-modal="true"' +
       ' aria-labelledby="la-new-title-h" id="la-new-dialog">' +
       '<div class="rh2-dialog-head">' +
-        '<h2 class="rh2-h2" id="la-new-title-h">New learning item</h2>' +
-        '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laCreateClose()"' +
-        ' aria-label="Close without creating">Close</button>' +
+        '<h2 class="rh2-h2" id="la-new-title-h">' + (naming ? 'Name your new induction' : 'Choose a template') + '</h2>' +
+        '<button type="button" class="rh2-dialog-x" onclick="RH2.laCreateClose()"' +
+        ' aria-label="Close without creating"><span aria-hidden="true">&times;</span></button>' +
       '</div>' +
-      '<div class="rh2-dialog-body">' +
-        '<p class="rh2-quiet rh2-learn-new-hint">Name it now — you can add sections, modules and ' +
-        'assessments on the next screen. Nothing is visible to anyone until you assign it.</p>' +
-        '<div class="rh2-form-grid">' +
-          '<label class="rh2-lbl" for="la-new-title">Name</label>' +
-          '<input class="rh2-input" id="la-new-title" value="' + esc(c.title) + '"' +
-            ' placeholder="e.g. New Graduate OT Induction" autocomplete="off"' +
+      (c.kind === 'walkthrough' ? laCreateWalkthroughForm(c) :
+       naming ? laCreateDocumentForm(c, cats) :
+        // The first screen: four template tiles.
+        '<div class="rh2-dialog-body">' +
+            '<div class="rh2-learn-kind">' +
+              LA_TEMPLATES.map(function (t) {
+                var disabled = t.kind === 'import' && S.la.importing;
+                return '<div class="rh2-learn-kind-tile">' +
+                  '<span class="rh2-learn-kind-glyph" aria-hidden="true">' + laTemplateGlyph(t.glyph) + '</span>' +
+                  '<span class="rh2-learn-kind-title">' + t.title + '</span>' +
+                  '<span class="rh2-learn-kind-text">' + t.text + '</span>' +
+                  '<button type="button" class="rh2-btn rh2-learn-kind-choose"' + (disabled ? ' disabled' : '') +
+                    ' onclick="RH2.laCreateKind(\'' + t.kind + '\')">' +
+                    (disabled ? 'Importing…' : 'Choose') + '</button>' +
+                '</div>';
+              }).join('') +
+            '</div>' +
+          '</div>' +
+          '<div class="rh2-dialog-foot">' +
+            '<button type="button" class="rh2-btn" onclick="RH2.laCreateClose()">Cancel</button>' +
+          '</div></section></div>');
+  }
+
+  /** Line icons for the template tiles. Decorative; the title carries the meaning. */
+  function laTemplateGlyph(kind) {
+    var open = '<svg viewBox="0 0 40 32" aria-hidden="true" focusable="false">';
+    if (kind === 'blank') return open + '<rect x="6" y="3" width="24" height="24" rx="2" stroke-dasharray="4 3"/><circle cx="31" cy="26" r="6" class="rh2-glyph-fill"/><path d="M31 23v6M28 26h6" class="rh2-glyph-inv"/></svg>';
+    if (kind === 'starter') return open + '<path d="M20 4l16 7-16 7L4 11z"/><path d="M10 14v8c0 3 5 5 10 5s10-2 10-5v-8"/><path d="M36 11v9"/></svg>';
+    if (kind === 'walk') return open + '<rect x="4" y="4" width="32" height="22" rx="2"/><path d="M4 10h32M14 30h12"/><circle cx="24" cy="18" r="4" stroke-dasharray="2 2"/></svg>';
+    return open + '<path d="M6 10a4 4 0 014-4h5l3 3h12a4 4 0 014 4v13a4 4 0 01-4 4H10a4 4 0 01-4-4z"/><path d="M20 14v9M16 19l4 4 4-4"/></svg>';
+  }
+
+  /** The second screen of an interactive walkthrough: its name. The
+   *  workshop creates it and opens its editor from here. */
+  function laCreateWalkthroughForm(c) {
+    return '<div class="rh2-dialog-body">' +
+        '<div class="rh2-cb-form">' +
+          '<label class="rh2-visually-hidden" for="la-new-title">Name</label>' +
+          '<input class="rh2-input rh2-learn-new-in" id="la-new-title" value="' + esc(c.title) + '"' +
+            ' placeholder="e.g. Booking a client appointment" autocomplete="off"' +
             ' oninput="RH2.laCreateField(\'title\',this.value)"' +
             ' onkeydown="if(event.key===\'Enter\'){event.preventDefault();RH2.laCreateSubmit();}">' +
+        '</div>' +
+        '<p class="rh2-quiet rh2-learn-new-hint">Don&rsquo;t worry, you can always change it later. The walkthrough editor opens next, ' +
+        'where you add the pop-ups and spotlights on the real screens. Staff see nothing until you publish it.</p>' +
+        (c.err ? '<div class="rh2-empty rh2-learn-assign-err" role="alert">' + esc(c.err) + '</div>' : '') +
+      '</div>' +
+      '<div class="rh2-dialog-foot">' +
+        '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laCreateBack()">Back</button>' +
+        '<button type="button" class="rh2-btn rh2-btn-primary"' + (c.busy ? ' disabled' : '') +
+          ' onclick="RH2.laCreateSubmit()">Create walkthrough</button>' +
+      '</div></section></div>';
+  }
+
+  /** The second screen of a document induction: its name and category. */
+  function laCreateDocumentForm(c, cats) {
+    return '<div class="rh2-dialog-body">' +
+        '<div class="rh2-cb-form">' +
+          '<label class="rh2-visually-hidden" for="la-new-title">Name</label>' +
+          '<input class="rh2-input rh2-learn-new-in" id="la-new-title" value="' + esc(c.title) + '"' +
+            ' placeholder="My induction" autocomplete="off"' +
+            ' oninput="RH2.laCreateField(\'title\',this.value)"' +
+            ' onkeydown="if(event.key===\'Enter\'){event.preventDefault();RH2.laCreateSubmit();}">' +
+          '<p class="rh2-quiet rh2-learn-new-hint">Don&rsquo;t worry, you can always change it later.</p>' +
           '<label class="rh2-lbl" for="la-new-cat">Category</label>' +
           '<select class="rh2-select" id="la-new-cat" onchange="RH2.laCreateField(\'category\',this.value)">' +
             cats.map(function (k) {
@@ -6030,9 +5560,9 @@
         (c.err ? '<div class="rh2-empty rh2-learn-assign-err" role="alert">' + esc(c.err) + '</div>' : '') +
       '</div>' +
       '<div class="rh2-dialog-foot">' +
-        '<button type="button" class="rh2-btn" onclick="RH2.laCreateClose()">Cancel</button>' +
+        '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laCreateBack()">Back</button>' +
         '<button type="button" class="rh2-btn rh2-btn-primary"' + (c.busy ? ' disabled' : '') +
-          ' onclick="RH2.laCreateSubmit()">' + (c.busy ? 'Creating…' : 'Create and edit') + '</button>' +
+          ' onclick="RH2.laCreateSubmit()">' + (c.busy ? 'Creating…' : 'Create induction') + '</button>' +
       '</div></section></div>';
   }
 
@@ -6046,9 +5576,13 @@
    * time you save is how an editor teaches people not to save.
    */
   async function laEdit(id) {
-    var keepStep = (S.la.editor && S.la.editor.id === id) ? (Number(S.la.editor.step) || 0) : 0;
+    // A reload of the induction already open (after an autosave) keeps its
+    // undo history; a fresh open starts one.
+    var keepUndo = (S.la.editor && S.la.editor.id === id) ? (S.la.editor._undo || []) : [];
+    // The builder's cursor (tab, open lesson, folded chapters) survives too.
+    var keepUi = (S.la.editor && S.la.editor.id === id) ? (S.la.editor.ui || null) : null;
     var d = await api('/api/learning/workflows/' + encodeURIComponent(id));
-    if (!d.ok) { alert(d.error || 'The workflow could not be opened.'); return; }
+    if (!d.ok) { portalAlert(d.error || 'The workflow could not be opened.'); return; }
     // The walkthrough shelf, so a task step in an EXISTING induction can name
     // one and open its editor. Fetched once per editor session and never
     // fatal: an induction stays editable if the shelf is unavailable.
@@ -6059,14 +5593,10 @@
     var w = d.workflow;
     S.la.editor = {
       id: w.id,
-      step: keepStep,
-      // Click-to-edit state: `editing` names the ONE region currently open as
-      // a field; `settingsOpen` names the one step/section settings strip.
-      editing: null,
-      settingsOpen: null,
       title: w.title,
       description: w.description || '',
       category: w.category || 'induction',
+      sequential: !!(w.draft_content && w.draft_content.sequential),
       sections: (w.draft_content && w.draft_content.sections || []).map(function (s) {
         return {
           key: s.key, title: s.title,
@@ -6076,6 +5606,9 @@
               key: it.key, type: it.type, title: it.title, body: it.body || '',
               minutes: it.minutes || '', required: it.required !== false,
               resource_id: it.resource_id || '', resource_title: it.resource_title || '',
+              // Read-only: the hub slug behind a resource step, which is how a
+              // portal walkthrough is found (the registry keys modules by it).
+              resource_slug: it.resource_slug || '',
               walkthrough_key: it.walkthrough_key || '',
               ack_statement: it.ack_statement || '',
               quiz: q ? {
@@ -6096,25 +5629,28 @@
       // What learners currently receive, for the editor's publish line.
       _currentVersion: Number(w.current_version) || 0,
       _hasUnpublished: !!w.has_unpublished_changes,
+      _undo: keepUndo,
+      ui: keepUi,
     };
+    S.la.editor._snap = laSnapshot(S.la.editor);
+    // What Discard goes back to: the copy the server holds right now.
+    S.la.editor._saved = S.la.editor._snap;
     S.la.editorErr = '';
     S.la.editorStale = false;
     S.la.resPick = null;
     render();
   }
 
+  /** The editor's own Learning button. Saves on the way out; never declines. */
   function laEditorClose() {
-    if (S.la.editor && S.la.editor._dirty &&
-        !confirm('Discard unsaved changes to this workflow?')) return;
-    S.la.editor = null;
-    S.la.resPick = null;
-    S.la.publishNote = '';
-    S.la.editorStale = false;
+    laEditorLeave();
     loadLa();
+    return true;
   }
 
   function laEditorContentForApi(ed) {
     return {
+      sequential: !!ed.sequential,
       sections: ed.sections.map(function (s) {
         return {
           key: s.key, title: s.title,
@@ -6149,12 +5685,24 @@
     };
   }
 
+  /**
+   * Save the draft. Called by the autosave timer and by leaving the editor —
+   * never by a button. Resolves true when the server took it. The editor may
+   * already have been left by the time the reply arrives, so the reload only
+   * happens if this induction is still the one open.
+   */
   async function laSave() {
     var ed = S.la.editor;
-    if (!ed || S.la.editorSaving) return;
+    if (!ed) return false;
+    if (S.la.savePromise) return S.la.savePromise;
+    S.la.savePromise = laSaveNow(ed);
+    try { return await S.la.savePromise; } finally { S.la.savePromise = null; }
+  }
+
+  async function laSaveNow(ed) {
+    laTrack();
     S.la.editorSaving = true;
     render();
-    S.la.publishNote = '';
     var d = await api('/api/learning/workflows/' + encodeURIComponent(ed.id), {
       method: 'PUT',
       body: {
@@ -6168,61 +5716,131 @@
       },
     });
     S.la.editorSaving = false;
+    var stillOpen = !!(S.la.editor && S.la.editor.id === ed.id);
     if (!d.ok) {
-      S.la.editorErr = d.error || 'Saving failed.';
-      // A stale edit gets its own recovery path: the fix is to reload, not
-      // to hammer Save until the other session's work is overwritten.
-      S.la.editorStale = d.status === 409 && d.code === 'stale_edit';
-      return render();
+      if (stillOpen) {
+        S.la.editorErr = d.error || 'Saving failed.';
+        // A stale edit gets its own recovery path: the fix is to reload, not
+        // to keep retrying until the other session's work is overwritten.
+        S.la.editorStale = d.status === 409 && d.code === 'stale_edit';
+      }
+      render();
+      return false;
     }
-    S.la.editorErr = '';
-    S.la.editorStale = false;
-    // Re-open from the server's normalised copy (keys may have been assigned).
-    await laEdit(ed.id);
+    if (stillOpen) {
+      S.la.editorErr = '';
+      S.la.editorStale = false;
+      toast('Saved', 'Successfully saved “' + (ed.title || 'Untitled induction') + '”.');
+      // Re-open from the server's normalised copy (keys may have been
+      // assigned); the undo history survives the reload.
+      await laEdit(ed.id);
+    }
+    return true;
   }
 
-  /** Discard this editor's unsaved work and load what the server now holds. */
-  function laEditorReload() {
-    var ed = S.la.editor;
-    if (!ed) return;
-    if (ed._dirty && !confirm('Discard your unsaved changes and load the latest version?')) return;
-    laEdit(ed.id);
+  /** The editor's own content, as one comparable string. */
+  function laSnapshot(ed) {
+    return JSON.stringify({ title: ed.title, description: ed.description, category: ed.category, sequential: !!ed.sequential, sections: ed.sections });
   }
 
   /**
-   * Deliberate publish: snapshot the saved draft as the latest version without
-   * assigning anyone. Unsaved edits are saved first — publishing what is on
-   * the server while the screen shows something newer would mislead.
+   * Notice a change. Runs on every render of the editor and just before a
+   * save: if the content differs from the last snapshot, the previous state
+   * goes on the undo stack and the builder is marked unsaved. One undo step
+   * per visible change — a whole typed phrase, not a keystroke. Nothing is
+   * saved from here: Save, moving to another lesson, and leaving are the
+   * three things that save.
    */
-  async function laPublish(id) {
+  function laTrack() {
     var ed = S.la.editor;
-    if (S.la.editorSaving || S.la.publishBusy) return;
-    if (ed && ed._dirty) {
-      await laSave();
-      ed = S.la.editor;
-      if (S.la.editorErr) return; // save failed (or stale) — surfaced already
+    if (!ed) return;
+    var snap = laSnapshot(ed);
+    if (snap !== ed._snap) {
+      ed._undo = ed._undo || [];
+      ed._undo.push(ed._snap);
+      if (ed._undo.length > 50) ed._undo.shift();
+      ed._snap = snap;
+      ed._dirty = true;
     }
-    S.la.publishBusy = true;
+  }
+
+  /** Put the content back one step. The change itself is a change. */
+  function laUndo() {
+    var ed = S.la.editor;
+    if (!ed || !ed._undo || !ed._undo.length) return;
+    laTrack();
+    var snap = ed._undo.pop();
+    var prev = JSON.parse(snap);
+    ed.title = prev.title;
+    ed.description = prev.description;
+    ed.category = prev.category;
+    ed.sequential = !!prev.sequential;
+    ed.sections = prev.sections;
+    ed._snap = snap;
+    ed._dirty = true;
     render();
-    var d = await api('/api/learning/workflows/' + encodeURIComponent(id) + '/publish', { method: 'POST' });
-    S.la.publishBusy = false;
-    if (!d.ok) {
-      if (ed) { S.la.editorErr = d.error || 'Publishing failed.'; render(); }
-      else alert(d.error || 'Publishing failed.');
-      return;
+  }
+
+  /**
+   * Leave the builder from anywhere — its own button, a tab, browser Back.
+   * Nothing is asked: whatever is unsaved is saved on the way out, and a
+   * small notice says which induction was saved. Synchronous for callers
+   * that cannot wait (navigation); the save finishes in the background.
+   */
+  function laEditorLeave() {
+    var ed = S.la.editor;
+    if (!ed) return;
+    laTrack();
+    var title = ed.title || 'Untitled induction';
+    var pending = (ed._dirty || S.la.editorSaving) ? laSave() : null;
+    S.la.editor = null;
+    S.la.resPick = null;
+    S.la.drag = null;
+    S.la.editorStale = false;
+    S.la.editorErr = '';
+    if (pending) {
+      pending.then(function (ok) {
+        if (ok) toast('Saved', '“' + title + '” was updated.');
+        else toast('Not saved', 'The changes to “' + title + '” could not be saved. Open it again to retry.', 'warn');
+        loadLa();
+      });
     }
-    var msg = d.published
-      ? 'Published version ' + d.version + ' — learners now receive it.'
-      : 'Already up to date — learners already receive version ' + d.version + '.';
-    if (ed) { S.la.publishNote = msg; await laEdit(id); S.la.publishNote = msg; render(); }
-    else { alert(msg); loadLa(); }
+  }
+
+  /** Discard this editor's unsaved work and load what the server now holds. */
+  async function laEditorReload() {
+    var ed = S.la.editor;
+    if (!ed) return;
+    if (ed._dirty && !await portalConfirm('Discard your unsaved changes and load the latest version?', { danger: true })) return;
+    laEdit(ed.id);
   }
 
   // Editor field handlers deliberately do NOT re-render on keystroke — the
   // input already shows the value; a full re-render would fight the caret.
-  // Every mutation flags _dirty so closing the editor can warn honestly.
-  function laMeta(field, value) { if (S.la.editor) { S.la.editor[field] = value; S.la.editor._dirty = true; } }
-  function laSecField(si, value) { var ed = S.la.editor; if (ed && ed.sections[si]) { ed.sections[si].title = value; ed._dirty = true; } }
+  // Every mutation flags _dirty so the save state and Discard stay honest.
+  function laMeta(field, value) {
+    if (!S.la.editor) return;
+    S.la.editor[field] = value;
+    S.la.editor._dirty = true;
+    laCbMarkDirty();
+    // The title is typed in the bar and shown in the Settings pane — keep
+    // whichever one is not being typed into in step, without a re-render.
+    if (field === 'title') {
+      ['la-ed-title', 'la-cb-set-title'].forEach(function (id) {
+        var el = doc.getElementById(id);
+        if (el && el !== doc.activeElement) el.value = value;
+      });
+    }
+  }
+  function laSecField(si, value) {
+    var ed = S.la.editor;
+    if (!(ed && ed.sections[si])) return;
+    ed.sections[si].title = value;
+    ed._dirty = true;
+    laCbMarkDirty();
+    var row = doc.getElementById('la-cb-c-' + si);
+    if (row) row.textContent = value || 'Untitled chapter';
+  }
   /**
    * The editor's counterpart of the learner's launch tile. A task step that
    * runs an interactive walkthrough says so here, and opens the side-panel
@@ -6234,9 +5852,20 @@
    * is not there.
    */
   function laItemWalkHtml(it) {
-    if (it.type !== 'task' || !it.walkthrough_key) return '';
-    var key = it.walkthrough_key;
     var shelf = S.la.walkthroughs || [];
+    var key = '';
+    if (it.type === 'task' && it.walkthrough_key) {
+      key = it.walkthrough_key;
+    } else if (it.type === 'resource' && it.resource_slug) {
+      // A portal walkthrough step is a resource step whose hub slug is a
+      // walkthrough key — on the shelf, or a built-in not yet imported. A
+      // plain document's slug matches neither and gets no tile.
+      var slug = it.resource_slug;
+      var builtIn = !!(global.OpalInduction && global.OpalInduction.moduleForSlug &&
+        global.OpalInduction.moduleForSlug(slug));
+      if (builtIn || shelf.some(function (w) { return w.key === slug; })) key = slug;
+    }
+    if (!key) return '';
     var known = shelf.some(function (w) { return w.key === key; });
 
     return '<div class="rh2-learn-ed-walk">' +
@@ -6302,16 +5931,16 @@
     var found = (S.la.walkthroughs || []).filter(function (w) { return w.key === key; })[0];
 
     if (!found) {
-      if (!confirm('The walkthroughs that ship with the portal have not been imported yet, so this one ' +
+      if (!await portalConfirm('The walkthroughs that ship with the portal have not been imported yet, so this one ' +
                    'cannot be edited.\n\nImport them now? Nothing changes for staff — they carry on ' +
                    'seeing exactly what they see today.')) return;
       var d = await api('/api/tutorials/seed', { method: 'POST' });
-      if (!d.ok) { alert(d.error || 'The walkthroughs could not be imported.'); return; }
+      if (!d.ok) { portalAlert(d.error || 'The walkthroughs could not be imported.'); return; }
       var wl = await api('/api/walkthroughs');
       S.la.walkthroughs = (wl.ok && wl.walkthroughs) || [];
       found = S.la.walkthroughs.filter(function (w) { return w.key === key; })[0];
       if (!found) {
-        alert('Imported, but "' + key + '" was not among them — the step may name a walkthrough that no ' +
+        portalAlert('Imported, but "' + key + '" was not among them — the step may name a walkthrough that no ' +
               'longer exists. Its Settings can point it at another one.');
         render();
         return;
@@ -6325,37 +5954,45 @@
 
   function laItemField(si, ii, field, value) {
     var ed = S.la.editor;
-    if (ed && ed.sections[si] && ed.sections[si].items[ii]) { ed.sections[si].items[ii][field] = value; ed._dirty = true; }
+    if (!(ed && ed.sections[si] && ed.sections[si].items[ii])) return;
+    ed.sections[si].items[ii][field] = value;
+    ed._dirty = true;
+    laCbMarkDirty();
+    if (field === 'title') {
+      var row = doc.querySelector('#la-cb-l-' + si + '-' + ii + ' .rh2-cb-ltext');
+      if (row) row.textContent = value || 'Untitled lesson';
+    }
   }
   function laQuizField(si, ii, field, value) {
     var ed = S.la.editor;
     var it = ed && ed.sections[si] && ed.sections[si].items[ii];
-    if (it && it.quiz) { it.quiz[field] = value; ed._dirty = true; }
+    if (it && it.quiz) { it.quiz[field] = value; ed._dirty = true; laCbMarkDirty(); }
   }
   function laQField(si, ii, qi, field, value) {
     var ed = S.la.editor;
     var it = ed && ed.sections[si] && ed.sections[si].items[ii];
-    if (it && it.quiz && it.quiz.questions[qi]) { it.quiz.questions[qi][field] = value; ed._dirty = true; }
+    if (it && it.quiz && it.quiz.questions[qi]) { it.quiz.questions[qi][field] = value; ed._dirty = true; laCbMarkDirty(); }
   }
 
   function laSecAdd() {
     var ed = S.la.editor;
-    ed.sections.push({ key: '', title: 'New section', items: [] });
+    if (!ed) return;
+    ed.sections.push({ key: '', title: 'New chapter', items: [] });
     ed._dirty = true;
-    // Land ON the new section's screen with its title open: adding a section
-    // is the start of writing it, not a row appended to a list somewhere.
-    ed.step = ed.sections.length;
-    laEditStart('s-' + (ed.sections.length - 1));
+    // Open the new chapter straight away: adding a chapter is the start of
+    // naming it.
+    laCbSelect('c', ed.sections.length - 1);
   }
-  function laSecRemove(si) {
+  async function laSecRemove(si) {
     var ed = S.la.editor;
     var s = ed.sections[si];
     if (!s) return;
-    if (s.items.length && !confirm('Remove the section "' + s.title + '" and its ' + s.items.length + ' item(s)?')) return;
+    if (s.items.length && !await portalConfirm('Delete the chapter "' + (s.title || 'Untitled chapter') + '" and its ' + s.items.length + ' lesson(s)?', { danger: true })) return;
     ed.sections.splice(si, 1);
-    // Editing/settings keys are positional; a removal renumbers everything after it.
-    ed.editing = null;
-    ed.settingsOpen = null;
+    // Selection keys are positional; a removal renumbers everything after it.
+    var ui = laUi();
+    ui.sel = null;
+    ui.collapsed = {};
     ed._dirty = true;
     render();
   }
@@ -6365,32 +6002,33 @@
     if (to < 0 || to >= ed.sections.length) return;
     var s = ed.sections.splice(si, 1)[0];
     ed.sections.splice(to, 0, s);
-    // The screen and the open settings strip both follow the section they
-    // belong to — a move must not leave the Owner looking at the neighbour.
-    if (Number(ed.step) === si + 1) ed.step = to + 1;
-    else if (Number(ed.step) === to + 1) ed.step = si + 1;
-    if (ed.settingsOpen === 's-' + si) ed.settingsOpen = 's-' + to;
-    else if (ed.settingsOpen === 's-' + to) ed.settingsOpen = 's-' + si;
-    ed.editing = null;
+    // The selection follows the chapter it belongs to.
+    var ui = laUi();
+    if (ui.sel && ui.sel.si === si) ui.sel.si = to;
+    else if (ui.sel && ui.sel.si === to) ui.sel.si = si;
     ed._dirty = true;
     render();
   }
   function laItemAdd(si, type) {
     var ed = S.la.editor;
     if (!ed.sections[si] || !type) return;
-    var it = { key: '', type: type, title: '', body: '', minutes: '', required: true, resource_id: '', resource_title: '', ack_statement: '', quiz: null };
+    // Named after its type until the Owner renames it: the server refuses a
+    // lesson with no title, and Save must never be refused for a fresh one.
+    var t = LA_LESSON_TYPES.filter(function (x) { return x.type === type; })[0];
+    var it = { key: '', type: type, title: t ? t.title : 'Lesson', body: '', minutes: '', required: true, resource_id: '', resource_title: '', ack_statement: '', quiz: null };
     if (type === 'quiz') it.quiz = { passThreshold: 80, questions: [{ question: '', optionsText: '', correctIndex: 0 }] };
     ed.sections[si].items.push(it);
     ed._dirty = true;
-    // A new step starts with its title open — the first thing it needs.
-    laEditStart('i-' + si + '-' + (ed.sections[si].items.length - 1) + '-title');
+    // A new lesson opens with its title field — the first thing it needs.
+    laCbSelect('l', si, ed.sections[si].items.length - 1);
   }
-  function laItemRemove(si, ii) {
+  async function laItemRemove(si, ii) {
     var ed = S.la.editor;
-    if (!ed.sections[si]) return;
+    var it = ed.sections[si] && ed.sections[si].items[ii];
+    if (!it) return;
+    if ((it.title || it.body) && !await portalConfirm('Delete the lesson "' + (it.title || 'Untitled lesson') + '"?', { danger: true })) return;
     ed.sections[si].items.splice(ii, 1);
-    ed.editing = null;
-    ed.settingsOpen = null;
+    laUi().sel = { kind: 'c', si: si, ii: -1 };
     ed._dirty = true;
     render();
   }
@@ -6402,10 +6040,12 @@
     if (to < 0 || to >= items.length) return;
     var it = items.splice(ii, 1)[0];
     items.splice(to, 0, it);
-    // The open settings strip follows the step it belongs to.
-    if (ed.settingsOpen === 'i-' + si + '-' + ii) ed.settingsOpen = 'i-' + si + '-' + to;
-    else if (ed.settingsOpen === 'i-' + si + '-' + to) ed.settingsOpen = 'i-' + si + '-' + ii;
-    ed.editing = null;
+    // The selection follows the lesson it belongs to.
+    var ui = laUi();
+    if (ui.sel && ui.sel.kind === 'l' && ui.sel.si === si) {
+      if (ui.sel.ii === ii) ui.sel.ii = to;
+      else if (ui.sel.ii === to) ui.sel.ii = ii;
+    }
     ed._dirty = true;
     render();
   }
@@ -6414,7 +6054,9 @@
     if (!it.quiz) return;
     it.quiz.questions.push({ question: '', optionsText: '', correctIndex: 0 });
     S.la.editor._dirty = true;
-    laEditStart('i-' + si + '-' + ii + '-q' + (it.quiz.questions.length - 1));
+    render();
+    var el = doc.getElementById('la-cb-q-' + (it.quiz.questions.length - 1));
+    if (el) { try { el.focus(); } catch (e) { /* not painted */ } }
   }
   function laQRemove(si, ii, qi) {
     var it = S.la.editor.sections[si].items[ii];
@@ -6429,161 +6071,6 @@
   // editing IS what will be shipped. Closing a field is blur (or Enter/Escape
   // on a one-line field); the value is already in state from oninput, so the
   // close only swaps the field back to the learner's rendering of it.
-
-  function laEditing(key) { var ed = S.la.editor; return !!(ed && ed.editing === String(key)); }
-
-  function laEditStart(key) {
-    var ed = S.la.editor;
-    if (!ed) return;
-    ed.editing = String(key);
-    render();
-    var el = doc.getElementById('la-in-' + ed.editing);
-    if (el) {
-      try {
-        el.focus();
-        // A one-line field opens selected (renaming replaces); prose opens
-        // with the caret at the end (writing continues).
-        if (el.setSelectionRange) {
-          if (el.tagName === 'TEXTAREA') el.setSelectionRange(el.value.length, el.value.length);
-          else el.setSelectionRange(0, el.value.length);
-        }
-      } catch (e) { /* focus is a courtesy, not a contract */ }
-    }
-  }
-
-  /** Deferred, so a click that OPENS another region wins over this blur —
-   *  otherwise the blur's re-render swallows the click and every move between
-   *  two fields takes two clicks. */
-  function laEditStop(key) {
-    setTimeout(function () {
-      var ed = S.la.editor;
-      if (!ed || ed.editing !== String(key)) return;
-      // The user came straight back to the same field: a blur-and-refocus
-      // inside the window must not close it under their caret.
-      var el = doc.getElementById('la-in-' + String(key));
-      if (el && doc.activeElement === el) return;
-      ed.editing = null;
-      // The close re-renders the screen; whatever ELSE the user has since
-      // focused (a settings field, say) is rebuilt by that render, so put
-      // their focus back where it was rather than dropping their keystrokes.
-      var focusId = doc.activeElement && doc.activeElement.id;
-      render();
-      if (focusId) {
-        var back = doc.getElementById(focusId);
-        if (back) { try { back.focus(); } catch (e) { /* gone */ } }
-      }
-    }, 200);
-  }
-
-  /** One settings strip open at a time: 's-<si>' or 'i-<si>-<ii>'. */
-  function laSettings(key) {
-    var ed = S.la.editor;
-    if (!ed) return;
-    ed.settingsOpen = ed.settingsOpen === String(key) ? null : String(key);
-    render();
-  }
-
-  /** Checkbox edits re-render immediately — there is no caret to fight, and
-   *  the learner-facing chips beside them must stay honest. */
-  function laItemFlag(si, ii, field, value) { laItemField(si, ii, field, value); render(); }
-
-  // Quiz options live as one newline-joined string (optionsText) — the shape
-  // laEditorContentForApi already ships. Inline editing addresses one line.
-  function laQOption(si, ii, qi, oi, value) {
-    var ed = S.la.editor;
-    var it = ed && ed.sections[si] && ed.sections[si].items[ii];
-    if (!it || !it.quiz || !it.quiz.questions[qi]) return;
-    var q = it.quiz.questions[qi];
-    var lines = String(q.optionsText || '').split('\n');
-    lines[oi] = value;
-    q.optionsText = lines.join('\n');
-    ed._dirty = true;
-  }
-
-  /** Closing an option's field drops emptied lines — clearing an option IS
-   *  removing it, the way deleting a paragraph removes it from a document.
-   *  The tick follows its answer down; clearing the TICKED option itself
-   *  resets the tick to the first option rather than letting it slide onto a
-   *  neighbour. Dropping lines renumbers every option, so that close renders
-   *  NOW: the usual deferred close would leave the on-screen radios carrying
-   *  stale indexes for a beat, and a tick landed in that window would mark
-   *  the wrong answer. */
-  function laQOptionDone(si, ii, qi, key) {
-    var ed = S.la.editor;
-    var it = ed && ed.sections[si] && ed.sections[si].items[ii];
-    var dropped = false;
-    if (it && it.quiz && it.quiz.questions[qi]) {
-      var q = it.quiz.questions[qi];
-      var lines = String(q.optionsText || '').split('\n');
-      var ci0 = Number(q.correctIndex) || 0;
-      var ci = ci0;
-      var ciDropped = false;
-      var kept = [];
-      for (var i = 0; i < lines.length; i++) {
-        if (lines[i].trim()) kept.push(lines[i]);
-        else if (i === ci0) ciDropped = true;
-        else if (i < ci0) ci -= 1;
-      }
-      if (ciDropped || ci >= kept.length) ci = 0;
-      dropped = kept.length !== lines.length;
-      if (dropped) {
-        q.optionsText = kept.join('\n');
-        q.correctIndex = ci;
-        ed._dirty = true;
-      }
-    }
-    if (dropped && ed && ed.editing === String(key)) {
-      ed.editing = null;
-      render();
-      return;
-    }
-    laEditStop(key);
-  }
-
-  function laQOptionAdd(si, ii, qi) {
-    var ed = S.la.editor;
-    var it = ed && ed.sections[si] && ed.sections[si].items[ii];
-    if (!it || !it.quiz || !it.quiz.questions[qi]) return;
-    var q = it.quiz.questions[qi];
-    var lines = String(q.optionsText || '').split('\n').filter(function (l) { return l.trim(); });
-    lines.push('');
-    q.optionsText = lines.join('\n');
-    ed._dirty = true;
-    laEditStart('i-' + si + '-' + ii + '-q' + qi + '-o' + (lines.length - 1));
-  }
-
-  /** The ticked radio IS the correct answer — configured by answering the
-   *  question, the way the learner will. */
-  function laQCorrect(si, ii, qi, oi) {
-    laQField(si, ii, qi, 'correctIndex', Number(oi));
-    render();
-  }
-
-  /**
-   * A click-to-edit region. Until it is clicked it shows `viewHtml` — the
-   * learner's own rendering of the value; clicked, it swaps to `inputHtml`,
-   * which must carry id="la-in-<key>" and close itself through laEditStop.
-   * The region is keyboard-reachable: Enter or Space opens it.
-   */
-  function laEditable(key, viewHtml, inputHtml, label) {
-    if (laEditing(key)) return inputHtml;
-    // A link inside the rendered prose stays a link: clicking it to check it
-    // must not also dump the region into its editor.
-    return '<div class="rh2-ind-editable" role="button" tabindex="0" title="Click to edit" ' +
-      'aria-label="' + esc(label || 'Edit') + '" ' +
-      'onclick="if(event.target&&event.target.closest&&event.target.closest(\'a\'))return;RH2.laEditStart(\'' + key + '\')" ' +
-      'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();RH2.laEditStart(\'' + key + '\')}">' +
-      viewHtml + '</div>';
-  }
-
-  /** The attributes every inline field shares: its identity, commit-on-blur,
-   *  and — one-line fields — Enter/Escape closing it. */
-  function laInAttrs(key, oneLine) {
-    return 'id="la-in-' + key + '" onblur="RH2.laEditStop(\'' + key + '\')"' +
-      (oneLine
-        ? ' onkeydown="if(event.key===\'Enter\'||event.key===\'Escape\'){event.preventDefault();this.blur();}"'
-        : ' onkeydown="if(event.key===\'Escape\'){this.blur();}"');
-  }
 
   // Resource picker: inline search against the hub catalogue.
   function laResPickOpen(si, ii) {
@@ -6616,351 +6103,715 @@
     render();
   }
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  //  THE BUILDER — edit mode
+  //
+  //  A course-builder layout: a curriculum rail on the left (chapters, each
+  //  with its lessons, reorderable by drag or by the arrows in the pane), and
+  //  an edit pane on the right for whatever is selected. Three tabs —
+  //  Curriculum, Settings, Publish — and one Save. Nothing is saved until
+  //  the Owner presses Save, moves to another lesson, or leaves the builder;
+  //  Discard puts the pane back to the last saved copy.
+  //
+  //  `ed.ui` is the builder's own cursor: which tab, which chapter or lesson
+  //  is open, which chapters are folded. It survives a save (laEdit carries
+  //  it across the reload) so saving never throws the Owner back to the top.
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  var LA_LESSON_TYPES = [
+    { type: 'content', title: 'Reading', group: 'deliver', glyph: 'text',
+      text: 'Written content, styled with markdown &mdash; headings, bullets, links.' },
+    { type: 'resource', title: 'Hub resource', group: 'deliver', glyph: 'doc',
+      text: 'A document, video or walkthrough already in the Resource Hub.' },
+    { type: 'task', title: 'Task', group: 'deliver', glyph: 'task',
+      text: 'Something to do in the portal &mdash; optionally as an interactive walkthrough.' },
+    { type: 'quiz', title: 'Knowledge check', group: 'assess', glyph: 'quiz',
+      text: 'Multiple-choice questions with a pass mark.' },
+    { type: 'acknowledgement', title: 'Acknowledgement', group: 'assess', glyph: 'ack',
+      text: 'A statement the employee must read and accept.' },
+  ];
+
+  function laLessonGlyph(kind) {
+    var open = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">';
+    if (kind === 'text') return open + '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>';
+    if (kind === 'doc') return open + '<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></svg>';
+    if (kind === 'task') return open + '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>';
+    if (kind === 'quiz') return open + '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 015 0c0 1.5-2.5 2-2.5 4"/><circle cx="12" cy="17" r=".8" class="rh2-glyph-fill"/></svg>';
+    return open + '<path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6"/><path d="M8 20l4-3 4 3"/></svg>';
+  }
+  function laTypeGlyph(type) {
+    var t = LA_LESSON_TYPES.filter(function (x) { return x.type === type; })[0];
+    return laLessonGlyph(t ? t.glyph : 'text');
+  }
+
+  function laUi() {
+    var ed = S.la.editor;
+    if (!ed) return null;
+    if (!ed.ui) ed.ui = { tab: 'curriculum', sel: null, collapsed: {} };
+    return ed.ui;
+  }
+
+  /** Open a tab of the builder. Switching saves whatever is pending. */
+  function laCbTab(t) {
+    var ui = laUi();
+    if (!ui) return;
+    laCbFlush();
+    ui.tab = t;
+    render();
+  }
+
+  /** Select a chapter ('c'), a lesson ('l'), or the add-lesson picker ('pick'). */
+  function laCbSelect(kind, si, ii) {
+    var ui = laUi();
+    if (!ui) return;
+    laCbFlush();
+    ui.tab = 'curriculum';
+    ui.sel = { kind: kind, si: Number(si), ii: ii === undefined ? -1 : Number(ii) };
+    if (kind !== 'c' && ui.collapsed) delete ui.collapsed[Number(si)];
+    render();
+    // A newly opened title field takes focus when it is empty: naming is the
+    // first thing a new chapter or lesson needs.
+    var el = doc.getElementById('la-cb-title');
+    if (el && !el.value) { try { el.focus(); } catch (e) { /* not painted */ } }
+  }
+
+  function laCbToggle(si) {
+    var ui = laUi();
+    if (!ui) return;
+    if (ui.collapsed[si]) delete ui.collapsed[si];
+    else ui.collapsed[si] = true;
+    render();
+  }
+
+  /** Moving between lessons keeps pending edits in memory (they are one
+   *  draft) and only notes them, so the save state and Discard stay honest. */
+  function laCbFlush() { laTrack(); }
+
+  /** Discard: the pane goes back to the last saved copy. */
+  function laCbDiscard() {
+    var ed = S.la.editor;
+    if (!ed) return;
+    laTrack();
+    if (!ed._dirty || !ed._saved) return;
+    var prev = JSON.parse(ed._saved);
+    ed.title = prev.title;
+    ed.description = prev.description;
+    ed.category = prev.category;
+    ed.sequential = !!prev.sequential;
+    ed.sections = prev.sections;
+    ed._snap = ed._saved;
+    ed._dirty = false;
+    // The selection may point past the end of what was restored.
+    var ui = laUi();
+    if (ui && ui.sel && ui.sel.kind !== 'pick') {
+      var s = ed.sections[ui.sel.si];
+      if (!s) ui.sel = null;
+      else if (ui.sel.kind === 'l' && !s.items[ui.sel.ii]) ui.sel = { kind: 'c', si: ui.sel.si, ii: -1 };
+    }
+    render();
+  }
+
+  /** The bar's save state, updated in place while typing (no re-render). */
+  function laCbSaveState() {
+    var ed = S.la.editor;
+    if (!ed) return '';
+    return S.la.editorSaving ? 'Saving…' : (ed._dirty ? 'Unsaved changes' : 'All changes saved');
+  }
+  function laCbMarkDirty() {
+    var el = doc.getElementById('la-cb-savestate');
+    if (el) el.textContent = 'Unsaved changes';
+  }
+
+  /** Save, then open the learner's own preview of it. */
+  async function laCbPreview() {
+    var ed = S.la.editor;
+    if (!ed) return;
+    laTrack();
+    if (ed._dirty) { var ok = await laSave(); if (!ok) return; }
+    laPreview(ed.id);
+  }
+
+  // ── Drag-to-reorder (native HTML5 drag; the arrows in the pane are the
+  //    keyboard route to the same moves) ─────────────────────────────────────
+
+  function laDragStart(ev, si, ii) {
+    S.la.drag = { si: Number(si), ii: ii === undefined ? -1 : Number(ii) };
+    if (ev && ev.dataTransfer) {
+      try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', 'la'); } catch (e) { /* IE */ }
+    }
+    if (ev && ev.currentTarget && ev.currentTarget.classList) ev.currentTarget.classList.add('rh2-cb-dragging');
+  }
+  function laDragOver(ev) {
+    if (!S.la.drag) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    var row = ev.currentTarget;
+    if (row && row.classList) row.classList.add('rh2-cb-dropover');
+  }
+  function laDragLeave(ev) {
+    var row = ev.currentTarget;
+    if (row && row.classList) row.classList.remove('rh2-cb-dropover');
+  }
+  function laDragEnd() {
+    S.la.drag = null;
+    var els = doc.querySelectorAll('.rh2-cb-dragging, .rh2-cb-dropover');
+    for (var i = 0; i < els.length; i++) els[i].classList.remove('rh2-cb-dragging', 'rh2-cb-dropover');
+  }
   /**
-   * One learning item, editable in place.
-   *
-   * This is the LEARNER'S OWN RENDERING of the step — the rendered prose, the
-   * acknowledgement blockquote, the knowledge-check options, the resource
-   * button — where every piece of content opens as a field when clicked
-   * (laEditable). Configuration — required, minutes, ordering, removal, the
-   * linked resource, the pass mark — sits behind the step's Settings toggle so
-   * the screen reads as the tutorial, never as the form that produces it. The
-   * learner's action buttons appear where the learner will see them, inert:
-   * this surface edits content, it does not complete it.
+   * Drop onto a lesson row (insert before it), or onto a chapter (a lesson
+   * goes to the end of that chapter; a chapter takes that chapter's place).
    */
-  function laEditorItemHtml(it, si, ii, count) {
-    var k = 'i-' + si + '-' + ii;
-    var setOpen = S.la.editor.settingsOpen === k;
-    var typeChip = it.type !== 'content'
-      ? ' <span class="rh2-chip rh2-chip-quiet">' + esc(LA_ITEM_TYPE_LABELS[it.type] || it.type) + '</span>' : '';
-    var reqChip = !it.required ? ' <span class="rh2-chip rh2-chip-quiet">Optional</span>' : '';
-    var mins = parseInt(it.minutes, 10) > 0
-      ? '<span class="rh2-row-sub">' + parseInt(it.minutes, 10) + ' min</span>' : '';
+  function laDrop(ev, si, ii) {
+    ev.preventDefault();
+    var d = S.la.drag;
+    var ed = S.la.editor;
+    laDragEnd();
+    if (!d || !ed) return;
+    si = Number(si); ii = ii === undefined ? -1 : Number(ii);
+    var ui = laUi();
+    if (d.ii === -1) {
+      // A chapter, onto a chapter.
+      if (si === d.si || !ed.sections[si]) return;
+      var sec = ed.sections.splice(d.si, 1)[0];
+      var at = si > d.si ? si - 1 : si;
+      ed.sections.splice(at, 0, sec);
+      ui.sel = { kind: 'c', si: at, ii: -1 };
+    } else {
+      var from = ed.sections[d.si];
+      var to = ed.sections[si];
+      if (!from || !to || !from.items[d.ii]) return;
+      if (si === d.si && ii === d.ii) return;
+      var it = from.items.splice(d.ii, 1)[0];
+      var idx = ii === -1 ? to.items.length : ii;
+      if (si === d.si && ii > d.ii) idx -= 1;
+      to.items.splice(idx, 0, it);
+      ui.sel = { kind: 'l', si: si, ii: idx };
+      delete ui.collapsed[si];
+    }
+    ed._dirty = true;
+    render();
+  }
 
-    var out = '<div class="rh2-learn-ed-item">' +
-      '<div class="rh2-ind-item-head">' +
-        laEditable(k + '-title',
-          '<span class="rh2-row-main"><span class="rh2-row-title">' +
-            (it.title ? esc(it.title) : '<span class="rh2-ind-ed-empty">Untitled step &mdash; click to name it</span>') +
-            typeChip + reqChip + '</span>' + mins + '</span>',
-          '<input class="rh2-input rh2-learn-ed-title" ' + laInAttrs(k + '-title', true) +
-            ' placeholder="Step title" value="' + esc(it.title) + '" ' +
-            'oninput="RH2.laItemField(' + si + ',' + ii + ',\'title\',this.value)">',
-          'Edit the title of step ' + (ii + 1)) +
-        '<button type="button" class="rh2-btn rh2-btn-quiet rh2-learn-ed-setbtn" ' +
-          'aria-expanded="' + (setOpen ? 'true' : 'false') + '" ' +
-          'onclick="RH2.laSettings(\'' + k + '\')">Settings</button>' +
+  // ── The rail ──────────────────────────────────────────────────────────────
+
+  function laCbRail(ed) {
+    var ui = laUi();
+    var sel = ui.sel || {};
+    var out = '<nav class="rh2-cb-rail" aria-label="Curriculum">';
+    out += ed.sections.map(function (s, si) {
+      var folded = !!ui.collapsed[si];
+      var items = s.items || [];
+      var chapterOn = sel.kind === 'c' && sel.si === si;
+      var draft = !items.length;
+      var h = '<section class="rh2-cb-chapter' + (chapterOn ? ' rh2-cb-on' : '') + '" ' +
+        'ondragover="RH2.laDragOver(event)" ondragleave="RH2.laDragLeave(event)" ondrop="RH2.laDrop(event,' + si + ',-1)">' +
+        '<div class="rh2-cb-chead" draggable="true" ondragstart="RH2.laDragStart(event,' + si + ',-1)" ondragend="RH2.laDragEnd()">' +
+          '<span class="rh2-cb-grip" aria-hidden="true" title="Drag to reorder">&#8942;&#8942;</span>' +
+          '<button type="button" class="rh2-cb-ctitle" id="la-cb-c-' + si + '" aria-current="' + (chapterOn ? 'true' : 'false') +
+            '" onclick="RH2.laCbSelect(\'c\',' + si + ')">' +
+            (s.title ? esc(s.title) : '<span class="rh2-ind-ed-empty">Untitled chapter</span>') + '</button>' +
+          (draft ? '<span class="rh2-cb-draft">Draft</span>' : '') +
+          '<button type="button" class="rh2-cb-fold" aria-expanded="' + (!folded) + '" aria-label="' +
+            (folded ? 'Expand' : 'Collapse') + ' chapter ' + (si + 1) + '" onclick="RH2.laCbToggle(' + si + ')">' +
+            '<span aria-hidden="true">' + (folded ? '&#8964;' : '&#8963;') + '</span></button>' +
+        '</div>';
+      if (!folded) {
+        h += '<ol class="rh2-cb-lessons">' + items.map(function (it, ii) {
+          var on = sel.kind === 'l' && sel.si === si && sel.ii === ii;
+          return '<li class="rh2-cb-lesson' + (on ? ' rh2-cb-on' : '') + '" draggable="true" ' +
+            'ondragstart="RH2.laDragStart(event,' + si + ',' + ii + ')" ondragend="RH2.laDragEnd()" ' +
+            'ondragover="RH2.laDragOver(event);event.stopPropagation()" ondragleave="RH2.laDragLeave(event)" ' +
+            'ondrop="RH2.laDrop(event,' + si + ',' + ii + ');event.stopPropagation()">' +
+            '<span class="rh2-cb-grip" aria-hidden="true" title="Drag to reorder">&#8942;&#8942;</span>' +
+            '<button type="button" class="rh2-cb-ltitle" id="la-cb-l-' + si + '-' + ii + '" aria-current="' + (on ? 'true' : 'false') +
+              '" onclick="RH2.laCbSelect(\'l\',' + si + ',' + ii + ')">' +
+              '<span class="rh2-cb-licon">' + laTypeGlyph(it.type) + '</span>' +
+              '<span class="rh2-cb-ltext">' + (it.title ? esc(it.title) : '<span class="rh2-ind-ed-empty">Untitled lesson</span>') + '</span>' +
+              (!it.required ? '<span class="rh2-cb-opt">Optional</span>' : '') +
+            '</button></li>';
+        }).join('') + '</ol>' +
+        '<div class="rh2-cb-cacts">' +
+          '<button type="button" class="rh2-btn rh2-btn-primary rh2-cb-addlesson" onclick="RH2.laCbSelect(\'pick\',' + si + ')">+ Add lesson</button>' +
+        '</div>';
+      }
+      return h + '</section>';
+    }).join('');
+    out += '<button type="button" class="rh2-btn rh2-cb-addchapter" onclick="RH2.laSecAdd()">Add chapter</button>';
+    if (!ed.sections.length) {
+      out += '<p class="rh2-quiet rh2-cb-railhint">An induction is chapters of lessons. Add the first chapter to begin.</p>';
+    }
+    return out + '</nav>';
+  }
+
+  // ── The pane ──────────────────────────────────────────────────────────────
+
+  /** The pane's header: what is being edited, Discard, Save. */
+  function laCbPaneHead(label) {
+    var ed = S.la.editor;
+    return '<div class="rh2-cb-phead">' +
+      '<h2 class="rh2-cb-ptitle">' + label + '</h2>' +
+      '<span class="rh2-cb-pacts">' +
+        // Never disabled: typing does not re-render, so a disabled state set at
+        // the last render would still be showing after the first keystroke.
+        '<button type="button" class="rh2-btn" onclick="RH2.laCbDiscard()">Discard changes</button>' +
+        '<button type="button" class="rh2-btn rh2-btn-primary" onclick="RH2.laSave()"' + (S.la.editorSaving ? ' disabled' : '') + '>' +
+          (S.la.editorSaving ? 'Saving…' : 'Save') + '</button>' +
+      '</span></div>';
+  }
+
+  function laCbPane(ed) {
+    var ui = laUi();
+    if (ui.tab === 'settings') return laCbSettingsPane(ed);
+    if (ui.tab === 'publish') return laCbPublishPane(ed);
+    // Opening lands on the first chapter, so the pane is never a blank
+    // page on a built induction; an empty one gets the invitation below.
+    if (!ui.sel && ed.sections.length) ui.sel = { kind: 'c', si: 0, ii: -1 };
+    var sel = ui.sel;
+    if (!sel) {
+      return '<div class="rh2-cb-pane rh2-cb-pane-empty">' +
+        '<span class="rh2-empty-art" aria-hidden="true">' + aslThumbSvg() + '</span>' +
+        '<h2 class="rh2-cb-ptitle">' + (ed.sections.length ? 'Choose a chapter or lesson' : 'Start with a chapter') + '</h2>' +
+        '<p class="rh2-quiet">' + (ed.sections.length
+          ? 'Pick anything in the curriculum on the left to edit it here. Drag chapters and lessons to reorder them.'
+          : 'A chapter groups the lessons a learner works through together. Add one, name it, then add its lessons.') + '</p>' +
+        (ed.sections.length ? '' : '<div class="rh2-learn-actions"><button type="button" class="rh2-btn rh2-btn-primary" onclick="RH2.laSecAdd()">Add the first chapter</button></div>') +
+        '</div>';
+    }
+    var s = ed.sections[sel.si];
+    if (!s) { ui.sel = null; return laCbPane(ed); }
+    if (sel.kind === 'pick') return laCbPickPane(ed, sel.si);
+    if (sel.kind === 'c') return laCbChapterPane(ed, s, sel.si);
+    var it = s.items[sel.ii];
+    if (!it) { ui.sel = { kind: 'c', si: sel.si, ii: -1 }; return laCbPane(ed); }
+    return laCbLessonPane(ed, it, sel.si, sel.ii);
+  }
+
+  /** "Lessons": the lesson-type picker, grouped by what the lesson is for. */
+  function laCbPickPane(ed, si) {
+    var group = function (key, heading) {
+      return '<h3 class="rh2-cb-pickgroup">' + heading + '</h3>' +
+        '<div class="rh2-cb-picks">' + LA_LESSON_TYPES.filter(function (t) { return t.group === key; }).map(function (t) {
+          return '<button type="button" class="rh2-cb-pick" onclick="RH2.laItemAdd(' + si + ',\'' + t.type + '\')">' +
+            '<span class="rh2-cb-pickicon" aria-hidden="true">' + laLessonGlyph(t.glyph) + '</span>' +
+            '<span class="rh2-cb-pickbody"><span class="rh2-cb-picktitle">' + t.title + '</span>' +
+            '<span class="rh2-cb-picktext">' + t.text + '</span></span></button>';
+        }).join('') + '</div>';
+    };
+    return '<div class="rh2-cb-pane">' +
+      '<div class="rh2-cb-phead"><h2 class="rh2-cb-ptitle">Lessons</h2>' +
+        '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laCbSelect(\'c\',' + si + ')">Cancel</button></div>' +
+      '<p class="rh2-quiet">Adding to <strong>' + (ed.sections[si].title ? esc(ed.sections[si].title) : 'this chapter') + '</strong>.</p>' +
+      group('deliver', 'Deliver learning content') +
+      group('assess', 'Assess your learners') +
+      '</div>';
+  }
+
+  function laCbChapterPane(ed, s, si) {
+    var count = ed.sections.length;
+    return '<div class="rh2-cb-pane">' +
+      laCbPaneHead('Edit: ' + (s.title ? esc(s.title) : 'chapter')) +
+      '<div class="rh2-cb-form">' +
+        '<label class="rh2-lbl" for="la-cb-title">Chapter title</label>' +
+        '<input class="rh2-input" id="la-cb-title" value="' + esc(s.title) + '" placeholder="Chapter title" ' +
+          'oninput="RH2.laSecField(' + si + ',this.value)">' +
+        '<p class="rh2-quiet rh2-cb-tip">A chapter stays a draft until it has at least one lesson.</p>' +
       '</div>' +
-      // The learner's own screen shows a launch tile for a task that carries a
-      // walkthrough; the editor showed text boxes and nothing else, so the
-      // pop-ups were invisible in the one place they are meant to be edited.
-      // Same tile, same position — it opens the walkthrough EDITOR instead.
-      laItemWalkHtml(it);
-
-    // The secondary settings strip — configuration, off the primary surface.
-    if (setOpen) {
-      out += '<div class="rh2-learn-ed-set">' +
-        '<label class="rh2-learn-inline-check"><input type="checkbox" ' + (it.required ? 'checked ' : '') +
-          'onchange="RH2.laItemFlag(' + si + ',' + ii + ',\'required\',this.checked)"> Required</label>' +
-        '<label class="rh2-lbl">Minutes <input type="number" min="1" max="600" class="rh2-input rh2-learn-ed-mins" id="la-set-' + k + '-mins" value="' + esc(it.minutes) + '" ' +
-          'oninput="RH2.laItemField(' + si + ',' + ii + ',\'minutes\',this.value)"></label>' +
-        (it.type === 'quiz' && it.quiz
-          ? '<label class="rh2-lbl">Pass mark % <input type="number" min="0" max="100" class="rh2-input rh2-learn-ed-mins" id="la-set-' + k + '-thr" value="' + esc(it.quiz.passThreshold) + '" ' +
-              'oninput="RH2.laQuizField(' + si + ',' + ii + ',\'passThreshold\',this.value)"></label>'
-          : '') +
-        // A task step can BE an interactive walkthrough. Editing that
-        // walkthrough belongs here, next to the step that uses it — sending
-        // the Owner off to a separate console to change a pop-up in the
-        // induction they already have open is the long way round.
-        (it.type === 'task' ? laItemWalkthroughHtml(it, si, ii) : '') +
+      '<div class="rh2-cb-pfoot">' +
+        '<button type="button" class="rh2-btn rh2-btn-primary" onclick="RH2.laCbSelect(\'pick\',' + si + ')">+ Add lesson</button>' +
         '<span class="rh2-learn-ed-tools">' +
-          '<button type="button" class="rh2-btn rh2-btn-quiet" ' + (ii === 0 ? 'disabled ' : '') + 'aria-label="Move step up" onclick="RH2.laItemMove(' + si + ',' + ii + ',-1)">&uarr;</button>' +
-          '<button type="button" class="rh2-btn rh2-btn-quiet" ' + (ii === count - 1 ? 'disabled ' : '') + 'aria-label="Move step down" onclick="RH2.laItemMove(' + si + ',' + ii + ',1)">&darr;</button>' +
-          '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laItemRemove(' + si + ',' + ii + ')">Remove step</button>' +
-        '</span>';
-      if (it.type === 'resource') {
-        var rp = S.la.resPick;
-        out += '<div class="rh2-learn-ed-row">' +
+          '<button type="button" class="rh2-btn rh2-btn-quiet" ' + (si === 0 ? 'disabled ' : '') + 'aria-label="Move chapter up" onclick="RH2.laSecMove(' + si + ',-1)">&uarr;</button>' +
+          '<button type="button" class="rh2-btn rh2-btn-quiet" ' + (si === count - 1 ? 'disabled ' : '') + 'aria-label="Move chapter down" onclick="RH2.laSecMove(' + si + ',1)">&darr;</button>' +
+          '<button type="button" class="rh2-btn rh2-btn-quiet rh2-cb-danger" onclick="RH2.laSecRemove(' + si + ')">Delete chapter</button>' +
+        '</span>' +
+      '</div></div>';
+  }
+
+  // ── Rich text for the builder ───────────────────────────────────────────
+  //
+  // The learner reads mdRender's dialect: # headings, - bullets, 1. numbered,
+  // **bold**, *italic*, [links](url), blank-line paragraphs. The Owner should
+  // never see those markers: the field is a contenteditable box showing the
+  // real thing, with a toolbar and the usual shortcuts (Cmd+B, Cmd+I, Cmd+Z
+  // are the browser's own). These two functions carry text between the box
+  // and the stored form and invent nothing the learner page cannot show.
+  function laRichHtml(text) { return mdRender(text) || '<p><br></p>'; }
+
+  function laRichText(el) {
+    var blocks = [];
+    function inline(node) {
+      var s = '';
+      for (var i = 0; i < node.childNodes.length; i++) {
+        var n = node.childNodes[i];
+        if (n.nodeType === 3) { s += n.nodeValue.replace(/\s+/g, ' '); continue; }
+        if (n.nodeType !== 1) continue;
+        var tag = n.tagName.toLowerCase();
+        if (tag === 'br') { s += '\n'; continue; }
+        var inner = inline(n).trim();
+        if (!inner) continue;
+        var st = n.style || {};
+        var bold = tag === 'strong' || tag === 'b' || st.fontWeight === 'bold' || parseInt(st.fontWeight, 10) >= 600;
+        var ital = tag === 'em' || tag === 'i' || st.fontStyle === 'italic';
+        if (tag === 'a' && /^https?:\/\//.test(n.getAttribute('href') || '')) inner = '[' + inner + '](' + n.getAttribute('href') + ')';
+        if (bold) inner = '**' + inner + '**';
+        if (ital) inner = '*' + inner + '*';
+        s += ' ' + inner + ' ';
+      }
+      // Inline runs are padded with spaces so words never fuse; take them
+      // back before punctuation ("heart ." → "heart.").
+      return s.replace(/[ \t]{2,}/g, ' ').replace(/ +([.,;:!?)\]])/g, '$1').replace(/([(\[]) +/g, '$1');
+    }
+    function walk(node) {
+      for (var i = 0; i < node.childNodes.length; i++) {
+        var n = node.childNodes[i];
+        if (n.nodeType === 3) { var t = n.nodeValue.trim(); if (t) blocks.push(t); continue; }
+        if (n.nodeType !== 1) continue;
+        var tag = n.tagName.toLowerCase();
+        var h = tag.match(/^h([1-6])$/);
+        if (h) { var lvl = Math.max(1, Math.min(4, Number(h[1]) - 1)); blocks.push('#'.repeat(lvl) + ' ' + inline(n).trim()); continue; }
+        if (tag === 'ul' || tag === 'ol') {
+          var items = [];
+          for (var j = 0; j < n.children.length; j++) {
+            var li = n.children[j];
+            if (li.tagName.toLowerCase() !== 'li') continue;
+            var txt = inline(li).replace(/\n/g, ' ').trim();
+            if (txt) items.push((tag === 'ul' ? '- ' : (items.length + 1) + '. ') + txt);
+          }
+          if (items.length) blocks.push(items.join('\n'));
+          continue;
+        }
+        if (tag === 'p' || tag === 'div' || tag === 'blockquote' || tag === 'pre') {
+          // A div holding only other blocks (a pasted fragment) is walked, not flattened.
+          var hasBlocks = Array.prototype.some.call(n.children, function (c) { return /^(p|div|h[1-6]|ul|ol|blockquote)$/i.test(c.tagName); });
+          if (hasBlocks) { walk(n); continue; }
+          var p = inline(n).replace(/\n{2,}/g, '\n').trim();
+          if (p) blocks.push(p);
+          continue;
+        }
+        var s = inline(n).trim();
+        if (s) blocks.push(s);
+      }
+    }
+    walk(el);
+    return blocks.join('\n\n').replace(/ /g, ' ').trim();
+  }
+
+  /** A rich field: toolbar + editable box, saving through `commit(text)` on every input. */
+  function laRichField(id, label, text, commit, rows) {
+    var btn = function (cmd, title, html, arg) {
+      return '<button type="button" class="rh2-rich-btn" title="' + title + '" aria-label="' + title + '" ' +
+        'onmousedown="event.preventDefault();RH2.laRichCmd(\'' + cmd + '\',\'' + (arg || '') + '\',\'' + id + '\')">' + html + '</button>';
+    };
+    return '<label class="rh2-lbl" for="' + id + '">' + label + '</label>' +
+      '<div class="rh2-richwrap">' +
+        '<div class="rh2-richbar" role="toolbar" aria-label="Formatting">' +
+          btn('formatBlock', 'Heading', 'H', 'h2') +
+          btn('bold', 'Bold (Cmd+B)', '<strong>B</strong>') +
+          btn('italic', 'Italic (Cmd+I)', '<em>I</em>') +
+          btn('insertUnorderedList', 'Bullet list', '&bull;&#8202;&#8212;') +
+          btn('insertOrderedList', 'Numbered list', '1.') +
+          btn('link', 'Link', '&#128279;') +
+          btn('formatBlock', 'Plain paragraph', '&para;', 'p') +
+        '</div>' +
+        '<div class="rh2-rich rh2-learn-prose" contenteditable="true" id="' + id + '" style="min-height:' + ((rows || 6) * 24) + 'px" ' +
+          'data-commit="' + commit + '" oninput="RH2.laRichInput(this)" onblur="RH2.laRichInput(this)" ' +
+          'onkeydown="RH2.laRichKey(event,this)">' + laRichHtml(text) + '</div>' +
+      '</div>';
+  }
+
+  /** The editable box's commit target, parsed from data-commit: 'item:si:ii:field' or 'meta:field'. */
+  function laRichInput(el) {
+    var parts = String(el.getAttribute('data-commit') || '').split(':');
+    var text = laRichText(el);
+    if (parts[0] === 'item') laItemField(Number(parts[1]), Number(parts[2]), parts[3], text);
+    else if (parts[0] === 'meta') laMeta(parts[1], text);
+  }
+
+  function laRichKey(ev, el) {
+    // Cmd/Ctrl+K inserts a link; the browser owns B, I, Z, Y, A, X, C, V.
+    if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); laRichCmd('link', '', el.id); }
+  }
+
+  async function laRichCmd(cmd, arg, id) {
+    var el = doc.getElementById(id);
+    if (!el) return;
+    el.focus();
+    if (cmd === 'link') {
+      var url = typeof global.portalPrompt === 'function' ? await global.portalPrompt('Link address (https://…):', 'https://') : null;
+      if (!url || !/^https?:\/\//.test(url)) return;
+      el.focus();
+      doc.execCommand('createLink', false, url);
+    } else if (cmd === 'formatBlock') {
+      doc.execCommand('formatBlock', false, arg === 'p' ? 'p' : arg);
+    } else {
+      doc.execCommand(cmd, false, null);
+    }
+    laRichInput(el);
+  }
+
+  /** The lines a quiz question's options are typed as, one per line. */
+  function laQOptionsText(q) { return String(q.optionsText || ''); }
+
+  function laCbLessonPane(ed, it, si, ii) {
+    var count = ed.sections[si].items.length;
+    var typeLabel = LA_ITEM_TYPE_LABELS[it.type] || it.type;
+    var out = '<div class="rh2-cb-pane">' +
+      laCbPaneHead('Edit: ' + (it.title ? esc(it.title) : 'lesson')) +
+      '<div class="rh2-cb-form">' +
+        '<div class="rh2-cb-typeline"><span class="rh2-cb-licon">' + laTypeGlyph(it.type) + '</span>' + esc(typeLabel) + '</div>' +
+        '<label class="rh2-lbl" for="la-cb-title">Title</label>' +
+        '<input class="rh2-input" id="la-cb-title" value="' + esc(it.title) + '" placeholder="Lesson title" ' +
+          'oninput="RH2.laItemField(' + si + ',' + ii + ',\'title\',this.value)">';
+
+    // The walkthrough a task or resource step runs, if any — editable here.
+    var walk = laItemWalkHtml(it);
+    if (walk) out += walk;
+
+    if (it.type === 'task') {
+      out += '<div class="rh2-cb-row">' + laItemWalkthroughHtml(it, si, ii) + '</div>';
+    }
+
+    if (it.type === 'resource') {
+      var rp = S.la.resPick;
+      out += '<label class="rh2-lbl">Resource</label>' +
+        '<div class="rh2-learn-ed-row">' +
           (it.resource_id
             ? '<span class="rh2-chip rh2-chip-ok">Linked: ' + esc(it.resource_title || it.resource_id) + '</span>'
             : '<span class="rh2-chip rh2-chip-warn">No resource linked yet</span>') +
           '<button type="button" class="rh2-btn" onclick="RH2.laResPickOpen(' + si + ',' + ii + ')">' +
             (it.resource_id ? 'Change resource' : 'Choose resource') + '</button></div>';
-        if (rp && rp.si === si && rp.ii === ii) {
-          out += '<div class="rh2-learn-ed-respick">' +
-            '<input class="rh2-input" id="la-respick-q" placeholder="Search the Resource Hub…" value="' + esc(rp.q) + '" ' +
-              'oninput="RH2.laResSearch(this.value)">' +
-            '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laResPickClose()">Close</button>';
-          if (rp.loading) out += skel(2, 34);
-          else if (rp.rows && !rp.rows.length) out += '<div class="rh2-empty">No matching resources.</div>';
-          else if (rp.rows) {
-            out += rp.rows.slice(0, 8).map(function (r, ri) {
-              return '<button type="button" class="rh2-row rh2-learn-ed-resrow" onclick="RH2.laResChoose(' + ri + ')">' +
-                '<span class="rh2-row-main"><span class="rh2-row-title">' + esc(pick(r, 'title')) + '</span>' +
-                '<span class="rh2-row-sub">' + esc(pick(r, 'content_type') || pick(r, 'resource_type') || '') + '</span></span></button>';
-            }).join('');
-          }
-          out += '</div>';
+      if (rp && rp.si === si && rp.ii === ii) {
+        out += '<div class="rh2-learn-ed-respick">' +
+          '<input class="rh2-input" id="la-respick-q" placeholder="Search the Resource Hub…" value="' + esc(rp.q) + '" ' +
+            'oninput="RH2.laResSearch(this.value)">' +
+          '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laResPickClose()">Close</button>';
+        if (rp.loading) out += skel(2, 34);
+        else if (rp.rows && !rp.rows.length) out += '<div class="rh2-empty">No matching resources.</div>';
+        else if (rp.rows) {
+          out += rp.rows.slice(0, 8).map(function (r, ri) {
+            return '<button type="button" class="rh2-row rh2-learn-ed-resrow" onclick="RH2.laResChoose(' + ri + ')">' +
+              '<span class="rh2-row-main"><span class="rh2-row-title">' + esc(pick(r, 'title')) + '</span>' +
+              '<span class="rh2-row-sub">' + esc(pick(r, 'content_type') || pick(r, 'resource_type') || '') + '</span></span></button>';
+          }).join('');
         }
+        out += '</div>';
       }
-      out += '</div>';
     }
 
-    out += '<div class="rh2-learn-item-body">';
-
-    // The prose the learner reads — click it to write it.
-    out += laEditable(k + '-body',
-      it.body
-        ? '<div class="rh2-learn-prose">' + mdRender(it.body) + '</div>'
-        : '<p class="rh2-ind-ed-empty">No content yet &mdash; click to write it.</p>',
-      '<textarea class="rh2-input rh2-learn-ed-body" rows="6" ' + laInAttrs(k + '-body', false) +
-        ' placeholder="Instructions / content (markdown: ## headings, **bold**, - bullets, links)" ' +
-        'oninput="RH2.laItemField(' + si + ',' + ii + ',\'body\',this.value)">' + esc(it.body) + '</textarea>',
-      'Edit the content of step ' + (ii + 1));
-
-    if (it.type === 'resource') {
-      // The learner's resource item is ONE launch tile — mirror it inert.
-      // Opening is the learner's click, and opening records the step; there
-      // is no separate button to depict.
-      out += '<div class="rh2-learn-actions">' +
-        '<span class="rh2-ind-launch-hint">Opens' +
-          (it.resource_title ? ': ' + esc(it.resource_title) : ' the linked resource') +
-          ' &rarr;</span>' +
-        (it.resource_id ? '' : '<span class="rh2-quiet">Link the resource in Settings.</span>') +
-      '</div>';
-    }
+    // Rich text, saved as mdRender's dialect through laRichInput → laItemField(si, ii, 'body', text).
+    out += laRichField('la-cb-body', it.type === 'content' ? 'Content' : 'Instructions', it.body, 'item:' + si + ':' + ii + ':body', it.type === 'content' ? 12 : 5);
 
     if (it.type === 'acknowledgement') {
-      out += laEditable(k + '-ack',
-        '<blockquote class="rh2-learn-ack">' +
-          (it.ack_statement
-            ? mdRender(it.ack_statement)
-            : '<span class="rh2-ind-ed-empty">No statement yet &mdash; click to write what the employee must acknowledge.</span>') +
-        '</blockquote>',
-        '<textarea class="rh2-input" rows="2" ' + laInAttrs(k + '-ack', false) +
-          ' placeholder="The statement the employee must acknowledge" ' +
-          'oninput="RH2.laItemField(' + si + ',' + ii + ',\'ack_statement\',this.value)">' + esc(it.ack_statement) + '</textarea>',
-        'Edit the acknowledgement statement') +
-        '<div class="rh2-learn-actions"><button type="button" class="rh2-btn rh2-btn-primary" disabled>I acknowledge</button></div>';
+      // laItemField(si, ii, 'ack_statement', text) through laRichInput.
+      out += laRichField('la-cb-ack', 'Statement the employee must acknowledge', it.ack_statement, 'item:' + si + ':' + ii + ':ack_statement', 3);
     }
 
     if (it.type === 'quiz' && it.quiz) {
-      out += it.quiz.questions.map(function (q, qi) {
-        var qk = k + '-q' + qi;
-        var lines = q.optionsText ? String(q.optionsText).split('\n') : [];
-        // A question's FIRST option: '' cannot hold "one empty line" (the
-        // join of [''] is ''), so while that option's field is open the line
-        // is synthesised here — the text typed lands in state via laQOption.
-        if (laEditing(qk + '-o' + lines.length)) lines.push('');
-        var ci = Number(q.correctIndex) || 0;
-        return '<fieldset class="rh2-learn-q">' +
-          '<legend>' + laEditable(qk,
-            (qi + 1) + '. ' + (q.question ? esc(q.question) : '<span class="rh2-ind-ed-empty">Click to write question ' + (qi + 1) + '</span>'),
-            '<input class="rh2-input rh2-learn-ed-title" ' + laInAttrs(qk, true) +
-              ' placeholder="Question ' + (qi + 1) + '" value="' + esc(q.question) + '" ' +
-              'oninput="RH2.laQField(' + si + ',' + ii + ',' + qi + ',\'question\',this.value)">',
-            'Edit question ' + (qi + 1)) + '</legend>' +
-          lines.map(function (opt, oi) {
-            var ok = qk + '-o' + oi;
-            return '<div class="rh2-learn-opt">' +
-              '<input type="radio" name="la-ed-q-' + si + '-' + ii + '-' + qi + '" ' + (ci === oi ? 'checked ' : '') +
-                'aria-label="Mark option ' + (oi + 1) + ' as the correct answer" ' +
-                'onchange="RH2.laQCorrect(' + si + ',' + ii + ',' + qi + ',' + oi + ')">' +
-              laEditable(ok,
-                opt.trim() ? '<span>' + esc(opt) + '</span>' : '<span class="rh2-ind-ed-empty">Empty option</span>',
-                '<input class="rh2-input" id="la-in-' + ok + '" value="' + esc(opt) + '" ' +
-                  'placeholder="Answer option &mdash; leave empty to remove" ' +
-                  'onblur="RH2.laQOptionDone(' + si + ',' + ii + ',' + qi + ',\'' + ok + '\')" ' +
-                  'onkeydown="if(event.key===\'Enter\'||event.key===\'Escape\'){event.preventDefault();this.blur();}" ' +
-                  'oninput="RH2.laQOption(' + si + ',' + ii + ',' + qi + ',' + oi + ',this.value)">',
-                'Edit answer option ' + (oi + 1)) +
-            '</div>';
-          }).join('') +
-          '<div class="rh2-learn-ed-qtools">' +
-            '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laQOptionAdd(' + si + ',' + ii + ',' + qi + ')">+ Add option</button>' +
-            (setOpen
-              ? '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laQRemove(' + si + ',' + ii + ',' + qi + ')">Remove question</button>'
-              : '') +
-          '</div>' +
-        '</fieldset>';
-      }).join('') +
-      '<p class="rh2-quiet rh2-learn-ed-hint">The ticked option is the correct answer &mdash; learners see the options unticked.</p>' +
-      '<div class="rh2-learn-actions">' +
-        '<button type="button" class="rh2-btn" onclick="RH2.laQAdd(' + si + ',' + ii + ')">+ Add question</button>' +
-        '<button type="button" class="rh2-btn rh2-btn-primary" disabled>Submit answers</button>' +
-      '</div>';
-    }
-
-    if (it.type === 'content' || it.type === 'task') {
-      // The learner has no button here: reading past the section records the
-      // step. Say so rather than depicting a control that no longer exists.
-      out += '<p class="rh2-quiet rh2-learn-ed-hint">The learner has nothing to press here &mdash; reading past the section records this step.</p>';
-    }
-
-    out += '</div>';
-    return out + '</div>';
-  }
-
-  /** Step 0, edit mode. The title lives in the shared header, where the
-   *  learner's title is; what is left is what the overview screen shows. */
-  function indOverviewEdit(ed) {
-    var cats = S.la.categories ||
-      ['induction', 'clinical', 'compliance', 'safety', 'administration', 'rural_remote', 'professional_development', 'policy_update', 'other'];
-    return '<div class="rh2-ind-steplbl">Overview</div>' +
-      '<h2 class="rh2-ind-sectitle">What this covers</h2>' +
-      laEditable('desc',
-        ed.description
-          ? '<div class="rh2-learn-prose">' + mdRender(ed.description) + '</div>'
-          : '<p class="rh2-ind-ed-empty">No description yet &mdash; click to write the sentence the learner reads first.</p>',
-        '<textarea class="rh2-input rh2-ind-desc-in" rows="3" ' + laInAttrs('desc', false) +
-          ' placeholder="Describe this learning in a sentence — the learner reads it first" ' +
-          'aria-label="Description" oninput="RH2.laMeta(\'description\',this.value)">' + esc(ed.description) + '</textarea>',
-        'Edit the description') +
-      '<div class="rh2-learn-ed-row">' +
-        '<label class="rh2-lbl" for="la-ed-cat">Category</label>' +
-        '<select class="rh2-select" id="la-ed-cat" onchange="RH2.laMeta(\'category\',this.value)">' +
-          cats.map(function (c) {
-            return '<option value="' + esc(c) + '"' + (ed.category === c ? ' selected' : '') + '>' + esc(laCatLabel(c)) + '</option>';
-          }).join('') +
-        '</select>' +
-      '</div>' +
-      '<ol class="rh2-ind-toc">' + ed.sections.map(function (s, i) {
-        var n = (s.items || []).length;
-        return indTocRow(s.title || ('Section ' + (i + 1)), n + ' step' + (n === 1 ? '' : 's'), i + 1, i + 1);
-      }).join('') + '</ol>' +
-      '<div class="rh2-learn-actions">' +
-        (ed.sections.length
-          ? '<button type="button" class="rh2-btn rh2-btn-primary" onclick="RH2.indGo(1)">Edit section 1 &rarr;</button>'
-          : '<button type="button" class="rh2-btn rh2-btn-primary" onclick="RH2.laSecAdd()">+ Add the first section</button>') +
-      '</div>';
-  }
-
-  /** One section, one screen — the learner's screen; the title opens on a
-   *  click, and the section's ordering/removal sits behind its own Settings
-   *  toggle rather than dominating the head of every screen. */
-  function indSectionEdit(s, si, secCount) {
-    var items = s.items || [];
-    var sk = 's-' + si;
-    var setOpen = S.la.editor.settingsOpen === sk;
-    return '<div class="rh2-ind-steplbl">Section ' + (si + 1) + ' of ' + secCount + '</div>' +
-      '<div class="rh2-ind-sechead">' +
-        laEditable(sk,
-          '<h2 class="rh2-ind-sectitle">' +
-            (s.title ? esc(s.title) : '<span class="rh2-ind-ed-empty">Untitled section &mdash; click to name it</span>') +
-          '</h2>',
-          '<input class="rh2-input rh2-ind-sectitle-in" ' + laInAttrs(sk, true) + ' value="' + esc(s.title) + '" ' +
-            'placeholder="Section title" aria-label="Section ' + (si + 1) + ' title" ' +
-            'oninput="RH2.laSecField(' + si + ',this.value)">',
-          'Edit the title of section ' + (si + 1)) +
-        '<button type="button" class="rh2-btn rh2-btn-quiet rh2-learn-ed-setbtn" ' +
-          'aria-expanded="' + (setOpen ? 'true' : 'false') + '" ' +
-          'onclick="RH2.laSettings(\'' + sk + '\')">Section settings</button>' +
-      '</div>' +
-      (setOpen
-        ? '<div class="rh2-learn-ed-set"><span class="rh2-learn-ed-tools">' +
-            '<button type="button" class="rh2-btn rh2-btn-quiet" ' + (si === 0 ? 'disabled ' : '') + 'aria-label="Move section up" onclick="RH2.laSecMove(' + si + ',-1)">&uarr;</button>' +
-            '<button type="button" class="rh2-btn rh2-btn-quiet" ' + (si === secCount - 1 ? 'disabled ' : '') + 'aria-label="Move section down" onclick="RH2.laSecMove(' + si + ',1)">&darr;</button>' +
-            '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laSecRemove(' + si + ')">Remove section</button>' +
-          '</span></div>'
-        : '') +
-      '<ol class="rh2-ind-items">' + items.map(function (it, ii) {
-        return '<li class="rh2-ind-item rh2-ind-item-edit">' +
-          '<span class="rh2-ind-item-no">' + (ii + 1) + '</span>' +
-          laEditorItemHtml(it, si, ii, items.length) + '</li>';
-      }).join('') + '</ol>' +
-      (items.length ? '' : '<p class="rh2-quiet">There is nothing in this section yet — add the first step below.</p>') +
-      '<div class="rh2-learn-ed-additem">' +
-        '<label class="rh2-visually-hidden" for="la-ed-addtype-' + si + '">New step type</label>' +
-        '<select class="rh2-select" id="la-ed-addtype-' + si + '">' +
-          '<option value="content">Reading / content</option>' +
-          '<option value="resource">Hub resource</option>' +
-          '<option value="acknowledgement">Acknowledgement</option>' +
-          '<option value="quiz">Knowledge check</option>' +
-          '<option value="task">Task</option>' +
-        '</select>' +
-        '<button type="button" class="rh2-btn" onclick="RH2.laItemAdd(' + si + ',document.getElementById(\'la-ed-addtype-' + si + '\').value)">+ Add step</button>' +
-      '</div>';
-  }
-
-  /** The closing screen in edit mode: the shape of the whole thing, plus the
-   *  publish history the Owner needs to read draft state honestly. */
-  function indFinishEdit(ed) {
-    var out = '<div class="rh2-ind-steplbl">Finish</div>' +
-      '<h2 class="rh2-ind-sectitle">Sections</h2>' +
-      '<ol class="rh2-ind-toc">' + ed.sections.map(function (s, i) {
-        var n = (s.items || []).length;
-        return indTocRow(s.title || ('Section ' + (i + 1)), n + ' step' + (n === 1 ? '' : 's'), i + 1, i + 1);
-      }).join('') + '</ol>' +
-      '<div class="rh2-learn-actions">' +
-        '<button type="button" class="rh2-btn" onclick="RH2.laSecAdd()">+ Add section</button>' +
-        '<button type="button" class="rh2-btn rh2-btn-primary" ' + (S.la.editorSaving ? 'disabled ' : '') +
-          'onclick="RH2.laSave()">' + (S.la.editorSaving ? 'Saving…' : 'Save changes') + '</button>' +
-      '</div>';
-    if (ed.versions && ed.versions.length) {
-      out += '<h2 class="rh2-ind-sectitle">Published versions</h2>' +
-        ed.versions.map(function (v) {
-          return '<div class="rh2-row-sub">v' + esc(v.version) + ' — ' + esc(v.title) + ' · published ' + esc(fmtDate(v.published_at)) +
-            (v.published_by_name ? ' by ' + esc(v.published_by_name) : '') + ' · ' + esc(v.assignment_count) + ' assignment(s)</div>';
+      out += '<div class="rh2-cb-quiz">' +
+        '<div class="rh2-cb-row">' +
+          '<label class="rh2-lbl" for="la-cb-thr">Pass mark %</label>' +
+          '<input type="number" min="0" max="100" class="rh2-input rh2-learn-ed-mins" id="la-cb-thr" value="' + esc(it.quiz.passThreshold) + '" ' +
+            'oninput="RH2.laQuizField(' + si + ',' + ii + ',\'passThreshold\',this.value)">' +
+        '</div>' +
+        it.quiz.questions.map(function (q, qi) {
+          var lines = laQOptionsText(q).split('\n').filter(function (l) { return l.trim(); });
+          var ci = Number(q.correctIndex) || 0;
+          return '<fieldset class="rh2-cb-q">' +
+            '<legend>Question ' + (qi + 1) + '</legend>' +
+            '<input class="rh2-input" id="la-cb-q-' + qi + '" value="' + esc(q.question) + '" placeholder="The question" ' +
+              'oninput="RH2.laQField(' + si + ',' + ii + ',' + qi + ',\'question\',this.value)">' +
+            '<label class="rh2-lbl" for="la-cb-qo-' + qi + '">Answer options, one per line</label>' +
+            '<textarea class="rh2-input" id="la-cb-qo-' + qi + '" rows="4" ' +
+              'oninput="RH2.laQField(' + si + ',' + ii + ',' + qi + ',\'optionsText\',this.value)" ' +
+              'onchange="RH2.laCbRender()">' + esc(laQOptionsText(q)) + '</textarea>' +
+            '<div class="rh2-cb-row">' +
+              '<label class="rh2-lbl" for="la-cb-qc-' + qi + '">Correct answer</label>' +
+              '<select class="rh2-select" id="la-cb-qc-' + qi + '" onchange="RH2.laQField(' + si + ',' + ii + ',' + qi + ',\'correctIndex\',Number(this.value))">' +
+                (lines.length ? lines.map(function (l, oi) {
+                  return '<option value="' + oi + '"' + (ci === oi ? ' selected' : '') + '>' + esc(l) + '</option>';
+                }).join('') : '<option value="0">Type the options first</option>') +
+              '</select>' +
+              (it.quiz.questions.length > 1
+                ? '<button type="button" class="rh2-btn rh2-btn-quiet rh2-cb-danger" onclick="RH2.laQRemove(' + si + ',' + ii + ',' + qi + ')">Remove question</button>'
+                : '') +
+            '</div>' +
+          '</fieldset>';
         }).join('') +
-        '<p class="rh2-quiet">A new version is published automatically when you assign after making changes.</p>';
+        '<button type="button" class="rh2-btn" onclick="RH2.laQAdd(' + si + ',' + ii + ')">+ Add question</button>' +
+      '</div>';
     }
+
+    out += '<div class="rh2-cb-row rh2-cb-settings">' +
+        '<label class="rh2-learn-inline-check"><input type="checkbox" ' + (it.required ? 'checked ' : '') +
+          'onchange="RH2.laItemField(' + si + ',' + ii + ',\'required\',this.checked);RH2.laCbRender()"> Required to complete the induction</label>' +
+        '<label class="rh2-lbl">Estimated minutes <input type="number" min="1" max="600" class="rh2-input rh2-learn-ed-mins" id="la-cb-mins" value="' + esc(it.minutes) + '" ' +
+          'oninput="RH2.laItemField(' + si + ',' + ii + ',\'minutes\',this.value)"></label>' +
+      '</div>' +
+    '</div>' +
+    '<div class="rh2-cb-pfoot">' +
+      '<span class="rh2-quiet">' + (it.type === 'content' || it.type === 'task' || it.type === 'resource'
+        ? 'The learner has nothing to press here &mdash; reading past it records this lesson.'
+        : it.type === 'quiz' ? 'Learners see the options unticked and must reach the pass mark.'
+        : 'Learners must tick the statement before the induction can be completed.') + '</span>' +
+      '<span class="rh2-learn-ed-tools">' +
+        '<button type="button" class="rh2-btn rh2-btn-quiet" ' + (ii === 0 ? 'disabled ' : '') + 'aria-label="Move lesson up" onclick="RH2.laItemMove(' + si + ',' + ii + ',-1)">&uarr;</button>' +
+        '<button type="button" class="rh2-btn rh2-btn-quiet" ' + (ii === count - 1 ? 'disabled ' : '') + 'aria-label="Move lesson down" onclick="RH2.laItemMove(' + si + ',' + ii + ',1)">&darr;</button>' +
+        '<button type="button" class="rh2-btn rh2-btn-quiet rh2-cb-danger" onclick="RH2.laItemRemove(' + si + ',' + ii + ')">Delete lesson</button>' +
+      '</span>' +
+    '</div></div>';
     return out;
   }
 
+  /** Re-render on demand — after a change that other controls depend on. */
+  function laCbRender() { render(); }
+
+  function laCbSettingsPane(ed) {
+    var cats = S.la.categories ||
+      ['induction', 'clinical', 'compliance', 'safety', 'administration', 'rural_remote', 'professional_development', 'policy_update', 'other'];
+    // Sectioned like a course builder's settings: one card per concern, the
+    // destructive actions last and set apart. No side navigation — the page
+    // is short enough to see whole.
+    var deletable = !ed.counts.total && !ed._currentVersion;
+    return '<div class="rh2-cb-pane rh2-cb-settings-pane">' +
+      laCbPaneHead('Settings') +
+      '<div class="rh2-cb-setgrid">' +
+        '<div class="rh2-cb-setcards">' +
+          '<section class="rh2-cb-setcard" id="la-set-basic"><h3 class="rh2-cb-seth">Basic settings</h3>' +
+            '<div class="rh2-cb-form">' +
+            '<label class="rh2-lbl" for="la-cb-set-title">Induction name</label>' +
+            '<input class="rh2-input" id="la-cb-set-title" value="' + esc(ed.title) + '" placeholder="Learning title" ' +
+              'oninput="RH2.laMeta(\'title\',this.value)">' +
+            '<label class="rh2-lbl" for="la-ed-cat">Category</label>' +
+            '<select class="rh2-select" id="la-ed-cat" onchange="RH2.laMeta(\'category\',this.value)">' +
+              cats.map(function (c) {
+                return '<option value="' + esc(c) + '"' + (ed.category === c ? ' selected' : '') + '>' + esc(laCatLabel(c)) + '</option>';
+              }).join('') +
+            '</select>' +
+            '<p class="rh2-quiet rh2-cb-tip">The category is printed on the card and can be filtered on. It never limits who can be assigned.</p>' +
+            '<label class="rh2-check rh2-cb-seq">' +
+              '<input type="checkbox" id="la-ed-seq"' + (ed.sequential ? ' checked' : '') +
+                ' onchange="RH2.laMeta(\'sequential\',this.checked)"> Unlock sections in order</label>' +
+            '<p class="rh2-quiet rh2-cb-tip">Learners see section 1 first. Each later section opens once everything required before it is done.</p>' +
+            '</div></section>' +
+          '<section class="rh2-cb-setcard" id="la-set-desc"><h3 class="rh2-cb-seth">Description</h3>' +
+            '<div class="rh2-cb-form">' +
+            laRichField('la-cb-desc', 'In a sentence or two, what this induction covers', ed.description, 'meta:description', 4) +
+            '</div></section>' +
+          '<section class="rh2-cb-setcard rh2-cb-setcard-danger" id="la-set-danger"><h3 class="rh2-cb-seth">Archive or delete</h3>' +
+            '<p class="rh2-quiet">Archiving takes it off the catalogue and stops new assignments; existing assignments and completion history are kept, and it can be unarchived. ' +
+            (deletable
+              ? 'A draft that has never been assigned can be deleted outright.'
+              : 'It cannot be deleted because it has been assigned; archive it instead.') + '</p>' +
+            '<div class="rh2-learn-actions">' +
+              '<button type="button" class="rh2-btn rh2-cb-danger" onclick="RH2.laCbArchive()">Archive induction</button>' +
+              (deletable ? '<button type="button" class="rh2-btn rh2-btn-quiet rh2-cb-danger" onclick="RH2.laCbDelete()">Delete draft</button>' : '') +
+            '</div></section>' +
+        '</div>' +
+      '</div></div>';
+  }
+
+  /** Archive from inside the builder: save, leave, then archive via the
+   *  same confirmed route the catalogue uses. */
+  async function laCbArchive() {
+    var ed = S.la.editor;
+    if (!ed) return;
+    var id = ed.id;
+    laTrack();
+    if (ed._dirty) { var ok = await laSave(); if (!ok) return; }
+    if (!await portalConfirm('Archive this induction? It can no longer be assigned; existing assignments and completion history are kept.')) return;
+    S.la.editor = null;
+    var d = await api('/api/learning/workflows/' + encodeURIComponent(id) + '/archive', { method: 'POST' });
+    if (!d.ok) portalAlert(d.error || 'Archiving failed.');
+    loadLa();
+  }
+  async function laCbDelete() {
+    var ed = S.la.editor;
+    if (!ed) return;
+    var id = ed.id;
+    if (!await portalConfirm('Delete this draft induction permanently? Only drafts that were never assigned can be deleted.', { danger: true })) return;
+    S.la.editor = null;
+    var d = await api('/api/learning/workflows/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (!d.ok) portalAlert(d.error || 'Deleting failed.');
+    loadLa();
+  }
+
+  function laCbPublishPane(ed) {
+    var sections = ed.sections || [];
+    var lessons = sections.reduce(function (n, s) { return n + (s.items || []).length; }, 0);
+    var pubLine = ed._currentVersion
+      ? 'Learners receive v' + ed._currentVersion + (ed._hasUnpublished ? ' &middot; draft changes go out with the next assignment' : ' &middot; up to date')
+      : 'Not yet assigned &mdash; assigning creates version 1';
+    var out = '<div class="rh2-cb-pane">' +
+      '<div class="rh2-cb-phead"><h2 class="rh2-cb-ptitle">Publish</h2>' +
+        '<span class="rh2-cb-pacts">' +
+          '<button type="button" class="rh2-btn" onclick="RH2.laCbPreview()">Preview</button>' +
+          '<button type="button" class="rh2-btn rh2-btn-primary"' + (lessons ? '' : ' disabled') +
+            ' onclick="RH2.laCbAssign()">Assign to people</button>' +
+        '</span></div>' +
+      '<div class="rh2-cb-pubgrid">' +
+        '<div class="rh2-cb-stat"><span class="rh2-cb-statn">' + sections.length + '</span><span class="rh2-cb-statl">chapter' + (sections.length === 1 ? '' : 's') + '</span></div>' +
+        '<div class="rh2-cb-stat"><span class="rh2-cb-statn">' + lessons + '</span><span class="rh2-cb-statl">lesson' + (lessons === 1 ? '' : 's') + '</span></div>' +
+        '<div class="rh2-cb-stat"><span class="rh2-cb-statn">' + (ed.counts.total || 0) + '</span><span class="rh2-cb-statl">assignment' + ((ed.counts.total || 0) === 1 ? '' : 's') + '</span></div>' +
+      '</div>' +
+      '<p class="rh2-cb-publine">' + pubLine + '</p>' +
+      '<p class="rh2-quiet">A new version is published automatically when you assign after making changes. ' +
+      'People already working through an older version keep it until you update them from the Assignments tab.</p>' +
+      (lessons ? '' : '<p class="rh2-learn-cannot">Add at least one lesson before this can be assigned.</p>');
+    if (ed.versions && ed.versions.length) {
+      out += '<h3 class="rh2-cb-pickgroup">Published versions</h3><ul class="rh2-cb-versions">' +
+        ed.versions.map(function (v) {
+          return '<li>v' + esc(v.version) + ' &mdash; ' + esc(v.title) + ' &middot; published ' + esc(fmtDate(v.published_at)) +
+            (v.published_by_name ? ' by ' + esc(v.published_by_name) : '') + ' &middot; ' + esc(v.assignment_count) + ' assignment(s)</li>';
+        }).join('') + '</ul>';
+    }
+    return out + '</div>';
+  }
+
+  /** Assign from inside the builder: save first, so the version cut is the one on screen. */
+  async function laCbAssign() {
+    var ed = S.la.editor;
+    if (!ed) return;
+    laTrack();
+    if (ed._dirty) { var ok = await laSave(); if (!ok) return; }
+    laAssignOpen(ed.id);
+  }
+
   /**
-   * EDIT MODE — the learner's induction, with the fields exposed.
+   * EDIT MODE — the builder.
    *
-   * Deliberately the same shell, the same step rail and the same Back / Next
-   * as renderAssignment: opening Edit puts the Owner INSIDE the induction with
-   * editing already on. There is no second "enable editing" control, and no
-   * separate administration form that could drift from what is delivered.
+   * The bar carries the way back, the title, the save state and Preview;
+   * the tabs choose the pane; the rail and the pane are the workspace.
    */
   function renderLaEditor() {
     var ed = S.la.editor;
-    var sections = ed.sections || [];
-    var step = indStep('edit', sections);
-    // What learners receive right now, stated plainly next to Save/Publish so
-    // the Owner can always tell draft state from published state.
-    var pubLine = ed._currentVersion
-      ? 'Learners receive v' + ed._currentVersion + (ed._hasUnpublished ? ' · unpublished draft changes' : ' · up to date')
-      : 'Never published — assigning (or Publish) creates version 1';
-    var out = '<div class="rh2-learn-ed rh2-ind rh2-ind-edit">' +
-      '<div class="rh2-learn-ed-bar">' +
-        '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laEditorClose()">&larr; Learning</button>' +
-        '<span class="rh2-chip rh2-chip-warn">Editing &mdash; this is the learner&rsquo;s own screen</span>' +
-        '<span class="rh2-quiet">' +
-          esc(pubLine) + ' · ' +
-          (ed.counts.total ? ed.counts.total + ' assignment(s) pinned to published versions — saving edits never changes them' : 'nothing assigned yet') +
-        '</span>' +
-        '<span class="rh2-learn-ed-bar-actions">' +
-          '<button type="button" class="rh2-btn" onclick="RH2.laPreview(\'' + esc(ed.id) + '\')">Preview</button>' +
-          '<button type="button" class="rh2-btn" ' + ((S.la.editorSaving || S.la.publishBusy) ? 'disabled ' : '') +
-            'onclick="RH2.laPublish(\'' + esc(ed.id) + '\')">' +
-            (S.la.publishBusy ? 'Publishing…' : 'Publish version') + '</button>' +
-          '<button type="button" class="rh2-btn rh2-btn-primary" ' + (S.la.editorSaving ? 'disabled ' : '') + 'onclick="RH2.laSave()">' +
-            (S.la.editorSaving ? 'Saving…' : 'Save') + '</button>' +
+    var ui = laUi();
+    var tabs = [['curriculum', 'Curriculum'], ['settings', 'Settings'], ['publish', 'Publish']];
+    var out = '<div class="rh2-learn-ed rh2-cb">' +
+      '<div class="rh2-cb-bar">' +
+        '<button type="button" class="rh2-btn rh2-btn-quiet" onclick="RH2.laEditorClose()">&larr; Inductions</button>' +
+        '<input class="rh2-input rh2-cb-title" id="la-ed-title" value="' + esc(ed.title) + '"' +
+          ' placeholder="Induction title" aria-label="Induction title" oninput="RH2.laMeta(\'title\',this.value)">' +
+        '<span class="rh2-quiet rh2-learn-ed-save" id="la-cb-savestate" role="status" aria-live="polite">' + esc(laCbSaveState()) + '</span>' +
+        '<span class="rh2-cb-bar-acts">' +
+          '<button type="button" class="rh2-btn rh2-asl-ai" onclick="RH2.aslAssistant()">' +
+            '<span class="rh2-asl-ai-spark" aria-hidden="true">&#10022;</span> Assistant</button>' +
+          '<button type="button" class="rh2-btn" onclick="RH2.laCbPreview()">Preview</button>' +
         '</span>' +
       '</div>' +
-      (S.la.publishNote ? '<div class="rh2-learn-done-banner" role="status">' + esc(S.la.publishNote) + '</div>' : '') +
+      '<div class="rh2-cb-tabs" role="tablist" aria-label="Builder">' + tabs.map(function (t) {
+        return '<button type="button" role="tab" aria-selected="' + (ui.tab === t[0]) + '" class="rh2-asl-tab' +
+          (ui.tab === t[0] ? ' active' : '') + '" onclick="RH2.laCbTab(\'' + t[0] + '\')">' + t[1] + '</button>';
+      }).join('') + '</div>' +
       (S.la.editorErr
         ? '<div class="rh2-empty" role="alert">' + esc(S.la.editorErr) +
           (S.la.editorStale
             ? ' <button type="button" class="rh2-btn" onclick="RH2.laEditorReload()">Reload latest version</button>'
             : '') + '</div>'
         : '') +
-      indHeader('edit', {
-        title: ed.title,
-        sub: esc(laCatLabel(ed.category)) + ' &middot; ' + sections.length + ' section' +
-          (sections.length === 1 ? '' : 's'),
-      }, sections, step) +
-      '<section class="rh2-card rh2-ind-stage">';
-
-    if (step === 0) out += indOverviewEdit(ed);
-    else if (step > sections.length) out += indFinishEdit(ed);
-    else out += indSectionEdit(sections[step - 1], step - 1, sections.length);
-
-    out += '</section>';
-    return out + indNav('edit', step, sections.length) + '</div>';
+      '<div class="rh2-cb-work' + (ui.tab === 'curriculum' ? '' : ' rh2-cb-work-single') + '">' +
+        (ui.tab === 'curriculum' ? laCbRail(ed) : '') +
+        laCbPane(ed) +
+      '</div>';
+    return out + '</div>';
   }
 
   // ── Owner: assign panel ─────────────────────────────────────────────────────
@@ -7486,6 +7337,7 @@
     S.la.afWorkflow = wfId || '';
     S.la.afUser = '';
     S.la.tab = 'assignments';
+    S.asl.tab = 'assignments';
     // Assign Learning now shows the monitor itself, so stay on it and bring the
     // section into view. Previously this had to jump to Admin > Learning
     // because nothing on this page could have displayed the answer.
@@ -7523,9 +7375,9 @@
   }
 
   async function laCancelAssignment(id) {
-    if (!confirm('Cancel this learning assignment? The employee will no longer see it. Progress is kept for the record.')) return;
+    if (!await portalConfirm('Cancel this learning assignment? The employee will no longer see it. Progress is kept for the record.', { danger: true })) return;
     var d = await api('/api/learning/assignments/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
-    if (!d.ok) { alert(d.error || 'Cancelling failed.'); return; }
+    if (!d.ok) { portalAlert(d.error || 'Cancelling failed.'); return; }
     S.la.openAssignment = null;
     S.la.openData = null;
     loadLaAssignments();
@@ -7533,9 +7385,9 @@
   }
 
   async function laPushLatest(id) {
-    if (!confirm('Update this assignment to the latest version of the workflow? Completed modules that still exist are kept.')) return;
+    if (!await portalConfirm('Update this assignment to the latest version of the workflow? Completed modules that still exist are kept.')) return;
     var d = await api('/api/learning/assignments/' + encodeURIComponent(id) + '/push-latest', { method: 'POST' });
-    if (!d.ok) { alert(d.error || 'The update failed.'); return; }
+    if (!d.ok) { portalAlert(d.error || 'The update failed.'); return; }
     laOpenAssignment(id);
     loadLaAssignments();
   }
@@ -7662,6 +7514,7 @@
     S.la.afUser = userId || '';
     S.la.afWorkflow = '';
     S.la.tab = 'assignments';
+    S.asl.tab = 'assignments';
     loadLaAssignments();
     render();
   }
@@ -7696,36 +7549,15 @@
     libInput: libInput,
     libFilter: libFilter,
     libMore: libMore,
+    // The Library's folders, uploads, menus and bin live in resourcelibrary.js
+    // (window.RHLib); these are the doors it and navigation.js come through.
     libOpenFolder: libOpenFolder,
+    libCurrentFolder: libCurrentFolder,
+    libSearch: libSearch,
     libBrowse: libBrowse,
     libScopeSearch: libScopeSearch,
     libReloadFolders: libReloadFolders,
-    libPickFiles: libPickFiles,
-    libUploadFiles: libUploadFiles,
-    libUploadsDismiss: libUploadsDismiss,
-    libDragOver: libDragOver,
-    libDragLeave: libDragLeave,
-    libDrop: libDrop,
-    libMenu: libMenu,
-    libMenuClose: libMenuClose,
-    libRenameStart: libRenameStart,
-    libRenameField: libRenameField,
-    libRenameCancel: libRenameCancel,
-    libRenameSave: libRenameSave,
-    libMoveOne: libMoveOne,
-    libSelectMode: libSelectMode,
-    libWorkspaceMenu: libWorkspaceMenu,
-    libWsDragOver: libWsDragOver,
-    libWsDragLeave: libWsDragLeave,
-    libWsDrop: libWsDrop,
     libNewDocument: libNewDocument,
-    libToggleSel: libToggleSel,
-    libMoveOpen: libMoveOpen,
-    libMoveTo: libMoveTo,
-    libFolderForm: libFolderForm,
-    libFolderFormField: libFolderFormField,
-    libFolderSave: libFolderSave,
-    libFolderArchive: libFolderArchive,
     previewFile: previewFile,
     regenPreview: regenPreview,
     adminUpload: adminUpload,
@@ -7764,14 +7596,13 @@
 
     // ── Owner-controlled learning ────────────────────────────────────────────
     // The shared induction experience — learner, preview and edit modes
-    indGo: indGo,
-    indJump: indJump,
     // Employee: assigned learning + player
     openAssignment: openAssignment,
     reloadMyLearning: function () { S.myl.rows = null; loadMyLearning(); },
     alBack: alBack,
-    alChoice: alChoice,
     alFinish: alFinish,
+    alRestart: alRestart,
+    alJumpItem: alJumpItem,
     alOpenWalk: alOpenWalk,
     alAckArm: alAckArm,
     alAckCancel: alAckCancel,
@@ -7782,8 +7613,10 @@
     // Owner: learning console
     laNav: laNav,
     laCreate: laCreate,
+    laCreateKind: laCreateKind,
     laEdit: laEdit,
     laEditorClose: laEditorClose,
+    laUndo: laUndo,
     laSave: laSave,
     laMeta: laMeta,
     laSecField: laSecField,
@@ -7799,14 +7632,26 @@
     laQAdd: laQAdd,
     laQRemove: laQRemove,
     // Click-to-edit: the learner's rendering until a click, the field after
-    laEditStart: laEditStart,
-    laEditStop: laEditStop,
-    laSettings: laSettings,
-    laItemFlag: laItemFlag,
-    laQCorrect: laQCorrect,
-    laQOption: laQOption,
-    laQOptionAdd: laQOptionAdd,
-    laQOptionDone: laQOptionDone,
+    laCbTab: laCbTab,
+    laCbSelect: laCbSelect,
+    laCbToggle: laCbToggle,
+    laCbDiscard: laCbDiscard,
+    laCbPreview: laCbPreview,
+    laCbAssign: laCbAssign,
+    laCbArchive: laCbArchive,
+    laCbDelete: laCbDelete,
+    alRailSearch: alRailSearch,
+    alRailFold: alRailFold,
+    alContinue: alContinue,
+    laCbRender: laCbRender,
+    laRichInput: laRichInput,
+    laRichKey: laRichKey,
+    laRichCmd: laRichCmd,
+    laDragStart: laDragStart,
+    laDragOver: laDragOver,
+    laDragLeave: laDragLeave,
+    laDragEnd: laDragEnd,
+    laDrop: laDrop,
     laResPickOpen: laResPickOpen,
     laResPickClose: laResPickClose,
     laResSearch: laResSearch,
@@ -7830,6 +7675,7 @@
     laAssignRetryStaff: loadLaStaff,
     // New learning item — a portal dialog, not window.prompt
     laCreateClose: laCreateClose,
+    laCreateBack: laCreateBack,
     laCreateField: laCreateField,
     laCreateSubmit: laCreateSubmit,
     laCreateBackdrop: laCreateBackdrop,
@@ -7843,7 +7689,6 @@
     laAssignBack: laAssignBack,
     laAssignReassign: laAssignReassign,
     // Deliberate publish + stale-edit recovery
-    laPublish: laPublish,
     laEditorReload: laEditorReload,
     // Owner: Assign Learning
     aslSearch: aslSearch,
@@ -7852,6 +7697,14 @@
     aslToggleSel: aslToggleSel,
     aslSelectAllShown: aslSelectAllShown,
     aslClearSel: aslClearSel,
+    aslTab: aslTab,
+    aslView: aslView,
+    aslCategory: aslCategory,
+    aslFilterToggle: aslFilterToggle,
+    aslMenu: aslMenu,
+    aslMenuClose: aslMenuClose,
+    aslAssistant: aslAssistant,
+    _laEditorId: laEditorId,
     laViewAssignments: laViewAssignments,
     laAf: laAf,
     laAfQ: laAfQ,

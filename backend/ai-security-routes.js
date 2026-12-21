@@ -28,6 +28,7 @@ const policyEngine = require('./ai/ai-policy');
 const killSwitch = require('./ai/ai-kill-switch');
 const selfCheck = require('./ai/ai-self-check');
 const bedrockConfig = require('./ai/aws/bedrock-config');
+const directApiConfig = require('./ai/direct-api-config');
 
 const log = require('./logger').createLogger('ai-security');
 
@@ -35,7 +36,20 @@ const log = require('./logger').createLogger('ai-security');
 const FEATURE_FLAGS = {
   clinical_note_generation: 'CLINICAL_NOTE_AI_ENABLED',
   opa_assistant: 'OPA_AI_ENABLED',
+  opal_assist: 'OPAL_ASSIST_ENABLED',
+  induction_assistant: 'INDUCTION_AI_ENABLED',
 };
+
+async function recentOutcomes() {
+  try {
+    const { rows } = await require('./database').pool.query(
+      `SELECT feature, status, deny_reason, provider, latency_ms, created_at
+         FROM ai_interactions ORDER BY created_at DESC LIMIT 15`);
+    return rows;
+  } catch {
+    return null; // unknown beats a confident wrong answer
+  }
+}
 
 router.get(
   '/api/ai/security-status',
@@ -65,6 +79,9 @@ router.get(
           allowed_inputs: policy.allowedClassifications,
           output_types: policy.outputTypes,
           human_review: policy.outputTypes.includes('clinical_document'),
+          // Offshore by decision, never by accident: only a waiver feature
+          // can reach the vendor's public API, and this says which do.
+          data_residency_waiver: policy.dataResidencyWaiver === true,
         };
       }
 
@@ -89,10 +106,16 @@ router.get(
         // pinned and at which version; the identifier itself is an account
         // internal that nothing on a status page needs.
         bedrock_configuration: bedrockConfig.describe(registry),
-        // The CI boundary test is what makes this true; asserted here so the
-        // claim is visible to whoever is debugging.
-        direct_provider_access: false,
+        // Which features may reach the vendor's public API, by policy waiver.
+        // Everything else is confined to federated Bedrock by the boundary
+        // tests. Empty means no feature leaves Australia.
+        direct_provider_features: policyEngine.waiverFeatures(),
+        direct_provider_configured: directApiConfig.isConfigured(),
         features,
+        // The last few outcomes, so "it says unavailable" can be answered
+        // without server logs. Metadata only - the audit table holds no content.
+        recent_outcomes: await recentOutcomes(),
+        warm_up: require('./assist/warmup').status(),
         checked_at: new Date().toISOString(),
       });
     } catch (err) {

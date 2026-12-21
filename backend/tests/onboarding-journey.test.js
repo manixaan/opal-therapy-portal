@@ -77,13 +77,15 @@ describe('Stage 1 — Letter of Offer', () => {
     expect(j.counts.adminReview).toBe(1);
   });
 
-  test('verification completes the stage; the document pack then asks the admin to review it', () => {
+  test('verification completes the stage; the portal route then asks the Owner to release; a paper pack asks for review', () => {
     const accepted = offer({ status: 'accepted', verified_at: NOW });
-    const preparing = journey.projectJourney({ assignment: assignment(), offer: accepted, now: NOW });
-    expect(preparing.stages[0].state).toBe('complete');
-    expect(preparing.stages[0].completedAt).toBe(NOW);
-    expect(preparing.stage.key).toBe('documentation');
-    expect(preparing.next).toMatchObject({ actor: 'system', action: 'prepare_pack' });
+    const portal = journey.projectJourney({ assignment: assignment(), offer: accepted, now: NOW });
+    expect(portal.stages[0].state).toBe('complete');
+    expect(portal.stages[0].completedAt).toBe(NOW);
+    expect(portal.stage.key).toBe('documentation');
+    // Owner decision 1: the portal route — the Owner releases, the starter is invited.
+    expect(portal.next).toMatchObject({ actor: 'admin', action: 'release' });
+    expect(portal.summary.documentation.label).toBe('Ready to release');
 
     const ready = journey.projectJourney({
       assignment: assignment({ pack_prepared_at: NOW }), offer: accepted, now: NOW,
@@ -116,6 +118,24 @@ describe('Stage 2 — the document pack', () => {
   test('returned documents hand the next action back to the admin', () => {
     const j = journey.projectJourney({ assignment: assignment({ status: 'documents_received', pack_prepared_at: NOW }), offer: accepted, pack: packed, now: NOW });
     expect(j.next).toMatchObject({ actor: 'admin', action: 'review_returns' });
+  });
+
+  test('verified forms open Stage 3 while supporting copies are still to come — Stage 2 stays unticked', () => {
+    const rec = assignment({ status: 'documents_received', pack_prepared_at: NOW });
+    const formsDone = { ...packed, counts: { included: 12, returns: 12, received: 0, verified: 3, formsOpen: 0, returnsOpen: 9 } };
+    const j = journey.projectJourney({ assignment: rec, offer: accepted, pack: formsDone, tasks: [task({ code: 'portal_account' })], induction: { prepared: true, readiness: { ready: false, blockers: ['Driver\'s licence has not been returned'] } }, now: NOW });
+    expect(j.stages[1]).toMatchObject({ state: 'active', formsDone: true, outstanding: 9 });
+    expect(j.stages[1].summary).toMatch(/9 supporting document\(s\) still to come back/);
+    expect(j.stages[2].state).toBe('active');
+    expect(j.stage.key).toBe('induction');
+    expect(j.waitingOnEmployee.some((i) => /9 document\(s\) still to be returned/.test(i.label))).toBe(true);
+
+    // A form still open keeps Stage 3 waiting.
+    const formOpen = { ...packed, counts: { included: 12, returns: 12, received: 0, verified: 2, formsOpen: 1, returnsOpen: 10 } };
+    const k = journey.projectJourney({ assignment: rec, offer: accepted, pack: formOpen, tasks: [task({ code: 'portal_account' })], now: NOW });
+    expect(k.stages[1].formsDone).toBeUndefined();
+    expect(k.stages[2].state).toBe('parallel');
+    expect(k.stage.key).toBe('documentation');
   });
 });
 
@@ -157,18 +177,48 @@ describe('Stage 2 — Onboarding Documentation', () => {
     const j = journey.projectJourney({ assignment: assignment({ status: 'ready_to_activate' }), offer: accepted, now: NOW });
     expect(j.stages[1].state).toBe('complete');
     expect(j.stage.key).toBe('induction');
-    expect(j.next.action).toBe('generate_tasks');
+    expect(j.next.action).toBe('activate');
+  });
+
+  test('portal route: Stage 2 counts the starter\'s documentation; policies and training belong to Stage 3', () => {
+    const req = (code, section, status, over = {}) => ({ id: code, template_code: code, title: code, section, status, actor: 'employee', blocks_activation: true, mandatory: true, ...over });
+    const requirements = [
+      req('REQ_BANK_DETAILS', 'payroll_tax_super', 'verified'),
+      req('REQ_CONTRACT', 'welcome_employment', 'complete'),
+      req('REQ_ACK_POL_WHS', 'policies', 'not_started'),
+      req('REQ_TRAINING_WHS', 'training', 'not_started'),
+    ];
+    const j = journey.projectJourney({ assignment: assignment({ status: 'in_progress', released_at: NOW }), offer: accepted, requirements, now: NOW });
+    expect(j.stages[1].state).toBe('complete');
+    expect(j.summary.documentation).toMatchObject({ done: 2, total: 2 });
+    expect(j.summary.induction).toMatchObject({ done: 0, total: 2 });
+    expect(j.next).toMatchObject({ actor: 'employee' });
+  });
+
+  test('portal route: everything done but not activated waits for the Owner — never "Complete" (B-8)', () => {
+    const tasks = [task({ code: 'portal_access', automation: 'activate_portal_access', sort_order: 10 }), task({ code: 'payroll_setup', sort_order: 30 })];
+    const ready = journey.projectJourney({ assignment: assignment({ status: 'ready_to_activate' }), offer: accepted, tasks, activation: { ok: true, blockers: [] }, now: NOW });
+    expect(ready.next).toMatchObject({ actor: 'admin', action: 'activate' });
+    expect(ready.stage.key).not.toBe('complete');
+    const active = journey.projectJourney({ assignment: assignment({ status: 'activated' }), offer: accepted, tasks: [task({ code: 'portal_access', status: 'done' }), task({ code: 'payroll_setup', title: 'Set up Xero (Payroll) access' })], now: NOW });
+    expect(active.stage.key).not.toBe('complete');
+    expect(active.summary.employee).toBeNull();
+    expect(active.next.label).toMatch(/Xero/);
   });
 });
 
 describe('Stage 3 — Internal Induction & Access', () => {
   const accepted = offer({ status: 'accepted', responded_at: NOW });
 
-  test('the checklist is keyed to the role — a treating therapist gets clinical supervision', () => {
+  test('the checklist is internal set-up only — no manager follow-ups, no generic systems-access task', () => {
     const ot = journey.buildInductionTasks(assignment(), { now: NOW });
     const admin = journey.buildInductionTasks(assignment({ is_treating_therapist: false, role_category: 'administration' }), { now: NOW });
-    expect(ot.map((t) => t.code)).toContain('clinical_supervision');
-    expect(admin.map((t) => t.code)).not.toContain('clinical_supervision');
+    expect(ot.map((t) => t.code)).not.toContain('clinical_supervision');
+    expect(ot.map((t) => t.code)).not.toContain('first_week_checkin');
+    expect(ot.map((t) => t.code)).not.toContain('systems_access');
+    expect(admin.map((t) => t.code)).not.toContain('systems_access');
+    expect(ot.find((t) => t.code === 'splose_access').title).toBe('Set up Splose access');
+    expect(ot.find((t) => t.code === 'payroll_setup').title).toBe('Set up Xero (Payroll) access');
     expect(ot.find((t) => t.code === 'portal_access').automation).toBe('activate_portal_access');
     // Every task carries a stable code, so regeneration never duplicates.
     expect(new Set(ot.map((t) => t.code)).size).toBe(ot.length);

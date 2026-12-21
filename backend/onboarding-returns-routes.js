@@ -4,7 +4,7 @@
  * THE RETURN LEG — routes.
  *
  *   POST …/returns                 upload returned documents (base64), then PROCESS
- *   POST …/returns/process         read → classify → match → reconcile → apply
+ *   POST …/returns/process         read (fixed rules, no model) → match → reconcile → apply
  *   POST …/returns/:docId/assign   the Owner says which pack item a document answers
  *   POST …/returns/:docId/archive  not one of ours
  *   POST …/fields/:fieldId/resolve the Owner settles a review or a conflict
@@ -17,6 +17,11 @@
  * A document that is recognised, matched to its pack item, read reliably and
  * agrees with everything else is applied to the profile and the item is
  * verified — silently. Anything else lands in Requires Your Attention.
+ *
+ * READING IS RULE-BASED. The pack's own forms are read by
+ * onboarding-form-reader.js from their field names and printed labels, with
+ * hard-coded rules for what must be filled and what a valid value is. No
+ * model reads a returned document.
  */
 
 const express = require('express');
@@ -27,10 +32,11 @@ const wdb = require('./onboarding-workflow-db');
 const pdb = require('./onboarding-pack-db');
 const rdb = require('./onboarding-returns-db');
 const extraction = require('./onboarding-extraction');
+const documentReader = require('./onboarding-document-reader');
+const documentCheck = require('./onboarding-document-check');
 const reconcile = require('./onboarding-reconcile');
 const attention = require('./onboarding-attention');
 const sync = require('./onboarding-profile-sync');
-const gateway = require('./ai/ai-gateway');
 const { auditOnboarding } = require('./onboarding-audit');
 const { requireAuth, requirePermission } = require('./permissions');
 const log = require('./logger').createLogger('onboarding-returns');
@@ -53,20 +59,37 @@ async function loadRecord(req) {
 /** document kind → pack item codes it answers, in preference order. */
 const KIND_TO_CODES = {
   contract: ['PACK_CONTRACT'], new_employee_details: ['PACK_NEW_EMPLOYEE_DETAILS'], super_choice: ['PACK_SUPER_CHOICE'],
-  tax_summary: ['REQ_TAX_SETUP'], fair_work_statement: ['REQ_FWIS', 'REQ_CEIS', 'REQ_FTCIS'],
-  passport: ['PACK_PASSPORT_VISA', 'REQ_IDENTITY', 'REQ_RIGHT_TO_WORK'], visa: ['PACK_PASSPORT_VISA', 'REQ_RIGHT_TO_WORK'],
+  tax_summary: ['REQ_TAX_SETUP'], fair_work_statement: ['PACK_FWIS', 'REQ_FWIS', 'REQ_CEIS', 'REQ_FTCIS'],
+  // The contract-type statements go out with the FWIS and, like it, come back for reading only.
+  ftcis: ['PACK_FTCIS', 'REQ_FTCIS'], ceis: ['PACK_CEIS', 'REQ_CEIS'],
+  passport: ['REQ_IDENTITY', 'REQ_RIGHT_TO_WORK', 'PACK_PASSPORT_VISA'], visa: ['REQ_RIGHT_TO_WORK', 'PACK_PASSPORT_VISA'],
   drivers_licence: ['REQ_DRIVERS_LICENCE', 'REQ_IDENTITY'], police_check: ['PACK_POLICE_CHECK', 'REQ_POLICE_CHECK'],
-  ndis_screening: ['REQ_NDIS_SCREENING'], wwcc: ['REQ_WWCC'], ahpra: ['REQ_AHPRA'], first_aid: ['PACK_FIRST_AID'], cpr: ['PACK_CPR'],
-  vehicle: ['REQ_VEHICLE'], insurance: ['REQ_PII', 'REQ_VEHICLE'], identity_other: ['REQ_IDENTITY'],
+  ndis_screening: ['REQ_NDIS_SCREENING'], wwcc: ['REQ_WWCC'], ahpra: ['REQ_AHPRA'], first_aid: ['PACK_FIRST_AID'], cpr: ['PACK_FIRST_AID', 'PACK_CPR'],
+  vehicle: ['REQ_DRIVERS_LICENCE', 'REQ_VEHICLE'], insurance: ['REQ_PII', 'REQ_VEHICLE'], identity_other: ['REQ_IDENTITY'],
   privacy_agreement: ['IND_PRIVACY_AGREEMENT'], code_of_conduct: ['IND_CODE_OF_CONDUCT'], handbook_acknowledgement: ['IND_HANDBOOK'],
 };
 const FILENAME_HINTS = [
   [/contract/i, 'contract'], [/employee.?details|new.?employee|personal.?details/i, 'new_employee_details'], [/super/i, 'super_choice'],
-  [/tax|tfn|ato/i, 'tax_summary'], [/passport/i, 'passport'], [/visa|vevo/i, 'visa'], [/licen[cs]e/i, 'drivers_licence'],
+  [/ftcis|fixed.?term.?contract/i, 'ftcis'], [/ceis|casual.?employment/i, 'ceis'], [/fwis|fair.?work/i, 'fair_work_statement'], [/tax|tfn|ato/i, 'tax_summary'], [/passport/i, 'passport'], [/visa|vevo/i, 'visa'], [/licen[cs]e/i, 'drivers_licence'],
   [/police|npc/i, 'police_check'], [/ndis|screening/i, 'ndis_screening'], [/wwcc|working.?with.?children/i, 'wwcc'], [/ahpra/i, 'ahpra'],
   [/first.?aid/i, 'first_aid'], [/cpr/i, 'cpr'], [/vehicle|rego|registration/i, 'vehicle'], [/insurance|indemnity/i, 'insurance'],
   [/privacy|confidential/i, 'privacy_agreement'], [/code.?of.?conduct/i, 'code_of_conduct'], [/handbook/i, 'handbook_acknowledgement'],
 ];
+
+/** "05 - FTCIS.pdf" against an item titled "FTCIS": the file's name, minus its
+ * numbering and extension, contains the item's title (or the other way round). */
+const nameKey = (v) => String(v || '').replace(/\.[a-z0-9]+$/i, '').replace(/^[\s\d._-]+/, '').replace(/[^a-z0-9]+/gi, '').toLowerCase();
+function itemNamedLike(doc, packItems) {
+  const keys = [nameKey(doc.file_name), nameKey(doc.title)].filter((k) => k.length >= 4);
+  // The closest name wins: "FTCIS" exactly over "FWIS (and FTCIS/CEIS)" merely mentioning it.
+  const rank = (t) => (keys.some((k) => k === t) ? 3 : keys.some((k) => k.includes(t)) ? 2 : keys.some((k) => t.includes(k)) ? 1 : 0);
+  let best = null; let bestRank = 0;
+  for (const p of packItems) {
+    const t = nameKey(p.title); if (t.length < 4) continue;
+    const r = rank(t); if (r > bestRank) { best = p; bestRank = r; }
+  }
+  return best;
+}
 
 function matchDocument(doc, classification, packItems) {
   const included = packItems.filter((p) => p.status === 'included');
@@ -75,13 +98,19 @@ function matchDocument(doc, classification, packItems) {
     const hint = FILENAME_HINTS.find(([re]) => re.test(`${doc.title || ''} ${doc.file_name || ''}`));
     if (hint) { kind = hint[1]; confidence = 'medium'; }
   }
-  if (!kind || kind === 'unrecognised' || kind === 'other') return { kind: kind || 'unrecognised', item: null, confidence: 'low' };
-  const codes = KIND_TO_CODES[kind] || [];
+  const known = kind && kind !== 'unrecognised' && kind !== 'other';
+  const codes = known ? (KIND_TO_CODES[kind] || []) : [];
   // A signed policy acknowledgement answers the induction item whose title it names.
+  // A file named for an item that comes back for reading only (an added FTCIS,
+  // say) is placed on that item so it need not be registered by hand.
   const item = codes.map((c) => included.find((p) => p.code === c)).find(Boolean)
     || (kind === 'policy_acknowledgement' ? included.find((p) => p.phase === 'induction' && p.employee_returns && new RegExp(String(doc.title || doc.file_name || '').replace(/\.[a-z0-9]+$/i, '').replace(/[^a-z]+/gi, '.*'), 'i').test(p.title)) : null)
-    || included.find((p) => p.employee_returns && new RegExp(kind.replace(/_/g, '.?'), 'i').test(p.title)) || null;
-  return { kind, item, confidence: item ? confidence : 'low' };
+    || (known ? included.find((p) => p.employee_returns && new RegExp(kind.replace(/_/g, '.?'), 'i').test(p.title)) : null)
+    || itemNamedLike(doc, included)
+    // A statement with no slot of its own sits with the FWIS it went out with.
+    || ((kind === 'ftcis' || kind === 'ceis') ? included.find((p) => p.code === 'PACK_FWIS') : null) || null;
+  if (!item && !known) return { kind: kind || 'unrecognised', item: null, confidence: 'low' };
+  return { kind: kind || 'unrecognised', item, confidence: item ? (known ? confidence : 'medium') : 'low' };
 }
 
 /** Which resolved fields a pack item's verification depends on. */
@@ -106,41 +135,50 @@ async function processReturns(req, assignment) {
   const packItems = await pdb.listItems(assignment.id);
   if (!docs.length) return out;
 
-  // 1. Read.
+  // 1. Read. Every document is read by fixed rules — the pack's own forms by
+  //    their field names and printed labels (onboarding-form-reader), anything
+  //    else by the generic blank-field check. No model is involved.
   const readable = [];
+  const classifications = new Map();
+  let runId = null;
   for (const d of docs) {
     const full = await wdb.getReturnedDocument(assignment.id, d.id);
     const bytes = await wdb.readReturnedDocumentBytes(full).catch(() => null);
     if (!bytes) { out.unreadable += 1; continue; }
+    // Whatever shape it came back in — the fillable PDF, the Word copy, a print, a scan, a photo — it is read: by its
+    // fields, its text layer, or local OCR (onboarding-document-reader). The file name only hints at what it is.
+    const hint = FILENAME_HINTS.find(([re]) => re.test(`${full.title || ''} ${full.file_name || ''}`));
+    const read = await documentReader.readDocument({ buffer: bytes, mime: full.file_mime, kindHint: hint ? hint[1] : null }).catch((err) => { log.warn('document reading failed', { error: err && err.message, documentId: full.id }); return null; });
+    const reading = read && read.reading;
+    if (reading) {
+      await rdb.setDocumentCheck(full.id, reading.check);
+      full.check_result = reading.check;
+      classifications.set(full.id, { kind: reading.kind, confidence: 'high', signed: reading.signed });
+      for (const c of reading.candidates) {
+        await rdb.upsertCandidate({ organisationId: assignment.organisation_id, assignmentId: assignment.id, runId, field: { key: c.key, value: c.value, confidence: c.confidence, sourceDocumentId: full.id, sourceLabel: full.title || full.file_name, sourcePage: c.page } });
+        out.candidates += 1;
+      }
+    } else if (!full.check_result || full.check_result.status === 'unreadable') {
+      // A check that failed (or never ran) is worth another go: the reader may have been fixed since the upload.
+      const check = await documentCheck.checkDocument({ buffer: bytes, mime: full.file_mime });
+      await rdb.setDocumentCheck(full.id, check);
+      full.check_result = check;
+    }
     const text = await extraction.readDocumentText(bytes, full.file_mime);
     if (text.status !== full.text_status) await wdb.setReturnedDocumentText(full.id, { textStatus: text.status, textChars: text.chars, pageCount: text.pages.length });
-    if (text.status === 'extracted') { readable.push({ index: readable.length + 1, id: full.id, title: full.title || full.file_name, pages: text.pages, row: full }); out.read += 1; } else out.unreadable += 1;
+    if (text.status === 'extracted' || reading || (read && read.text.source === 'ocr')) { readable.push({ index: readable.length + 1, id: full.id, title: full.title || full.file_name, row: full }); out.read += 1; } else out.unreadable += 1;
   }
 
-  // 2. Classify + transcribe, one model call, when the gateway allows.
-  let classifications = new Map(); let candidates = []; let runId = null;
-  if (readable.length && gateway.isAvailable(extraction.AI_FEATURE)) {
-    const run = await wdb.startRun({ organisationId: assignment.organisation_id, assignmentId: assignment.id, documentCount: readable.length, requestedBy: req.user.id });
-    runId = run.id;
-    try {
-      const corpus = extraction.buildCorpus(readable);
-      const answer = await extraction.callModel({ corpus: corpus.text, userId: req.user.id, organisationId: assignment.organisation_id });
-      const byIndex = new Map(readable.map((d) => [d.index, d]));
-      classifications = extraction.normaliseClassifications(answer.documents, byIndex);
-      const norm = extraction.normaliseCandidates(answer.fields, byIndex);
-      for (const f of norm.fields) { await rdb.upsertCandidate({ organisationId: assignment.organisation_id, assignmentId: assignment.id, runId, field: f }); out.candidates += 1; }
-      await wdb.finishRun(run.id, { status: 'succeeded', readableCount: readable.length, fieldCount: out.candidates, modelKey: answer.meta?.modelKey, provider: answer.meta?.provider, aiAuditId: answer.meta?.interactionId });
-      out.aiUsed = true;
-    } catch (err) {
-      await wdb.finishRun(run.id, { status: 'failed', readableCount: readable.length, errorReason: String(err.code || err.message).slice(0, 200) });
-      if (err.code === 'ENCRYPTION_UNAVAILABLE') throw err;
-      log.warn('extraction failed; documents matched by name only', { error: err, assignmentId: assignment.id });
-    }
-  }
+  // 2. A form the rules did not recognise keeps whatever was read before;
+  //    a recognised one replaces its earlier readings (upsertCandidate is per
+  //    document and field). Readings of a document that is no longer active
+  //    are excluded by listCandidates.
 
   // 3. Match every active document to its pack item.
   for (const d of docs) {
     const c = classifications.get(d.id) || null;
+    // Held by the Owner (taken out of a slot): the automation does not put it back.
+    if (d.match_status === 'manual' && !d.pack_item_id) { out.unrecognised += 1; continue; }
     const m = matchDocument(d, c, packItems);
     if (m.item) {
       await rdb.setDocumentMatch(d.id, { packItemId: m.item.id, matchStatus: d.match_status === 'manual' ? 'manual' : 'matched', matchConfidence: m.confidence, documentKind: m.kind, signatureStatus: c ? c.signed : null });
@@ -156,7 +194,7 @@ async function processReturns(req, assignment) {
   }
 
   // 4. Reconcile every field that has a document reading.
-  candidates = await rdb.listCandidates(assignment.id);
+  const candidates = await rdb.listCandidates(assignment.id);
   const cands = candidates.map((c) => ({
     key: c.field_key, value: rdb.revealCandidate(c), confidence: c.confidence, sourceKind: 'document',
     sourceLabel: c.pack_item_title || c.source_title || c.source_file_name || 'Returned document', sourceDocumentId: c.source_document_id, candidateId: c.id,
@@ -198,6 +236,12 @@ async function processReturns(req, assignment) {
     // Attention → missing signature); the item simply stays unverified.
     if (signatureMissing) { if (item.verification_status !== 'pending') await rdb.setItemVerification(item.id, { status: 'pending', mode: null, reason: null }); continue; }
     if (unsettled) { await rdb.setItemVerification(item.id, { status: 'pending', mode: null, reason: null }); continue; }
+    // The portal's own reading found blank fields: the item is never verified silently.
+    const check = doc.check_result;
+    if (check && check.status === 'attention' && item.verification_mode !== 'owner') {
+      if (item.verification_status !== 'attention') await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: str(`Blank fields: ${check.issues.map((i) => i.message).join('; ')}`, 250) });
+      continue;
+    }
     if (!item.requires_verification || (!statutory && (readings.length > 0 || !keys.length))) {
       if (item.verification_status !== 'verified') { await rdb.setItemVerification(item.id, { status: 'verified', mode: 'auto', reason: null, note: 'Verified automatically: recognised, read reliably, nothing in conflict' }); out.autoVerified += 1; }
     } else if (!statutory && keys.length && !readings.length && item.verification_status === 'pending') {
@@ -217,7 +261,7 @@ async function processReturns(req, assignment) {
   await odb.pool.query(
     `UPDATE onboarding_assignments SET status = CASE WHEN status = 'starter_pack_sent' THEN 'documents_received' ELSE status END,
         documents_received_at = COALESCE(documents_received_at, NOW()), extraction_completed_at = CASE WHEN $2::boolean THEN NOW() ELSE extraction_completed_at END,
-        last_activity_at = NOW(), updated_at = NOW() WHERE id = $1`, [assignment.id, out.aiUsed]
+        last_activity_at = NOW(), updated_at = NOW() WHERE id = $1`, [assignment.id, out.candidates > 0]
   );
   await syncProgress(req, await odb.getAssignment(assignment.organisation_id, assignment.id));
   return out;
@@ -242,14 +286,28 @@ async function syncProgress(req, assignment) {
     } else if (it.item_kind === 'document' && it.employee_returns && !it.requires_verification && it.returned_at && it.verification_status === 'pending') {
       // An acknowledgement that came back (signed) is complete on return.
       const doc = (await rdb.listReturns(assignment.id)).find((d) => d.id === it.returned_document_id);
-      if (doc && doc.signature_status !== 'missing') await rdb.setItemVerification(it.id, { status: 'verified', mode: 'auto', reason: null, note: 'Returned and acknowledged' });
+      if (doc && doc.signature_status !== 'missing' && !(doc.check_result && doc.check_result.status === 'attention')) await rdb.setItemVerification(it.id, { status: 'verified', mode: 'auto', reason: null, note: 'Returned and acknowledged' });
     }
   }
   const after = await pdb.listItems(assignment.id);
-  const docReq = after.filter((i) => i.phase === 'documentation' && i.status === 'included' && i.required && i.employee_returns);
+  // What was marked not applicable is set aside and does not hold the stage open.
+  const docReq = after.filter((i) => i.phase === 'documentation' && i.status === 'included' && i.required && i.employee_returns && i.verification_status !== 'not_applicable');
   const docDone = docReq.length > 0 && docReq.every((i) => i.verification_status === 'verified');
   if (docDone && !assignment.documentation_completed_at) {
     await odb.pool.query('UPDATE onboarding_assignments SET documentation_completed_at = NOW(), updated_at = NOW() WHERE id = $1', [assignment.id]);
+  }
+  // Stage 2 complete: the portal sets the person up by itself (account,
+  // activation, Microsoft 365 links). Runs again on later syncs until the
+  // record is activated, so a blocker that clears is picked up.
+  if (docDone && !['activated', 'completed', 'cancelled', 'archived'].includes(assignment.status)) {
+    try {
+      await require('./onboarding-autosetup').afterDocumentationComplete({
+        req, assignment: await odb.getAssignment(assignment.organisation_id, assignment.id),
+        actor: req.user ? { id: req.user.id, name: req.user.name, email: req.user.email } : null,
+      });
+    } catch (err) {
+      log.error('automatic set-up failed', { error: err, assignmentId: assignment.id });
+    }
   }
   const ind = inductionRules.inductionComplete(after.filter((i) => i.phase === 'induction'));
   if (assignment.induction_sent_at && ind.complete && !assignment.induction_completed_at) {
@@ -259,19 +317,16 @@ async function syncProgress(req, assignment) {
   return { documentationComplete: docDone, induction: ind };
 }
 
-/** Everything required is done: activate the person and close the record. */
+/**
+ * The induction pack is complete. This NEVER activates anyone (owner decision
+ * 2): activation is the Owner's Activate button. An already-activated record
+ * closes here only if every internal setup task is also done (audit B-8).
+ */
 async function completeOnboarding(req, assignment) {
-  const lifecycle = require('./onboarding-lifecycle');
-  const jdb = require('./onboarding-journey-db');
-  if (['activated', 'completed', 'cancelled', 'archived'].includes(assignment.status)) return;
-  try {
-    const outcome = await lifecycle.activateAssignment({ assignment, actor: { id: req.user.id, name: req.user.name, email: req.user.email } });
-    await jdb.setTaskStatus(assignment.id, 'portal_access', { status: 'done', actorId: req.user.id, note: 'Activated when the induction completed', detail: { activatedRole: outcome.user.role } }).catch(() => {});
-    await odb.pool.query(`UPDATE onboarding_assignments SET status = 'completed', completed_at = COALESCE(completed_at, NOW()), last_activity_at = NOW(), updated_at = NOW() WHERE id = $1`, [assignment.id]);
-    await auditOnboarding(req, 'onboarding_completed', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, subjectUserId: assignment.user_id, role: outcome.user.role } });
-  } catch (err) {
-    log.warn('completion could not activate the account', { error: err, assignmentId: assignment.id });
-    await jdb.setTaskStatus(assignment.id, 'portal_access', { status: 'failed', actorId: req.user.id, note: err.body?.error || 'Activation refused' }).catch(() => {});
+  if (assignment.status !== 'activated') return;
+  const closed = await require('./onboarding-lifecycle').completeIfFinished(assignment.id);
+  if (closed) {
+    await auditOnboarding(req, 'onboarding_completed', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, subjectUserId: assignment.user_id } });
   }
 }
 
@@ -296,14 +351,16 @@ async function attentionFor(assignment) {
 
 router.use('/api/onboarding/journey', requireAuth);
 
-/** Base64 upload → { buffer, fileName, fileMime } or { error }. Returned documents may be scans, Word files or text. */
+const returnsZip = require('./onboarding-returns-zip');
+
+/** Base64 upload → { buffer, fileName, fileMime } or { error }. Returned documents may be scans, Word files, text, or a ZIP of those. */
 function readReturn(f) {
   if (!f || !f.fileData || typeof f.fileData !== 'string') return { error: 'No file was received.' };
   if (f.fileData.length > 14 * 1024 * 1024) return { error: 'That file is too large (10 MB limit).' };
   if (!/^[A-Za-z0-9+/=\r\n]+$/.test(f.fileData.slice(0, 1000))) return { error: 'The file could not be read.' };
   const fileMime = String(f.fileMime || '').toLowerCase();
-  const exts = RETURN_MIMES[fileMime];
-  if (!exts) return { error: 'That file type is not accepted. Use PDF, Word, PNG, JPEG or text.' };
+  const exts = returnsZip.isZipMime(fileMime) ? ['zip'] : RETURN_MIMES[fileMime];
+  if (!exts) return { error: 'That file type is not accepted. Use PDF, Word, PNG, JPEG, text or a ZIP of those.' };
   const fileName = String(f.fileName || '').trim().slice(0, 255);
   if (!fileName || /[/\\]|\.\./.test(fileName)) return { error: 'The file name is not valid.' };
   if (!exts.includes(fileName.split('.').pop().toLowerCase())) return { error: 'The file name does not match its type.' };
@@ -322,17 +379,32 @@ router.post('/api/onboarding/journey/records/:id/returns', requirePermission('on
   if (!files.length) return res.status(400).json({ error: 'No files were received.' });
   if (files.length > 12) return res.status(413).json({ error: 'Upload at most 12 files at a time.' });
   const stored = []; const rejected = [];
+  // A ZIP is a folder of returns: each entry is stored as its own document.
+  const incoming = [];
   for (const f of files) {
     const up = readReturn(f);
     if (up.error) { rejected.push({ fileName: f.fileName, reason: up.error }); continue; }
+    if (returnsZip.isZipMime(up.fileMime)) {
+      const expanded = await returnsZip.expandZip(up.buffer);
+      for (const r of expanded.rejected) rejected.push({ fileName: `${up.fileName} › ${r.fileName}`, reason: r.reason });
+      for (const e of expanded.files) incoming.push({ buffer: e.buffer, fileName: e.fileName, fileMime: e.fileMime, title: e.title, packItemId: null, fromZip: up.fileName });
+      if (!expanded.files.length && !expanded.rejected.length) rejected.push({ fileName: up.fileName, reason: 'The ZIP holds no documents.' });
+      continue;
+    }
+    incoming.push({ buffer: up.buffer, fileName: up.fileName, fileMime: up.fileMime, title: str(f.title, 250) || up.fileName, packItemId: f.packItemId, fromZip: null });
+  }
+  for (const f of incoming) {
     const { row, duplicate } = await wdb.createReturnedDocument({
-      organisationId: orgOf(req), assignmentId: assignment.id, title: str(f.title, 250) || up.fileName, fileName: up.fileName, fileMime: up.fileMime,
-      buffer: up.buffer, uploadedBy: req.user.id, textStatus: 'pending',
+      organisationId: orgOf(req), assignmentId: assignment.id, title: f.title, fileName: f.fileName, fileMime: f.fileMime,
+      buffer: f.buffer, uploadedBy: req.user.id, textStatus: 'pending',
     });
     if (f.packItemId && isUuid(f.packItemId) && !duplicate) await rdb.assignDocumentToItem(row.id, f.packItemId);
-    stored.push({ id: row.id, fileName: row.file_name, duplicate });
-    if (!duplicate) await auditOnboarding(req, 'returned_document_uploaded', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: row.id, sha256: row.file_sha256, bytes: row.file_size_bytes } });
+    // Read the fillable parts before anything is ticked off: blank fields are flagged, not assumed.
+    if (!duplicate) await rdb.setDocumentCheck(row.id, await documentCheck.checkDocument({ buffer: f.buffer, mime: f.fileMime }));
+    stored.push({ id: row.id, fileName: row.file_name, duplicate, fromZip: f.fromZip });
+    if (!duplicate) await auditOnboarding(req, 'returned_document_uploaded', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: row.id, sha256: row.file_sha256, bytes: row.file_size_bytes, fromZip: !!f.fromZip } });
   }
+  if (!incoming.length) return res.status(400).json({ error: rejected[0] ? rejected[0].reason : 'No files were received.', rejected });
   let processed = null;
   try { processed = await processReturns(req, assignment); } catch (err) {
     if (err.code === 'ENCRYPTION_UNAVAILABLE') return res.status(503).json({ error: 'Field encryption is not configured.', code: 'ENCRYPTION_UNAVAILABLE' });
@@ -376,6 +448,18 @@ router.post('/api/onboarding/journey/records/:id/returns/:docId/assign', require
   res.json({ ok: true, processed, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
 }));
 
+/** The Owner says a document is not what it was placed as: back to the unplaced list, for them to place. */
+router.post('/api/onboarding/journey/records/:id/returns/:docId/unassign', requirePermission('onboarding.review'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const doc = await wdb.getReturnedDocument(assignment.id, req.params.docId);
+  if (!doc) return notFound(res);
+  await rdb.unassignDocument(doc.id);
+  await auditOnboarding(req, 'returned_document_unassigned', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id, previousItemId: doc.pack_item_id || null } });
+  const processed = await processReturns(req, assignment).catch((err) => { log.warn('reprocess after unassign failed', { error: err }); return null; });
+  res.json({ ok: true, processed, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
+}));
+
 router.post('/api/onboarding/journey/records/:id/returns/:docId/archive', requirePermission('onboarding.review'), safe(async (req, res) => {
   const assignment = await loadRecord(req);
   if (!assignment) return notFound(res);
@@ -383,6 +467,108 @@ router.post('/api/onboarding/journey/records/:id/returns/:docId/archive', requir
   if (!doc) return notFound(res);
   await auditOnboarding(req, 'returned_document_archived', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: req.params.docId } });
   res.json({ ok: true, attention: await attentionFor(assignment) });
+}));
+
+// ── The reading of one document, for the side-by-side review ────────────────
+
+/** A value a person typed: a date is taken the way people write it here (dd/mm/yyyy, "1 July 2029"), day first. */
+function typedValue(key, raw) {
+  const def = extraction.FIELDS[key];
+  const s = String(raw == null ? '' : raw).trim();
+  if (def && def.kind === 'date' && s) return require('./onboarding-form-reader').parseDate(s) || s;
+  return s;
+}
+
+const TEXT_SOURCE_LABEL = { form_fields: 'Read from the form\'s own fields', pdf_form: 'Read from the form\'s own fields', text_layer: 'Read from the document\'s text', pdf_text: 'Read from the document\'s text', text: 'Read from the document\'s text', word: 'Read from the Word file', docx: 'Read from the Word file', ocr: 'Read by OCR from a scan or photo' };
+
+/**
+ * What the portal read from ONE returned document, beside what is on record.
+ * A sensitive value is shown in full only to someone who holds that field's
+ * permission — the reviewer is comparing it with the page in front of them —
+ * and is masked for everyone else. Opening a reading is audited, by field key.
+ */
+async function readingFor(req, assignment, doc) {
+  const { hasPermission } = require('./permissions');
+  const [candidates, resolved, items] = await Promise.all([rdb.listCandidates(assignment.id), rdb.listResolved(assignment.id), pdb.listItems(assignment.id)]);
+  const mine = candidates.filter((c) => c.source_document_id === doc.id);
+  const byKey = new Map(resolved.map((r) => [r.field_key, r]));
+  const item = items.find((i) => i.id === doc.pack_item_id) || null;
+  const order = Object.keys(extraction.FIELDS);
+  const revealed = [];
+  const fields = [];
+  for (const c of mine.sort((a, b) => order.indexOf(a.field_key) - order.indexOf(b.field_key))) {
+    const def = extraction.FIELDS[c.field_key]; if (!def) continue;
+    const sensitive = c.sensitivity === 'sensitive';
+    const canSee = !sensitive || hasPermission(req.user, extraction.requiredPermissionFor(c.field_key));
+    const row = byKey.get(c.field_key) || null;
+    let onRecord = null;
+    if (row) {
+      if (!sensitive) onRecord = row.value_text;
+      else if (canSee) { const raw = await rdb.getResolvedRaw(assignment.id, row.id); onRecord = raw ? rdb.revealResolved(raw) : null; } else onRecord = row.value_masked;
+    }
+    const read = sensitive ? (canSee ? rdb.revealCandidate(c) : c.value_masked) : c.value_text;
+    if (sensitive && canSee) revealed.push(c.field_key);
+    fields.push({
+      key: c.field_key, label: def.label, group: def.group, kind: def.kind || 'text', sensitive, masked: sensitive && !canSee, confidence: c.confidence,
+      read, fieldId: row ? row.id : null, onRecord, status: row ? row.status : null, outcome: row ? row.outcome : null, reason: row ? row.outcome_reason : null,
+      settledBy: row ? (row.resolution === 'owner' ? 'practice' : row.resolution === 'auto' ? 'portal' : null) : null,
+      // A conflict names every side — the offer's terms are one of them — so the reviewer sees what disagrees, not only that something does.
+      sources: row && row.outcome === 'conflict' ? (row.conflict_options || []).map((o) => ({ label: o.sourceKind === 'offer' ? 'Your offer terms' : (o.sourceLabel || 'Returned document'), value: o.display, thisDocument: o.sourceDocumentId === doc.id })) : [],
+      differs: !!(row && canSee && onRecord != null && read != null && String(onRecord) !== String(read)),
+      fromThisDocument: !!(row && row.source_document_id === doc.id), canEdit: !!row && canSee,
+    });
+  }
+  // What this kind of document is expected to carry and the reading did not find: the reviewer can type it in.
+  const expected = item ? (ITEM_FIELDS[item.code] || []) : [];
+  const missing = expected.filter((k) => extraction.FIELDS[k] && !mine.some((c) => c.field_key === k) && !(byKey.get(k) && ['accepted', 'corrected', 'applied'].includes(byKey.get(k).status)))
+    .map((k) => ({ key: k, label: extraction.FIELDS[k].label, kind: extraction.FIELDS[k].kind || 'text', sensitive: extraction.FIELDS[k].sensitive === true, canEdit: hasPermission(req.user, extraction.requiredPermissionFor(k)) }));
+  const check = doc.check_result || null;
+  const source = check ? (check.textSource || check.method) : null;
+  return {
+    document: { id: doc.id, title: doc.title || doc.file_name, fileName: doc.file_name, kind: doc.document_kind || null, packItem: item ? { id: item.id, title: item.title, verification: item.verification_status } : null,
+      signature: doc.signature_status || 'unknown', textSource: source, textSourceLabel: TEXT_SOURCE_LABEL[source] || (doc.text_status === 'no_text_layer' ? 'Nothing legible could be read' : 'Not read'),
+      canVerify: !!item && hasPermission(req.user, 'onboarding.verify'),
+      ocrConfidence: check && check.ocrConfidence != null ? check.ocrConfidence : null, checkStatus: check ? check.status : null, issues: check ? (check.issues || []).map((i) => i.message) : [] },
+    fields, missing, revealed,
+  };
+}
+
+router.get('/api/onboarding/journey/records/:id/returns/:docId/reading', requirePermission('onboarding.review'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const doc = isUuid(req.params.docId) ? (await rdb.listReturns(assignment.id)).find((d) => d.id === req.params.docId) : null;
+  if (!doc) return notFound(res);
+  const { revealed, ...reading } = await readingFor(req, assignment, doc);
+  await auditOnboarding(req, 'returned_document_reading_viewed', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id, fieldCount: reading.fields.length, sensitiveKeysShown: revealed } });
+  res.json({ ok: true, reading });
+}));
+
+/** The reviewer types in a value the reading missed: { key, value }. It is recorded as read from this document and settled by the practice. */
+router.post('/api/onboarding/journey/records/:id/returns/:docId/reading/fields', requirePermission('onboarding.review'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const doc = isUuid(req.params.docId) ? (await rdb.listReturns(assignment.id)).find((d) => d.id === req.params.docId) : null;
+  if (!doc) return notFound(res);
+  const key = String((req.body || {}).key || '');
+  if (!extraction.FIELDS[key]) return res.status(400).json({ error: 'That is not a field the portal keeps.', code: 'unknown_field' });
+  const perm = extraction.requiredPermissionFor(key);
+  if (perm !== 'onboarding.review' && !require('./permissions').hasPermission(req.user, perm)) return res.status(403).json({ error: `Missing permission: ${perm}` });
+  const value = extraction.normaliseValue(key, typedValue(key, (req.body || {}).value));
+  if (value === null || value === undefined || value === '') return res.status(400).json({ error: 'That value is not valid for this field.', code: 'invalid_value' });
+  try {
+    await rdb.upsertCandidate({ organisationId: assignment.organisation_id, assignmentId: assignment.id, runId: null, field: { key, value, confidence: 'high', sourceDocumentId: doc.id, sourceLabel: doc.title || doc.file_name, sourcePage: null } });
+    await processReturns(req, assignment);
+    const row = (await rdb.listResolved(assignment.id)).find((r) => r.field_key === key);
+    if (row) await rdb.resolveByOwner(assignment.id, row.id, { value, actorId: req.user.id, decision: 'correct' });
+  } catch (err) {
+    if (err.code === 'ENCRYPTION_UNAVAILABLE') return res.status(503).json({ error: 'Field encryption is not configured.', code: 'ENCRYPTION_UNAVAILABLE' });
+    throw err;
+  }
+  await auditOnboarding(req, 'field_entered_from_document', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id, fieldKey: key } });
+  await processReturns(req, assignment).catch((err) => { log.warn('reprocess after manual entry failed', { error: err && err.message }); });
+  const fresh = (await rdb.listReturns(assignment.id)).find((d) => d.id === doc.id) || doc;
+  const { revealed, ...reading } = await readingFor(req, assignment, fresh);
+  res.json({ ok: true, reading });
 }));
 
 /** The Owner settles a field: { decision: 'choose', candidateId } | { decision: 'accept' } | { decision: 'correct', value } | { decision: 'reject' } */
@@ -403,7 +589,7 @@ router.post('/api/onboarding/journey/records/:id/fields/:fieldId/resolve', requi
     value = rdb.revealResolved(raw);
     if (value == null) return res.status(400).json({ error: 'There is no value to accept — choose or type one.' });
   } else if (decision === 'correct') {
-    value = b.value;
+    value = typedValue(raw.field_key, b.value);
   } else if (decision !== 'reject') return res.status(400).json({ error: 'decision must be choose, accept, correct or reject' });
   let row;
   try { row = await rdb.resolveByOwner(assignment.id, raw.id, { value, actorId: req.user.id, decision }); } catch (err) {
@@ -433,7 +619,40 @@ for (const [verb, status] of [['verify', 'verified'], ['reject', 'rejected']]) {
       }
     }
     await auditOnboarding(req, `pack_item_${status}`, { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: item.id, code: item.code } });
-    res.json({ ok: true, attention: await attentionFor(assignment) });
+    // Verifying the last item moves the record on, exactly as a return does (audit B-7).
+    await syncProgress(req, await odb.getAssignment(orgOf(req), assignment.id)).catch((err) => { log.warn('sync after verify failed', { error: err }); });
+    res.json({ ok: true, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
+  }));
+}
+
+/**
+ * A document that does not apply to this person (visa evidence for a citizen,
+ * say) is set aside rather than waited for; it stops counting towards the
+ * documentation stage so internal induction can begin without it. The
+ * reverse puts the slot back to awaiting return.
+ */
+for (const [verb, applicable] of [['not-applicable', false], ['applicable', true]]) {
+  router.post(`/api/onboarding/journey/records/:id/pack/items/:itemId/${verb}`, requirePermission('onboarding.review'), safe(async (req, res) => {
+    const assignment = await loadRecord(req);
+    if (!assignment) return notFound(res);
+    const item = await pdb.getItem(assignment.id, req.params.itemId);
+    if (!item) return notFound(res);
+    if (item.status !== 'included' || item.item_kind !== 'document' || !item.employee_returns) return res.status(409).json({ error: 'Only a document expected back can be marked not applicable.', code: 'not_returnable' });
+    if (!applicable && item.verification_status === 'verified') return res.status(409).json({ error: 'This document has already been verified.', code: 'already_verified' });
+    if (applicable && item.verification_status !== 'not_applicable') return res.status(409).json({ error: 'This document is not marked as not applicable.', code: 'not_marked' });
+    // Setting a document aside is a waiver (owner decision 3): the Owner only,
+    // with a recorded reason, and never a clinician's statutory check.
+    let reasonNote = null;
+    if (!applicable) {
+      const refusal = require('./onboarding-lifecycle').waiverRefusal(req.user, assignment, item.code);
+      if (refusal) return res.status(refusal.status).json(refusal.body);
+      reasonNote = str(req.body?.note || req.body?.reason, 1000);
+      if (!reasonNote) return res.status(400).json({ error: 'A reason is required to set a document aside.', code: 'reason_required' });
+    }
+    await rdb.setItemVerification(item.id, { status: applicable ? 'pending' : 'not_applicable', mode: applicable ? null : 'owner', actorId: req.user.id, reason: null, note: applicable ? null : reasonNote });
+    await auditOnboarding(req, applicable ? 'pack_item_applicable' : 'pack_item_not_applicable', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: item.id, code: item.code } });
+    await syncProgress(req, assignment).catch((err) => { log.warn('sync after not-applicable failed', { error: err }); });
+    res.json({ ok: true, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
   }));
 }
 
@@ -451,8 +670,9 @@ router.post('/api/onboarding/journey/records/:id/payroll/approve', requirePermis
 router.get('/api/onboarding/journey/records/:id/profile', requirePermission('onboarding.view'), safe(async (req, res) => {
   const assignment = await loadRecord(req);
   if (!assignment) return notFound(res);
-  res.json({ ok: true, profile: await sync.profileSummary(assignment.user_id) });
+  // Tiered by permission and audited (audit B-18).
+  res.json({ ok: true, profile: await sync.tieredProfileFor(req, assignment) });
 }));
 
 module.exports = router;
-module.exports._internals = { processReturns, attentionFor, matchDocument, syncProgress, completeOnboarding, KIND_TO_CODES, ITEM_FIELDS };
+module.exports._internals = { processReturns, attentionFor, matchDocument, syncProgress, completeOnboarding, readingFor, KIND_TO_CODES, ITEM_FIELDS };

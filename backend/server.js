@@ -43,7 +43,7 @@ const PgSessionStore = require('./session-store'); // Persistent session store
 // database is required early so PgSessionStore has a pool before session middleware runs.
 // Node's module cache means this and the later require('./database') return the same object.
 const { pool: dbPool } = require('./database');
-const bodyParser = require('body-parser'); // Parse incoming JSON
+// JSON parsing is mounted from body-limits.js (applyBodyLimits) below.
 const http = require('http'); // HTTP server
 const socketIO = require('socket.io'); // Real-time communication
 const path = require('path'); // File path utilities
@@ -101,11 +101,12 @@ app.use(helmet({
     useDefaults: false,
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc:  ["'self'", "'unsafe-inline'", 'https://maps.googleapis.com', 'https://maps.gstatic.com'],
+      // appsforoffice.microsoft.com: Office.js for the Opal Assist task panes (/assist?surface=…)
+      scriptSrc:  ["'self'", "'unsafe-inline'", 'https://maps.googleapis.com', 'https://maps.gstatic.com', 'https://appsforoffice.microsoft.com'],
       styleSrc:   ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc:    ["'self'", 'data:', 'https://fonts.gstatic.com'],
       imgSrc:     ["'self'", 'data:', 'blob:', 'https://maps.googleapis.com', 'https://maps.gstatic.com', 'https://*.googleapis.com', 'https://*.ggpht.com'],
-      connectSrc: ["'self'", 'ws:', 'wss:', 'https://maps.googleapis.com'],
+      connectSrc: ["'self'", 'ws:', 'wss:', 'https://maps.googleapis.com', 'https://appsforoffice.microsoft.com', 'https://*.office.com', 'https://*.officeapps.live.com', 'https://login.microsoftonline.com'],
       workerSrc:  ["'self'", 'blob:'],
       objectSrc:  ["'none'"],
       baseUri:    ["'self'"],
@@ -138,59 +139,8 @@ app.use('/api/webhooks/outlook', express.raw({ type: '*/*' }));
 // Mounted before bodyParser.json, same pattern as the Outlook webhook.
 app.use('/api/accounting/webhooks/xero', express.raw({ type: '*/*' }));
 
-// Document uploads carry base64 file bytes (documented cap: 5 MB binary ≈
-// 6.7 MB base64) — that one route gets a larger JSON limit. Everything else
-// keeps the small default limit as a request-size defence.
-app.use('/api/profile/documents', bodyParser.json({ limit: '8mb' }));
-
-// Credential scans: the certificate itself (5 MB binary cap enforced in the
-// route, ≈ 6.7 MB base64) and, for a read, the page images the browser
-// rasterised from it (credential-extraction.js caps those at 3 pages × 2 MB).
-// Without this the subtree keeps the 100kb default and a photographed WWCC
-// card 413s before any route sees it.
-app.use('/api/profile/credentials', bodyParser.json({ limit: '12mb' }));
-
-// Support-ticket screenshots use the same base64 upload pattern (5 MB cap
-// enforced in the route) — the /api/support subtree gets the larger limit.
-app.use('/api/support', bodyParser.json({ limit: '8mb' }));
-
-// Waitlist attachments use the same base64 pattern (10 MB cap in the route,
-// ≈ 13.4 MB of base64).
-app.use('/api/waitlist', bodyParser.json({ limit: '16mb' }));
-
-// Resource Hub file uploads: base64 bytes, 25 MB binary cap enforced in the
-// route (≈ 34 MB of base64). Same pattern as the two subtrees above.
-app.use('/api/rh2/resources', bodyParser.json({ limit: '36mb' }));
-
-// Learning workflow drafts carry whole-course content (learning-content.js
-// permits up to 200 items of markdown ≈ 4 MB) — the global 100kb default
-// would 413 a legitimately large draft before the route could validate it.
-app.use('/api/learning', bodyParser.json({ limit: '8mb' }));
-
-// Onboarding document-library imports: a whole ZIP of official resources,
-// 45 MB binary cap enforced in the route (≈ 60 MB of base64). Mounted BEFORE
-// the broader /api/onboarding limit so the more specific path wins.
-app.use('/api/onboarding/imports', bodyParser.json({ limit: '62mb' }));
-
-// Onboarding evidence and policy uploads: base64 bytes, 5 MB (employee) and
-// 10 MB (library) caps enforced in the routes.
-app.use('/api/onboarding', bodyParser.json({ limit: '16mb' }));
-
-// Interview answers are long-form narrative typed live during an interview.
-// The per-answer ceiling (interview-templates.js MAX_ANSWER_CHARS, 200k chars)
-// is a storage-sanity limit rather than a UX one, so a full interview can
-// legitimately exceed the 100kb default and must not 413 mid-save. 4 MB is
-// several times the largest interview anyone could type.
-app.use('/api/interviews', bodyParser.json({ limit: '4mb' }));
-
-// A template document holds one answer per control the master declares — the
-// Service Agreement has 82, each accepting up to 4,000 characters. A fully
-// completed agreement therefore exceeds the 100kb default and would 413 on
-// save before the route could validate a single field.
-app.use('/api/templates', bodyParser.json({ limit: '4mb' }));
-
-app.use(bodyParser.json());
-app.use(bodyParser.urlencoded({ extended: true }));
+// JSON body limits per subtree, then the global default (body-limits.js).
+require('./body-limits').applyBodyLimits(app);
 
 // ── Origin / Referer validation (CSRF mitigation) ─────────────────────────
 // For state-mutating methods (POST/PUT/PATCH/DELETE) we check that the
@@ -286,9 +236,11 @@ require('./env-validation').enforceEnvironmentOrExit();
 // Session — 8-hour timeout, httpOnly cookie.
 // Saved to a variable so it can be shared with Socket.IO middleware below.
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
-const sessionMiddleware = session({
-  store: new PgSessionStore(dbPool, SESSION_TTL_MS),
-  secret: process.env.SESSION_SECRET || 'dev-secret-change-in-production',
+const SESSION_STORE = new PgSessionStore(dbPool, SESSION_TTL_MS);
+const SESSION_SECRET = process.env.SESSION_SECRET || 'dev-secret-change-in-production';
+const normalSessionMiddleware = session({
+  store: SESSION_STORE,
+  secret: SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   rolling: true, // reset timeout on each request
@@ -301,7 +253,18 @@ const sessionMiddleware = session({
     maxAge: SESSION_TTL_MS,
   }
 });
+// The Outlook app-bar tab gets its own partitioned SameSite=None cookie; every
+// other request keeps the Lax one above (outlook-embed.js). Dormant unless
+// OPAL_OUTLOOK_TAB_ENABLED=true and the Entra settings exist.
+const outlookEmbed = require('./outlook-embed');
+const sessionMiddleware = outlookEmbed.createSessionDispatcher({
+  session, normal: normalSessionMiddleware, normalStore: SESSION_STORE,
+  // Same table, separate object — see createSessionDispatcher.
+  embedStore: new PgSessionStore(dbPool, SESSION_TTL_MS),
+  secret: SESSION_SECRET, ttlMs: SESSION_TTL_MS,
+});
 app.use(sessionMiddleware);
+app.use(outlookEmbed.embedGuards);
 
 // Structured request log (after session so the internal user id is known).
 // Logs path only — never query strings (OAuth codes / reset tokens) or bodies.
@@ -316,13 +279,18 @@ io.use((socket, next) => sessionMiddleware(socket.request, socket.request.res ||
 // Serve the frontend from the backend to avoid CORS issues with file:// URLs
 const frontendPath = path.join(__dirname, '../frontend/current');
 console.log(`📁 Serving frontend from: ${frontendPath}`);
-app.use(express.static(frontendPath));
+// ?v=-pinned assets are immutable for a year; HTML is always revalidated
+// (static-cache.js — the ?v= pins are what make this safe).
+app.use(express.static(frontendPath, { setHeaders: require('./static-cache').setStaticCacheHeaders }));
 
 // ===== SIMPLE TEST ROUTE =====
 // This is just to verify the server is working
 
 // ── Public auth pages (no session required) ───────────────────────────────
 app.get('/login', (req, res) => {
+  // Inside the Outlook tab the sign-in page cannot show (and cannot be
+  // framed); the tab signs in again with Microsoft instead.
+  if (outlookEmbed.isFramedNavigation(req)) return res.redirect(outlookEmbed.TAB_PATH);
   res.sendFile(path.join(frontendPath, 'login.html'));
 });
 app.get('/register', (req, res) => {
@@ -396,6 +364,31 @@ app.get('/', async (req, res) => {
     return res.redirect('/onboarding');
   }
   res.sendFile(path.join(frontendPath, 'mockup_v3.html'));
+});
+
+// ── Opal Assist — standalone page, same account guard as the shell ─────────
+// Office hosts that may frame the task pane (shared with outlook-embed.js).
+// Everything else keeps the global frame-ancestors 'self'. The pane itself
+// carries no data: every API call behind it is guarded (session or Microsoft
+// bearer, assist-routes.js).
+const { OFFICE_FRAME_ANCESTORS } = outlookEmbed;
+const OFFICE_SURFACES = new Set(['word', 'excel', 'outlook']);
+app.get('/assist', async (req, res) => {
+  if (OFFICE_SURFACES.has(String(req.query.surface || ''))) {
+    // Inside Office there is no portal cookie (cross-site iframe); the pane
+    // signs in with a Microsoft token instead. Serve the shell, framable by
+    // Office only.
+    res.removeHeader('X-Frame-Options');
+    res.set('Content-Security-Policy', `frame-ancestors ${OFFICE_FRAME_ANCESTORS.join(' ')}`);
+    return res.sendFile(path.join(frontendPath, 'assist.html'));
+  }
+  if (!req.session?.userId) return res.redirect('/login?next=%2Fassist');
+  const user = await getSessionUser(req.session.userId);
+  if (!user) return res.redirect('/login');
+  const status = user.account_status || 'active';
+  if (status !== 'active') return res.redirect('/');
+  if (user.must_change_password === true) return res.redirect('/create-password');
+  res.sendFile(path.join(frontendPath, 'assist.html'));
 });
 
 // ── Onboarding — requires active verified account ─────────────────────────
@@ -492,12 +485,22 @@ const db = require('./database');
 // handle /api/auth/* requests without going through requireAuth.
 const authRoutes = require('./auth');
 app.use('/', authRoutes);
+// Outlook app-bar tab: GET /outlook and the Microsoft sign-in exchange.
+app.use('/', outlookEmbed.createRouter({ frontendPath }));
 
 // Main app routes (calendar, sync, Splose, Outlook write-back, etc.)
 const routes = require('./routes');
 app.use('/', routes);
 app.use('/auth', routes);
 app.use('/api', routes);
+
+// Recurring appointments: Outlook-style repeat rules, booked one by one (075)
+app.use('/', require('./series-routes'));
+app.use('/', require('./event-cancel-routes'));   // Cancel vs Delete (29 Nov 2026)
+app.use('/', require('./event-type-routes'));     // Swap type + early intervention in place (7 Dec 2026)
+// Non-face-to-face billable time: the block's timer and its client allocation (076)
+app.use('/', require('./nf2f-routes'));
+app.use('/', require('./timesheet-routes'));
 
 // Multi-therapist calendar routes: therapist profiles + master calendar API
 const calendarRoutes = require('./calendar-routes');
@@ -523,6 +526,15 @@ app.use('/', appRoutes);
 const mapsRoutes = require('./maps-routes');
 app.use('/', mapsRoutes);
 
+// Flight lookup (AeroDataBox via RapidAPI) for Calendar → Add a flight —
+// key server-side only; 503 without it and the dialog takes manual entry.
+app.use('/', require('./flight-routes'));
+
+// Smart Booking locations — a client's known service locations and a
+// clinician's remembered non-client destinations (migration 072)
+app.use('/', require('./client-location-routes'));
+app.use('/', require('./travel-sync-routes'));   // travel legs mirrored to Outlook (073)
+
 // Resource Hub (governed clinical resource repository; backend-enforced RBAC)
 app.use('/', require('./resources-routes'));
 
@@ -538,6 +550,12 @@ app.use('/', require('./instrument-register-routes'));
 // become a resource.
 app.use('/', require('./resource-ingestion-routes'));
 app.use('/', require('./opa-routes'));
+// "Which Splose practitioner am I?" — self-service link/unlink of the one
+// column every practitioner-scoped Splose read and write keys off.
+app.use('/', require('./splose-link-routes'));
+// Opal Assist — the practice-wide assistant (backend/assist/*). The model
+// only ever sees tokens: see assist-routes.js and assist-deidentify.js.
+app.use('/', require('./assist-routes'));
 app.use('/', require('./store-search-routes'));
 
 // Interactive induction — per-user tutorial progress (module catalogue is
@@ -548,6 +566,13 @@ app.use('/', require('./walkthrough-routes'));
 // Owner-controlled learning: workflow library, versioned assignments,
 // per-employee progress (owner admin surface + employee My Learning)
 app.use('/', require('./learning-routes'));
+// The Owner's induction assistant: chat with tools that build inductions
+// and walkthroughs through the learning validators (backend/ai policy:
+// induction_assistant). Mounted after the learning routes it extends.
+app.use('/', require('./induction-assistant-routes'));
+// Development only: the shell posts its load-time long tasks here so a slow
+// refresh can be diagnosed from the server log. Never mounted elsewhere.
+if (process.env.NODE_ENV === 'development') app.use('/', require('./dev-perf-routes'));
 
 // ── Onboarding Packages ───────────────────────────────────────────────────
 // The employee router is mounted FIRST because it owns the PUBLIC
@@ -576,6 +601,15 @@ app.use('/', require('./onboarding-routes'));
 // Travel Logbook (read-only Splose aggregation, role-scoped server-side)
 app.use('/', require('./travel-routes'));
 
+// Splose draft-and-publish sync (migration 058): queued calendar changes,
+// "Sync Splose" publishing, and alerts for changes made inside Splose.
+app.use('/', require('./splose-sync-routes'));
+// Sync settings (081): per-direction Outlook/Splose sync choices and "Sync now".
+app.use('/', require('./sync-settings-routes'));
+// Block review (086): blocks booked straight into Outlook/Splose, classified
+// and settled so billing and travel can use them.
+app.use('/', require('./block-review-routes'));
+
 // Snapshot Day (personal reminders + daily tasks; strictly user-scoped)
 app.use('/', require('./snapshot-routes'));
 app.use('/', require('./scheduler-routes'));
@@ -599,12 +633,9 @@ app.use('/', require('./purchases-routes'));
 // admin/owner triage). Soft states only; attachments stay private.
 app.use('/', require('./support-routes'));
 
-// Waitlist — owner/admin operational list (no therapy data). .eml evidence
-// is off unless WAITLIST_EMAIL_EVIDENCE_ENABLED=true; downloads stay private.
+// Waitlist — owner/admin operational list (no therapy data). File
+// attachments are off unless WAITLIST_ATTACHMENTS_ENABLED=true; downloads stay private.
 app.use('/', require('./waitlist-routes'));
-
-// AI Resource Studio drafts (local store only — no external AI calls)
-app.use('/', require('./ai-drafts-routes'));
 
 // Functional Capacity Assessment reports (therapist-composed DOCX from the
 // Opal template; org-scoped client profiles; own-only drafts; no external AI)
@@ -643,6 +674,12 @@ app.use('/', require('./interview-routes'));
 const accountingRoutes = require('./accounting-routes');
 app.post('/api/accounting/webhooks/xero', accountingRoutes.xeroWebhookHandler);
 app.use('/', accountingRoutes);
+// Finance portal — dashboard, payroll, invoicing (owner-only, read-only over Xero)
+app.use('/', require('./finance-routes'));
+// Invoicing — calendar-driven NDIS invoices, travel + rural trip billing (manage_billing)
+// Calendar billing-status icons (read-only, manage_billing)
+app.use('/', require('./event-billing-status-routes'));
+app.use('/', require('./invoicing-routes'));
 
 console.log('✅ Routes registered');
 
@@ -759,6 +796,17 @@ server.listen(PORT, () => {
   // In-process like the existing pollers; single-instance assumption noted in
   // onboarding-expiry.js.
   require('./onboarding-expiry').startExpiryScheduler();
+
+  // Invoicing: draft the current week every night (billing/run-jobs.js, migration
+  // 096) so Monday's "Create drafts" only tops up. Off with INVOICING_AUTO_DRAFTS=off.
+  // Calendar changes re-price drafts within seconds (migration 105); screens
+  // learn which invoices changed from GET /api/invoicing/live.
+  require('./billing/run-jobs').startAutoDrafts();
+
+  // Resource Library recycle bin: anything deleted more than 90 days ago is
+  // purged daily (rows, then the stored bytes nothing else still references).
+  // Same in-process, single-instance pattern as the expiry sweep above.
+  require('./resource-recycle-bin').startRecycleBinScheduler();
 });
 
 // ===== BACKGROUND DELTA SYNC POLLER =====
@@ -800,13 +848,19 @@ let deltaRunning = false; // prevent overlapping runs
 // periodic full reconciliation without a separate timer.
 const _reconcileCounter = {};
 
-async function runDeltaSyncForAllUsers() {
+async function runDeltaSyncForAllUsers(opts = {}) {
+  // opts.manual  — a person pressed "Sync now": Outlook → portal runs even when
+  //                set to manual-only (never when switched off).
+  // opts.userId  — run for one person only (Sync settings page).
   // Aggregate stats returned to the manual "Sync now" route (and useful in logs).
   const stats = {
-    skipped: false, usersProcessed: 0,
+    skipped: false, usersProcessed: 0, usersHeld: 0, skippedOld: 0,
     upserted: 0, cancelled: 0, removed: 0,
     blockedDeletions: 0, warnings: [], errors: [],
   };
+  const syncPrefs = require('./sync-preferences');
+  const manual = !!(opts && opts.manual === true);
+  const onlyUserId = opts && opts.userId ? String(opts.userId) : null;
   if (deltaRunning) {
     console.log('⏭️  Delta sync already running — skipping this tick');
     stats.skipped = true;
@@ -816,22 +870,37 @@ async function runDeltaSyncForAllUsers() {
 
   try {
     const result = await db.pool.query(
-      'SELECT id, email, access_token, refresh_token, token_expires_at FROM users WHERE access_token IS NOT NULL'
+      // Only live accounts (audit M-4): a suspended or deactivated user's tokens
+      // must not be refreshed, nor their calendar read, every cycle.
+      `SELECT id, email, access_token, refresh_token, token_expires_at FROM users
+        WHERE access_token IS NOT NULL
+          AND is_active = TRUE AND account_status = 'active'`
     );
     if (result.rows.length === 0) { deltaRunning = false; return stats; }
 
     const outlookApi = require('./outlook-oauth');
 
     for (const user of result.rows) {
+      if (onlyUserId && String(user.id) !== onlyUserId) continue;
       try {
+        // Sync settings (081): Outlook → portal off, or manual-only on a timer
+        // tick, skips this person. The delta token is kept, so turning it back
+        // on catches up on everything that changed meanwhile.
+        const prefs = await syncPrefs.effectiveOrNull(db, user.id);
+        if (!syncPrefs.allows(prefs, 'outlook_to_portal', { manual })) { stats.usersHeld++; continue; }
         const accessToken = await getValidTokenForUser(user);
         const state = await db.getDeltaState(user.id);
         const storedToken = state ? state.delta_token : null;
 
-        const { changed, deleted, deltaToken: newToken } = await outlookApi.getOutlookCalendarDelta(
+        const delta = await outlookApi.getOutlookCalendarDelta(
           accessToken,
           storedToken
         );
+        const { deleted, deltaToken: newToken } = delta;
+        // Outlook events before the sync-from date stay out of the portal.
+        const cut = await syncPrefs.applyOutlookCutoff(db, user.id, delta.changed, prefs.outlook_to_portal.syncFrom);
+        const changed = cut.kept;
+        stats.skippedOld += cut.skippedOld;
 
         let upserted = 0, cancelled = 0, removed = 0;
 
@@ -841,6 +910,8 @@ async function runDeltaSyncForAllUsers() {
         const BATCH = 20;
         for (let i = 0; i < changed.length; i += BATCH) {
           await Promise.all(changed.slice(i, i + BATCH).map(async ev => {
+            // A recurring series' master is a pattern, not a slot (occurrences carry the times).
+            if (ev.type === 'seriesMaster') return;
             if (ev.isCancelled) {
               const g = await db.softDeleteEventByOutlookId(user.id, ev.outlookId);
               if (g) cancelled++;
@@ -860,7 +931,19 @@ async function runDeltaSyncForAllUsers() {
         // (delta tokens are consume-once) — nothing is lost, an owner is
         // notified, and manual cleanup can confirm a genuine mass-change.
         let deltaDeletionsBlocked = false;
+        // Only @removed ids that still have a LIVE local row are deletions to
+        // judge. The portal's own cancellations come back here too (it deleted
+        // them from Outlook itself) and are already tombstoned locally — they
+        // are acknowledged, never counted, so they cannot trip the guard.
+        let toDelete = deleted;
         if (deleted.length > 0) {
+          const { partitionDeltaRemovals } = require('./sync-safety');
+          const rows = await db.pool.query(
+            `SELECT outlook_id, is_deleted FROM events WHERE user_id = $1 AND outlook_id = ANY($2::text[])`,
+            [user.id, deleted.map(String)]);
+          ({ toDelete } = partitionDeltaRemovals(deleted, rows.rows));
+        }
+        if (toDelete.length > 0) {
           const { assessDeletionSafety, recordSafetyBlock } = require('./sync-safety');
           const linked = await db.pool.query(
             `SELECT COUNT(*) AS n FROM events
@@ -869,9 +952,10 @@ async function runDeltaSyncForAllUsers() {
           const verdict = assessDeletionSafety({
             source: 'outlook_delta',
             fetchComplete: !!newToken, // delta paging finished ⇒ Graph returned a deltaLink
-            liveCount: Number(linked.rows[0].n) - deleted.length,
-            deletionCandidates: deleted.length,
+            liveCount: Number(linked.rows[0].n) - toDelete.length,
+            deletionCandidates: toDelete.length,
             localLinkedCount: Number(linked.rows[0].n),
+            explicitRemovals: true, // Graph named each @removed id
           });
           if (!verdict.safe) {
             deltaDeletionsBlocked = true;
@@ -882,8 +966,8 @@ async function runDeltaSyncForAllUsers() {
           }
         }
         if (!deltaDeletionsBlocked) {
-          for (let i = 0; i < deleted.length; i += BATCH) {
-            await Promise.all(deleted.slice(i, i + BATCH).map(async outlookId => {
+          for (let i = 0; i < toDelete.length; i += BATCH) {
+            await Promise.all(toDelete.slice(i, i + BATCH).map(async outlookId => {
               const g = await db.softDeleteEventByOutlookId(user.id, outlookId);
               if (g) removed++;
             }));
@@ -891,13 +975,20 @@ async function runDeltaSyncForAllUsers() {
         }
         if (newToken && !deltaDeletionsBlocked) await db.saveDeltaState(user.id, newToken);
 
+        // Intake (1 Dec 2026): new or changed Outlook blocks are classified now,
+        // not only when someone opens "To check" — so they are held from billing.
+        if (upserted > 0) {
+          const br = await require('./block-review-routes').sweepForUser(user.id, { log: (m) => console.warn(`[block-review] ${m}`) });
+          if (br.classified) io.to(`user:${user.id}`).emit('blockReviewChanged', { classified: br.classified });
+        }
+
         stats.usersProcessed++;
         stats.upserted += upserted;
         stats.cancelled += cancelled;
         stats.removed += removed;
         if (deltaDeletionsBlocked) {
-          stats.blockedDeletions += deleted.length;
-          stats.warnings.push({ userId: user.id, warning: 'deletions_blocked_by_safety', count: deleted.length });
+          stats.blockedDeletions += toDelete.length;
+          stats.warnings.push({ userId: user.id, warning: 'deletions_blocked_by_safety', count: toDelete.length });
         }
 
         if (upserted > 0 || cancelled > 0 || removed > 0) {
@@ -983,6 +1074,15 @@ setTimeout(() => {
   runDeltaSyncForAllUsers();
 }, 5000);
 
+// Outlook push sweep (migration 100): portal-made events whose Outlook create
+// or update failed are retried with backoff. Advisory-locked, so only one app
+// instance pushes at a time; inert while ENABLE_OUTLOOK_WRITE is off.
+setTimeout(() => {
+  const outlookPushSweep = require('./outlook-push-sweep');
+  console.log(`⏱️  Outlook push sweep started (every ${outlookPushSweep.SWEEP_INTERVAL_MS / 60000} minutes)`);
+  outlookPushSweep.startTimer(outlookPushSweep.defaultDeps());
+}, 20000);
+
 // ===== SPLOSE BACKGROUND POLLER =====
 // Extracted to splose-poller.js (dependency-injected, unit-tested). Detects
 // Splose-side cancellations every 15 minutes and converges local + Outlook.
@@ -1018,6 +1118,46 @@ if (require('./feature-flags').isSploseCalendarSyncEnabled()) {
 } else {
   console.log('ℹ️  Splose calendar sync disabled (ENABLE_SPLOSE_CALENDAR_SYNC=false) — calendar is Outlook-only; Splose serves patient data only');
 }
+
+// ── Splose WATCHER (migration 058) ──────────────────────────────────────────
+// Every 2 minutes: compare Splose against the portal's Splose-linked events
+// and record anything cancelled, moved, deleted or newly created inside
+// Splose. Alerts only — it never changes an event on its own; the user
+// confirms each one in the calendar. Off when the draft-sync flag is off or
+// there is no API key.
+const SPLOSE_WATCH_INTERVAL_MS = 2 * 60 * 1000;
+// The practice key may live in the database now (migration 069) — load it
+// into the client first, then decide whether there is anything to watch.
+// The watcher checks isConfigured() on every run, so an Owner disconnecting
+// Splose in Settings stops it without a restart.
+require('./splose-credentials').apply().then((conn) => {
+  const sploseApi = require('./splose-api');
+  console.log(`🔑 Splose connection: ${conn.source}`);
+  if (require('./feature-flags').isSploseDraftSyncEnabled() && sploseApi.isConfigured()) {
+    const { createWatcher } = require('./splose-draft-sync');
+    const syncPrefs = require('./sync-preferences');
+    const watcher = createWatcher({
+      db, sploseApi, io,
+      log: (m) => console.log('👀 ' + m),
+      // Sync settings (081): a new Splose appointment is only offered when
+      // Splose → portal is on and it is on or after the sync-from date, and is
+      // brought in without asking when that direction runs automatically. A
+      // portal booking is only flagged "not in Splose" when portal → Splose is
+      // on for it. Moves and cancellations of linked appointments always ask.
+      decideAlert: async (alert, userId) => (userId ? syncPrefs.alertDecision(await syncPrefs.effectiveOrNull(db, userId), alert) : 'keep'),
+      autoApply: (alert, userId) => require('./sync-settings-routes')._backfill().autoImport(userId, alert.sploseAppointmentId),
+    });
+    app.set('sploseWatcher', watcher);
+    const guarded = () => { if (sploseApi.isConfigured()) watcher.run().catch(() => {}); };
+    setTimeout(() => {
+      console.log('⏱️  Splose change watcher started (every 2 minutes)');
+      setInterval(guarded, SPLOSE_WATCH_INTERVAL_MS);
+      guarded();
+    }, 12000);
+  } else {
+    console.log('ℹ️  Splose change watcher off (ENABLE_SPLOSE_DRAFT_SYNC=false or Splose not connected)');
+  }
+}).catch((err) => console.error('Splose connection load failed:', err.message));
 
 // ===== OUTLOOK WEBHOOK INFRASTRUCTURE =====
 // When WEBHOOK_BASE_URL is set in .env, the server registers a Microsoft Graph
@@ -1097,6 +1237,20 @@ async function renewOutlookWebhooks() {
   }
 }
 
+// Place new induction packs (backend/induction-packs/) in each organisation's
+// Assign Learning as drafts — once per pack, never re-adding a deleted draft —
+// then bring revised packs up to date, leaving alone any induction that was
+// edited in the portal or has been assigned.
+setTimeout(async () => {
+  if (String(process.env.INDUCTION_PACKS_AUTOPLACE || '').toLowerCase() === 'false') return;
+  try {
+    await require('./learning-routes').autoPlaceInductionPacks();
+    await require('./scripts/import-induction-packs').refreshHosted(false);
+  } catch (err) {
+    console.warn('⚠️  Induction pack placement error:', err.message);
+  }
+}, 10000);
+
 // Register webhooks after startup (only when WEBHOOK_BASE_URL is configured)
 setTimeout(async () => {
   if (!process.env.WEBHOOK_BASE_URL) {
@@ -1119,6 +1273,23 @@ setTimeout(async () => {
 
 // Renew subscriptions every 2 days (well before the 3-day expiry)
 setInterval(renewOutlookWebhooks, 2 * 24 * 60 * 60 * 1000);
+
+// ── AI warm-up: the directory, the fingerprints and the model path are made ready
+// in the background, so the first person to ask never waits on a cold start.
+require('./assist/warmup').start();
+
+// ── Opal Assist retention: expired conversations go daily and at boot ───────
+{
+  const { purgeExpired, RETENTION_DAYS } = require('./assist-routes');
+  const run = () => purgeExpired().then((n) => { if (n) console.log(`🧹 Opal Assist: ${n} conversation(s) past ${RETENTION_DAYS} days purged`); })
+    .catch((err) => { if (!/relation .* does not exist/i.test(err.message)) console.warn('Opal Assist purge failed:', err.message); });
+  setTimeout(run, 20000);
+  setInterval(run, 24 * 60 * 60 * 1000).unref();
+}
+
+// ── Opa push notifications (leave-now + evening notes owing) ───────────────
+// Inert unless PUSH_NOTIFICATIONS_ENABLED=true and APNS_* are set.
+require('./push/push-jobs').start();
 
 // ===== FRIDAY LOCATION ALARM CRON =====
 // Fires every Friday at 16:00 AWST (08:00 UTC, since AWST = UTC+8).

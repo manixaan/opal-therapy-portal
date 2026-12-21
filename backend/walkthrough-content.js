@@ -17,7 +17,7 @@
  *   { type:    'intro' | 'highlight' | 'action' | 'screenshot' | 'callout'
  *              | 'warning' | 'quiz' | 'complete',
  *     title:   'Short heading',
- *     body:    'plain text; **bold** and blank-line paragraphs only',
+ *     body:    'plain text; **bold**, [text](https://…) and blank-line paragraphs only',
  *     target:  'cal-view-tabs',            // highlight/action only
  *     route:   { tab, section, open },     // navigate before resolving target
  *     menu:    true, pad: 6, rounded: '8px',

@@ -25,8 +25,24 @@ const nodemailer = require('nodemailer');
 
 let transporter = null;
 
+function useGraph() {
+  return String(process.env.EMAIL_TRANSPORT || '').trim().toLowerCase() === 'graph';
+}
+
 function getTransporter() {
   if (transporter) return transporter;
+
+  // Microsoft Graph (EMAIL_TRANSPORT=graph): sends as EMAIL_SENDER with the
+  // portal's app registration — no mailbox password. See graph-mail-transport.js.
+  if (useGraph()) {
+    const gm = require('./graph-mail-transport');
+    if (!gm.isGraphMailConfigured()) {
+      console.warn('⚠️  EMAIL_TRANSPORT=graph but EMAIL_SENDER / MICROSOFT_CLIENT_ID / _SECRET / _TENANT_ID are not all set — emails will be skipped');
+      return null;
+    }
+    transporter = gm.createGraphTransport();
+    return transporter;
+  }
 
   const host    = process.env.EMAIL_HOST;
   const port    = parseInt(process.env.EMAIL_PORT || '587', 10);
@@ -52,6 +68,7 @@ function getTransporter() {
 
 /** Returns true if email is fully configured. */
 function isEmailConfigured() {
+  if (useGraph()) return require('./graph-mail-transport').isGraphMailConfigured();
   return !!(process.env.EMAIL_HOST && process.env.EMAIL_USER && process.env.EMAIL_PASS);
 }
 
@@ -62,7 +79,22 @@ function _resetTransporter() { transporter = null; }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-const FROM = () => process.env.EMAIL_FROM || `Opal Therapy <${process.env.EMAIL_USER}>`;
+/**
+ * Log a register / verify / reset / onboarding link when email is not
+ * configured — ONLY in development (audit M-6). Each of these links is a
+ * credential: anyone reading a staging or production log stream could use it
+ * to take over the account. Elsewhere the owner gets the link from the
+ * portal's own copy-link flow instead.
+ */
+function logLinkForDevelopment(label, url) {
+  if (process.env.NODE_ENV === 'development') {
+    console.log(`    ${label}: ${url}`);
+  } else {
+    console.log(`    ${label}: (withheld — links are only logged when NODE_ENV=development)`);
+  }
+}
+
+const FROM = () => process.env.EMAIL_FROM || `Opal Therapy <${process.env.EMAIL_SENDER || process.env.EMAIL_USER}>`;
 
 /**
  * Base URL for every emailed link (invite/verify/reset). APP_BASE_URL is
@@ -196,7 +228,7 @@ If you weren't expecting this, you can ignore it.
     console.log(`\n📧  [EMAIL SKIPPED — not configured]`);
     console.log(`    To: ${toEmail}`);
     console.log(`    Role: ${roleName}`);
-    console.log(`    Register link: ${registerUrl}\n`);
+    logLinkForDevelopment('Register link', registerUrl);
     return { skipped: true, registerUrl };
   }
 
@@ -344,7 +376,7 @@ This invitation is for ${toEmail} only.
     // The link is logged; nothing about the person is.
     console.log('\n📧  [ONBOARDING INVITE SKIPPED — email not configured]');
     console.log(`    To: ${toEmail}`);
-    console.log(`    Onboarding link: ${onboardingUrl}\n`);
+    logLinkForDevelopment('Onboarding link', onboardingUrl);
     return { skipped: true, onboardingUrl };
   }
 
@@ -474,7 +506,7 @@ async function sendVerificationEmail({ toEmail, token, name }) {
   const transport = getTransporter();
   if (!transport) {
     console.log(`📧  [EMAIL SKIPPED] Verification email for ${toEmail}`);
-    console.log(`📧  Verify URL (dev): ${verifyUrl}`);
+    logLinkForDevelopment('Verify URL', verifyUrl);
     return { skipped: true, verifyUrl };
   }
 
@@ -541,7 +573,7 @@ async function sendPasswordResetEmail({ toEmail, token, name }) {
   const transport = getTransporter();
   if (!transport) {
     console.log(`📧  [EMAIL SKIPPED] Password reset email for ${toEmail}`);
-    console.log(`📧  Reset URL (dev): ${resetUrl}`);
+    logLinkForDevelopment('Reset URL', resetUrl);
     return { skipped: true, resetUrl };
   }
 
@@ -787,13 +819,21 @@ const MAX_ATTACHMENTS = 5;
  * when SMTP is unconfigured, `{ sent: true, messageId }` on success, and a
  * thrown error on failure.
  */
-async function sendTemplated({ to, subject, html, text, attachments }) {
+async function sendTemplated({ to, subject, html, text, attachments, fromName, replyTo }) {
   const transport = getTransporter();
   if (!transport) {
     console.log(`📧  [EMAIL SKIPPED] ${subject} → ${to}`);
     return { skipped: true };
   }
   const message = { from: FROM(), to, subject, html, text };
+  // Invoices go out under the company's name with replies to its invoice
+  // contact. The sending mailbox stays the configured SMTP one (a different
+  // From address would be rejected or land in spam).
+  if (fromName) {
+    const addr = (FROM().match(/<([^>]+)>/) || [])[1] || FROM();
+    message.from = `"${String(fromName).replace(/["\\\r\n<>]/g, '').slice(0, 100)}" <${addr}>`;
+  }
+  if (replyTo && /^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(replyTo)) message.replyTo = replyTo;
 
   // ATTACHMENTS. Deliberately absent from every fixed template above, and the
   // onboarding INVITE keeps that rule: a link into the authenticated portal is

@@ -22,19 +22,16 @@ Please take some time to read through the letter and feel free to reach out if y
 
 Once we receive your signed Letter of Offer, we'll move on to the next stage of the process and send through your onboarding documentation which will include your official contract of employment, followed by your Opal Therapy induction documentation to help prepare you for your commencement.
 
-We are very excited about the possibility of welcoming you to the Opal Therapy team!
+We are very excited about the possibility of welcoming you to the Opal Therapy team!`;
 
-Warmly,
-Ann
-Director | Opal Therapy`;
-
+const { applySignOff } = require('./onboarding-practice');
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || 'there';
 
 /** The default Email 1 for a record. */
-function composeOfferEmail({ applicantName, positionTitle }) {
-  const body = BODY
+function composeOfferEmail({ applicantName, positionTitle, signOff }) {
+  const body = applySignOff(BODY
     .replace(/\[Name\]/g, firstName(applicantName))
-    .replace(/\[Position Role\]/g, String(positionTitle || 'the role discussed').trim());
+    .replace(/\[Position Role\]/g, String(positionTitle || 'the role discussed').trim()), signOff);
   return { subject: SUBJECT, body };
 }
 
@@ -42,11 +39,6 @@ const esc = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** Plain text → the HTML body Outlook shows. Paragraphs on blank lines, <br> within. */
-function bodyToHtml(text) {
-  const paras = String(text || '').replace(/\r\n?/g, '\n').split(/\n{2,}/);
-  return '<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;color:#1a1a1a">'
-    + paras.map((p) => `<p style="margin:0 0 12px">${esc(p).replace(/\n/g, '<br>')}</p>`).join('')
-    + '</div>';
-}
+const { bodyToHtml } = require('./onboarding-email-markup');
 
 module.exports = { SUBJECT, BODY, composeOfferEmail, bodyToHtml };

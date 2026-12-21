@@ -223,8 +223,8 @@ async function pfApproveLeave(id) {
 }
 
 async function pfRejectLeave(id) {
-  const reason = prompt('Reason for rejection (optional):') ?? null;
-  if (reason === null && !confirm('Reject without a reason?')) return;
+  const reason = await portalPrompt('Reason for rejection (optional):') ?? null;
+  if (reason === null && !await portalConfirm('Reject without a reason?')) return;
   try {
     const r = await fetch(`/api/profile/leave/${id}/reject`, {
       method:'PATCH', headers:{'Content-Type':'application/json'}, credentials:'include',
@@ -409,8 +409,8 @@ async function pfApproveCPD(id) {
 }
 
 async function pfRejectCPD(id) {
-  const comments = prompt('Reason for rejection (optional):') ?? null;
-  if (comments === null && !confirm('Reject without a reason?')) return;
+  const comments = await portalPrompt('Reason for rejection (optional):') ?? null;
+  if (comments === null && !await portalConfirm('Reject without a reason?')) return;
   try {
     const r = await fetch(`/api/profile/cpd/${id}/reject`, {
       method:'PATCH', headers:{'Content-Type':'application/json'}, credentials:'include',
@@ -617,7 +617,7 @@ async function submitDocumentModal() {
 }
 
 async function pfDeleteDocument(id) {
-  if (!confirm('Remove this document?')) return;
+  if (!await portalConfirm('Remove this document?', { danger: true })) return;
   try {
     const r = await fetch(`/api/profile/documents/${id}`, { method:'DELETE', credentials:'include' });
     if (!r.ok) throw new Error((await r.json()).error);
@@ -628,33 +628,68 @@ async function pfDeleteDocument(id) {
 
 // ── Credentials section ────────────────────────────────────────────────────
 
+/* Whose credentials the section shows. My Profile is the signed-in person's
+   OWN page, so it opens on their own credentials (Oct 2026 — a new Owner used
+   to land on every staff member's records, synthetic test staff included).
+   "All staff" is a deliberate switch, offered only when the server says the
+   caller may see it (canViewAll). */
+var _credScope = 'mine';
+
+function credSetScope(scope) {
+  _credScope = scope === 'all' ? 'all' : 'mine';
+  loadCredentialsSection();
+}
+
+/** Straight to My Profile → Credentials (notification bell, setup card). */
+function openMyCredentials() {
+  _credScope = 'mine';
+  if (typeof switchTab === 'function') switchTab('profile');
+  pfOpenArea('pf-credentials');
+  loadCredentialsSection();
+}
+
 async function loadCredentialsSection() {
   const u = window.APP_USER;
   if (!u) return;
-  const isManager = ['owner','admin'].includes(u.role);
 
   const hdr  = document.getElementById('pf-credentials-header');
   const body = document.getElementById('pf-credentials-body');
 
-  hdr.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
-      <h3 style="margin:0;">Credentials</h3>
-      <button class="btn primary" onclick="credOpenAddModal()" style="font-size:12px;">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        Add credential</button>
-    </div>
-    <p class="section-desc">${isManager
-      ? 'View credentials across staff. Use the verification button to mark credentials as verified.'
-      : 'Manage your professional credentials, licences, and clearances. The app alerts you before expiry.'}</p>
-  `;
+  const renderHeader = function (canViewAll) {
+    const allStaff = canViewAll && _credScope === 'all';
+    const tab = function (scope, label) {
+      const on = _credScope === scope;
+      return `<button type="button" class="btn${on ? ' primary' : ''}" aria-pressed="${on}"
+        onclick="credSetScope('${scope}')" style="font-size:12px;">${label}</button>`;
+    };
+    hdr.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+        <h3 style="margin:0;">Credentials</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${canViewAll ? `<div role="group" aria-label="Whose credentials" style="display:flex;gap:4px;">${tab('mine', 'My credentials')}${tab('all', 'All staff')}</div>` : ''}
+          <button class="btn primary" onclick="credOpenAddModal()" style="font-size:12px;">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          Add credential</button>
+        </div>
+      </div>
+      <p class="section-desc">${allStaff
+        ? 'Credentials across staff. Use the verification button to mark credentials as verified.'
+        : 'Your professional credentials, licences and clearances. The app alerts you before expiry.'}</p>
+    `;
+  };
 
+  if (!hdr.innerHTML) renderHeader(false);
   body.innerHTML = '<div class="pf-loading">Loading…</div>';
 
   try {
-    const r = await fetch('/api/profile/credentials', { credentials: 'include' });
+    const url = _credScope === 'all' ? '/api/profile/credentials' : '/api/profile/credentials?mine=1';
+    const r = await fetch(url, { credentials: 'include' });
     if (!r.ok) throw new Error('Failed');
-    const { credentials } = await r.json();
-    _renderCredentialCards(body, credentials, isManager);
+    const data = await r.json();
+    const canViewAll = !!data.canViewAll;
+    if (!canViewAll) _credScope = 'mine';
+    renderHeader(canViewAll);
+    _renderCredentialCards(body, data.credentials || [], canViewAll && data.scope === 'all');
   } catch {
     body.innerHTML = '<p style="color:var(--danger);font-size:12.5px;">Could not load credentials.</p>';
   }
@@ -1495,7 +1530,7 @@ async function pfVerifyCredential(id) {
 }
 
 async function pfDeleteCredential(id) {
-  if (!confirm('Remove this credential?')) return;
+  if (!await portalConfirm('Remove this credential?', { danger: true })) return;
   try {
     const r = await fetch(`/api/profile/credentials/${id}`, { method:'DELETE', credentials:'include' });
     if (!r.ok) throw new Error((await r.json()).error);
@@ -1536,6 +1571,10 @@ window.loadProfileView = function() {
 
 var _wlSaveTimer = null;
 var _wlSaveIndicatorTimer = null;
+// Every edit bumps _wlEditSeq; a PUT that lands records the edit it carried.
+// While they differ, the page holds an edit the server may not have yet, and
+// loadWorkSchedule must not put the server's older copy over it (10 Oct 2026).
+var _wlEditSeq = 0, _wlSavedSeq = 0;
 
 function _wlShowSaved() {
   var lbl = document.getElementById('wl-week-label');
@@ -1549,6 +1588,10 @@ function _wlShowSaved() {
 }
 
 async function saveWorkSchedule() {
+  // Never save before the stored week has arrived: the page's copy is still
+  // empty then, and saving it would wipe the clinician's locations.
+  if (!_wsLoaded) { workScheduleReady().then(function (ok) { if (ok) debouncedSaveWorkSchedule(); }); return; }
+  var seq = _wlEditSeq;
   try {
     var payload = {
       workLocationSchedule: typeof WORK_LOCATION !== 'undefined' ? WORK_LOCATION : null,
@@ -1560,18 +1603,39 @@ async function saveWorkSchedule() {
       credentials: 'include',
       body: JSON.stringify(payload),
     });
-    if (r.ok) _wlShowSaved();
+    if (r.ok) { if (seq > _wlSavedSeq) _wlSavedSeq = seq; _wlShowSaved(); }
   } catch (e) {
     console.warn('Work schedule save failed:', e.message);
   }
 }
 
 function debouncedSaveWorkSchedule() {
+  _wlEditSeq++;
   clearTimeout(_wlSaveTimer);
   _wlSaveTimer = setTimeout(saveWorkSchedule, 900);
 }
 
+/* The saved week is the CALENDAR's too (6 Oct 2026): it used to load only
+   with My Profile, so a fresh page asked "Where are you working on Monday?"
+   for a day that was already set. It now loads as soon as the user is known,
+   and the calendar waits for it (workScheduleReady) before saying "not set". */
+var _wsLoaded = false, _wsPromise = null;
+function workScheduleReady() {
+  if (_wsLoaded) return Promise.resolve(true);
+  if (!_wsPromise) _wsPromise = loadWorkSchedule().then(function () { _wsPromise = null; return _wsLoaded; });
+  return _wsPromise;
+}
+window.workScheduleReady  = workScheduleReady;
+window.workScheduleLoaded = function () { return _wsLoaded; };
+(function bootWorkSchedule(tries) {
+  if (window.APP_USER) { workScheduleReady(); return; }
+  if (tries < 200) setTimeout(function () { bootWorkSchedule(tries + 1); }, 150);
+})(0);
+
 async function loadWorkSchedule() {
+  // Both read NOW: a GET sent while a PUT is in flight can be answered
+  // with the pre-PUT row even though the PUT lands first on this side.
+  var seqAtSend = _wlEditSeq, savedAtSend = _wlSavedSeq;
   try {
     var r = await fetch('/api/profile/work-schedule', { credentials: 'include' });
     if (!r.ok) return;
@@ -1579,29 +1643,78 @@ async function loadWorkSchedule() {
     var workLocationSchedule = data.workLocationSchedule;
     var travelBases = data.travelBases;
 
-    // Populate WORK_LOCATION from backend
-    if (workLocationSchedule && typeof workLocationSchedule === 'object') {
-      Object.assign(WORK_LOCATION, workLocationSchedule);
+    // A reload (every My Profile visit) used to put the server's copy over an
+    // edit still waiting on its debounced PUT, which then saved the old week
+    // (10 Oct 2026). It now skips while the page holds an edit the server may
+    // not have: one not yet saved, one made after this GET went out, or one
+    // whose PUT was still in flight when it went out. The first load always
+    // applies — until then the page's copy is empty.
+    var pageIsNewer = _wsLoaded && (_wlEditSeq !== _wlSavedSeq || _wlEditSeq !== seqAtSend || savedAtSend !== seqAtSend);
+
+    // Populate WORK_LOCATION from backend. Each week is refilled IN PLACE,
+    // never swapped for the parsed copy, so code holding a week (ensureDayBase
+    // across its open chooser) keeps writing to the live one.
+    if (!pageIsNewer && workLocationSchedule && typeof workLocationSchedule === 'object') {
+      Object.keys(workLocationSchedule).forEach(function (k) {
+        var cur = WORK_LOCATION[k], next = workLocationSchedule[k];
+        if (cur && typeof cur === 'object' && next && typeof next === 'object') {
+          Object.keys(cur).forEach(function (d) { delete cur[d]; });
+          Object.assign(cur, next);
+        } else {
+          WORK_LOCATION[k] = next;
+        }
+      });
     }
 
     // Populate WORK_BASES from backend (only if data exists)
-    if (travelBases && typeof travelBases === 'object') {
+    if (!pageIsNewer && travelBases && typeof travelBases === 'object') {
       if (travelBases.office) {
-        Object.assign(WORK_BASES.office, travelBases.office);
-        var addrEl   = document.getElementById('wb-office-addr');
-        var suburbEl = document.getElementById('wb-office-suburb');
-        if (addrEl   && travelBases.office.addr)   addrEl.value   = travelBases.office.addr;
-        if (suburbEl && travelBases.office.suburb) suburbEl.value = travelBases.office.suburb;
+        // The office is "coming soon" (no office yet): it has no address. A
+        // saved one is the old built-in default (100 Burrendah Blvd) written
+        // back by an earlier save — drop it, and the next save clears it.
+        Object.assign(WORK_BASES.office, travelBases.office, { addr: '', suburb: '', lat: undefined, lng: undefined });
+        var addrEl = document.getElementById('wb-office-addr');
+        if (addrEl) addrEl.value = '';
+        if (typeof wireBaseAddressAutocomplete === 'function') wireBaseAddressAutocomplete();
       }
       if (Array.isArray(travelBases.homes) && travelBases.homes.length) {
-        WORK_BASES.homes = travelBases.homes;
+        // The old built-in sample home ("Home (Riverton)": suburb Riverton, no
+        // street address) was saved into profiles before it was removed, and
+        // a suburb alone still anchored travel at Riverton. Reset on load:
+        //   • the sample name "Home (Riverton)" → "Home", whatever address the
+        //     base has since been given (it never named the real home);
+        //   • a Riverton suburb with no street address → no suburb.
+        // A changed base is saved straight away so it does not come back.
+        var resetSample = false;
+        WORK_BASES.homes = travelBases.homes.map(function (h) {
+          if (!h) return h;
+          var out = h;
+          if (/^home \(riverton\)$/i.test(String(h.label || '').trim())) {
+            out = Object.assign({}, out, { label: 'Home' }); resetSample = true;
+          }
+          if (!String(out.addr || '').trim() && /^riverton$/i.test(String(out.suburb || '').trim())) {
+            out = Object.assign({}, out, { suburb: '', region: 'central', lat: undefined, lng: undefined }); resetSample = true;
+          }
+          // Local/Remote is retired (10 Nov 2026): every home base is a place
+          // with an address. A saved 'remote' base becomes an ordinary one.
+          if (out.kind && out.kind !== 'local') {
+            out = Object.assign({}, out, { kind: 'local', color: '#9a5f0e' }); resetSample = true;
+          }
+          return out;
+        });
+        if (resetSample && typeof debouncedSaveWorkSchedule === 'function') setTimeout(debouncedSaveWorkSchedule, 0);
       }
     }
 
+    _wsLoaded = true;
     // Re-render with real data
     if (typeof renderWorkLocationEditor === 'function') renderWorkLocationEditor();
     if (typeof renderHomeBases          === 'function') renderHomeBases();
     if (typeof refreshAlarm             === 'function') refreshAlarm();
+    // The bases and the week's day locations just arrived: legs that were
+    // drawn from defaults are redrawn from the real anchors.
+    Object.values(window.SESSIONS || {}).forEach(function (s) { delete s.__loc; });
+    if (typeof refreshAllOverlays === 'function') refreshAllOverlays();
   } catch (e) {
     console.warn('loadWorkSchedule error:', e.message);
   }
@@ -1692,7 +1805,9 @@ function pfBackToDashboard() {
 function scrollToProfile(id) { pfOpenArea(id); }
 
 function loadProfileView() {
-  loadSetupStatusCard();
+  // Guarded (10 Oct 2026): the card lives in the shell's main inline script,
+  // and when that script failed to parse this bare call threw inside initAuth.
+  if (typeof loadSetupStatusCard === 'function') loadSetupStatusCard();
   const u = window.APP_USER;
   if (!u) return; // auth not yet resolved
 

@@ -54,12 +54,14 @@ async function countItems(assignmentIds, q = pool) {
   if (!ids.length) return out;
   const { rows } = await q.query(
     `SELECT assignment_id, COUNT(*) FILTER (WHERE status = 'included') AS included,
-            COUNT(*) FILTER (WHERE status = 'included' AND employee_returns) AS returns,
-            COUNT(*) FILTER (WHERE status = 'included' AND employee_returns AND returned_at IS NOT NULL) AS returned,
-            COUNT(*) FILTER (WHERE status = 'included' AND requires_verification AND verified_at IS NOT NULL) AS verified
+            COUNT(*) FILTER (WHERE status = 'included' AND employee_returns AND verification_status <> 'not_applicable') AS returns,
+            COUNT(*) FILTER (WHERE status = 'included' AND employee_returns AND verification_status <> 'not_applicable' AND returned_at IS NOT NULL) AS returned,
+            COUNT(*) FILTER (WHERE status = 'included' AND requires_verification AND verified_at IS NOT NULL) AS verified,
+            COUNT(*) FILTER (WHERE status = 'included' AND employee_returns AND sends_document AND phase = 'documentation' AND verification_status IS DISTINCT FROM 'verified') AS forms_open,
+            COUNT(*) FILTER (WHERE status = 'included' AND employee_returns AND phase = 'documentation' AND verification_status IS DISTINCT FROM 'verified') AS returns_open
        FROM onboarding_pack_items WHERE assignment_id = ANY($1::uuid[]) GROUP BY assignment_id`, [ids]
   );
-  for (const r of rows) out.set(r.assignment_id, { included: +r.included, returns: +r.returns, returned: +r.returned, verified: +r.verified });
+  for (const r of rows) out.set(r.assignment_id, { included: +r.included, returns: +r.returns, returned: +r.returned, verified: +r.verified, formsOpen: +r.forms_open, returnsOpen: +r.returns_open });
   return out;
 }
 
@@ -86,7 +88,7 @@ async function insertDefaults(organisationId, assignmentId, items, q = pool) {
   return inserted;
 }
 
-async function addItem({ organisationId, assignmentId, title, description, sends, returns, verifies, required, documentId, documentVersionId, officialSourceUrl, phase = 'documentation' }, q = pool) {
+async function addItem({ organisationId, assignmentId, title, description, sends, returns, verifies, required, documentId, documentVersionId, officialSourceUrl, phase = 'documentation', section = null }, q = pool) {
   const code = `ADDED_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   const { rows } = await q.query(
     `INSERT INTO onboarding_pack_items
@@ -99,7 +101,7 @@ async function addItem({ organisationId, assignmentId, title, description, sends
     [organisationId, assignmentId, code, str(title, 250), str(description, 1000),
       sends === true, returns === true, verifies === true, required !== false,
       isUuid(documentId) ? documentId : null, isUuid(documentVersionId) ? documentVersionId : null, str(officialSourceUrl, 2000),
-      phase === 'induction' ? 'agreements' : 'policies', phase]
+      section || (phase === 'induction' ? 'agreements' : 'policies'), phase]
   );
   return rows[0];
 }
@@ -117,10 +119,10 @@ async function countItemsByPhase(assignmentIds, q = pool) {
   if (!ids.length) return out;
   const { rows } = await q.query(
     `SELECT assignment_id, phase,
-            COUNT(*) FILTER (WHERE status = 'included' AND (employee_returns OR item_kind <> 'document')) AS tracked,
-            COUNT(*) FILTER (WHERE status = 'included' AND (employee_returns OR item_kind <> 'document') AND required) AS required,
-            COUNT(*) FILTER (WHERE status = 'included' AND (employee_returns OR item_kind <> 'document') AND (verification_status = 'verified' OR completed_at IS NOT NULL)) AS done,
-            COUNT(*) FILTER (WHERE status = 'included' AND (employee_returns OR item_kind <> 'document') AND required AND (verification_status = 'verified' OR completed_at IS NOT NULL)) AS required_done
+            COUNT(*) FILTER (WHERE status = 'included' AND verification_status <> 'not_applicable' AND (employee_returns OR item_kind <> 'document')) AS tracked,
+            COUNT(*) FILTER (WHERE status = 'included' AND verification_status <> 'not_applicable' AND (employee_returns OR item_kind <> 'document') AND required) AS required,
+            COUNT(*) FILTER (WHERE status = 'included' AND verification_status <> 'not_applicable' AND (employee_returns OR item_kind <> 'document') AND (verification_status = 'verified' OR completed_at IS NOT NULL)) AS done,
+            COUNT(*) FILTER (WHERE status = 'included' AND verification_status <> 'not_applicable' AND (employee_returns OR item_kind <> 'document') AND required AND (verification_status = 'verified' OR completed_at IS NOT NULL)) AS required_done
        FROM onboarding_pack_items WHERE assignment_id = ANY($1::uuid[]) GROUP BY assignment_id, phase`, [ids]
   );
   for (const r of rows) {
@@ -188,6 +190,14 @@ async function setItemFile(assignmentId, itemId, { fileName, fileMime, buffer, u
   return rows[0] || null;
 }
 
+/** Rename this person's own copy as it shows in the pack and the ZIP. */
+async function renameItemFile(assignmentId, itemId, fileName, q = pool) {
+  const { rows } = await q.query(
+    `UPDATE onboarding_pack_items SET file_name = $3, updated_at = NOW()
+      WHERE assignment_id = $1 AND id = $2 AND file_name IS NOT NULL RETURNING *`, [assignmentId, itemId, str(fileName, 255)]);
+  return rows[0] || null;
+}
+
 async function clearItemFile(assignmentId, itemId, q = pool) {
   const { rows } = await q.query(
     `UPDATE onboarding_pack_items
@@ -245,6 +255,74 @@ async function readItemFile(row, q = pool) {
     if (v.body) return { bytes: Buffer.from(String(v.body), 'utf8'), mime: 'text/plain', fileName: `${row.title}.txt`, source: 'body' };
   }
   return null;
+}
+
+// ── Attachments: any number of extra files alongside a document's own file ──
+
+const ATTACH_SELECT = `
+  SELECT a.id, a.item_id, a.assignment_id, a.file_name, a.file_mime, a.file_size_bytes, a.file_sha256,
+         a.storage_backend, a.storage_key, a.uploaded_at, a.uploaded_by, a.sort_order, u.name AS uploaded_by_name
+    FROM onboarding_pack_item_attachments a LEFT JOIN users u ON u.id = a.uploaded_by`;
+
+/** Attachments for every item of a record, keyed by item id (no bytes). */
+async function mapAttachments(assignmentId, q = pool) {
+  const { rows } = await q.query(`${ATTACH_SELECT} WHERE a.assignment_id = $1 ORDER BY a.sort_order, a.uploaded_at`, [assignmentId]);
+  const out = {};
+  for (const r of rows) (out[r.item_id] = out[r.item_id] || []).push(r);
+  return out;
+}
+
+async function getAttachment(assignmentId, itemId, id, q = pool) {
+  if (!isUuid(id) || !isUuid(itemId)) return null;
+  const { rows } = await q.query(`SELECT a.* FROM onboarding_pack_item_attachments a WHERE a.assignment_id = $1 AND a.item_id = $2 AND a.id = $3`, [assignmentId, itemId, id]);
+  return rows[0] || null;
+}
+
+async function addAttachment({ organisationId, assignmentId, itemId, fileName, fileMime, buffer, uploadedBy }) {
+  const sha = crypto.createHash('sha256').update(buffer).digest('hex');
+  const backendName = getBackendName();
+  let storageKey = null; let backend = 'db'; let fileData = buffer.toString('base64');
+  if (backendName !== 'db') {
+    const put = await getBackend(backendName).put({ userId: 'onboarding-pack', docId: `${itemId}-att-${Date.now()}`, fileName, mime: fileMime, base64: fileData });
+    backend = put.backend; storageKey = put.storageKey; fileData = null;
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO onboarding_pack_item_attachments
+       (organisation_id, assignment_id, item_id, file_name, file_mime, file_size_bytes, file_sha256, storage_backend, storage_key, file_data, uploaded_by, sort_order)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
+             COALESCE((SELECT MAX(sort_order) FROM onboarding_pack_item_attachments WHERE item_id = $3), 0) + 1)
+     RETURNING *`,
+    [organisationId || null, assignmentId, itemId, str(fileName, 255), str(fileMime, 100), buffer.length, sha, backend, storageKey, fileData, uploadedBy || null]
+  );
+  return rows[0];
+}
+
+/** Rename an attachment as it shows in the pack and the ZIP; the bytes stay. */
+async function renameAttachment(assignmentId, itemId, id, fileName, q = pool) {
+  if (!isUuid(id) || !isUuid(itemId)) return null;
+  const { rows } = await q.query(
+    'UPDATE onboarding_pack_item_attachments SET file_name = $4 WHERE assignment_id = $1 AND item_id = $2 AND id = $3 RETURNING *',
+    [assignmentId, itemId, id, str(fileName, 255)]
+  );
+  return rows[0] || null;
+}
+
+async function deleteAttachment(assignmentId, itemId, id, q = pool) {
+  if (!isUuid(id) || !isUuid(itemId)) return false;
+  const { rowCount } = await q.query('DELETE FROM onboarding_pack_item_attachments WHERE assignment_id = $1 AND item_id = $2 AND id = $3', [assignmentId, itemId, id]);
+  return rowCount > 0;
+}
+
+async function readAttachment(row, q = pool) {
+  // The listing carries no bytes; fetch the stored form when asked to read.
+  let src = row;
+  if (src.file_data === undefined) {
+    const { rows } = await q.query('SELECT storage_backend, storage_key, file_data FROM onboarding_pack_item_attachments WHERE id = $1', [row.id]);
+    if (!rows[0]) return null;
+    src = { ...row, ...rows[0] };
+  }
+  const bytes = await readStored(src);
+  return bytes ? { bytes, mime: row.file_mime, fileName: row.file_name, source: 'attachment' } : null;
 }
 
 // ── The record's pack milestones ─────────────────────────────────────────────
@@ -314,8 +392,8 @@ async function listPackDefaults(packageId, q = pool) {
 async function upsertPackDefault({ organisationId, packageId, phase, code, action, patch = {}, actorId }, q = pool) {
   const { rows } = await q.query(
     `INSERT INTO onboarding_pack_defaults
-       (organisation_id, package_id, phase, code, action, title, description, sends_document, employee_returns, requires_verification, required, document_id, sort_order, updated_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       (organisation_id, package_id, phase, code, action, title, description, sends_document, employee_returns, requires_verification, required, document_id, sort_order, updated_by, section)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
      ON CONFLICT (package_id, phase, code) DO UPDATE SET
        action = EXCLUDED.action,
        title = COALESCE(EXCLUDED.title, onboarding_pack_defaults.title),
@@ -326,11 +404,12 @@ async function upsertPackDefault({ organisationId, packageId, phase, code, actio
        required = COALESCE(EXCLUDED.required, onboarding_pack_defaults.required),
        document_id = COALESCE(EXCLUDED.document_id, onboarding_pack_defaults.document_id),
        sort_order = COALESCE(EXCLUDED.sort_order, onboarding_pack_defaults.sort_order),
+       section = COALESCE(EXCLUDED.section, onboarding_pack_defaults.section),
        updated_by = EXCLUDED.updated_by, updated_at = NOW()
      RETURNING *`,
     [organisationId, packageId, phase, str(code, 80), action, str(patch.title, 250), str(patch.description, 1000),
       patch.sends ?? null, patch.returns ?? null, patch.verifies ?? null, patch.required ?? null,
-      isUuid(patch.documentId) ? patch.documentId : null, patch.sortOrder ?? null, actorId || null]
+      isUuid(patch.documentId) ? patch.documentId : null, patch.sortOrder ?? null, actorId || null, str(patch.section, 40)]
   );
   return rows[0];
 }
@@ -346,6 +425,7 @@ async function clearPackDefaults(packageId, phase, q = pool) {
 }
 
 module.exports = {
+  renameItemFile, mapAttachments, getAttachment, addAttachment, renameAttachment, deleteAttachment, readAttachment,
   listPackDefaults, upsertPackDefault, deletePackDefault, clearPackDefaults,
   listItems, getItem, countItems, countItemsByPhase, insertDefaults, addItem, restoreDefaults, updateItem, setItemStatus, reorderItems, setItemCompleted,
   setItemFile, clearItemFile, describeItemFile, readItemFile,

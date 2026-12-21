@@ -60,6 +60,11 @@ const CLINICAL_ROLES = new Set(['therapist', 'owner']);
 const CATALOGUE_ROLES = new Set(['therapist', 'owner', 'admin', 'read_only']);
 
 router.use('/api/assessments', requireAuth);
+// A therapist sees and writes only clients on her own Splose caseload (spec
+// 3 Dec 2026, C2). Owner/admin are practice-wide. See splose-caseload.js.
+const { caseloadParam, caseloadBody, filterToCaseload } = require('./splose-caseload');
+router.param('clientId', caseloadParam);
+router.use('/api/assessments', caseloadBody);
 
 function requireCatalogue(req, res, next) {
   if (!CATALOGUE_ROLES.has(req.user?.role)) {
@@ -468,6 +473,7 @@ router.post('/api/assessments/records/:id/share', requireClinicalWrite, safe(asy
   );
   const row = rows[0];
   if (!row) return res.status(404).json(missing);
+  if ((await filterToCaseload(req, [row], (r) => r.client_id)).length === 0) return res.status(404).json(missing);
 
   if (row.status === 'draft') {
     return res.status(409).json({

@@ -49,6 +49,7 @@
  */
 
 const express = require('express');
+const { contentDisposition } = require('./content-disposition');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -158,6 +159,11 @@ function requireClinicalRead(req, res, next) {
 }
 
 router.use('/api/fca', requireAuth);
+// A therapist sees and writes only clients on her own Splose caseload (spec
+// 3 Dec 2026, C2). Owner/admin are practice-wide. See splose-caseload.js.
+const { caseloadParam, caseloadBody, filterToCaseload } = require('./splose-caseload');
+router.param('clientId', caseloadParam);
+router.use('/api/fca', caseloadBody);
 
 // ── Template registry ────────────────────────────────────────────────────────
 
@@ -289,6 +295,7 @@ async function composeDraft(req, row, { frozen = false } = {}) {
     excludedFields,
     manifest,
     missingFields,
+    unprintedFields: templateMap.UNPRINTED_TAGS,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     generatedAt: row.generated_at,
@@ -323,7 +330,7 @@ router.get('/api/fca/clients', requireClinicalRead, safe(async (req, res) => {
   // Shared with the progress note letter — see fca/client-search.js.
   let clients;
   try {
-    clients = await searchClients(orgOf(req), req.query.q);
+    clients = await filterToCaseload(req, await searchClients(orgOf(req), req.query.q), (c) => c.id);
   } catch (err) {
     // Never fabricate a client list. If Splose is down, say so.
     log.warn('splose client list unavailable', { error: err.cause || err.message });
@@ -1010,7 +1017,7 @@ router.get('/api/fca/documents/:documentId/download', requireClinicalRead, safe(
   await audit(req, 'fca.report_downloaded', doc.draft_id, { documentId: doc.id, templateVersion: doc.template_version });
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-  res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(doc.filename)}"`);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', doc.filename));
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.send(Buffer.from(base64, 'base64'));
 }));

@@ -18,10 +18,13 @@
 'use strict';
 
 const express = require('express');
+const { contentDisposition } = require('./content-disposition');
 const router  = express.Router();
 const db      = require('./database');
-const { requireAuth } = require('./permissions');
+const { requireAuth, requirePermission } = require('./permissions');
 const credentialExtraction = require('./credential-extraction');
+const wizardLink = require('./onboarding-wizard-link');
+const credentialReminder = require('./credential-reminder');
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -489,7 +492,7 @@ router.get('/api/profile/documents/:id/download', requireAuth, async (req, res) 
 
     const buf = Buffer.from(base64, 'base64');
     res.setHeader('Content-Type', doc.file_mime || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(doc.file_name || 'document')}"`);
+    res.setHeader('Content-Disposition', contentDisposition('attachment', doc.file_name || 'document'));
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(buf);
   } catch (err) {
@@ -695,7 +698,9 @@ router.get('/api/profile/credentials', requireAuth, async (req, res) => {
       allOrg:         !mineOnly,
     });
 
-    res.json({ credentials: creds });
+    // scope/canViewAll let My Profile open on the caller's OWN credentials
+    // (?mine=1) and offer "All staff" only to those who may see it.
+    res.json({ credentials: creds, scope: mineOnly ? 'mine' : 'all', canViewAll: canViewAll(user) });
   } catch (err) {
     console.error('GET /api/profile/credentials error:', err);
     res.status(500).json({ error: 'Failed to load credentials' });
@@ -719,8 +724,19 @@ router.post('/api/profile/credentials', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'credentialType and credentialName are required' });
     }
 
-    const scan = await resolveScanForClaim({ documentId, userId: user.id });
-    if (scan.error) return res.status(scan.status).json({ error: scan.error });
+    // `scanLater: true` (first-login wizard, Oct 2026): the document is
+    // optional there, so a person can record what they know now. The record
+    // is created WITHOUT a document, shows "Scan missing" like any legacy
+    // record, and the credential reminder chases it. Without the flag the
+    // scan stays required, exactly as before. A documentId, if sent, is
+    // always checked — the flag never waives that.
+    const deferScan = req.body.scanLater === true && !documentId;
+    let scanDocId = null;
+    if (!deferScan) {
+      const scan = await resolveScanForClaim({ documentId, userId: user.id });
+      if (scan.error) return res.status(scan.status).json({ error: scan.error });
+      scanDocId = scan.document.id;
+    }
 
     const canonical = credentialExtraction.canonicalType(credentialType);
     if (!canonical) return res.status(400).json({ error: 'Unknown credential type' });
@@ -729,7 +745,7 @@ router.post('/api/profile/credentials', requireAuth, async (req, res) => {
       userId:             user.id,
       organisationId:     user.organisation_id,
       credentialType: canonical, credentialName, issuingBody, registrationNumber,
-      issueDate, expiryDate, documentId: scan.document.id, notes,
+      issueDate, expiryDate, documentId: scanDocId, notes,
     });
 
     await linkExtraction({ extractionId, credential: record, user });
@@ -738,7 +754,7 @@ router.post('/api/profile/credentials', requireAuth, async (req, res) => {
       actorUserId: user.id, action: 'credential.created',
       targetType: 'credential', targetId: record.id, ipAddress: req.ip,
       organisationId: user.organisation_id,
-      metadata: { credentialType, documentId: scan.document.id, fromExtraction: Boolean(extractionId) },
+      metadata: { credentialType, documentId: scanDocId, scanPending: deferScan, fromExtraction: Boolean(extractionId) },
     }).catch(() => {});
 
     res.status(201).json({ credential: record });
@@ -1071,6 +1087,35 @@ router.post('/api/profile/credentials/:id/scan', requireAuth, async (req, res) =
 //  existing JSONB columns on the users table.
 // ═══════════════════════════════════════════════════════════════════════════
 
+/* The old built-in sample home — "Home (Riverton)", suburb Riverton, no street
+   address — was saved into profiles before it was removed (6 Oct 2026: it is
+   a test tag, never the clinician's real home). Every read and every save
+   goes through here, so no screen can show it and no stale browser can write
+   it back: the sample name becomes "Home", and a Riverton suburb with no
+   street address is dropped (it anchored travel at Riverton). A real
+   address in Riverton is kept. Same rule as profile.js loadWorkSchedule. */
+const SAMPLE_HOME_LABEL = /^\s*home\s*\(\s*riverton\s*\)\s*$/i;
+function cleanTravelBases(bases) {
+  // The first-login wizard used to store `{ formattedAddress }` or an array
+  // here, which no screen could read. Read as WORK_BASES (and healed below).
+  if (bases && typeof bases === 'object' && !Array.isArray(bases.homes)) {
+    bases = wizardLink.toWorkBases(bases) || bases;
+  }
+  if (!bases || typeof bases !== 'object' || !Array.isArray(bases.homes)) return bases;
+  return Object.assign({}, bases, {
+    homes: bases.homes.map((h) => {
+      if (!h || typeof h !== 'object') return h;
+      let out = h;
+      if (SAMPLE_HOME_LABEL.test(String(h.label || ''))) out = Object.assign({}, out, { label: 'Home' });
+      if (!String(out.addr || '').trim() && /^\s*riverton\s*$/i.test(String(out.suburb || ''))) {
+        out = Object.assign({}, out, { suburb: '', region: 'central' });
+        delete out.lat; delete out.lng;
+      }
+      return out;
+    }),
+  });
+}
+
 /**
  * GET /api/profile/work-schedule
  * Returns the caller's persisted work_location_schedule and default_work_location
@@ -1084,12 +1129,49 @@ router.get('/api/profile/work-schedule', requireAuth, async (req, res) => {
       [req.user.id]
     );
     const row = rows[0] || {};
+    const bases = cleanTravelBases(row.default_work_location || null);
+    // Heal the stored copy once, so the sample is gone from the data too.
+    if (bases && JSON.stringify(bases) !== JSON.stringify(row.default_work_location)) {
+      await db.pool.query(`UPDATE users SET default_work_location = $1::jsonb WHERE id = $2`,
+        [JSON.stringify(bases), req.user.id]).catch(() => {});
+    }
     res.json({
       workLocationSchedule: row.work_location_schedule || null,
-      travelBases:          row.default_work_location  || null,
+      travelBases:          bases,
     });
   } catch (err) {
     console.error('GET work-schedule error:', err);
+    res.status(500).json({ error: 'Failed to load work schedule' });
+  }
+});
+
+/**
+ * GET /api/profile/work-schedule/:userId
+ * Smart Booking "Booking for" another clinician: their week's work locations
+ * and travel bases, so route and Return Home use THEIR base, not the caller's.
+ * Read-only, owner/admin (view_all_travel), same organisation only; any other
+ * caller or target is a 404/403 with nothing disclosed.
+ */
+router.get('/api/profile/work-schedule/:userId', requireAuth, requirePermission('view_all_travel'), async (req, res) => {
+  try {
+    const target = String(req.params.userId || '');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target)) {
+      return res.status(400).json({ error: 'Invalid user id' });
+    }
+    const { rows } = await db.pool.query(
+      `SELECT work_location_schedule, default_work_location
+         FROM users
+        WHERE id = $1 AND is_active = TRUE
+          AND organisation_id IS NOT DISTINCT FROM $2`,
+      [target, req.user.organisation_id || null]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Clinician not found' });
+    res.json({
+      workLocationSchedule: rows[0].work_location_schedule || null,
+      travelBases:          cleanTravelBases(rows[0].default_work_location || null),
+    });
+  } catch (err) {
+    console.error('GET clinician work-schedule error:', err.message);
     res.status(500).json({ error: 'Failed to load work schedule' });
   }
 });
@@ -1110,7 +1192,7 @@ router.put('/api/profile/work-schedule', requireAuth, async (req, res) => {
         WHERE id = $3`,
       [
         workLocationSchedule != null ? JSON.stringify(workLocationSchedule) : null,
-        travelBases          != null ? JSON.stringify(travelBases)          : null,
+        travelBases          != null ? JSON.stringify(cleanTravelBases(travelBases)) : null,
         req.user.id,
       ]
     );
@@ -1213,15 +1295,33 @@ router.get('/api/profile/setup-status', requireAuth, async (req, res) => {
         email: r.outlook_connected ? (r.outlook_connected_email || r.email) : null,
         lastSyncedAt: r.outlook_last_synced_at || null,
       },
-      travelBaseSet: !!r.default_work_location,
+      // A base only counts once it has an address travel can start from.
+      travelBaseSet: wizardLink.hasUsableBase(r.default_work_location),
     };
     // Ordered next actions for the UI — empty array = fully set up.
     const actions = [];
     if (!status.onboardingComplete) actions.push({ key: 'complete_onboarding', label: 'Finish the onboarding wizard' });
     if (isTherapist && !status.therapistProfile.exists) actions.push({ key: 'therapist_profile', label: 'Complete therapist profile setup — contact the practice owner' });
-    if (isTherapist && status.therapistProfile.exists && !status.splosePractitionerMapped) actions.push({ key: 'splose_mapping', label: 'Splose practitioner link pending — the practice owner sets this up' });
+    // Every role that touches Splose needs its own practitioner identity —
+    // owners and admins included, since an unlinked owner used to be handed
+    // the first practitioner in the list.
+    if (r.role !== 'read_only' && !status.splosePractitionerMapped) actions.push({ key: 'splose_mapping', label: 'Choose which Splose practitioner you are (Settings → Integrations)' });
     if (!status.outlook.connected) actions.push({ key: 'connect_outlook', label: 'Connect your Outlook calendar (Settings → Integrations)' });
     if (!status.travelBaseSet) actions.push({ key: 'travel_base', label: 'Set your home/travel base (Profile → Work locations)' });
+    // Credentials are optional in the first-login wizard; this is the nudge
+    // to finish them. Quiet once the key ones are on file with their scans,
+    // or once dismissed (credential-reminder.js).
+    try {
+      const cr = await credentialReminder.load(db.pool, req.user.id);
+      status.credentials = {
+        total: cr.total, withoutScan: cr.withoutScan, keyTypes: cr.keyTypes,
+        missingKeyTypes: cr.missingKeyTypes, keyTypesWithoutScan: cr.keyTypesWithoutScan,
+        complete: cr.satisfied, reminderDue: cr.due, dismissed: cr.dismissed,
+      };
+      if (cr.due) actions.push({ key: 'credentials', label: credentialReminder.describe(cr) });
+    } catch (e) {
+      console.warn('setup-status credentials check failed:', e.message);
+    }
     status.actions = actions;
     res.json(status);
   } catch (err) {
@@ -1230,6 +1330,22 @@ router.get('/api/profile/setup-status', requireAuth, async (req, res) => {
   }
 });
 
+/**
+ * POST /api/profile/credential-reminder/dismiss
+ * The caller's own "finish your credentials" reminder, silenced — on the
+ * setup card and in the notification bell alike. Own record only.
+ */
+router.post('/api/profile/credential-reminder/dismiss', requireAuth, async (req, res) => {
+  try {
+    await credentialReminder.dismiss(db.pool, req.user.id);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('POST credential-reminder dismiss error:', err.message);
+    res.status(500).json({ error: 'Failed to dismiss the reminder' });
+  }
+});
+
 module.exports = router;
 
 module.exports.validateUpload = validateUpload;
+module.exports.cleanTravelBases = cleanTravelBases;

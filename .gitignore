@@ -1,5 +1,5 @@
 # ── Dependencies ─────────────────────────────────────────────────────────────
-node_modules/
+node_modules
 .npm/
 
 # ── Environment / secrets (NEVER commit these) ───────────────────────────────
@@ -44,6 +44,8 @@ Thumbs.db
 # rule above silently excluded them when the feature was committed, which left
 # three test suites unable to load and the generator with nothing to fill in.
 !backend/fca/templates/*.docx
+!backend/onboarding-templates/stage2/*.docx
+!backend/onboarding-templates/stage2/*.pdf
 # WHODAS instrument binaries: the boot-time integrity check (whodas/template-registry.js)
 # and the whodas test suites require these exact files by pinned sha256.
 !backend/whodas/templates/*.pdf
@@ -70,3 +72,9 @@ deploy/staging-synthetic.local.txt
 test-results/
 playwright-report/
 .playwright-mcp/
+
+# Content-seed sync state (per machine, see backend/scripts/content-seed.js)
+backend/.content-seed-state.json
+
+# Local staging copy: exported bundle, generated keys, synthetic files
+.local-staging/

@@ -52,6 +52,34 @@ const CONDITIONAL = [
   },
 ];
 
+// Optional, non-secret settings. Never required; a value that is SET but
+// malformed is a warning (never a boot failure) because each one only
+// matters for a specific, rare moment.
+const OPTIONAL = [
+  {
+    key: 'BOOTSTRAP_OWNER_EMAIL',
+    why: 'while no active owner exists, only this address may register (via the allowlist) and become the first owner; '
+      + 'outside development the first-owner bootstrap is refused when it is unset. It must also be in ALLOWED_EMAILS or ALLOWED_DOMAINS',
+    validate: v => /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(String(v).trim()),
+  },
+  {
+    key: 'ORG_NAME',
+    why: 'the practice name given to the organisation created by the first-owner bootstrap (default "Opal Therapy")',
+    validate: v => String(v).trim().length > 0 && String(v).trim().length <= 255,
+  },
+  {
+    key: 'AERODATABOX_API_KEY',
+    why: 'Calendar → Add a flight looks flights up and tracks their status with it (AeroDataBox via RapidAPI); '
+      + 'unset, the dialog takes the flight times by hand and no live status is shown',
+    validate: v => /^\S{10,200}$/.test(String(v).trim()),
+  },
+  {
+    key: 'AERODATABOX_API_HOST',
+    why: 'the RapidAPI host for the flight lookup (default aerodatabox.p.rapidapi.com)',
+    validate: v => /^[a-z0-9.-]{3,253}$/i.test(String(v).trim()),
+  },
+];
+
 const WEAK_SECRETS = new Set([
   '', 'dev-secret-change-in-production', 'thisismyrandomsecret12345',
   'secret', 'change_me', 'changeme', 'password',
@@ -77,6 +105,29 @@ function validateEnvironment(env = process.env) {
 
   for (const item of RECOMMENDED) {
     if (!env[item.key]) warnings.push({ key: item.key, why: item.why });
+  }
+
+  for (const item of OPTIONAL) {
+    const value = env[item.key];
+    if (value !== undefined && value !== '' && !item.validate(value)) {
+      warnings.push({ key: item.key, why: `is set but looks malformed — ${item.why}` });
+    }
+  }
+
+  // EMAIL_TRANSPORT=graph sends through Microsoft Graph instead of SMTP
+  // (graph-mail-transport.js): EMAIL_HOST is then irrelevant, and the sender
+  // mailbox plus the app registration are what must be present.
+  if (String(env.EMAIL_TRANSPORT || '').trim().toLowerCase() === 'graph') {
+    for (let i = warnings.length - 1; i >= 0; i--) if (warnings[i].key === 'EMAIL_HOST') warnings.splice(i, 1);
+    for (const key of ['EMAIL_SENDER', 'MICROSOFT_CLIENT_ID', 'MICROSOFT_CLIENT_SECRET', 'MICROSOFT_TENANT_ID']) {
+      if (!env[key]) warnings.push({ key, why: 'EMAIL_TRANSPORT=graph but this is missing — no email will be sent (copy-link mode)' });
+    }
+  } else if (env.EMAIL_HOST) {
+  // EMAIL_HOST alone does nothing: email.js needs host, user AND password, so
+  // a half-configured server silently falls back to copy-link mode.
+    for (const key of ['EMAIL_USER', 'EMAIL_PASS']) {
+      if (!env[key]) warnings.push({ key, why: 'EMAIL_HOST is set but this is missing — no email will be sent (copy-link mode)' });
+    }
   }
 
   for (const item of CONDITIONAL) {
@@ -105,4 +156,4 @@ function enforceEnvironmentOrExit(env = process.env, exit = process.exit) {
   return report;
 }
 
-module.exports = { validateEnvironment, enforceEnvironmentOrExit };
+module.exports = { validateEnvironment, enforceEnvironmentOrExit, OPTIONAL };

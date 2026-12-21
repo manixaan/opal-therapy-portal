@@ -59,6 +59,8 @@ function buildApp() {
   app.use('/', require('../../onboarding-employee-routes'));
   app.use('/', require('../../onboarding-workflow-routes'));
   app.use('/', require('../../onboarding-journey-routes'));
+  app.use('/', require('../../onboarding-pack-routes'));
+  app.use('/', require('../../onboarding-returns-routes'));
   app.use('/', require('../../onboarding-assignment-routes'));
   app.use('/', require('../../onboarding-routes'));
   return app;
@@ -162,6 +164,17 @@ describe('Stage 1 — Start Onboarding creates the record and the letter togethe
     expect(body.record.packageId).toBeTruthy();
   });
 
+  test('H-2: Start Onboarding refuses the Owner role (it used to accept it and activation applied it)', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const res = await agent.post('/api/onboarding/journey/records').send({ ...START_BODY, proposedRole: 'owner' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_role');
+    const { rows } = await db.pool.query("SELECT COUNT(*)::int AS n FROM onboarding_assignments WHERE applicant_email = 'jane.smith@example.com'");
+    expect(rows[0].n).toBe(0);
+    // An allowed role still works.
+    expect((await start(agent, { proposedRole: 'admin' })).record).toBeTruthy();
+  });
+
   test('the terms are validated as a letter, not just stored', async () => {
     const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
     const res = await agent.post('/api/onboarding/journey/records').send({ ...START_BODY, payBasis: null, payRate: 50 });
@@ -187,6 +200,176 @@ describe('Stage 1 — Start Onboarding creates the record and the letter togethe
   });
 });
 
+describe('Stage 0 — a Start form saved part-way survives as a draft (migration 054)', () => {
+  test('save, list, resume, then creating the record clears the draft', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const form = { name: 'Jane Smith', position: 'Occupational Therapist', payRate: '92000' };
+
+    const saved = await agent.post('/api/onboarding/journey/drafts').send({ form });
+    expect(saved.status).toBe(201);
+    expect(saved.body.draft).toMatchObject({ applicantName: 'Jane Smith', positionTitle: 'Occupational Therapist', form });
+    const id = saved.body.draft.id;
+
+    const updated = await agent.put(`/api/onboarding/journey/drafts/${id}`).send({ form: { ...form, name: 'Jane A Smith' } });
+    expect(updated.status).toBe(200);
+    expect(updated.body.draft.applicantName).toBe('Jane A Smith');
+
+    const list = await agent.get('/api/onboarding/journey/drafts');
+    expect(list.status).toBe(200);
+    expect(list.body.drafts.map((d) => d.id)).toEqual([id]);
+
+    const one = await agent.get(`/api/onboarding/journey/drafts/${id}`);
+    expect(one.body.draft.form.payRate).toBe('92000');
+
+    await start(agent, { draftId: id });
+    expect((await agent.get('/api/onboarding/journey/drafts')).body.drafts).toEqual([]);
+    expect((await agent.get(`/api/onboarding/journey/drafts/${id}`)).status).toBe(404);
+  });
+
+  test('a draft can be discarded, and a malformed one is refused', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    expect((await agent.post('/api/onboarding/journey/drafts').send({ form: 'nope' })).status).toBe(400);
+    expect((await agent.post('/api/onboarding/journey/drafts').send({ form: { pad: 'x'.repeat(20000) } })).status).toBe(400);
+
+    const { body } = await agent.post('/api/onboarding/journey/drafts').send({ form: { name: 'Temp' } });
+    expect((await agent.delete(`/api/onboarding/journey/drafts/${body.draft.id}`)).status).toBe(200);
+    expect((await agent.delete(`/api/onboarding/journey/drafts/${body.draft.id}`)).status).toBe(404);
+  });
+
+  test('drafts carry personal details, so the view permission alone cannot read them, and another organisation never can', async () => {
+    const owner = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { body } = await owner.agent.post('/api/onboarding/journey/drafts').send({ form: { name: 'Private Person', personalEmail: 'p@example.com' } });
+
+    const viewer = await agentFor({ role: 'admin', email: 'viewer@example.com', permissions: ['onboarding.view'] });
+    expect((await viewer.agent.get('/api/onboarding/journey/drafts')).status).toBe(403);
+    expect((await viewer.agent.get(`/api/onboarding/journey/drafts/${body.draft.id}`)).status).toBe(403);
+
+    const otherOrg = await seedOrganisation('Elsewhere Pty Ltd');
+    const outsider = await agentFor({ role: 'owner', email: 'other@example.com', organisation_id: otherOrg.id });
+    expect((await outsider.agent.get(`/api/onboarding/journey/drafts/${body.draft.id}`)).status).toBe(404);
+    expect((await outsider.agent.get('/api/onboarding/journey/drafts')).body.drafts).toEqual([]);
+    expect((await outsider.agent.delete(`/api/onboarding/journey/drafts/${body.draft.id}`)).status).toBe(404);
+  });
+});
+
+describe('The letter\'s wording — edited in the portal, the standard from then on (migration 055)', () => {
+  const greetingIndex = (paras) => paras.findIndex((p) => p.segments[0] && p.segments[0].text === 'Dear ');
+  const letterText = async (agent, id) => {
+    const res = await agent.get(`/api/onboarding/journey/records/${id}/offer/letter/download`).buffer(true).parse((r, cb) => { const c = []; r.on('data', (d) => c.push(d)); r.on('end', () => cb(null, Buffer.concat(c))); });
+    expect(res.status).toBe(200);
+    const zip = await require('jszip').loadAsync(res.body);
+    const xml = await zip.file('word/document.xml').async('string');
+    return (xml.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) || []).map((t) => t.replace(/<[^>]+>/g, '')).join('');
+  };
+
+  test('save an edit → every generated letter carries it, the record says so, and reset goes back', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const before = await agent.get('/api/onboarding/journey/offer-template');
+    expect(before.status).toBe(200);
+    expect(before.body.template.source).toBe('built_in');
+    const i = greetingIndex(before.body.paragraphs);
+
+    const saved = await agent.put('/api/onboarding/journey/offer-template').send({ paragraphs: [{ index: i, segments: [
+      { type: 'text', text: 'Hello ' }, { type: 'tag', tag: 'OPAL_LOO_CANDIDATE_FIRST_NAME' }, { type: 'text', text: ', and welcome,' },
+    ] }] });
+    expect(saved.status).toBe(200);
+    expect(saved.body.template).toMatchObject({ source: 'practice', version: 1 });
+    expect(saved.body.paragraphs[i].segments[0].text).toBe('Hello ');
+
+    const record = await start(agent);
+    expect(record.letter.template).toMatchObject({ source: 'practice', version: 1 });
+    expect(await letterText(agent, record.record.id)).toContain('Hello Jane, and welcome,');
+
+    const reset = await agent.post('/api/onboarding/journey/offer-template/reset');
+    expect(reset.body.template.source).toBe('built_in');
+    expect(await letterText(agent, record.record.id)).toContain('Dear Jane,');
+  });
+
+  test('a bad edit is refused and changes nothing; only onboarding.assign may edit', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    expect((await agent.put('/api/onboarding/journey/offer-template').send({ paragraphs: [{ index: 99999, segments: [] }] })).status).toBe(400);
+    expect((await agent.put('/api/onboarding/journey/offer-template').send({})).status).toBe(400);
+    expect((await agent.get('/api/onboarding/journey/offer-template')).body.template.source).toBe('built_in');
+
+    const viewer = await agentFor({ role: 'admin', email: 'viewer@example.com', permissions: ['onboarding.view'] });
+    expect((await viewer.agent.get('/api/onboarding/journey/offer-template')).status).toBe(403);
+    expect((await viewer.agent.put('/api/onboarding/journey/offer-template').send({ paragraphs: [] })).status).toBe(403);
+    expect((await viewer.agent.post('/api/onboarding/journey/offer-template/reset')).status).toBe(403);
+  });
+});
+
+describe('One letter\'s wording — edited for the record alone (migration 066)', () => {
+  const greetingIndex = (paras) => paras.findIndex((p) => p.segments[0] && p.segments[0].text === 'Dear ');
+  const letterText = async (agent, id) => {
+    const res = await agent.get(`/api/onboarding/journey/records/${id}/offer/letter/download`).buffer(true).parse((r, cb) => { const c = []; r.on('data', (d) => c.push(d)); r.on('end', () => cb(null, Buffer.concat(c))); });
+    expect(res.status).toBe(200);
+    const zip = await require('jszip').loadAsync(res.body);
+    const xml = await zip.file('word/document.xml').async('string');
+    return (xml.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) || []).map((t) => t.replace(/<[^>]+>/g, '')).join('');
+  };
+  const greeting = (i) => ({ paragraphs: [{ index: i, segments: [
+    { type: 'text', text: 'Hi ' }, { type: 'tag', tag: 'OPAL_LOO_CANDIDATE_FIRST_NAME' }, { type: 'text', text: ', just for you,' },
+  ] }] });
+
+  test('the editor shows this person\'s values; save changes this letter only, survives a terms change, and discard goes back', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const record = await start(agent);
+    const id = record.record.id;
+    const url = `/api/onboarding/journey/records/${id}/offer/wording`;
+
+    const before = await agent.get(url);
+    expect(before.status).toBe(200);
+    expect(before.body.wording).toBeNull();
+    expect(before.body.tags.find((t) => t.tag === 'OPAL_LOO_CANDIDATE_FIRST_NAME').value).toBe('Jane');
+    const i = greetingIndex(before.body.paragraphs);
+
+    const saved = await agent.put(url).send(greeting(i));
+    expect(saved.status).toBe(200);
+    expect(saved.body.letter.wording).toMatchObject({ kind: 'wording' });
+    expect(saved.body.letter.source).toBe('generated');
+    expect(await letterText(agent, id)).toContain('Hi Jane, just for you,');
+    expect((await agent.get(url)).body.paragraphs[i].segments[0].text).toBe('Hi ');
+
+    // The practice's standard letter is untouched, and so is every other record.
+    expect((await agent.get('/api/onboarding/journey/offer-template')).body.template.source).toBe('built_in');
+    const other = await start(agent, { name: 'Other Person', personalEmail: 'other.person@example.com' });
+    expect(await letterText(agent, other.record.id)).toContain('Dear Other,');
+
+    // A change to the terms keeps the wording and refills the fields.
+    const terms = { ...record.record.terms, positionTitle: 'Senior Occupational Therapist' };
+    const changed = await agent.put(`/api/onboarding/journey/records/${id}/offer`).send({ terms });
+    expect(changed.status).toBe(200);
+    const text = await letterText(agent, id);
+    expect(text).toContain('Hi Jane, just for you,');
+    expect(text).toContain('Senior Occupational Therapist');
+
+    const discarded = await agent.delete(url);
+    expect(discarded.status).toBe(200);
+    expect(discarded.body.letter.wording).toBeNull();
+    expect(await letterText(agent, id)).toContain('Dear Jane,');
+  });
+
+  test('a bad edit is refused; only onboarding.assign may edit; another organisation never can', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const record = await start(agent);
+    const url = `/api/onboarding/journey/records/${record.record.id}/offer/wording`;
+    expect((await agent.put(url).send({ paragraphs: [{ index: 99999, segments: [] }] })).status).toBe(400);
+    expect((await agent.put(url).send({})).status).toBe(400);
+    expect((await agent.get(url)).body.wording).toBeNull();
+
+    const viewer = await agentFor({ role: 'admin', email: 'viewer@example.com', permissions: ['onboarding.view'] });
+    expect((await viewer.agent.get(url)).status).toBe(403);
+    expect((await viewer.agent.put(url).send({ paragraphs: [] })).status).toBe(403);
+    expect((await viewer.agent.delete(url)).status).toBe(403);
+
+    const otherOrg = await seedOrganisation('Elsewhere Pty Ltd');
+    const outsider = await agentFor({ role: 'owner', email: 'other@example.com', organisation_id: otherOrg.id });
+    expect((await outsider.agent.get(url)).status).toBe(404);
+  });
+});
+
+const detailLetter = (res) => res.body.letter;
+
 describe('Stage 1 → 2 — letter, Email 1, Outlook draft, signed copy, verification, release', () => {
   test('the whole path, with the terms reaching the employment profile untyped', async () => {
     const { agent, user: owner } = await agentFor({ role: 'owner', email: 'owner@example.com' });
@@ -204,7 +387,14 @@ describe('Stage 1 → 2 — letter, Email 1, Outlook draft, signed copy, verific
     expect(xml).toContain('$92,000 per annum');
     expect(xml).not.toMatch(/\[PORTAL/);
     const dl = await agent.get(`${base}/offer/letter/download`);
-    expect(dl.headers['content-disposition']).toMatch(/^attachment; filename="Letter%20of%20Offer%20-%20Jane%20Smith/);
+    expect(dl.headers['content-disposition']).toMatch(/^attachment; filename="Letter of Offer - Jane Smith/);
+    // The same letter as a PDF — read from the .docx, named like it.
+    const pdfRes = await agent.get(`${base}/offer/letter/download.pdf`).buffer().parse((res, cb) => { const c = []; res.on('data', (d) => c.push(d)); res.on('end', () => cb(null, Buffer.concat(c))); });
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers['content-type']).toBe('application/pdf');
+    expect(pdfRes.headers['content-disposition']).toMatch(/^attachment; filename="Letter of Offer - Jane Smith/);
+    expect(pdfRes.body.slice(0, 5).toString('latin1')).toBe('%PDF-');
+    expect(detailLetter(await agent.get(base)).pdfUrl).toBe(`${base}/offer/letter/download.pdf`);
 
     // Email 1 is prefilled with Opal's wording and can be edited.
     const detail = await agent.get(base);
@@ -245,30 +435,50 @@ describe('Stage 1 → 2 — letter, Email 1, Outlook draft, signed copy, verific
     // Terms are frozen once sent.
     expect((await agent.put(`${base}/offer`).send({ terms: { ...START_BODY, positionTitle: 'Changed' } })).status).toBe(409);
 
-    // The signed letter comes back and is stored.
+    // The signed letter comes back and is stored. The portal reads it — a bare
+    // PDF with no text layer cannot be read — and nothing advances until the
+    // Owner submits it.
     const signedBytes = Buffer.from('%PDF-1.4 signed letter');
     const up = await agent.post(`${base}/offer/signed`).send({ fileName: 'Jane Smith signed LOO.pdf', fileMime: 'application/pdf', fileData: signedBytes.toString('base64') });
     expect(up.status).toBe(201);
-    // The stored signed letter is the acceptance: no separate verification click.
-    expect(up.body.offer.status).toBe('accepted');
+    expect(up.body.offer.status).toBe('signed_received');
     expect(up.body.signed).toMatchObject({ kind: 'signed', fileName: 'Jane Smith signed LOO.pdf', previewKind: 'pdf', size: signedBytes.length });
-    expect(up.body.prepared.status).toBe('prepared');
+    expect(up.body.signed.check.status).toBe('unreadable');
+    expect(up.body.check.status).toBe('unreadable');
+    expect(up.body.journey.next).toMatchObject({ actor: 'admin', action: 'verify_offer' });
     const served = await agent.get(`${base}/offer/signed/download`);
     expect(served.status).toBe(200);
     expect(served.headers['content-type']).toBe('application/pdf');
     expect(Buffer.from(served.body).toString()).toBe('%PDF-1.4 signed letter');
 
-    // Phase 1 settled on upload; the document pack was derived without another click.
-    expect((await agent.post(`${base}/offer/verify`)).status).toBe(409);
-    const verified = { body: up.body };
-    expect(verified.body.prepared.total).toBeGreaterThan(8);
+    // Submit: a flagged reading has to be acknowledged, then Phase 1 settles
+    // and the document pack is derived.
+    const refused = await agent.post(`${base}/offer/verify`).send({});
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('check_attention');
+    const verified = await agent.post(`${base}/offer/verify`).send({ acknowledge: true });
+    expect(verified.status).toBe(200);
+    expect(verified.body.offer.status).toBe('accepted');
+    // Owner decision 1: the portal route — internal setup starts, the Owner releases next.
+    expect(verified.body.prepared.status).toBe('setup_started');
+    expect(verified.body.route).toBe('portal');
+    expect(verified.body.journey.next).toMatchObject({ actor: 'admin', action: 'release' });
+    expect((await agent.post(`${base}/offer/verify`).send({ acknowledge: true })).status).toBe(409);
+    // A wrong letter can still be replaced after acceptance: the offer stays accepted,
+    // and the new letter with its own reading supersedes the old one.
+    const replaced = await agent.post(`${base}/offer/signed`).send({ fileName: 'Jane Smith signed LOO v2.pdf', fileMime: 'application/pdf', fileData: Buffer.from('%PDF-1.4 signed letter v2').toString('base64') });
+    expect(replaced.status).toBe(201);
+    expect(replaced.body.offer.status).toBe('accepted');
+    expect(replaced.body.signed.fileName).toBe('Jane Smith signed LOO v2.pdf');
+    expect(Buffer.from((await agent.get(`${base}/offer/signed/download`)).body).toString()).toBe('%PDF-1.4 signed letter v2');
+    const { rows: signedDocs } = await db.pool.query(`SELECT status FROM onboarding_offer_documents WHERE assignment_id = $1 AND kind = 'signed' ORDER BY uploaded_at`, [record.id]);
+    expect(signedDocs.map((r) => r.status)).toEqual(['superseded', 'active']);
     expect(verified.body.record.status).toBe('created');
     expect(verified.body.journey.stage.key).toBe('documentation');
     expect(verified.body.journey.stages[0].state).toBe('complete');
-    expect(verified.body.journey.next).toMatchObject({ actor: 'admin', action: 'review_pack' });
-    expect(verified.body.pack.items.length).toBe(verified.body.prepared.total);
+    expect(verified.body.pack.prepared).toBe(false);
 
-    // The 034 release (portal account + invitation) is still available by hand.
+    // The Owner releases: portal account + invitation (owner decision 1).
     const released = await agent.post(`${base}/release`);
     expect(released.status).toBe(201);
     expect(released.body.record.status).toBe('invite_sent');
@@ -294,7 +504,7 @@ describe('Stage 1 → 2 — letter, Email 1, Outlook draft, signed copy, verific
       "SELECT action, metadata FROM audit_logs WHERE action LIKE 'onboarding.offer_%' OR action = 'onboarding.assignment_released' ORDER BY created_at");
     expect(audit.map((a) => a.action)).toEqual([
       'onboarding.offer_email_drafted', 'onboarding.offer_marked_sent', 'onboarding.offer_signed_received',
-      'onboarding.offer_verified', 'onboarding.assignment_released',
+      'onboarding.offer_verified', 'onboarding.offer_signed_replaced', 'onboarding.assignment_released',
     ]);
     expect(JSON.stringify(audit)).not.toContain('jane.smith@example.com');
     expect(JSON.stringify(audit)).not.toContain('Jane Smith');
@@ -376,21 +586,99 @@ describe('Stage 1 → 2 — letter, Email 1, Outlook draft, signed copy, verific
     const base = `/api/onboarding/journey/records/${record.id}`;
     const viewer = await agentFor({ role: 'admin', email: 'viewer@example.com', permissions: ['onboarding.view'] });
     expect((await viewer.agent.get(`${base}/offer/letter/download`)).status).toBe(200);
+    expect((await viewer.agent.get(`${base}/offer/letter/download.pdf`)).status).toBe(200);
     expect((await viewer.agent.post(`${base}/offer/email/draft`)).status).toBe(403);
     expect((await viewer.agent.post(`${base}/offer/mark-sent`)).status).toBe(403);
     expect((await viewer.agent.post(`${base}/offer/signed`).send({ fileName: 'x.pdf', fileMime: 'application/pdf', fileData: 'JVBERg==' })).status).toBe(403);
     expect((await viewer.agent.post(`${base}/offer/verify`)).status).toBe(403);
   });
 
-  test('skipping the letter prepares the document pack straight away', async () => {
+  test('skipping the letter goes to the portal route: release is next, no paper pack, setup under way', async () => {
     const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
     const { record } = await start(agent);
     const res = await agent.post(`/api/onboarding/journey/records/${record.id}/offer/skip`);
     expect(res.status).toBe(200);
     expect(res.body.offer.status).toBe('not_required');
-    expect(res.body.prepared.status).toBe('prepared');
+    expect(res.body.prepared.status).toBe('setup_started');
     expect(res.body.record.status).toBe('created');
-    expect(res.body.journey.next.action).toBe('review_pack');
+    expect(res.body.pack.prepared).toBe(false);
+    expect(res.body.journey.next.action).toBe('release');
+    expect(res.body.releaseCheck).toMatchObject({ ready: true });
+    expect(res.body.releaseCheck.toAttach.map((d) => d.attachKind).sort()).toEqual(['contract', 'position_description']);
+    expect(res.body.tasks.map((t) => t.code)).toEqual(expect.arrayContaining(['portal_access', 'payroll_setup']));
+    // The paper pack can still be prepared on purpose — but never over a released record.
+    const rel = await agent.post(`/api/onboarding/journey/records/${record.id}/release`);
+    expect(rel.status).toBe(201);
+    expect((await agent.post(`/api/onboarding/journey/records/${record.id}/pack/prepare`)).body.code).toBe('portal_route');
+  });
+});
+
+describe('Email 1 — previewed as sent, always addressed to the applicant by name (Dec 2026)', () => {
+  test('the preview is the sent email: layout, Admin Team signature, logo, plain-text twin', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    const base = `/api/onboarding/journey/records/${record.id}`;
+    const res = await agent.post(`${base}/offer/email/preview`).send({});
+    expect(res.status).toBe(200);
+    const pv = res.body.preview;
+    expect(pv).toMatchObject({ to: 'jane.smith@example.com', subject: 'Letter of Offer - Opal Therapy', sendable: true, check: { ok: true } });
+    expect(pv.html).toContain('Hi Jane,');
+    expect(pv.html).toContain('Opal Therapy Admin Team');
+    expect(pv.html).toMatch(/<img src="data:image\/png;base64,/);
+    expect(pv.text).toMatch(/^Hi Jane,/);
+    expect(pv.text).toContain('Kind regards,\n\nOpal Therapy Admin Team');
+    expect(pv.html).not.toContain('Director | Opal Therapy');
+
+    // The draft carries the same HTML, with the logo by Content-ID instead.
+    const createDraft = stubOutlook();
+    expect((await agent.post(`${base}/offer/email/draft`)).status).toBe(201);
+    const call = createDraft.mock.calls[0][0];
+    expect(call.html).toBe(pv.html.replace(/data:image\/png;base64,[A-Za-z0-9+/=]+/, 'cid:opal-therapy-logo'));
+    expect(call.inlineImages).toEqual([expect.objectContaining({ contentId: 'opal-therapy-logo', contentType: 'image/png' })]);
+  });
+
+  test('a greeting that is a placeholder or another name is refused by the server, and nothing reaches Outlook', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    const base = `/api/onboarding/journey/records/${record.id}`;
+    const createDraft = stubOutlook();
+    const ph = await agent.post(`${base}/offer/email/draft`).send({ subject: 'Letter of Offer', body: 'Hi [Name],\n\nWelcome aboard.' });
+    expect(ph.status).toBe(422);
+    expect(ph.body.code).toBe('greeting_placeholder');
+    expect(ph.body.error).toMatch(/\[Name\]/);
+    const other = await agent.post(`${base}/offer/email/draft`).send({ subject: 'Letter of Offer', body: 'Hi Candidate,\n\nWelcome aboard.' });
+    expect(other.status).toBe(422);
+    expect(other.body.code).toBe('greeting_name_mismatch');
+    const pv = await agent.post(`${base}/offer/email/preview`).send({ body: 'Dear {name},\n\nWelcome.' });
+    expect(pv.body.preview).toMatchObject({ sendable: false, check: { ok: false, code: 'greeting_placeholder' } });
+    expect(createDraft).not.toHaveBeenCalled();
+    expect((await agent.get(base)).body.offer.status).not.toBe('email_drafted');
+  });
+
+  test.each([
+    ['a placeholder name', 'Applicant', 'applicant_name_placeholder'],
+    ['an email address for a name', 'jane.smith@example.com', 'applicant_name_placeholder'],
+    ['TBC', 'TBC', 'applicant_name_placeholder'],
+    ['no name at all', '', 'applicant_name_missing'],
+  ])('a record with %s cannot be emailed', async (_, name, code) => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    await db.pool.query('UPDATE onboarding_assignments SET applicant_name = $2 WHERE id = $1', [record.id, name]);
+    const base = `/api/onboarding/journey/records/${record.id}`;
+    const createDraft = stubOutlook();
+    const res = await agent.post(`${base}/offer/email/draft`);
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe(code);
+    expect(res.body.error).toMatch(/name/i);
+    expect(createDraft).not.toHaveBeenCalled();
+    expect((await agent.post(`${base}/offer/email/preview`).send({})).body.preview.sendable).toBe(false);
+  });
+
+  test('the preview needs the assign permission', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    const viewer = await agentFor({ role: 'admin', email: 'viewer@example.com', permissions: ['onboarding.view'] });
+    expect((await viewer.agent.post(`/api/onboarding/journey/records/${record.id}/offer/email/preview`).send({})).status).toBe(403);
   });
 });
 
@@ -404,8 +692,17 @@ describe('Stage 3 — the induction checklist, portal access as a task, and comp
     await db.pool.query(
       `UPDATE onboarding_requirements SET status = 'complete', completed_at = NOW() WHERE assignment_id = $1`, [record.id]);
     await db.pool.query(
+      `UPDATE onboarding_pack_items SET verification_status = 'verified', verified_at = NOW() WHERE assignment_id = $1`, [record.id]);
+    await db.pool.query(
       `UPDATE onboarding_assignments SET status = 'ready_to_activate', submitted_at = NOW() WHERE id = $1`, [record.id]);
     return { record, base };
+  }
+
+  /** Stand in for the starter accepting the invitation: a password of their own. */
+  async function starterSetsPassword(recordId) {
+    await db.pool.query(
+      `UPDATE users SET password_hash = 'chosen-by-the-starter', password_is_temporary = FALSE, must_change_password = FALSE
+        WHERE id = (SELECT user_id FROM onboarding_assignments WHERE id = $1)`, [recordId]);
   }
 
   test('reaching the stage generates a role-keyed checklist, once', async () => {
@@ -416,12 +713,41 @@ describe('Stage 3 — the induction checklist, portal access as a task, and comp
     expect(one.body.journey.stage.key).toBe('induction');
     expect(one.body.journey.stages[1].state).toBe('complete');
     const codes = one.body.tasks.map((t) => t.code);
-    expect(codes).toEqual(expect.arrayContaining(['portal_access', 'work_email', 'payroll_setup', 'induction_walkthrough', 'clinical_supervision']));
-    expect(one.body.journey.next).toMatchObject({ actor: 'admin', action: 'activate' });
+    expect(codes).toEqual(expect.arrayContaining(['portal_access', 'work_email', 'payroll_setup', 'induction_walkthrough']));
+    expect(codes).not.toContain('clinical_supervision');
+    expect(codes).not.toContain('first_week_checkin');
+    // Not yet activatable: the next line names what stands in the way (owner decision 2).
+    expect(one.body.journey.next).toMatchObject({ actor: 'admin', action: 'activation_blocked' });
+    expect(one.body.activation.ok).toBe(false);
     expect(one.body.record.inductionStartedAt).toBeTruthy();
 
     const two = await agent.get(base);
     expect(two.body.tasks).toHaveLength(one.body.tasks.length);
+  });
+
+  test('an existing checklist is reconciled with the template: retired pending tasks go, new ones arrive, copy refreshes', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { base, record } = await toReadyToActivate(agent);
+    const id = record.id;
+    await agent.get(base);
+
+    // Age the record: a retired task still pending, a retired task already done,
+    // the Splose task missing, and the payroll task carrying its old title.
+    await db.pool.query(`DELETE FROM onboarding_internal_tasks WHERE assignment_id = $1 AND code = 'splose_access'`, [id]);
+    await db.pool.query(
+      `INSERT INTO onboarding_internal_tasks (organisation_id, assignment_id, code, title, sort_order, status)
+       SELECT organisation_id, assignment_id, 'systems_access', 'Grant system access', 40, 'pending' FROM onboarding_internal_tasks WHERE assignment_id = $1 LIMIT 1`, [id]);
+    await db.pool.query(
+      `INSERT INTO onboarding_internal_tasks (organisation_id, assignment_id, code, title, sort_order, status)
+       SELECT organisation_id, assignment_id, 'first_week_checkin', 'First week check-in', 90, 'done' FROM onboarding_internal_tasks WHERE assignment_id = $1 LIMIT 1`, [id]);
+    await db.pool.query(`UPDATE onboarding_internal_tasks SET title = 'Set up in payroll (Xero)' WHERE assignment_id = $1 AND code = 'payroll_setup'`, [id]);
+
+    const rec = await agent.get(base);
+    const byCode = Object.fromEntries(rec.body.tasks.map((t) => [t.code, t]));
+    expect(byCode.systems_access).toBeUndefined();
+    expect(byCode.first_week_checkin.status).toBe('done');
+    expect(byCode.splose_access.title).toBe('Set up Splose access');
+    expect(byCode.payroll_setup.title).toBe('Set up Xero (Payroll) access');
   });
 
   test('portal access runs as a task; the last task closes the record', async () => {
@@ -431,6 +757,14 @@ describe('Stage 3 — the induction checklist, portal access as a task, and comp
 
     // An automated task cannot simply be ticked.
     expect((await agent.post(`${base}/tasks/portal_access/complete`)).status).toBe(409);
+
+    // Owner decision 2: Activate is refused — and says why — until the starter
+    // has their own password and the induction walkthrough is done.
+    const early = await agent.post(`${base}/tasks/portal_access/run`);
+    expect(early.status).toBe(409);
+    expect(early.body.blockers.map((b) => b.code)).toEqual(expect.arrayContaining(['password_not_set', 'induction_walkthrough']));
+    await starterSetsPassword(record.id);
+    expect((await agent.post(`${base}/tasks/induction_walkthrough/complete`)).status).toBe(200);
 
     const run = await agent.post(`${base}/tasks/portal_access/run`);
     expect(run.status).toBe(200);
@@ -464,19 +798,123 @@ describe('Stage 3 — the induction checklist, portal access as a task, and comp
     expect(board.body.summary.live).toBe(0);
   });
 
-  test('activation refuses while a blocking requirement is open, and says so on the task', async () => {
+  /**
+   * Every document in the pack (the fixed Phase 2 list, and the induction items born from a requirement) has come back and been verified —
+   * both phases, since the policy acknowledgements in Phase 3 block activation
+   * too. The requirements themselves are left for the sync to complete.
+   */
+  async function completeDocumentation(agent, recordId) {
+    await db.pool.query(
+      `UPDATE onboarding_pack_items SET required = TRUE, employee_returns = TRUE, requires_verification = TRUE, returned_at = NOW(),
+              verification_status = 'verified', verified_at = NOW()
+        WHERE assignment_id = $1 AND status = 'included' AND (requirement_code IS NOT NULL OR phase = 'documentation')`, [recordId]);
+    // Requirements the pack does not carry are settled elsewhere; the ones it does carry must be completed BY the sync.
+    await db.pool.query(
+      `UPDATE onboarding_requirements SET status = 'complete', completed_at = NOW()
+        WHERE assignment_id = $1 AND template_code NOT IN (SELECT requirement_code FROM onboarding_pack_items WHERE assignment_id = $1 AND requirement_code IS NOT NULL)`, [recordId]);
+  }
+  const fakeReq = (user) => ({ user, ip: '127.0.0.1', headers: {}, get: () => '' });
+
+  test('Stage 2 completing syncs the requirements but NEVER activates — that is the Owner\'s press (owner decision 2, audit B-2)', async () => {
+    const { agent, user: owner } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    const base = `/api/onboarding/journey/records/${record.id}`;
+    await agent.post(`${base}/offer/skip`);
+    await agent.post(`${base}/pack/prepare`);
+    expect((await agent.post(`${base}/release`)).status).toBe(201);
+    await completeDocumentation(agent, record.id);
+
+    const sync = require('../../onboarding-returns-routes')._internals.syncProgress;
+    const before = await db.pool.query('SELECT * FROM onboarding_assignments WHERE id = $1', [record.id]);
+    const out = await sync(fakeReq(owner), before.rows[0]);
+    expect(out.documentationComplete).toBe(true);
+
+    const after = await agent.get(base);
+    expect(after.body.record.status).not.toBe('activated');
+    const byCode = Object.fromEntries(after.body.tasks.map((t) => [t.code, t]));
+    // No password of their own yet: the account is not "done", and the task says what is left.
+    expect(byCode.portal_account.status).toBe('pending');
+    expect(byCode.portal_access.status).toBe('pending');
+    expect(byCode.portal_access.note).toMatch(/Waiting on/);
+    expect(byCode.work_email.status).toBe('pending'); // no Microsoft 365 account yet — an Owner's deliberate step
+    const stillPre = await db.pool.query('SELECT role FROM users WHERE id = $1', [after.body.record.userId]);
+    expect(stillPre.rows[0].role).toBe('pre_employee');
+    // The requirements the pack verified were completed by the sync, not by hand.
+    const { rows } = await db.pool.query(
+      `SELECT r.status FROM onboarding_requirements r JOIN onboarding_pack_items i ON i.requirement_code = r.template_code AND i.assignment_id = r.assignment_id
+        WHERE r.assignment_id = $1 AND i.verification_status = 'verified'`, [record.id]);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.status === 'complete')).toBe(true);
+    // Everything done — still not activated by a sync; the task says it is ready for the Owner.
+    await starterSetsPassword(record.id);
+    await agent.post(`${base}/tasks/induction_walkthrough/complete`);
+    const again = await db.pool.query('SELECT * FROM onboarding_assignments WHERE id = $1', [record.id]);
+    await sync(fakeReq(owner), again.rows[0]);
+    const ready = await agent.get(base);
+    expect(ready.body.record.status).not.toBe('activated');
+    expect(ready.body.tasks.find((t) => t.code === 'portal_access').note).toMatch(/Ready — waiting for the Owner/);
+    // The Owner presses Activate: the person is staff now.
+    const run = await agent.post(`${base}/tasks/portal_access/run`);
+    expect(run.status).toBe(200);
+    expect(run.body.record.status).toBe('activated');
+    const u = await db.pool.query('SELECT role, account_status FROM users WHERE id = $1', [after.body.record.userId]);
+    expect(u.rows[0]).toMatchObject({ role: 'therapist', account_status: 'active' });
+  });
+
+  test('with a blocking requirement still open, the portal waits and says what on the task — and says it is ready when it clears', async () => {
+    const { agent, user: owner } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record } = await start(agent);
+    const base = `/api/onboarding/journey/records/${record.id}`;
+    await agent.post(`${base}/offer/skip`);
+    await agent.post(`${base}/pack/prepare`);
+    await agent.post(`${base}/release`);
+    await starterSetsPassword(record.id);
+    await completeDocumentation(agent, record.id);
+    // One blocking requirement the pack cannot vouch for stays open.
+    const { rows: blk } = await db.pool.query(
+      `UPDATE onboarding_requirements SET status = 'not_started', completed_at = NULL
+        WHERE id = (SELECT id FROM onboarding_requirements WHERE assignment_id = $1 AND blocks_activation = TRUE
+                      AND template_code NOT IN (SELECT requirement_code FROM onboarding_pack_items WHERE assignment_id = $1 AND requirement_code IS NOT NULL) LIMIT 1)
+        RETURNING title`, [record.id]);
+    expect(blk).toHaveLength(1);
+
+    const sync = require('../../onboarding-returns-routes')._internals.syncProgress;
+    const a1 = await db.pool.query('SELECT * FROM onboarding_assignments WHERE id = $1', [record.id]);
+    await sync(fakeReq(owner), a1.rows[0]);
+    let rec = await agent.get(base);
+    expect(rec.body.record.status).not.toBe('activated');
+    const waiting = rec.body.tasks.find((t) => t.code === 'portal_access');
+    expect(waiting.status).toBe('pending');
+    expect(waiting.note).toContain('Waiting on');
+    expect(waiting.note).toContain(blk[0].title);
+
+    await db.pool.query(`UPDATE onboarding_requirements SET status = 'complete', completed_at = NOW() WHERE assignment_id = $1 AND status = 'not_started'`, [record.id]);
+    await agent.post(`${base}/tasks/induction_walkthrough/complete`);
+    const a2 = await db.pool.query('SELECT * FROM onboarding_assignments WHERE id = $1', [record.id]);
+    await sync(fakeReq(owner), a2.rows[0]);
+    rec = await agent.get(base);
+    expect(rec.body.record.status).not.toBe('activated');
+    expect(rec.body.tasks.find((t) => t.code === 'portal_access')).toMatchObject({ status: 'pending', note: expect.stringMatching(/Ready/) });
+  });
+
+  test('activation refuses while a blocking requirement is open, and says exactly what on the task', async () => {
     const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
     const { record, base } = await toReadyToActivate(agent);
-    await db.pool.query(
+    await starterSetsPassword(record.id);
+    const { rows: blk } = await db.pool.query(
       `UPDATE onboarding_requirements SET status = 'not_started'
-        WHERE id = (SELECT id FROM onboarding_requirements WHERE assignment_id = $1 AND blocks_activation = TRUE LIMIT 1)`, [record.id]);
+        WHERE id = (SELECT id FROM onboarding_requirements WHERE assignment_id = $1 AND blocks_activation = TRUE LIMIT 1) RETURNING template_code`, [record.id]);
     await agent.get(base);
     const run = await agent.post(`${base}/tasks/portal_access/run`);
     expect(run.status).toBe(409);
     expect(run.body.code).toBe('activation_blocked');
+    expect(run.body.blockers.map((b) => b.code)).toContain(blk[0].template_code);
     const after = await agent.get(base);
-    expect(after.body.tasks.find((t) => t.code === 'portal_access').status).toBe('failed');
-    expect(after.body.journey.counts.adminReview).toBe(1);
+    const t = after.body.tasks.find((x) => x.code === 'portal_access');
+    expect(t.status).toBe('pending');
+    expect(t.note).toMatch(/Outstanding items/);
+    const { rows } = await db.pool.query('SELECT role FROM users WHERE id = $1', [after.body.record.userId]);
+    expect(rows[0].role).toBe('pre_employee');
   });
 
   test('a viewer cannot tick off a task; another organisation cannot see the record', async () => {

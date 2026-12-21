@@ -172,6 +172,15 @@
   flex: 1; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.tpl-secrow-name {
+  width: 100%; min-width: 0; box-sizing: border-box; padding: 1px 4px; margin-left: -4px;
+  font: inherit; color: inherit; background: transparent;
+  border: 1px solid transparent; border-radius: 5px; text-overflow: ellipsis;
+}
+.tpl-secrow-name:hover { border-color: var(--border); }
+.tpl-secrow-name:focus { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--panel); }
+.tpl-secrow-title:has(.tpl-secrow-yours) { display: flex; align-items: center; }
+.tpl-secrow-fixed .tpl-secrow-title { padding-left: 24px; }
 .tpl-secrow-yours {
   font-size: 10px; font-weight: 500; color: var(--accent);
   border: 1px solid var(--accent); border-radius: 999px;
@@ -227,6 +236,9 @@
 }
 .tpl-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 .tpl-textarea { resize: vertical; min-height: 62px; line-height: 1.45; }
+/* Long-form narrative fields (letters, report sections): roomy, readable. */
+.tpl-textarea-long { min-height: 140px; line-height: 1.55; }
+.tpl-field-hint { display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink-soft); margin: -1px 0 2px; }
 
 /* Source chips. Neutral throughout — see the NO YELLOW note at the top. */
 .tpl-chip {
@@ -289,4 +301,50 @@
   position: static; top: auto; z-index: auto;
   display: block; align-items: normal; gap: 0;
   padding: 0; background: transparent; border-bottom: 0;
+}
+
+/* ── Appendices (content step) ── */
+.tpl-approw {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel); margin-bottom: 6px;
+}
+.tpl-app-letter {
+  flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700; color: #fff; background: var(--accent);
+}
+.tpl-app-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tpl-app-title { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-app-view { text-decoration: none; }
+.tpl-filebtn { position: relative; overflow: hidden; cursor: pointer; }
+.tpl-filebtn input[type="file"] {
+  position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%;
+}
+
+/* ── Night mode ──────────────────────────────────────────────────────────
+   The light washes, pale chips and dark inks above, re-valued for
+   <html data-theme="dark"> from the theme tokens: lifted warm surfaces,
+   tinted status chips with their *-ink text, low-contrast borders.
+   Night-only (one extra type selector of weight, so state rules still win);
+   day mode is untouched. */
+html:where([data-theme="dark"]) .tpl-error { color: var(--danger-ink); }
+html:where([data-theme="dark"]) .tpl-secrow-remove:hover { color: var(--danger-ink); }
+html:where([data-theme="dark"]) .tpl-preview-host { background: var(--panel-soft); }
+
+/* Callouts with a line on the left. docx-preview draws the line but ignores the
+   gap Word leaves beside it (w:space, 12pt in the master), so text sat on the
+   line. Same gap here. */
+.tpl-preview-host p[class*="tpl-docx-render_opal–placeholder"],
+.tpl-preview-host p[class*="tpl-docx-render_opal–clinicalprompt"],
+.tpl-preview-host p[class*="tpl-docx-render_opal–keyfinding"],
+.tpl-preview-host p[class*="tpl-docx-render_opal–recommendation"] {
+  padding-left: 12pt;
+}
+
+/* The contents page's dotted leaders. docx-preview draws them half a second
+   late, on elements the editor has already copied; this draws them at once. */
+.tpl-preview-host p[class*="tpl-docx-render_toc"] { display: flex; align-items: baseline; }
+.tpl-preview-host p[class*="tpl-docx-render_toc"] > span:has(> .tpl-docx-render-tab-stop) {
+  flex: 1; margin: 0 4px; border-bottom: 1px dotted currentColor;
 }

@@ -18,9 +18,12 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('./database');
 const outlookApi = require('./outlook-oauth');
 const sploseApi = require('./splose-api');
+const draftSync = require('./splose-draft-sync');
+const flagsDraft = () => require('./feature-flags');
 const { getPermissions, requireAuth, requireRole, requirePermission, hasPermission } = require('./permissions');
 const { classifyEventType } = require('./sync-utils');
 const { collectCascadeTravelBlocks } = require('./travel-cascade');
+const bookingRules = require('./booking-rules');
 
 /**
  * Staged-rollout guard (Phase 10): outlook-oauth/splose-api write functions
@@ -428,7 +431,9 @@ router.get('/auth/oauth/callback', async (req, res) => {
     // on an interstitial that mentioned "mockup_v3.html"). Only relative
     // paths are honoured — an absolute/protocol URL from state falls back to
     // '/' so the state param can never become an open redirect.
-    const safeReturn = (returnUrl && /^\/(?!\/)/.test(returnUrl)) ? returnUrl : '/';
+    // safeReturnPath also refuses backslashes ("/\evil.com" is "//evil.com" to a
+    // browser) and anything whose resolved origin is not ours (audit L-10).
+    const safeReturn = require('./request-safety').safeReturnPath(returnUrl);
     const redirectUrl = safeReturn.includes('?')
       ? safeReturn + '&outlook=connected'
       : safeReturn + '?outlook=connected';
@@ -617,6 +622,14 @@ router.post('/api/sync/outlook-initial', requireAuth, async (req, res) => {
           location:       ev.location || '',
           categories:     ev.categories || [],
           isCancelled:    ev.isCancelled || false,
+          // Intake facts (migration 101): online meeting, all-day, response, series.
+          isTeamsMeeting: !!ev.isTeamsMeeting,
+          teamsJoinLink:  ev.teamsJoinLink || null,
+          isAllDay:       ev.isAllDay,
+          showAs:         ev.showAs,
+          responseStatus: ev.responseStatus,
+          isOrganizer:    ev.isOrganizer,
+          seriesMasterId: ev.seriesMasterId,
           eventType:      classifyEventType(ev.categories || [], ev.isTeamsMeeting || false),
         };
 
@@ -660,6 +673,9 @@ router.post('/api/sync/outlook-initial', requireAuth, async (req, res) => {
       console.log(`🔀 Dedup: ${deduped.length} duplicate Outlook records removed`);
     }
 
+    // Intake (1 Dec 2026): classify the synced Outlook blocks for review now.
+    await require('./block-review-routes').sweepForUser(userId);
+
     console.log(`✅ Initial sync done — upserted=${upserted}, cancelled=${cancelled}, pruned=${pruned.length}, dupes=${deduped.length}, errors=${errors}`);
 
     res.json({
@@ -690,14 +706,29 @@ router.post('/api/sync/outlook-initial', requireAuth, async (req, res) => {
  * GET /api/events
  * Returns all events in the app calendar
  * Includes both user-created and Outlook-synced events
+ * Optional ?from=<ISO>&to=<ISO>: only events that START in [from, to) — the
+ * calendar's reloads and polls ask for the weeks around the one on screen
+ * instead of the whole history (P-03). Both or neither; at most 400 days.
  */
+const EVENTS_WINDOW_MAX_MS = 400 * 86400000;
 router.get('/api/events', requireAuth, async (req, res) => {
   try {
-    const events = await db.getEvents(req.session.userId);
+    const { from, to } = req.query;
+    let filters = {};
+    if (from !== undefined || to !== undefined) {
+      const f = new Date(String(from || '')), t = new Date(String(to || ''));
+      if (typeof from !== 'string' || typeof to !== 'string' || isNaN(f.getTime()) || isNaN(t.getTime())
+          || t <= f || t - f > EVENTS_WINDOW_MAX_MS) {
+        return res.status(400).json({ error: 'from and to must be dates, from before to, at most 400 days apart' });
+      }
+      filters = { startFrom: f.toISOString(), startBefore: t.toISOString() };
+    }
+    const events = await db.getEvents(req.session.userId, filters);
 
     res.json({
       count: events.length,
       events: events,
+      ...(filters.startFrom ? { window: { from: filters.startFrom, to: filters.startBefore } } : {}),
       message: `Retrieved ${events.length} events`
     });
   } catch (error) {
@@ -784,6 +815,12 @@ router.post('/api/events', requireAuth, async (req, res) => {
 router.post('/api/sync/outlook-delta', requireAuth, async (req, res) => {
   try {
     const userId = req.session.userId;
+    // Sync settings (081): a manual run, so only on/off applies, plus the cutoff.
+    const syncPrefsMod = require('./sync-preferences');
+    const deltaPrefs = await syncPrefsMod.effectiveOrNull(db, userId);
+    if (!syncPrefsMod.allows(deltaPrefs, 'outlook_to_portal', { manual: true })) {
+      return res.status(409).json({ error: 'Outlook → portal sync is switched off in your Sync settings', code: 'sync_held' });
+    }
     const user = await db.getUser(userId);
     const accessToken = await getValidAccessToken(user);
     const state = await db.getDeltaState(userId);
@@ -805,11 +842,13 @@ router.post('/api/sync/outlook-delta', requireAuth, async (req, res) => {
         throw deltaErr;
       }
     }
-    const { changed, deleted, deltaToken: newToken } = deltaResult;
+    const { deleted, deltaToken: newToken } = deltaResult;
+    const { kept: changed } = await syncPrefsMod.applyOutlookCutoff(db, userId, deltaResult.changed, deltaPrefs.outlook_to_portal.syncFrom);
 
     let upserted = 0, cancelled = 0, removed = 0;
 
     for (const ev of changed) {
+      if (ev.type === 'seriesMaster') continue;
       if (ev.isCancelled) {
         // isCancelled = organizer cancelled the meeting — soft-delete locally.
         const gone = await db.softDeleteEventByOutlookId(userId, ev.outlookId);
@@ -822,6 +861,8 @@ router.post('/api/sync/outlook-delta', requireAuth, async (req, res) => {
         upserted++;
       }
     }
+
+    if (upserted > 0) await require('./block-review-routes').sweepForUser(userId);
 
     // @removed = event hard-deleted in Outlook — behind the deletion-volume
     // guard. When blocked, the delta token is NOT saved so the same deletions
@@ -921,11 +962,18 @@ router.post(
 
           // Trigger an immediate delta sync for this user so changes appear at once
           console.log(`🔔 Webhook notification received — triggering delta sync for ${userId}`);
+          // Live accounts only (audit M-4), as the 90-second poller: a
+          // suspended or deactivated user's tokens are never refreshed or used.
           const { rows } = await db.pool.query(
-            'SELECT id, email, access_token, refresh_token, token_expires_at FROM users WHERE id = $1',
+            `SELECT id, email, access_token, refresh_token, token_expires_at FROM users
+              WHERE id = $1 AND is_active = TRUE AND account_status = 'active'`,
             [userId]
           );
           if (!rows.length) continue;
+          // Sync settings (081): a push is automatic — off or manual-only skips it.
+          const hookPrefsMod = require('./sync-preferences');
+          const hookPrefs = await hookPrefsMod.effectiveOrNull(db, userId);
+          if (!hookPrefsMod.allows(hookPrefs, 'outlook_to_portal')) continue;
 
           const outlookApi  = require('./outlook-oauth');
           const state       = await db.getDeltaState(userId);
@@ -934,19 +982,26 @@ router.post(
           let   accessToken;
           try {
             if (!user.access_token) throw new Error('no token');
+            // Tokens are stored encrypted ("enc:…") when TOKEN_ENCRYPTION_KEY is
+            // set — staging and production. This raw read must decrypt them as
+            // db.getUser() and the poller do; sending the ciphertext to Graph got
+            // a 401 on every push, so changes waited for the 90-second poll.
+            // decrypt() passes plaintext (development) through unchanged.
+            const { decrypt } = require('./crypto-utils');
             const exp = user.token_expires_at ? new Date(user.token_expires_at) : null;
             if (!exp || (exp - Date.now()) < 60000) {
-              const refreshed = await outlookApi.refreshAccessToken(user.refresh_token);
+              const refreshed = await outlookApi.refreshAccessToken(decrypt(user.refresh_token));
               await db.updateUserTokens(userId, refreshed.accessToken, refreshed.refreshToken, refreshed.expiresIn);
               accessToken = refreshed.accessToken;
             } else {
-              accessToken = user.access_token;
+              accessToken = decrypt(user.access_token);
             }
           } catch (_) { continue; }
 
           try {
-            const { changed, deleted, deltaToken: newToken } =
-              await outlookApi.getOutlookCalendarDelta(accessToken, storedToken);
+            const hookDelta = await outlookApi.getOutlookCalendarDelta(accessToken, storedToken);
+            const { deleted, deltaToken: newToken } = hookDelta;
+            const { kept: changed } = await hookPrefsMod.applyOutlookCutoff(db, userId, hookDelta.changed, hookPrefs.outlook_to_portal.syncFrom);
 
             let upserted = 0, removed = 0;
             const BATCH = 20;
@@ -1084,8 +1139,11 @@ router.get('/api/calendar/reconcile', requireAuth, requireRole('owner', 'admin')
 router.get('/api/sync-status', requireAuth, async (req, res) => {
   try {
     const user = await db.getUser(req.session.userId);
-    const events = await db.getEvents(req.session.userId);
-    const outlookEvents = events.filter(e => e.outlook_id);
+    // Counts only — this runs on every page load and every freshness poll,
+    // and loading the whole event history to count it was the single
+    // heaviest query in the first minutes after a refresh.
+    const counts = await db.countEvents(req.session.userId);
+    const outlookCount = counts.outlook;
 
     // STRICTLY PER-USER (Stage 2 fix). The old org-wide fallback reported
     // "connected" with ANOTHER member's mailbox whenever anyone in the org
@@ -1109,14 +1167,14 @@ router.get('/api/sync-status', requireAuth, async (req, res) => {
       outlookConnected,
       connectedAs:        connectedEmail,
       lastSyncedAt,
-      totalEvents:        events.length,
-      outlookSyncedEvents: outlookEvents.length,
+      totalEvents:        counts.total,
+      outlookSyncedEvents: outlookCount,
       status: !outlookConnected ? 'not_connected'
-        : (outlookEvents.length > 0 ? 'synced'
+        : (outlookCount > 0 ? 'synced'
         : (lastSyncedAt ? 'synced_empty' : 'waiting_first_sync')),
       message: !outlookConnected ? 'Outlook is not connected for your account'
-        : outlookEvents.length > 0
-          ? `${outlookEvents.length} events synced from Outlook`
+        : outlookCount > 0
+          ? `${outlookCount} events synced from Outlook`
           : (lastSyncedAt ? 'Synced — no events in the mirror window yet' : 'Waiting for first sync'),
     });
   } catch (error) {
@@ -1515,6 +1573,7 @@ router.get('/api/splose/sync-status', requireAuth, denySploseToReadOnly, (req, r
   res.json({
     ...sploSyncState,
     calendarSyncEnabled: require('./feature-flags').isSploseCalendarSyncEnabled(),
+    draftSyncEnabled: require('./feature-flags').isSploseDraftSyncEnabled(),
   });
 });
 
@@ -1610,7 +1669,7 @@ router.get('/api/splose/appointments', requireAuth, denySploseToReadOnly, scopeS
     const appointments = await sploseApi.getAppointments(startDate, endDate, practitionerId || null);
     let patients = [], suppItems = [], locations = [];
     await Promise.allSettled([
-      sploseApi.getPatients().then(r => { patients  = r; }).catch(e => console.warn('patients fetch (non-fatal):', e.message)),
+      sploseApi.getPatients().then(r => require('./client-addresses').overlayAddresses(r, req.user.organisation_id)).then(r => { patients  = r; }).catch(e => console.warn('patients fetch (non-fatal):', e.message)),
       sploseApi.getSupportItems().then(r => { suppItems = r; }).catch(() => {}),
       sploseApi.getLocations().then(r => { locations = r; }).catch(() => {}),
     ]);
@@ -1752,7 +1811,7 @@ router.get('/api/splose/debug/raw-appointment/:id', requireAuth, requireRole('ow
       const axios = require('axios');
       const response = await axios.get(
         `${(process.env.SPLOSE_BASE_URL || 'https://api.splose.com')}/v1/appointments/${req.params.id}`,
-        { headers: { Authorization: `Bearer ${process.env.SPLOSE_API_KEY}` } }
+        { headers: { Authorization: `Bearer ${sploseApi.getApiKey()}` } }
       );
       return res.json({ raw: response.data, source: 'direct-axios' });
     }
@@ -1773,7 +1832,7 @@ router.get('/api/splose/debug/raw-patient/:id', requireAuth, requireRole('owner'
     const axios = require('axios');
     const response = await axios.get(
       `${(process.env.SPLOSE_BASE_URL || 'https://api.splose.com')}/v1/patients/${req.params.id}`,
-      { headers: { Authorization: `Bearer ${process.env.SPLOSE_API_KEY}` } }
+      { headers: { Authorization: `Bearer ${sploseApi.getApiKey()}` } }
     );
     const raw = response.data;
     // Highlight all address-related fields so it's easy to spot in the response
@@ -1894,6 +1953,9 @@ router.post('/api/splose/appointments', requireAuth, denySploseToReadOnly, scope
         required: ['start', 'end', 'serviceId', 'locationId', 'practitionerId', 'patientId', 'caseId'],
       });
     }
+    // Her own caseload only (spec 3 Dec 2026, B2). Owner/admin practice-wide.
+    const refused = await require('./splose-caseload').refuseOutsideCaseload(req, [patientId]);
+    if (refused) return res.status(refused.status).json({ error: refused.error, code: refused.code });
     const appointment = await sploseApi.createAppointment(req.body);
     console.log(`✅ Appointment created in Splose: ${appointment.id}`);
     res.status(201).json(appointment);
@@ -1983,11 +2045,40 @@ router.post('/api/splose/busy-times', requireAuth, denySploseToReadOnly, scopeSp
  */
 router.get('/api/splose/patients', requireAuth, requireSploseAdmin, async (req, res) => {
   try {
-    const patients = await sploseApi.getPatients();
+    // A client Splose has no address for takes the one entered in the portal (6 Dec 2026).
+    const patients = await require('./client-addresses').overlayAddresses(await sploseApi.getPatients(), req.user.organisation_id);
     res.json({ data: patients, count: patients.length });
   } catch (err) {
     console.error('Splose patients error:', err.message);
     res.status(500).json({ error: 'Failed to fetch patients', details: err.message });
+  }
+});
+
+/**
+ * GET /api/splose/my-patients
+ * The clients a signed-in user may book: owner/admin get the practice
+ * directory; a therapist gets ONLY the clients whose open Splose case is
+ * assigned to their linked practitioner (Splose's own per-client assignment —
+ * the explicit model docs/launch/SPLOSE_RBAC_AND_PRIVACY_MODEL.md asked for
+ * instead of reopening the directory). Unmapped therapists fail closed.
+ */
+router.get('/api/splose/my-patients', requireAuth, denySploseToReadOnly, scopeSplosePractitioner('query'), async (req, res) => {
+  try {
+    const own = (req.user.role === 'owner' || req.user.role === 'admin') ? null : String(req.query.practitionerId);
+    const patients = await require('./client-addresses').overlayAddresses(await sploseApi.getPatients(), req.user.organisation_id);
+    let mine = patients;
+    if (own) {
+      // fresh: a case the therapist just opened in Splose must show straight
+      // away, not after the 10-minute list cache expires.
+      const cases = (await sploseApi.fetchAllCases({ fresh: true })).filter(c => !c.archived && !c.deletedAt && c.isOpen !== false);
+      const allowed = new Set(cases.filter(c => String(c.practitionerId) === own).map(c => String(c.patientId)));
+      mine = patients.filter(p => allowed.has(String(p.id)));
+    }
+    const data = mine.map(({ _rawAddressFields, ...p }) => p);
+    res.json({ data, count: data.length, scope: own ? 'caseload' : 'practice' });
+  } catch (err) {
+    console.error('Splose my-patients error:', err.message);
+    res.status(500).json({ error: 'Failed to fetch your clients', details: process.env.NODE_ENV === 'development' ? err.message : undefined });
   }
 });
 
@@ -2249,110 +2340,499 @@ router.get('/api/splose/dormant-cases', requireAuth, requireSploseOwner, async (
  * that user's Outlook calendar using their stored access token instead of the
  * caller's. Ignored (silently falls back to caller) for non-owner/admin callers.
  */
+// One booking per click (booking-rules.js): repeats of a requestId get the first answer.
+const BOOKING_REQUESTS = bookingRules.createIdempotencyStore();
 router.post('/api/outlook/events', requireAuth, async (req, res) => {
+  // LOCAL-FIRST (29 Sep 2026): the portal calendar is the system of record and
+  // works with no Outlook account at all. The event is saved to the portal
+  // database FIRST; Outlook is a best-effort mirror of the calendar owner's own
+  // mailbox. Previously the event was written only after Outlook accepted it,
+  // so an expired or missing Outlook sign-in silently lost the booking (the
+  // browser drew a tile that vanished on the next refresh).
   try {
-    const { dbEventId, title, startTime, endTime, location, categories,
-            sploseId, targetTherapistUserId } = req.body;
-
-    // Resolve whose Outlook calendar to write to
-    let targetUser;
-    const callerIsManager = ['owner', 'admin'].includes(req.user?.role);
-    if (targetTherapistUserId && callerIsManager) {
-      targetUser = await db.getUser(targetTherapistUserId);
-      if (!targetUser) {
-        return res.status(404).json({ error: 'Target therapist user not found' });
+    const requestId = bookingRules.cleanRequestId(req.body.requestId);
+    if (requestId) {
+      const key = req.session.userId + ':' + requestId;
+      let claim = BOOKING_REQUESTS.claim(key);
+      if (!claim.fresh) {
+        const first = await claim.wait;
+        if (first) return res.status(first.status).json(Object.assign({}, first.body, { duplicate: true }));
+        claim = BOOKING_REQUESTS.claim(key); // the first attempt failed — this one may try
       }
-    } else {
-      targetUser = await db.getUser(req.session.userId);
-    }
-
-    // If the resolved user has no Outlook token, fall back to any active org member
-    // who does. This covers the common case where an owner/admin account was never
-    // connected to Outlook but the therapist account in the same org was.
-    let accessToken;
-    try {
-      accessToken = await getValidAccessToken(targetUser);
-    } catch (tokenErr) {
-      // organisation_id may be null — use IS NOT DISTINCT FROM to match nulls,
-      // or just find any connected user when org is unset (single-practice setup).
-      const orgId = targetUser?.organisation_id || req.user?.organisation_id;
-      const fallback = await db.pool.query(
-        `SELECT id FROM users
-         WHERE access_token IS NOT NULL AND access_token != ''
-           AND is_active = true
-           AND (organisation_id IS NOT DISTINCT FROM $1 OR $1 IS NULL)
-         ORDER BY created_at
-         LIMIT 1`,
-        [orgId]
-      );
-      if (fallback.rows.length) {
-        const fallbackUser = await db.getUser(fallback.rows[0].id);
-        accessToken = await getValidAccessToken(fallbackUser);
-        console.log(`🔄 Outlook write: using token from ${fallbackUser.email} (fallback — caller had no token)`);
-      } else {
-        return res.status(400).json({
-          error: 'No Outlook account connected',
-          message: 'No user in this organisation has linked their Outlook account. Connect Outlook via the Settings → Integrations page.',
-        });
+      if (claim.fresh) {
+        const json = res.json.bind(res);
+        res.json = (body) => { claim.settle(res.statusCode, body); return json(body); };
       }
     }
 
-    if (!title || !startTime || !endTime) {
-      return res.status(400).json({ error: 'title, startTime, and endTime are required' });
-    }
+    const r = await createBookingCore(req, req.body);
+    res.status(r.status).json(r.body);
+  } catch (err) {
+    console.error('Event create error:', err.message);
+    res.status(500).json({ error: 'Could not save the event' });
+  }
+});
 
-    const result = await outlookApi.createOutlookEvent(accessToken, {
+/**
+ * Create one booking: portal row first, then client link, MMM zone, Splose
+ * draft queue and the owner's Outlook mirror. Shared by POST
+ * /api/outlook/events and the repeats of a recurring series
+ * (series-routes.js), so every repeat is booked exactly like a single one.
+ * Returns { status, body }; never throws for a rule failure.
+ */
+async function createBookingCore(req, body) {
+  const { dbEventId, title, startTime, endTime, location, categories,
+          sploseId, targetTherapistUserId } = body;
+
+  // Client rules are the server's as well as the panel's: a direct service or
+  // a requested report without a client is refused before anything is written.
+  const checked = bookingRules.validateBooking(body);
+  if (!checked.ok) return { status: 400, body: { error: checked.error } };
+  const booking = checked.booking;
+
+  if (!title || !startTime || !endTime) {
+    return { status: 400, body: { error: 'title, startTime, and endTime are required' } };
+  }
+  if (req.user?.role === 'read_only' || req.user?.role === 'pre_employee') {
+    return { status: 403, body: { error: 'Your account cannot create bookings' } };
+  }
+
+  // A therapist books only under clients on her own Splose caseload (spec
+  // 3 Dec 2026, B2). Owner/admin are practice-wide. Fail-closed.
+  {
+    const ids = [];
+    if (booking) {
+      if (booking.clientId) ids.push(booking.clientId);
+      for (const c of booking.clients || []) ids.push(c.clientId);
+    }
+    if (body.splose && body.splose.patientId != null) ids.push(body.splose.patientId);
+    const refused = await require('./splose-caseload').refuseOutsideCaseload(req, ids);
+    if (refused) return { status: refused.status, body: { error: refused.error, code: refused.code } };
+  }
+
+  // Whose calendar the event belongs to
+  let targetUser;
+  const callerIsManager = ['owner', 'admin'].includes(req.user?.role);
+  if (targetTherapistUserId && callerIsManager) {
+    targetUser = await db.getUser(targetTherapistUserId);
+    if (!targetUser || (req.user.organisation_id && targetUser.organisation_id !== req.user.organisation_id)) {
+      return { status: 404, body: { error: 'Target therapist user not found' } };
+    }
+  } else {
+    targetUser = await db.getUser(req.session.userId);
+  }
+
+  // 1. Save to the portal — authoritative, never depends on Outlook.
+  let localDbId = dbEventId || null;
+  if (localDbId) {
+    // Mirroring an existing row: it must be on the target calendar.
+    const own = await db.pool.query('SELECT 1 FROM events WHERE id = $1 AND user_id = $2', [localDbId, targetUser.id]);
+    if (!own.rows.length) return { status: 404, body: { error: 'Event not found' } };
+  } else {
+    const row = await db.createEvent(targetUser.id, {
       title,
       startTime,
       endTime,
       location: location || '',
       categories: categories || [],
-      appEventId: dbEventId || null,
-      sploseId:   sploseId  || null,
+      sploseId: sploseId || null,
+      eventType: classifyEventType(categories || [], false),
     });
+    localDbId = row.id;
+    // Ownership stamps the master scheduler and practitioner queries rely on.
+    await db.pool.query(
+      `UPDATE events e SET
+          therapist_profile_id = COALESCE(e.therapist_profile_id, (SELECT tp.id FROM therapist_profiles tp WHERE tp.user_id = e.user_id LIMIT 1)),
+          organisation_id      = COALESCE(e.organisation_id, (SELECT u.organisation_id FROM users u WHERE u.id = e.user_id))
+        WHERE e.id = $1`, [localDbId]);
+  }
 
-    // Link to existing DB record when caller supplied one
-    if (dbEventId) {
-      await db.updateEventOutlookId(dbEventId, result.outlookId);
-    }
+  // The booking type and its client (if any) stay on the event. A report or
+  // non-face-to-face client lives here, NOT in client_id: client_id marks a
+  // Splose appointment, and the reconciler would offer to publish it.
+  // One writer with the block review's confirm (booking-apply.js): booking,
+  // client link and MMM zone, each step non-fatal as before.
+  await require('./booking-apply').applyBooking(db.pool, localDbId, {
+    booking: localDbId ? booking : null,
+    clientLink: body.splose && body.splose.patientId ? { id: String(body.splose.patientId), name: body.splose.patientName || null } : null,
+    mmm: !dbEventId && body.mmmZone != null
+      ? { zone: body.mmmZone, address: location || '', userId: req.session.userId, explicit: body.mmmExplicit === true } : null,
+    tolerant: true,
+  });
 
-    // Always write to the local DB immediately so the event survives a page
-    // refresh without waiting for the 5-minute delta sync. The upsert is
-    // idempotent — if the delta sync later re-imports the same event it will
-    // just update the existing row rather than creating a duplicate.
-    let localDbId = dbEventId || null;
+  // 2. Draft-and-publish (058): a client booking that names its Splose client
+  //    is queued for "Sync Splose" — nothing is written to Splose here.
+  let sploseQueued = null;
+  // Sync settings (081): which directions this calendar runs, and from when.
+  // Unreadable settings → null → nothing is copied anywhere (the booking is
+  // still saved here, and "Sync now" can carry it later).
+  const syncPrefs = await require('./sync-preferences').effectiveOrNull(db, targetUser.id);
+  const sp81 = require('./sync-preferences');
+  if (body.splose && body.splose.patientId && flagsDraft().isSploseDraftSyncEnabled()
+      && sp81.allows(syncPrefs, 'portal_to_splose', { manual: true, start: startTime })) {
     try {
-      const localRow = await db.upsertOutlookEvent(req.session.userId, {
-        outlookId:       result.outlookId,
+      const sp = body.splose;
+      const qrow = await draftSync.enqueueChange(db, {
+        userId: targetUser.id, createdBy: req.session.userId, eventId: localDbId, action: 'create',
+        payload: {
+          start: new Date(startTime).toISOString(), end: new Date(endTime).toISOString(),
+          patientId: sp.patientId, serviceId: sp.serviceId || null, locationId: sp.locationId || null,
+          practitionerId: sp.practitionerId || null, caseId: sp.caseId || null,
+          note: typeof sp.note === 'string' ? sp.note.slice(0, 500) : '',
+          summary: title, sessionType: sp.sessionType || null,
+        },
+      });
+      sploseQueued = qrow ? qrow.id : null;
+      if (qrow) require('./splose-sync-routes').notifyQueued(targetUser.id);
+      await db.pool.query(`UPDATE events SET client_id = $2, client_name = COALESCE(client_name, $3) WHERE id = $1`,
+        [localDbId, String(sp.patientId), sp.patientName || null]).catch(() => {});
+    } catch (qErr) {
+      console.warn('⚠️  Splose draft queue failed (non-fatal):', qErr.message);
+    }
+  }
+  // A requested report goes to Splose as a support activity (splose-activity-sync.js).
+  // Non-face-to-face work waits for its timer; travel and case noting never go.
+  if (localDbId && booking && booking.group === 'report') {
+    try { await require('./splose-activity-sync').queueReport(db, localDbId, req.session.userId); }
+    catch (qErr) { console.warn('⚠️  Splose activity queue failed (non-fatal):', qErr.message); }
+  }
+
+  // 3. Mirror to the calendar owner's own Outlook, when connected. Never to
+  //    another person's mailbox: a copy there would come back through that
+  //    person's delta sync as a duplicate appointment on their calendar.
+  let outlookId = null;
+  let outlookStatus = 'not_connected';
+  if (targetUser && targetUser.access_token && !sp81.allows(syncPrefs, 'portal_to_outlook', { start: startTime })) {
+    // Switched off, manual-only, or before the sync-from date: kept in the
+    // portal; "Sync now" on the Sync settings page can still send it.
+    outlookStatus = 'held';
+  } else if (targetUser && targetUser.access_token) {
+    try {
+      const accessToken = await getValidAccessToken(targetUser);
+      const result = await outlookApi.createOutlookEvent(accessToken, {
         title,
         startTime,
         endTime,
-        location:        location || '',
-        categories:      categories || [],
-        isCancelled:     false,
-        lastModifiedAt:  new Date().toISOString(),
-        sploseId:        sploseId || null,   // stored so the Splose poller can cross-reference
-        createdBySource: 'app',              // this event originated in the app, not Outlook
-        eventType:       classifyEventType(categories || [], false),
+        location: location || '',
+        categories: categories || [],
+        appEventId: localDbId,
+        sploseId:   sploseId  || null,
       });
-      if (localRow && localRow.id) localDbId = localRow.id;
-      console.log(`💾 Event saved to local DB: ${result.outlookId}`);
-    } catch (dbErr) {
-      // Non-fatal — the Outlook event was created; delta sync will import it
-      console.warn('⚠️  Local DB save failed (non-fatal):', dbErr.message);
+      outlookId = result.outlookId;
+      await db.updateEventOutlookId(localDbId, outlookId);
+      outlookStatus = 'synced';
+    } catch (outlookErr) {
+      if (outlookErr && outlookErr.code === 'FEATURE_DISABLED') {
+        outlookStatus = 'disabled';
+      } else {
+        outlookStatus = 'failed';
+        console.warn('⚠️  Outlook mirror failed (booking kept in the portal):', outlookErr.response?.data || outlookErr.message);
+        await db.updateEventWriteError(localDbId, outlookErr.message).catch(() => {});
+        // Left for the Outlook push sweep (100), which retries with backoff.
+        await db.pool.query(
+          `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'created', 'app', 'outlook', 'failed', $2)`,
+          [localDbId, outlookErr.message]).catch(() => {});
+        try {
+          const { storeNotification } = require('./app-routes');   // deduplicated per day
+          if (typeof storeNotification === 'function') {
+            await storeNotification(targetUser.id, {
+              type: 'outlook_writeback_failed',
+              title: 'Appointment not in Outlook yet',
+              message: 'A booking is saved in the portal but could not be added to Outlook. It will be retried automatically.',
+              severity: 'error', relatedEntity: 'integration', actionPayload: { action: 'reconnect_outlook' },
+            });
+          }
+        } catch (_) { /* notifications unavailable — the sweep still retries */ }
+      }
     }
+  }
 
-    console.log(`✅ Outlook event created: ${result.outlookId} — "${title}"`);
-    // dbId (additive, 2026-08-09): the local row id, so the frontend can offer
-    // Cmd+Z undo (DELETE /api/outlook/events/:dbId) for a fresh booking.
-    res.status(201).json({ ok: true, outlookId: result.outlookId, dbId: localDbId });
-  } catch (err) {
-    if (handleFeatureDisabled(err, res)) return;
-    console.error('Outlook create event error:', err.response?.data || err.message);
-    if (req.body.dbEventId) {
-      await db.updateEventWriteError(req.body.dbEventId, err.message).catch(() => {});
+  console.log(`✅ Event saved: ${localDbId} — "${title}" (Outlook: ${outlookStatus})`);
+  // dbId: the local row id, so the frontend can offer Cmd+Z undo
+  // (DELETE /api/outlook/events/:dbId) for a fresh booking.
+  return { status: 201, body: {
+    ok: true, dbId: localDbId, sploseQueued,
+    outlookId, savedToOutlook: outlookStatus === 'synced', outlookStatus,
+  } };
+}
+
+/**
+ * PATCH /api/events/:dbId/travel
+ * The session's own answer to where the therapist is before it and where they
+ * go after it (custom_metadata.travel). Portal-only: travel legs never reach
+ * Splose or Outlook. Body: { before: spec|null, after: spec|null } where spec
+ * is { kind:'base', id } or { kind:'address', address, suburb?, label? }.
+ */
+// Optional route facts a Smart Booking leg carries with its destination
+// (Return Home / Go Somewhere Else): the routed minutes and metres, where the
+// destination was picked (purpose), and its Google place. All optional; bad
+// values are dropped, never stored.
+function cleanTravelFacts(v, out) {
+  const num = (x, max) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= max ? Math.round(x) : null);
+  const travelMin = num(v.travelMin, 24 * 60);
+  if (travelMin !== null) out.travelMin = travelMin;
+  const distanceMeters = num(v.distanceMeters, 2000000);
+  if (distanceMeters !== null) out.distanceMeters = distanceMeters;
+  if (v.purpose === 'home' || v.purpose === 'elsewhere') out.purpose = v.purpose;
+  if (typeof v.placeId === 'string' && /^[A-Za-z0-9_-]{1,300}$/.test(v.placeId)) out.placeId = v.placeId;
+  if (typeof v.destinationId === 'string' && /^[0-9a-f-]{36}$/i.test(v.destinationId)) out.destinationId = v.destinationId;
+  const lat = Number(v.lat), lng = Number(v.lng);
+  if (v.lat != null && v.lng != null && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+    out.lat = lat; out.lng = lng;
+  }
+  if (typeof v.routedAt === 'string' && Number.isFinite(Date.parse(v.routedAt))) out.routedAt = new Date(Date.parse(v.routedAt)).toISOString();
+  return out;
+}
+function cleanTravelSpec(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v !== 'object') return undefined;
+  if (v.kind === 'base') {
+    if (typeof v.id !== 'string' || !v.id || v.id.length > 64) return undefined;
+    return cleanTravelFacts(v, { kind: 'base', id: v.id });
+  }
+  if (v.kind === 'address') {
+    const address = typeof v.address === 'string' ? v.address.trim().slice(0, 200) : '';
+    if (!address) return undefined;
+    const out = { kind: 'address', address };
+    if (typeof v.suburb === 'string' && v.suburb.trim()) out.suburb = v.suburb.trim().slice(0, 80);
+    if (typeof v.label  === 'string' && v.label.trim())  out.label  = v.label.trim().slice(0, 80);
+    return cleanTravelFacts(v, out);
+  }
+  return undefined;
+}
+/* A travel leg the therapist dragged: minutes from where the system placed it
+   (arrival legs: from the event's start; the leg home: from its end). The
+   leg itself — who, from where, to where, how long — is still computed. */
+function cleanTravelOffset(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v !== 'number' || !Number.isInteger(v) || Math.abs(v) > 12 * 60) return undefined;
+  return v;
+}
+/**
+ * Whose calendar an event is on, and may this caller change it?
+ * (Owner decision 6 Dec 2026, audit OWNERCAL-6.) The event's own calendar,
+ * or an owner/admin of the SAME practice — the rule cancel/reinstate
+ * (event-cancel-routes) and repeat (series-routes) already use. Therapists
+ * and contractors stay own-only.
+ *
+ * Returns { userId, forOther }: the calendar each route then scopes its own
+ * queries to (`... AND user_id = scope.userId`), so a caller who may not
+ * touch the row still gets the route's ordinary 404. Only an owner/admin
+ * costs an extra lookup; for anyone else, and for an owner/admin on their
+ * own row, another practice's row or a row that does not exist, the scope is
+ * the caller's own calendar — exactly the own-only behaviour from before.
+ * Deleted rows are included: each route keeps its own is_deleted rule, and
+ * undo needs the tombstone.
+ *
+ * Every change made on someone else's calendar is audit-logged with the
+ * actor and forUser (auditForOther below), as a cancel is. Anything the
+ * calendar itself does — sync settings, Splose queue, Outlook token — stays
+ * the calendar owner's (scope.userId), never the actor's.
+ */
+const EVENT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function eventCalendarScope(req, dbId) {
+  const own = { userId: String(req.session.userId), forOther: false };
+  if (!req.user || !['owner', 'admin'].includes(req.user.role) || !req.user.organisation_id) return own;
+  if (!EVENT_UUID_RE.test(String(dbId || ''))) return own;
+  const { rows: [ev] } = await db.pool.query(
+    `SELECT e.user_id, u.organisation_id AS owner_org
+       FROM events e JOIN users u ON u.id = e.user_id
+      WHERE e.id = $1`, [dbId]);
+  if (!ev || String(ev.user_id) === String(req.session.userId)) return own;
+  if (String(ev.owner_org) !== String(req.user.organisation_id)) return own;
+  return { userId: String(ev.user_id), forOther: true };
+}
+/**
+ * Every :dbId on the calendar edit routes is an events.id (UUID). Anything
+ * else cannot be an event, so it is a 404 "Event not found" before any query
+ * runs — never a 500 carrying Postgres's "invalid input syntax" text
+ * (OWNERCAL-R1-1). Runs after requireAuth, so a signed-out caller still gets
+ * the 401.
+ */
+function requireEventUuid(req, res, next) {
+  if (!EVENT_UUID_RE.test(String(req.params.dbId || ''))) return res.status(404).json({ error: 'Event not found' });
+  next();
+}
+/**
+ * Audit a change made on another person's calendar (identifiers only). As
+ * cancel does: the change is already saved, so a failed audit write is
+ * logged loudly rather than turning a saved change into a 500.
+ */
+async function auditForOther(req, scope, action, dbId, metadata = {}) {
+  if (!scope || !scope.forOther) return;
+  await db.logAuditEvent({
+    actorUserId: req.session.userId, organisationId: req.user && req.user.organisation_id || null,
+    action, targetType: 'event', targetId: String(dbId), ipAddress: req.ip,
+    metadata: { forUser: scope.userId, ...metadata },
+  }).catch(err => console.error(`⚠️  Audit ${action} for ${dbId} failed:`, err.message));
+}
+
+router.patch('/api/events/:dbId/travel', requireAuth, requireEventUuid, async (req, res) => {
+  try {
+    if (req.user.role === 'read_only' || req.user.role === 'pre_employee') {
+      return res.status(403).json({ error: 'Your account cannot change bookings' });
     }
-    res.status(500).json({ error: 'Failed to create Outlook event', details: err.message });
+    // Only the fields the body names change: a leg's moved time
+    // (beforeOffsetMin / afterOffsetMin) survives a where-from/where-to edit
+    // and vice versa.
+    const body = req.body || {};
+    const before = 'before' in body ? cleanTravelSpec(body.before) : null;
+    const after  = 'after'  in body ? cleanTravelSpec(body.after)  : null;
+    if (before === undefined || after === undefined) {
+      return res.status(400).json({ error: 'before/after must be null, { kind: "base", id } or { kind: "address", address }' });
+    }
+    const beforeOffset = 'beforeOffsetMin' in body ? cleanTravelOffset(body.beforeOffsetMin) : null;
+    const afterOffset  = 'afterOffsetMin'  in body ? cleanTravelOffset(body.afterOffsetMin)  : null;
+    if (beforeOffset === undefined || afterOffset === undefined) {
+      return res.status(400).json({ error: 'beforeOffsetMin/afterOffsetMin must be null or whole minutes within ±12 hours' });
+    }
+    // What happens between this session and the next: go straight there, or
+    // home in between. null = automatic (home when there is time).
+    const next = 'next' in body ? (body.next === null ? null : (body.next === 'direct' || body.next === 'home' ? body.next : undefined)) : null;
+    if (next === undefined) return res.status(400).json({ error: 'next must be null, "direct" or "home"' });
+    // Where a desk-work block happens (28 Oct 2026): at home, where the
+    // therapist already is, or null = automatic (home when there is time).
+    const desk = 'desk' in body ? (body.desk === null ? null : (body.desk === 'home' || body.desk === 'here' ? body.desk : undefined)) : null;
+    if (desk === undefined) return res.status(400).json({ error: 'desk must be null, "home" or "here"' });
+    // Not driving this leg (29 Oct 2026): true, or null to drive it again.
+    const flag = (k) => (k in body ? (body[k] === null ? null : (body[k] === true ? true : undefined)) : null);
+    const noDriveBefore = flag('noDriveBefore'), noDriveAfter = flag('noDriveAfter');
+    if (noDriveBefore === undefined || noDriveAfter === undefined) return res.status(400).json({ error: 'noDriveBefore/noDriveAfter must be true or null' });
+    // Online session (29 Nov 2026): the drive may still happen (a café for a video
+    // call), but its travel is never billed. true, or null for face to face.
+    const online = flag('online');
+    if (online === undefined) return res.status(400).json({ error: 'online must be true or null' });
+    const travel = {}, replaced = [];
+    if ('before' in body) { replaced.push('before'); if (before) travel.before = before; }
+    if ('after'  in body) { replaced.push('after');  if (after)  travel.after  = after; }
+    if ('beforeOffsetMin' in body) { replaced.push('beforeOffsetMin'); if (beforeOffset !== null) travel.beforeOffsetMin = beforeOffset; }
+    if ('afterOffsetMin'  in body) { replaced.push('afterOffsetMin');  if (afterOffset  !== null) travel.afterOffsetMin  = afterOffset; }
+    if ('next' in body) { replaced.push('next'); if (next) travel.next = next; }
+    if ('desk' in body) { replaced.push('desk'); if (desk) travel.desk = desk; }
+    if ('noDriveBefore' in body) { replaced.push('noDriveBefore'); if (noDriveBefore) travel.noDriveBefore = true; }
+    if ('noDriveAfter'  in body) { replaced.push('noDriveAfter');  if (noDriveAfter)  travel.noDriveAfter  = true; }
+    if ('online' in body) { replaced.push('online'); if (online) travel.online = true; }
+    const scope = await eventCalendarScope(req, req.params.dbId);
+    const r = await db.pool.query(
+      `UPDATE events
+          SET custom_metadata = COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('travel',
+                (COALESCE(custom_metadata->'travel', '{}'::jsonb) - $4::text[]) || $3::jsonb),
+              updated_at = NOW()
+        WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)
+        RETURNING id, custom_metadata`,
+      [req.params.dbId, scope.userId, JSON.stringify(travel), replaced]
+    );
+    if (!r.rows.length) return res.status(404).json({ error: 'Event not found' });
+    await auditForOther(req, scope, 'calendar.event_travel_changed', req.params.dbId, { fields: replaced });
+    res.json({ ok: true, travel: (r.rows[0].custom_metadata || {}).travel || {} });
+  } catch (err) {
+    console.error('Event travel plan error:', err.message);
+    res.status(500).json({ error: 'Could not save the travel plan' });
+  }
+});
+
+/**
+ * PATCH /api/events/:dbId/notes   { notes: "<html from the side panel's notes editor>" }
+ * The side panel's notes (19 Nov 2026). They used to live only in the
+ * browser's localStorage under the tile's per-load id, so they vanished on
+ * every reload. Stored on the event (custom_metadata.notes), portal-only —
+ * never sent to Outlook or Splose. Cleaned to the editor's own formatting
+ * (rich-notes.js) before storing. Own events, or an owner/admin of the same
+ * practice (OWNERCAL-6, audited); read-only refused.
+ */
+router.patch('/api/events/:dbId/notes', requireAuth, requireEventUuid, async (req, res) => {
+  try {
+    if (req.user.role === 'read_only' || req.user.role === 'pre_employee') {
+      return res.status(403).json({ error: 'Your account cannot change bookings' });
+    }
+    const raw = req.body && req.body.notes;
+    if (raw !== null && typeof raw !== 'string') return res.status(400).json({ error: 'notes must be text' });
+    const { sanitizeNotesHtml, textLength, MAX_LEN } = require('./rich-notes');
+    if (typeof raw === 'string' && raw.length > MAX_LEN * 2) return res.status(400).json({ error: 'Notes are too long' });
+    const html = sanitizeNotesHtml(raw || '');
+    // Refused, never truncated (a cut garbled the end and still said "Saved").
+    if (html.length > MAX_LEN) return res.status(400).json({ error: `Notes are too long — keep them under ${MAX_LEN.toLocaleString('en-AU')} characters`, code: 'too_long' });
+    const empty = !textLength(html);
+    const scope = await eventCalendarScope(req, req.params.dbId);
+    const r = await db.pool.query(
+      `UPDATE events
+          SET custom_metadata = CASE WHEN $3::boolean
+                THEN COALESCE(custom_metadata, '{}'::jsonb) - 'notes'
+                ELSE COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('notes', jsonb_build_object('html', $4::text, 'updatedAt', NOW(), 'updatedBy', $5::text))
+              END,
+              updated_at = NOW()
+        WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)
+        RETURNING id`,
+      [req.params.dbId, scope.userId, empty, html, String(req.session.userId)]
+    );
+    if (!r.rows.length) return res.status(404).json({ error: 'Event not found' });
+    await auditForOther(req, scope, 'calendar.event_notes_changed', req.params.dbId, { cleared: empty });
+    res.json({ ok: true, notes: empty ? null : { html } });
+  } catch (err) {
+    console.error('Event notes save error:', err.message);
+    res.status(500).json({ error: 'Could not save the notes' });
+  }
+});
+
+/**
+ * PATCH /api/events/:dbId/categories   { categories: ["Case management", …] }
+ * Right-click › Categorise (owner, 7 Dec 2026), as in Outlook: the event's
+ * categories set its colour on the calendar and its row in the legend. Only
+ * the categories change — never the booking type, so billing is unaffected.
+ * Saved on the event; mirrored to the Outlook copy when it has one and
+ * portal → Outlook sync allows it (best effort, as the location write-back).
+ * Own events, or an owner/admin of the same practice; read-only refused.
+ */
+router.patch('/api/events/:dbId/categories', requireAuth, requireEventUuid, async (req, res) => {
+  try {
+    if (req.user.role === 'read_only' || req.user.role === 'pre_employee') {
+      return res.status(403).json({ error: 'Your account cannot change bookings' });
+    }
+    const raw = req.body && req.body.categories;
+    if (!Array.isArray(raw) || raw.length > 10 || raw.some(c => typeof c !== 'string')) {
+      return res.status(400).json({ error: 'categories must be a list of up to 10 names' });
+    }
+    const seen = new Set();
+    const categories = [];
+    for (const c of raw) {
+      const name = c.replace(/\s+/g, ' ').trim();
+      if (!name) continue;
+      if (name.length > 60) return res.status(400).json({ error: 'A category name is at most 60 characters' });
+      if (seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      categories.push(name);
+    }
+    const scope = await eventCalendarScope(req, req.params.dbId);
+    const r = await db.pool.query(
+      `UPDATE events SET categories = $3::text[], updated_at = NOW()
+        WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)
+        RETURNING outlook_id`,
+      [req.params.dbId, scope.userId, categories]
+    );
+    if (!r.rows.length) return res.status(404).json({ error: 'Event not found' });
+    await auditForOther(req, scope, 'calendar.event_categories_changed', req.params.dbId, { count: categories.length });
+
+    const outlookId = r.rows[0].outlook_id;
+    let savedToOutlook = false;
+    if (outlookId) {
+      try {
+        const prefs = await require('./sync-preferences').effectiveOrNull(db, scope.userId);
+        if (require('./sync-preferences').allowsLinked(prefs, 'portal_to_outlook')) {
+          const user = await db.getUser(scope.userId);
+          const accessToken = await getValidAccessToken(user);
+          await outlookApi.updateOutlookEvent(accessToken, outlookId, { categories });
+          savedToOutlook = true;
+        }
+      } catch (mirrorErr) {
+        console.warn(`🏷️  Categories saved; Outlook mirror skipped: ${mirrorErr.message}`);
+      }
+    }
+    res.json({ ok: true, categories, savedToOutlook });
+  } catch (err) {
+    if (err && err.status === 404) return res.status(404).json({ error: 'Event not found' });
+    if (err && err.status === 403) return res.status(403).json({ error: 'Not allowed' });
+    console.error('Event categories save error:', err.message);
+    res.status(500).json({ error: 'Could not save the categories' });
   }
 });
 
@@ -2364,7 +2844,7 @@ router.post('/api/outlook/events', requireAuth, async (req, res) => {
  *
  * Body: { location, lat?, lng? }
  */
-router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res) => {
+router.patch('/api/outlook/events/:dbId/location', requireAuth, requireEventUuid, async (req, res) => {
   try {
     const { dbId } = req.params;
     const { location, lat, lng } = req.body;
@@ -2373,15 +2853,24 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
       return res.status(400).json({ error: 'location is required' });
     }
 
-    // Persist to local DB first (sets is_manual_location_override = TRUE)
-    await db.updateEventManualLocation(dbId, { address: location, lat: lat || null, lng: lng || null });
-
-    // Look up the Outlook event ID
+    // Ownership BEFORE the write (10 Oct 2026): the address used to be saved
+    // first, so a 404 for someone else's event came after their row already
+    // carried the new address and the override that stops Outlook repairing it.
+    // Own calendar, or an owner/admin of the same practice (OWNERCAL-6).
+    const scope = await eventCalendarScope(req, dbId);
     const ev = await db.pool.query(
       'SELECT outlook_id FROM events WHERE id = $1 AND user_id = $2',
-      [dbId, req.session.userId]
+      [dbId, scope.userId]
     );
     if (!ev.rows.length) return res.status(404).json({ error: 'Event not found' });
+
+    // Persist to local DB (sets is_manual_location_override = TRUE)
+    await db.updateEventManualLocation(dbId, { address: location, lat: lat || null, lng: lng || null });
+    // A zone picked at booking was for the old address; billing re-reads the new one.
+    await require('./billing/session-mmm-store').clearBookingZone(db.pool, { eventId: dbId, userId: scope.userId })
+      .catch(e => console.warn('⚠️  Session MMM zone not cleared (non-fatal):', e.message));
+    // Identifiers only — the address itself is not copied into the audit log.
+    await auditForOther(req, scope, 'calendar.event_location_changed', dbId);
 
     const outlookId = ev.rows[0].outlook_id;
     if (!outlookId) {
@@ -2390,9 +2879,26 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
       return res.json({ ok: true, savedToDb: true, savedToOutlook: false, reason: 'no_outlook_id' });
     }
 
-    const user = await db.getUser(req.session.userId);
-    const accessToken = await getValidAccessToken(user);
-    await outlookApi.updateOutlookEvent(accessToken, outlookId, { location });
+    // Sync settings (081): portal → Outlook switched off or manual-only.
+    const locPrefs = await require('./sync-preferences').effectiveOrNull(db, scope.userId);
+    if (!require('./sync-preferences').allowsLinked(locPrefs, 'portal_to_outlook')) {
+      return res.json({ ok: true, savedToDb: true, savedToOutlook: false, reason: 'sync_held' });
+    }
+
+    // The location is saved; Outlook is a best-effort mirror — through the
+    // calendar owner's own token (the row lives in their mailbox).
+    try {
+      const user = await db.getUser(scope.userId);
+      const accessToken = await getValidAccessToken(user);
+      await outlookApi.updateOutlookEvent(accessToken, outlookId, { location });
+    } catch (mirrorErr) {
+      console.warn(`📍 Location saved; Outlook mirror skipped: ${mirrorErr.message}`);
+      await db.pool.query(
+        `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'updated', 'app', 'outlook', 'failed', $2)`,
+        [dbId, mirrorErr.message]
+      ).catch(() => {});
+      return res.json({ ok: true, savedToDb: true, savedToOutlook: false, reason: 'outlook_unavailable' });
+    }
 
     // Log successful write-back
     await db.pool.query(
@@ -2423,7 +2929,7 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
         actionPayload: { action: 'reconnect_outlook' },
       }).catch(() => {});
     }
-    res.status(500).json({ error: 'Failed to update Outlook location', details: err.message });
+    res.status(500).json({ error: 'Failed to update Outlook location' });
   }
 });
 
@@ -2438,75 +2944,45 @@ router.patch('/api/outlook/events/:dbId/location', requireAuth, async (req, res)
  * marked sync_status='pending', a sync_log row + notification record the
  * failure, and the next delta sync / retry reconciles the mirror.
  *
+ * LOCAL-FIRST (29 Sep 2026): an event with no Outlook copy, or a server with
+ * Outlook write-back switched off, is still edited in the portal — the
+ * calendar works without Outlook. Only the mirror step is skipped.
+ *
+ * Own calendar, or an owner/admin of the same practice (OWNERCAL-6): the
+ * change is made on the owner's calendar (their sync settings, Splose queue
+ * and Outlook) and audited with the actor and forUser.
+ *
  * Body: { title?, startTime?, endTime?, location? }
  */
-router.patch('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
+router.patch('/api/outlook/events/:dbId', requireAuth, requireEventUuid, async (req, res) => {
   try {
     const { dbId } = req.params;
     const { title, startTime, endTime, location } = req.body;
 
+    const scope = await eventCalendarScope(req, dbId);
     const ev = await db.pool.query(
       'SELECT outlook_id FROM events WHERE id = $1 AND user_id = $2',
-      [dbId, req.session.userId]
+      [dbId, scope.userId]
     );
     if (!ev.rows.length) return res.status(404).json({ error: 'Event not found' });
 
-    const outlookId = ev.rows[0].outlook_id;
-    if (!outlookId) {
-      return res.status(400).json({ error: 'This event has no Outlook ID — push it to Outlook first' });
-    }
-
-    // Staged-rollout gate (unchanged semantics): when Outlook write-back is
-    // disabled the route makes NO change at all — local edits that can never
-    // reach Outlook would silently diverge from the mirror.
-    const flags = require('./feature-flags');
-    if (!flags.isOutlookWriteEnabled()) {
-      handleFeatureDisabled(flags.featureDisabledError('ENABLE_OUTLOOK_WRITE', 'Outlook write-back'), res);
-      return;
-    }
-
-    // 1. Persist the local change FIRST — it must survive an Outlook failure.
-    await db.updateEvent(dbId, { title, startTime, endTime, location, lastModifiedBy: 'app' });
-
-    // 2. Propagate to Outlook (partial update — only defined fields are sent).
-    try {
-      const user = await db.getUser(req.session.userId);
-      const accessToken = await getValidAccessToken(user);
-      await outlookApi.updateOutlookEvent(accessToken, outlookId, { title, startTime, endTime, location });
-    } catch (outlookErr) {
-      // Graceful degradation: local change persists; record the sync failure.
-      console.error('Outlook update failed (local change kept):', outlookErr.response?.data || outlookErr.message);
-      await db.updateEvent(dbId, { syncStatus: 'pending' }).catch(() => {});
-      await db.pool.query(
-        `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'updated', 'app', 'outlook', 'failed', $2)`,
-        [dbId, outlookErr.message]
-      ).catch(() => {});
-      const userId = req.user?.id || req.session?.userId;
-      if (userId) {
-        storeNotificationLazy(userId, {
-          type: 'outlook_writeback_failed',
-          title: 'Outlook event update failed',
-          message: `Could not sync appointment changes to Outlook: ${outlookErr.message}. Your local changes are saved and will be reconciled.`,
-          severity: 'error',
-          relatedEntity: 'integration',
-          actionPayload: { action: 'reconnect_outlook' },
-        }).catch(() => {});
-      }
-      return res.json({ ok: true, outlookId, savedToDb: true, savedToOutlook: false, syncError: outlookErr.message });
-    }
-
-    await db.updateEvent(dbId, { syncStatus: 'synced' }).catch(() => {});
-    await db.pool.query(
-      `INSERT INTO sync_log (event_id, action, source, target, status) VALUES ($1, 'updated', 'app', 'outlook', 'success')`,
-      [dbId]
-    ).catch(() => {});
-
-    console.log(`✏️ Outlook event updated: ${outlookId}`);
-    res.json({ ok: true, outlookId, savedToDb: true, savedToOutlook: true });
+    // The save itself (local-first write, Splose queue, Outlook mirror) lives
+    // in event-move.js so the phone's move takes exactly the same road.
+    const r = await require('./event-move').moveEvent({
+      userId: scope.userId, actorId: req.session.userId, dbId,
+      outlookId: ev.rows[0].outlook_id, fields: { title, startTime, endTime, location },
+    });
+    await auditForOther(req, scope, 'calendar.event_updated', dbId, {
+      fields: ['title', 'startTime', 'endTime', 'location'].filter(k => req.body[k] !== undefined),
+    });
+    // Same response the portal has always had.
+    const { splose, ...body } = r;
+    if (body.outlookStatus === 'failed' || body.outlookStatus === 'saved') delete body.outlookStatus;
+    res.json(body);
   } catch (err) {
     if (handleFeatureDisabled(err, res)) return;
     console.error('Outlook update error:', err.response?.data || err.message);
-    res.status(500).json({ error: 'Failed to update Outlook event', details: err.message });
+    res.status(500).json({ error: 'Failed to update Outlook event' });
   }
 });
 
@@ -2524,18 +3000,52 @@ router.patch('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
  * travel-block cascade) without touching the DB or Graph. The frontend uses
  * this to render an accurate confirmation message before deleting.
  */
-router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
+router.delete('/api/outlook/events/:dbId', requireAuth, requireEventUuid, async (req, res) => {
   try {
-    const { dbId } = req.params;
-    const dryRun = req.query.dryRun === '1' || req.query.dryRun === 'true';
+    // Own calendar, or an owner/admin of the same practice (OWNERCAL-6).
+    const scope = await eventCalendarScope(req, req.params.dbId);
+    const r = await deleteEventCore(req, req.params.dbId, {
+      calendarUserId: scope.userId,
+      dryRun: req.query.dryRun === '1' || req.query.dryRun === 'true',
+      // ?cascade=0 — a "Swap type" replacement (25 Nov 2026): the new booking
+      // sits in the very same slot, so the travel around it still serves it.
+      noCascade: req.query.cascade === '0' || req.query.cascade === 'false',
+      reasonId: req.body && req.body.reasonId,
+    });
+    res.status(r.status).json(r.body);
+  } catch (err) {
+    console.error('Outlook delete error:', err.response?.data || err.message);
+    res.status(500).json({ error: 'Failed to delete event' });
+  }
+});
 
+/**
+ * Remove one of the caller's events (the DELETE route above, and the phone's
+ * rebook — mobile-event-edit.js). The DELETE route may pass calendarUserId:
+ * an event on a calendar the caller manages, already checked by
+ * eventCalendarScope (OWNERCAL-6); the actor stays the signed-in user.
+ * Same order as ever: Splose cancel queued, Outlook copies removed
+ * best-effort, local soft-delete, audit.
+ * Returns { status, body }; throws only for an unexpected failure.
+ */
+async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, reasonId = null, calendarUserId = null } = {}) {
+  {
+    // Whose calendar the row is on. Only the DELETE route passes another
+    // person's id, after eventCalendarScope; every other caller (the phone's
+    // rebook) removes the signed-in user's own row.
+    const calUserId = calendarUserId || req.session.userId;
+    const actorId = req.session.userId;
+    // An already soft-deleted row is gone: a second DELETE (owner then admin,
+    // or a double click) is a 404 with no second audit row (OWNERCAL-D1-2).
     const ev = await db.pool.query(
-      'SELECT outlook_id, title, start_time, end_time FROM events WHERE id = $1 AND user_id = $2',
-      [dbId, req.session.userId]
+      `SELECT outlook_id, title, start_time, end_time, splose_id, user_id FROM events
+        WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)`,
+      [dbId, calUserId]
     );
-    if (!ev.rows.length) return res.status(404).json({ error: 'Event not found' });
+    if (!ev.rows.length) return { status: 404, body: { error: 'Event not found' } };
 
     const { outlook_id: outlookId, title, start_time: startTime, end_time: endTime } = ev.rows[0];
+    const sploseLinkedId = ev.rows[0].splose_id;
 
     // ── Collect the travel-block cascade ────────────────────────────────────
     // Candidates: every surviving event for this user explicitly linked to the
@@ -2543,8 +3053,8 @@ router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
     // rule needs the neighbouring non-travel events too). Selection itself is
     // pure — see travel-cascade.js.
     let cascade = [];
-    try {
-      const params = [req.session.userId, dbId];
+    if (!noCascade) try {
+      const params = [calUserId, dbId];
       let windowSql = '';
       if (startTime && endTime) {
         windowSql = `OR (start_time >= $3::timestamptz - interval '1 day'
@@ -2574,35 +3084,59 @@ router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
     const travelBlockTitles = cascade.map((b) => b.title);
 
     if (dryRun) {
-      return res.json({
+      return { status: 200, body: {
         ok: true, dryRun: true, title,
         deleted: 0,
         travelBlocksDeleted: cascade.length,
         travelBlockIds, travelBlockTitles,
-      });
+      } };
     }
+
+    // Draft-and-publish (058): cancelling a Splose-linked appointment queues a
+    // Splose cancellation (reason chosen at review); a pending create that
+    // never reached Splose is simply discarded. The local soft-delete below
+    // still happens, so the queue row survives via the events FK (soft delete).
+    // Sync settings (081): a direction switched off leaves the other side as it is.
+    const delPrefs = await require('./sync-preferences').effectiveOrNull(db, calUserId);
+    if (flagsDraft().isSploseDraftSyncEnabled()
+        && require('./sync-preferences').allowsLinked(delPrefs, 'portal_to_splose', { manual: true })) {
+      try {
+        const live = await db.pool.query(
+          `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','failed')
+             AND COALESCE(payload->>'target', '') <> 'activity' LIMIT 1`, [dbId]);
+        if (sploseLinkedId || live.rows.length) {
+          const qrow = await draftSync.enqueueChange(db, {
+            userId: calUserId, createdBy: actorId, eventId: dbId, action: 'cancel',
+            payload: { reasonId: reasonId ? Number(reasonId) : null, summary: title,
+                       start: startTime ? new Date(startTime).toISOString() : null, end: endTime ? new Date(endTime).toISOString() : null },
+          });
+          if (qrow) require('./splose-sync-routes').notifyQueued(calUserId);
+        }
+      } catch (qErr) { console.warn('⚠️  Splose draft queue (cancel) failed (non-fatal):', qErr.message); }
+    }
+    // A report or non-face-to-face block's Splose support activities go with it.
+    try { await require('./splose-activity-sync').queueEventDeleted(db, dbId, req.session.userId); }
+    catch (qErr) { console.warn('⚠️  Splose activity queue (cancel) failed (non-fatal):', qErr.message); }
 
     // ── Best-effort Graph deletes (event + cascaded travel blocks) ──────────
     let deletedFromOutlook = false;
+    // What happened to the main event's Outlook copy: not_linked | not_connected
+    // | deleted | disabled | failed.
+    let outlookStatus = outlookId ? 'not_connected' : 'not_linked';
     const outlookTargets = [
       ...(outlookId ? [{ outlookId, title, isMain: true }] : []),
       ...cascade.filter((b) => b.outlook_id).map((b) => ({ outlookId: b.outlook_id, title: b.title, isMain: false })),
     ];
-    if (outlookTargets.length) {
+    if (outlookTargets.length && !require('./sync-preferences').allowsLinked(delPrefs, 'portal_to_outlook')) {
+      // Held: the Outlook copies stay; "Sync now" offers to remove them later.
+      outlookStatus = outlookId ? 'held' : outlookStatus;
+    } else if (outlookTargets.length) {
+      // Only the calendar owner's own token (10 Oct 2026), as the create path:
+      // the rows live in their mailbox, and another person's token can only
+      // miss (404) or act on that person's calendar instead.
       let accessToken = null;
       try {
-        const targetUser = await db.getUser(req.session.userId);
-        accessToken = await getValidAccessToken(targetUser).catch(async () => {
-          // Caller has no token — try org fallback (same as write path)
-          const orgId = targetUser?.organisation_id;
-          const fb = await db.pool.query(
-            `SELECT id FROM users WHERE access_token IS NOT NULL AND access_token != ''
-               AND is_active = true AND (organisation_id IS NOT DISTINCT FROM $1 OR $1 IS NULL)
-             ORDER BY created_at LIMIT 1`, [orgId]
-          );
-          if (!fb.rows.length) throw new Error('No connected Outlook account');
-          return getValidAccessToken(await db.getUser(fb.rows[0].id));
-        });
+        accessToken = await getValidAccessToken(await db.getUser(calUserId));
       } catch (tokenErr) {
         console.warn(`⚠️ Outlook delete skipped (non-fatal): ${tokenErr.message}`);
       }
@@ -2610,25 +3144,32 @@ router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
         for (const target of outlookTargets) {
           try {
             await outlookApi.deleteOutlookEvent(accessToken, target.outlookId);
-            if (target.isMain) deletedFromOutlook = true;
+            if (target.isMain) { deletedFromOutlook = true; outlookStatus = 'deleted'; }
             console.log(`🗑️ Deleted from Outlook: ${target.outlookId} — "${target.title}"`);
           } catch (outlookErr) {
             // Treat ALL Outlook errors as non-fatal for delete — the event may
             // already be gone (ErrorItemNotFound / 404) or the token may be
             // temporarily invalid. Always proceed with the local soft-delete
             // so the UI stays consistent.
+            if (target.isMain) outlookStatus = outlookErr.code === 'FEATURE_DISABLED' ? 'disabled' : 'failed';
             console.warn(`⚠️ Outlook delete skipped (non-fatal): ${outlookErr.message}`);
           }
         }
       }
     }
 
-    // Soft-delete locally — this is the authoritative action
-    await db.pool.query(`
+    // Soft-delete locally — this is the authoritative action. Guarded so of
+    // two concurrent deletes only one tombstones the row and audits; the other
+    // is a 404 (OWNERCAL-D1-2).
+    const tomb = await db.pool.query(`
       UPDATE events
       SET is_deleted = TRUE, deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1 AND user_id = $2
-    `, [dbId, req.session.userId]);
+      WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)
+      RETURNING id
+    `, [dbId, calUserId]);
+    if (tomb && Array.isArray(tomb.rows) && tomb.rows.length === 0 && tomb.rowCount === 0) {
+      return { status: 404, body: { error: 'Event not found' } };
+    }
 
     // Soft-delete the cascaded travel blocks (user-scoped, same tombstone shape)
     if (travelBlockIds.length) {
@@ -2636,27 +3177,24 @@ router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
         UPDATE events
         SET is_deleted = TRUE, deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
         WHERE id = ANY($1) AND user_id = $2
-      `, [travelBlockIds, req.session.userId]);
+      `, [travelBlockIds, calUserId]);
     }
 
     // Audit (identifiers only — established pattern)
     await db.logAuditEvent({
-      actorUserId: req.session.userId, action: 'calendar.event_deleted',
+      actorUserId: actorId, action: 'calendar.event_deleted',
       targetType: 'event', targetId: dbId, ipAddress: req.ip,
-      metadata: { travelBlocksDeleted: travelBlockIds.length, travelBlockIds },
+      metadata: { forUser: calUserId, travelBlocksDeleted: travelBlockIds.length, travelBlockIds },
     }).catch(() => {});
 
-    res.json({
-      ok: true, deletedFromOutlook, title,
+    return { status: 200, body: {
+      ok: true, deletedFromOutlook, outlookStatus, title,
       deleted: 1,
       travelBlocksDeleted: travelBlockIds.length,
       travelBlockIds, travelBlockTitles,
-    });
-  } catch (err) {
-    console.error('Outlook delete error:', err.response?.data || err.message);
-    res.status(500).json({ error: 'Failed to delete event', details: err.message });
+    } };
   }
-});
+}
 
 /**
  * POST /api/outlook/events/:dbId/restore
@@ -2675,15 +3213,18 @@ router.delete('/api/outlook/events/:dbId', requireAuth, async (req, res) => {
  *
  * 404 — not the caller's event; 409 — the event is not deleted.
  */
-router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) => {
+router.post('/api/outlook/events/:dbId/restore', requireAuth, requireEventUuid, async (req, res) => {
   try {
     const { dbId } = req.params;
 
-    // Own-event check (same shape as the delete route)
+    // Own calendar, or an owner/admin of the same practice (OWNERCAL-6) —
+    // the delete route's rule, so an owner's delete can be undone.
+    const scope = await eventCalendarScope(req, dbId);
+    const calUserId = scope.userId;
     const ev = await db.pool.query(
       `SELECT id, outlook_id, title, start_time, end_time, location, categories, is_deleted
        FROM events WHERE id = $1 AND user_id = $2`,
-      [dbId, req.session.userId]
+      [dbId, calUserId]
     );
     if (!ev.rows.length) return res.status(404).json({ error: 'Event not found' });
     if (!ev.rows[0].is_deleted) {
@@ -2702,7 +3243,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
            FROM events
            WHERE id = ANY($1) AND user_id = $2
              AND event_type = 'travel' AND is_deleted = TRUE`,
-          [requestedIds, req.session.userId]
+          [requestedIds, calUserId]
         );
         travelRows = tb.rows || [];
       } catch (valErr) {
@@ -2719,7 +3260,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
       `UPDATE events
        SET is_deleted = FALSE, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
        WHERE id = ANY($1) AND user_id = $2`,
-      [restoreIds, req.session.userId]
+      [restoreIds, calUserId]
     );
 
     // ── Best-effort Graph re-creates for rows that HAD an Outlook event ─────
@@ -2730,24 +3271,20 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
       ...travelRows.filter((r) => r.outlook_id).map((r) => ({ ...r, dbRowId: r.id })),
     ];
     let outlookRecreated = 0, outlookPending = 0;
+    // not_linked | not_connected | synced | disabled | failed
+    let outlookStatus = graphTargets.length ? 'not_connected' : 'not_linked';
     if (graphTargets.length) {
+      // Only the calendar owner's own token (10 Oct 2026), as the create path:
+      // createOutlookEvent writes to whoever owns the token, and a copy in
+      // another person's mailbox comes back through their delta sync as a
+      // duplicate appointment on their calendar. No token → rows stay pending.
       let accessToken = null;
       try {
-        const targetUser = await db.getUser(req.session.userId);
-        accessToken = await getValidAccessToken(targetUser).catch(async () => {
-          // Caller has no token — try org fallback (same as the delete path)
-          const orgId = targetUser?.organisation_id;
-          const fb = await db.pool.query(
-            `SELECT id FROM users WHERE access_token IS NOT NULL AND access_token != ''
-               AND is_active = true AND (organisation_id IS NOT DISTINCT FROM $1 OR $1 IS NULL)
-             ORDER BY created_at LIMIT 1`, [orgId]
-          );
-          if (!fb.rows.length) throw new Error('No connected Outlook account');
-          return getValidAccessToken(await db.getUser(fb.rows[0].id));
-        });
+        accessToken = await getValidAccessToken(await db.getUser(calUserId));
       } catch (tokenErr) {
         console.warn(`⚠️ Outlook restore skipped (non-fatal): ${tokenErr.message}`);
       }
+      let disabled = false;
       for (const target of graphTargets) {
         let recreated = false;
         if (accessToken) {
@@ -2761,10 +3298,15 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
               appEventId: target.dbRowId,
               sploseId:   null,
             });
+            // Link through the same release-and-link transaction as a new
+            // booking: a delta tick that imported the re-created event in the
+            // gap would otherwise trip events_user_outlook_unique here and
+            // leave the row pointing at the deleted Graph event (10 Oct 2026).
+            // The row is the caller's — the SELECTs above are user-scoped.
+            await db.updateEventOutlookId(target.dbRowId, created.outlookId);
             await db.pool.query(
-              `UPDATE events SET outlook_id = $1, sync_status = 'synced', last_modified_by = 'app'
-               WHERE id = $2 AND user_id = $3`,
-              [created.outlookId, target.dbRowId, req.session.userId]
+              `UPDATE events SET last_modified_by = 'app' WHERE id = $1 AND user_id = $2`,
+              [target.dbRowId, calUserId]
             );
             await db.pool.query(
               `INSERT INTO sync_log (event_id, action, source, target, status) VALUES ($1, 'created', 'app', 'outlook', 'success')`,
@@ -2774,6 +3316,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
             recreated = true;
             console.log(`♻️ Restored to Outlook: ${created.outlookId} — "${target.title}"`);
           } catch (graphErr) {
+            if (graphErr.code === 'FEATURE_DISABLED') disabled = true;
             console.warn(`⚠️ Outlook re-create failed (non-fatal): ${graphErr.message}`);
             await db.pool.query(
               `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'created', 'app', 'outlook', 'failed', $2)`,
@@ -2786,10 +3329,11 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
           outlookPending += 1;
           await db.pool.query(
             `UPDATE events SET sync_status = 'pending' WHERE id = $1 AND user_id = $2`,
-            [target.dbRowId, req.session.userId]
+            [target.dbRowId, calUserId]
           ).catch(() => {});
         }
       }
+      if (accessToken) outlookStatus = !outlookPending ? 'synced' : (disabled ? 'disabled' : 'failed');
     }
 
     // Audit (identifiers + counts only — established pattern)
@@ -2797,6 +3341,7 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
       actorUserId: req.session.userId, action: 'calendar.event_restored',
       targetType: 'event', targetId: dbId, ipAddress: req.ip,
       metadata: {
+        forUser: calUserId,
         travelBlocksRestored: travelBlockIds.length, travelBlockIds,
         outlookRecreated, outlookPending,
       },
@@ -2805,11 +3350,11 @@ router.post('/api/outlook/events/:dbId/restore', requireAuth, async (req, res) =
     res.json({
       ok: true, restored: 1, title: ev.rows[0].title,
       travelBlocksRestored: travelBlockIds.length, travelBlockIds,
-      outlookRecreated, outlookPending,
+      outlookRecreated, outlookPending, outlookStatus,
     });
   } catch (err) {
     console.error('Outlook restore error:', err.response?.data || err.message);
-    res.status(500).json({ error: 'Failed to restore event', details: err.message });
+    res.status(500).json({ error: 'Failed to restore event' });
   }
 });
 
@@ -2911,3 +3456,7 @@ router.post('/api/outlook/travel-blocks', requireAuth, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.cleanTravelSpec = cleanTravelSpec;
+module.exports.getValidAccessToken = getValidAccessToken;
+module.exports.createBookingCore = createBookingCore;
+module.exports.deleteEventCore = deleteEventCore;

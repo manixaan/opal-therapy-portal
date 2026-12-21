@@ -1,0 +1,465 @@
+{
+  "format": "opal-induction-pack/1",
+  "slug": "writing-an-fca-report",
+  "workflow": {
+    "title": "Writing an FCA Report",
+    "category": "clinical",
+    "sequential": true,
+    "description": "How to build, write and send a functional capacity assessment report in the portal, with clear, sourced and honest content that links each support to a goal and to reasonable and necessary criteria. The induction includes five interactive walkthroughs, including a live tour of the FCA template.",
+    "sections": [
+      {
+        "title": "Why FCA reports matter",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: The purpose of an FCA report",
+            "body": "This walkthrough explains the purpose of an FCA, the five NDIS domains, and why an honest report the NDIS planner can trust is more useful than a dramatic one.\n\nYour progress is saved if you stop part-way.",
+            "minutes": 6,
+            "required": true,
+            "walkthrough_key": "fca-paint-the-picture"
+          }
+        ]
+      },
+      {
+        "title": "Gathering and presenting evidence",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: Gathering and presenting evidence",
+            "body": "Tailor the report to the disability, name every source and choose each assessment for a clear purpose, with practice exercises and a scenario on reporting an independent domain.",
+            "minutes": 8,
+            "required": true,
+            "walkthrough_key": "fca-evidence"
+          },
+          {
+            "type": "content",
+            "title": "Reference: evidence",
+            "body": "Refer to this summary while you write.\n\n**The five domains**\n- Mobility\n- Cognition\n- Communication\n- Self-care and domestic ADL\n- Social interaction\n\n**Only what relates to the disability.** If something has no functional implication, leave it out. Tailor the report to the participant.\n\n**Name every source.** Combine formal documentation, assessment results, reported information and functional observations (include these where possible).\n\n**Every assessment has a purpose.** Refer to each one by name throughout the report.\n\n**Where to find assessments:** the NDIS website (search for types of disability evidence), the Resource Hub, and sites such as Q Global.",
+            "minutes": 2,
+            "required": true
+          }
+        ]
+      },
+      {
+        "title": "Recommendations and risk",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: Linking recommendations to needs and goals",
+            "body": "Link every support to a need, to reasonable and necessary criteria and to a goal. State the risk of no support honestly, then identify the mistakes that weaken a report.",
+            "minutes": 7,
+            "required": true,
+            "walkthrough_key": "fca-recommendations"
+          }
+        ]
+      },
+      {
+        "title": "Building the report in the portal",
+        "items": [
+          {
+            "type": "task",
+            "title": "Live tour: Building an FCA in the portal",
+            "body": "The tour guides you through the live screens (Resource Hub › Templates › **Functional Capacity Assessment (FCA)** › Start a document), and you select each step yourself.",
+            "minutes": 5,
+            "required": true,
+            "walkthrough_key": "fca-template-tour"
+          },
+          {
+            "type": "task",
+            "title": "Walkthrough: Timing and supervisor review",
+            "body": "How long a report takes to write, when to send it, and why your first reports are reviewed by your clinical supervisor before they are sent.",
+            "minutes": 4,
+            "required": true,
+            "walkthrough_key": "fca-timing-review"
+          },
+          {
+            "type": "content",
+            "title": "Who to contact",
+            "body": "Contact IT for portal or template problems, and for further support with assessments and information.",
+            "minutes": 1,
+            "required": true
+          },
+          {
+            "type": "task",
+            "title": "Practical task: start a practice template",
+            "body": "In the portal, open the Resource Hub › Templates and select **Functional Capacity Assessment (FCA)**. Select **Start a document**. Do not use a real client without a specific reason.\n\nThen:\n\n- Download the template.\n- Decide which sections you would remove or add for a participant with a physical disability.\n- Note which assessments you would use and why.\n\nBring your notes to your next supervision session.",
+            "minutes": 5,
+            "required": true
+          }
+        ]
+      },
+      {
+        "title": "Knowledge check and sign-off",
+        "items": [
+          {
+            "type": "quiz",
+            "title": "Knowledge check",
+            "body": "Seven questions covering the whole induction. The pass mark is 80%, and you may retry.",
+            "minutes": 5,
+            "required": true,
+            "quiz": {
+              "passThreshold": 80,
+              "questions": [
+                {
+                  "question": "A participant has a physical disability and no cognitive or intellectual disability. Which domains will you most likely focus on?",
+                  "options": [
+                    "Cognition and communication",
+                    "Mobility, self-care and domestic ADL",
+                    "Social interaction only"
+                  ],
+                  "correctIndex": 1
+                },
+                {
+                  "question": "A participant is independent in communication. How should you report this?",
+                  "options": [
+                    "Leave communication out",
+                    "Describe difficulties that are not there",
+                    "Say they are independent, and highlight any weaknesses and support needs that remain"
+                  ],
+                  "correctIndex": 2
+                },
+                {
+                  "question": "You have found a piece of information with no functional impact on the disability. What should you do?",
+                  "options": [
+                    "Include it for completeness",
+                    "Put it in the appendix",
+                    "Leave it out"
+                  ],
+                  "correctIndex": 2
+                },
+                {
+                  "question": "How should you use an assessment in the report?",
+                  "options": [
+                    "Include it once at the end",
+                    "Name it and refer back to it throughout, where it has a clear purpose",
+                    "Use as many as possible"
+                  ],
+                  "correctIndex": 1
+                },
+                {
+                  "question": "How should each recommended support be written?",
+                  "options": [
+                    "Linked to a reasonable and necessary need and to a participant goal",
+                    "As a list of items with no explanation",
+                    "Linked to the most expensive option"
+                  ],
+                  "correctIndex": 0
+                },
+                {
+                  "question": "How do you write the risk of a support not being provided?",
+                  "options": [
+                    "Describe the worst case, even if the evidence does not support it",
+                    "Describe what could realistically happen, based on the evidence, as a potential outcome",
+                    "Leave it out to keep the report short"
+                  ],
+                  "correctIndex": 1
+                },
+                {
+                  "question": "It is your second FCA report. Your clinical supervisor is away and the deadline is close. What should you do?",
+                  "options": [
+                    "Send it, since deadlines come first",
+                    "Send it only if it is under 8 weeks",
+                    "Arrange the clinical supervisor review before it is sent"
+                  ],
+                  "correctIndex": 2
+                }
+              ]
+            }
+          },
+          {
+            "type": "acknowledgement",
+            "title": "FCA report sign-off",
+            "body": "Confirm that you have read this induction and understand how we write FCA reports.",
+            "minutes": 1,
+            "required": true,
+            "ack_statement": "I have read the induction on writing an FCA report. I will ensure my reports are accurate, sourced, consistent and limited to information related to the participant's disability. I will link each recommendation to a reasonable and necessary need and to a goal. I will not invent or exaggerate information. I will have my clinical supervisor review my reports before they are sent until my clinical supervisor confirms that I may submit them independently."
+          }
+        ]
+      }
+    ]
+  },
+  "walkthroughs": [
+    {
+      "key": "fca-paint-the-picture",
+      "title": "The purpose of an FCA report",
+      "description": "The purpose of an FCA, the five NDIS domains and honest reporting.",
+      "group": "fca-reports",
+      "minutes": 6,
+      "roles": ["owner", "admin", "therapist", "read_only"],
+      "thumb": "/assets/tutorials/writing-an-fca-report/domains.svg",
+      "steps": [
+        {
+          "type": "intro",
+          "title": "What an FCA report is for",
+          "body": "A functional capacity assessment (FCA) is one of the main reports an OT writes under the NDIS.\n\nYour role is to show the NDIS planner that the participant has an NDIS-recognised disability and that it reduces their independence. **This is why they need support.**"
+        },
+        {
+          "type": "screenshot",
+          "title": "The five NDIS domains",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/domains.svg", "alt": "The participant at the centre of five NDIS domains." },
+          "body": "The report looks at how the participant functions across the main NDIS domains:\n• Mobility\n• Cognition\n• Communication\n• Self-care and domestic ADL\n• Social interaction"
+        },
+        {
+          "type": "screenshot",
+          "title": "Describing daily life",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/planner-picture.svg", "alt": "A vague statement next to a sourced report built from named sources and functional observations." },
+          "body": "The NDIS planner will most likely never meet the participant. **Your report is all they have.**\n\nOur reports describe what the participant is like and what their day-to-day life involves. Use specific assessments and observations, and give really specific examples of how the participant functions.\n\nFor example, if they have difficulties with memory, do not just write “has memory difficulties”. Show how it affects their day-to-day life: “Their sister reports that they left the stove on twice in the past fortnight, so someone now stays with them while they cook.”\n\nIf a sentence could be about anyone, rewrite it so it could only be about this participant."
+        },
+        {
+          "type": "screenshot",
+          "title": "Honest reporting",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/honest.svg", "alt": "Where there are no difficulties, say so briefly; where there are, show the planner the issues; never invent, exaggerate or bury the planner in detail." },
+          "body": "**The information we provide is truthful.** Do not invent or exaggerate anything.\n\nIf the participant has no difficulties in a domain, simply say so. Keep that section to a sentence or two and move on.\n\nWhere they do have difficulties, include enough information for the NDIS planner to see the issues. Leave out anything that does not help them do that. If there is too much information, the planner will get lost in the report."
+        },
+        {
+          "type": "complete",
+          "title": "Summary: the purpose of an FCA report",
+          "body": "**Your FCA report should paint a picture of the participant’s day-to-day functioning: what they can do, where they need help, and what kind of help they need.** Anyone who reads it should come away understanding the participant.\n\nAcross the five NDIS domains, show how the participant’s disability affects their independence and why they need support. Use specific assessments, observations and examples, so the reader can picture this participant and not just anyone.\n\nKeep it truthful. Where there are no difficulties, say so briefly and move on. Where there are, include enough for the planner to see the issues without getting lost in the report.\n\nReturn to your induction to continue with the next module: gathering and presenting evidence."
+        }
+      ]
+    },
+    {
+      "key": "fca-evidence",
+      "title": "Gathering and presenting evidence",
+      "description": "Tailoring the report to the disability, naming sources and choosing assessments with a purpose.",
+      "group": "fca-reports",
+      "minutes": 8,
+      "roles": ["owner", "admin", "therapist", "read_only"],
+      "thumb": "/assets/tutorials/writing-an-fca-report/sources.svg",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "Include only what relates to the disability",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/tailor.svg", "alt": "A physical disability centres mobility and ADLs; a cognitive or intellectual disability may not affect mobility." },
+          "body": "Only include information that relates to the participant's disability and its functional impact. If something has no functional implication, leave it out.\n\nWith a **physical disability** you will most likely focus on mobility, self-care and domestic ADL. You would still state any impact on cognition, communication or social interaction, but this is unlikely unless there is also a neurodevelopmental or intellectual disability.\n\nWith a mainly **cognitive or intellectual disability**, mobility may not be affected, so do not spend long on it."
+        },
+        {
+          "type": "screenshot",
+          "title": "Name your sources",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/sources.svg", "alt": "Four sources feeding the report: formal documentation, assessment results, reported information, functional observations." },
+          "body": "Name the source of each piece of information. Combine:\n• Formal documentation\n• Assessment results\n• Reported information\n• Functional observations (include these where possible)"
+        },
+        {
+          "type": "screenshot",
+          "title": "Every assessment has a purpose",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/assessments.svg", "alt": "Match each assessment to a purpose, and where to find them." },
+          "body": "**Pick the assessments that will really show the NDIS what the participant’s support needs are.** This choice is important. Base it on the disability and on what you need to show the NDIS planner, and do not use an assessment without a purpose.\n\nIdeally, a report has two to three formal assessments. Do not include more than that.\n\nRefer to each assessment **by name** throughout the report.\n\nFor your first reports, your clinical supervisor will help you decide which assessments suit each participant."
+        },
+        {
+          "type": "page",
+          "title": "Where to find assessments",
+          "body": "Many standardised assessments can be used, depending on the disability.\n\nThe **NDIS website** lists the general assessments the NDIS typically expects to see. Open the [NDIS page on types of disability evidence](https://www.ndis.gov.au/applying/gathering-evidence/what-are-examples-disability-evidence).\n\nMany assessment PDFs are in the **Resource Hub**. Others are accessed through sites such as **Q Global**. All clinicians have access to Q Global.\n\n**Talk to your clinical supervisor about which assessments to use.** During your induction and training, you will go through assessments, including how to complete them and how to interpret the results."
+        },
+        {
+          "type": "complete",
+          "title": "Summary: gathering and presenting evidence",
+          "body": "**Everything in the report must relate back to the participant’s NDIS-recognised disability.** This is the most important thing the NDIS planner will be looking at.\n\nInclude only what relates to the disability, name every source and give every assessment a purpose.\n\nThe reference sheet in your induction summarises this. Return to your induction to continue with the next module: linking recommendations to needs and goals."
+        }
+      ]
+    },
+    {
+      "key": "fca-recommendations",
+      "title": "Linking recommendations to needs and goals",
+      "description": "Need, reasonable and necessary criteria and goals, the risk of no support, and mistakes to avoid.",
+      "group": "fca-reports",
+      "minutes": 7,
+      "roles": ["owner", "admin", "therapist", "read_only"],
+      "thumb": "/assets/tutorials/writing-an-fca-report/rec-chain.svg",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "Linking each recommendation",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/rec-chain.svg", "alt": "A support linked to its need, to reasonable and necessary, and to a goal, plus the risk if not provided." },
+          "body": "For each recommended support, show:\n• the need it responds to\n• why it is reasonable and necessary\n• the participant goal it relates to\n\n**When you explain why it is reasonable and necessary, show how the recommendation is evidence-based and why it is value for money.** For example, point to the assessment results or research behind it, and explain what it achieves that a cheaper option would not.\n\nYou can refer back to the [reasonable and necessary criteria on the NDIS website](https://www.ndis.gov.au/participants/creating-plan/understanding-plan-meeting/what-reasonable-and-necessary). The full NDIS guideline is on the same page.\n\nThe template provides the format for this. It takes more time, but it shows the NDIS planner that you have considered each recommendation carefully."
+        },
+        {
+          "type": "screenshot",
+          "title": "State the risk of no support",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/risk.svg", "alt": "Describe what could happen: evidence-based, realistic for this person and stated as a potential outcome." },
+          "body": "Also state what could happen if a recommended support is not provided. This does not say it will happen. It shows the **potential outcome**.\n\nDescribe what could realistically happen for this participant, based on the evidence you have gathered. Remember that the NDIS planner has never met them.\n\nIf you are unsure how to word a risk, discuss it with your clinical supervisor."
+        },
+        {
+          "type": "screenshot",
+          "title": "Mistakes to avoid",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/mistakes.svg", "alt": "Five mistakes to avoid in an FCA report." },
+          "body": "• Inconsistent information across the report\n• Repeating information, which makes a long report hard to read\n• Including information with no link to the disability\n• Using an assessment and then not referring back to it\n• Not naming where information came from\n\nKeep the report concise and to the point."
+        },
+        {
+          "type": "complete",
+          "title": "Summary: linking recommendations",
+          "body": "**Link each support to a need, to reasonable and necessary criteria and to a goal**, and state the risk of no support honestly.\n\nReturn to your induction to continue with the next module: building an FCA in the portal."
+        }
+      ]
+    },
+    {
+      "key": "fca-template-tour",
+      "title": "Building an FCA in the portal",
+      "description": "A live tour: Templates › Functional Capacity Assessment (FCA) › Start a document › Content.",
+      "group": "fca-reports",
+      "minutes": 5,
+      "roles": ["owner", "admin", "therapist", "read_only"],
+      "thumb": "/assets/tutorials/writing-an-fca-report/fca-catalogue.svg",
+      "start": { "tab": "resources" },
+      "steps": [
+        {
+          "type": "intro",
+          "title": "Overview: from template to download",
+          "body": "You will select each step yourself:\n\n**Resource Hub › Templates › Functional Capacity Assessment (FCA) › Start a document**\n\nThen select the client, edit the template in the portal and download it to your laptop."
+        },
+        {
+          "type": "action",
+          "title": "Open Templates",
+          "target": ".rh2-nav-btn[onclick*=\"'templates'\"]",
+          "route": { "tab": "resources" },
+          "advance": "click",
+          "pad": 4,
+          "rounded": "8px",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/fca-catalogue.svg", "alt": "The Templates screen with the FCA card highlighted." },
+          "body": "In the Resource Hub, select **Templates**."
+        },
+        {
+          "type": "action",
+          "title": "Start an FCA",
+          "route": {"tab": "resources", "open": "hub-templates"},
+          "target": "button[onclick*=\"startNew('fca')\"]",
+          "advance": "click",
+          "pad": 6,
+          "rounded": "10px",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/fca-catalogue.svg", "alt": "The FCA card's Start a document button." },
+          "body": "On the **Functional Capacity Assessment (FCA)** card, select **Start a document**."
+        },
+        {
+          "type": "highlight",
+          "title": "Find the client",
+          "route": {"tab": "resources", "open": "template-start:fca"},
+          "target": "#tpl-client-q",
+          "pad": 6,
+          "rounded": "10px",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/fca-dialog.svg", "alt": "The New FCA dialog with a participant search box." },
+          "body": "Enter the client's **name or NDIS number**, then select them from the list. The portal creates a pre-populated template."
+        },
+        {
+          "type": "action",
+          "title": "Create the document",
+          "target": "button[onclick*=\"confirmNew\"]",
+          "advance": "click",
+          "pad": 6,
+          "rounded": "10px",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/fca-dialog.svg", "alt": "The Create button in the New FCA dialog." },
+          "body": "Select **Create**."
+        },
+        {
+          "type": "action",
+          "title": "Open the Content step",
+          "target": "#tpl-step-content",
+          "advance": "click",
+          "pad": 4,
+          "rounded": "8px",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/fca-contents.svg", "alt": "The FCA editor's Content step." },
+          "body": "Select **Content** to see the report's sections."
+        },
+        {
+          "type": "highlight",
+          "title": "Add or remove sections",
+          "target": ".tpl-contents-card",
+          "pad": 6,
+          "rounded": "12px",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/fca-contents.svg", "alt": "Report contents: remove a section with its cross, reorder by dragging, add with + Add a section." },
+          "body": "Add or remove sections to suit the disability and your recommendations. The ✕ removes a section, and **+ Add a section** adds one. If a useful section is missing, add it."
+        },
+        {
+          "type": "highlight",
+          "title": "Download the document",
+          "target": "#tpl-dl-docx",
+          "pad": 6,
+          "rounded": "10px",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/fca-contents.svg", "alt": "The Download Word and Download PDF buttons." },
+          "body": "Edit the template in the portal, then **download it to your laptop**. You can keep editing the document after you download it."
+        },
+        {
+          "type": "complete",
+          "title": "Summary: building an FCA in the portal",
+          "body": "**Resource Hub › Templates › Functional Capacity Assessment (FCA) › Start a document**, then select the client, open **Content** and download the document.\n\nReturn to your induction to continue with the next module: timing and supervisor review."
+        }
+      ]
+    },
+    {
+      "key": "fca-timing-review",
+      "title": "Timing and supervisor review",
+      "description": "When to send a report, how long it takes to write, and why early reports are reviewed first.",
+      "group": "fca-reports",
+      "minutes": 4,
+      "roles": ["owner", "admin", "therapist", "read_only"],
+      "thumb": "/assets/tutorials/writing-an-fca-report/timeline.svg",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "Timing guidelines",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/timeline.svg", "alt": "Send within about 4 to 8 weeks of the assessment starting; allow about 5 to 10 hours to write." },
+          "body": "Aim to send reports within **4 to 8 weeks** of the start of the assessment. This is a guide. It depends on access to the client and how quickly assessments are completed. Working to it prevents reports from accumulating.\n\nIf there is a deadline, we honour it. Reports are prioritised accordingly.\n\nA report usually takes about **5 to 10 hours** to write, and more if it is complex. Early on it will take longer, and your clinical supervisor will help you decide how many hours to allow."
+        },
+        {
+          "type": "quiz",
+          "title": "Knowledge check: deadlines",
+          "quiz": {
+            "question": "A referrer has set a deadline earlier than the usual 4 to 8 weeks. What should happen?",
+            "options": ["We honour the deadline and prioritise the report", "The 4 to 8 week guide takes precedence", "The report waits until all assessments are perfect"],
+            "correctIndex": 0,
+            "explain": "If there is a deadline, we honour it. Reports are prioritised accordingly."
+          }
+        },
+        {
+          "type": "page",
+          "title": "Report standards",
+          "body": "Every FCA report must be:\n\n**accurate · sourced · consistent · limited to disability-related information · reviewed before sending**"
+        },
+        {
+          "type": "screenshot",
+          "title": "Clinical supervisor review",
+          "image": { "src": "/assets/tutorials/writing-an-fca-report/review-ladder.svg", "alt": "Early reports each reviewed by the supervisor; independent submission once the supervisor is confident." },
+          "body": "For your first few reports, your clinical supervisor must review each one and give you feedback before it is sent.\n\nOnce your clinical supervisor is confident in your reports, you may submit them independently. **Your clinical supervisor decides when.**\n\nUntil then, do not send a report without your clinical supervisor's review."
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: your clinical supervisor is away",
+          "quiz": {
+            "question": "It is your second FCA report. Your clinical supervisor is away and the deadline is close. What should you do?",
+            "options": ["Send it, since deadlines come first", "Arrange the clinical supervisor review before it is sent", "Ask a colleague to send it for you"],
+            "correctIndex": 1,
+            "explain": "Early reports must be reviewed by your clinical supervisor before they are sent."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: timing and supervisor review",
+          "body": "**Use 4 to 8 weeks as a guide, honour deadlines, and obtain clinical supervisor review before sending.**\n\nReturn to your induction to complete the contact information, the practice template, the knowledge check and the sign-off."
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "source": "Opal Readiness Workshop",
+    "topic": "Writing an FCA report",
+    "generatedAt": "2026-11-07T12:20:16.275Z",
+    "template": "standard",
+    "features": [
+      "example",
+      "scenarios",
+      "walkthroughs",
+      "live-tour"
+    ],
+    "reuseTours": [],
+    "policy": {
+      "name": "FCA report writing procedure (name to be confirmed)",
+      "status": "unknown",
+      "summary": "Reports must be accurate, sourced, consistent, limited to information related to the disability, and reviewed before sending."
+    },
+    "openQuestions": [
+      "What is the official name of the FCA report writing policy or procedure, and is the suggested name correct?",
+      "Is the supervisor review step (every report reviewed for the first few, then independent sign-off once the supervisor is confident, about five reports) final? How long should supervisor review take? (Related to D16, not decided.)",
+      "Which FCA template version is current, and who has authority to release finished reports? (D18 not decided.)",
+      "Is there an Opal Way value or practice point to add? None was discussed.",
+      "Should a practice or test client record be provided for the practical task?"
+    ]
+  }
+}

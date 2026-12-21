@@ -1,0 +1,848 @@
+'use strict';
+
+/**
+ * SPLOSE DRAFT-AND-PUBLISH SYNC (migration 058)
+ *
+ * The portal is the only door for client appointments. Every create, move or
+ * cancel made in the calendar is queued here as a pending change; the user
+ * reviews the week and presses "Sync Splose", and the publisher walks the
+ * queue one call at a time under Splose's 60-calls-a-minute limit.
+ *
+ * A watcher runs the other way: it reads Splose every couple of minutes and
+ * records any appointment that was cancelled, moved, deleted or created
+ * inside Splose without coming through the portal, so the user can be told
+ * and asked whether the change was valid.
+ *
+ * Everything that decides something is a pure function at the top of this
+ * file (coalesceChange, planPublish, detectExternalChanges,
+ * summariseError) and is unit-tested without a database or network. The
+ * factories below take their collaborators as arguments.
+ */
+
+// ── Pure rules ───────────────────────────────────────────────────────────────
+
+/**
+ * Merge a new change into whatever is already pending for the same event.
+ *   returns { action, payload }   → write/replace the pending row
+ *   returns 'discard'             → nothing to publish any more; drop the row
+ */
+function coalesceChange(existing, incoming) {
+  if (!incoming || !incoming.action) return null;
+  const inc = { action: incoming.action, payload: incoming.payload || {} };
+  if (!existing) return inc;
+  const ex = { action: existing.action, payload: existing.payload || {} };
+
+  if (ex.action === 'create') {
+    if (inc.action === 'cancel') return 'discard';     // never reached Splose
+    return { action: 'create', payload: { ...ex.payload, ...inc.payload } };
+  }
+  if (ex.action === 'update') {
+    if (inc.action === 'cancel') return { action: 'cancel', payload: { ...ex.payload, ...inc.payload } };
+    return { action: 'update', payload: { ...ex.payload, ...inc.payload } };
+  }
+  // A pending cancel wins over anything that follows it.
+  return { action: 'cancel', payload: { ...ex.payload, ...inc.payload } };
+}
+
+const ACTION_ORDER = { cancel: 0, update: 1, create: 2 };
+
+/** Cancels first (free the slots), then moves, then creates; each by start. */
+function planPublish(rows) {
+  return [...rows].sort((a, b) => {
+    const oa = ACTION_ORDER[a.action] ?? 9, ob = ACTION_ORDER[b.action] ?? 9;
+    if (oa !== ob) return oa - ob;
+    const sa = (a.payload && a.payload.start) || '', sb = (b.payload && b.payload.start) || '';
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  });
+}
+
+/** Never leak Splose payloads or stack traces into a stored error. */
+function summariseError(err) {
+  if (!err) return 'Unknown error';
+  if (err.code === 'FEATURE_DISABLED') return 'Splose writing is switched off in this environment';
+  if (err.code === 'CANCELLATION_REASON_REQUIRED') return 'Choose a cancellation reason';
+  if (err.code === 'ACTIVITY_MANUAL') return String(err.message).slice(0, 200);
+  if (err.code === 'ACTIVITIES_DISABLED') return String(err.message).slice(0, 200);
+  const status = err.response && err.response.status;
+  if (status === 429) return 'Splose asked us to slow down (rate limit)';
+  if (status === 401 || status === 403) return 'Splose rejected the practice API key';
+  if (status === 404) return 'Splose no longer has this appointment';
+  if (status === 409) return 'Splose already has this appointment in that state';
+  if (status === 400 || status === 422) {
+    const d = err.response.data;
+    const msg = d && (d.message || d.error || (Array.isArray(d.errors) && d.errors.map(e => e.message || e).join('; ')));
+    return 'Splose rejected the appointment' + (msg ? ': ' + String(msg).slice(0, 160) : '');
+  }
+  if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') return 'Splose did not answer in time';
+  return String(err.message || 'Failed').slice(0, 200);
+}
+
+function isCancelledAppointment(appt) {
+  const ps = appt.patients || appt.appointmentPatients || [];
+  if (!ps.length) return false;
+  return ps.every(p => /cancel/i.test(String(p.status || '')));
+}
+
+function minutesApart(aIso, bIso) {
+  const a = new Date(aIso).getTime(), b = new Date(bIso).getTime();
+  if (isNaN(a) || isNaN(b)) return 0;
+  return Math.abs(a - b) / 60000;
+}
+
+/**
+ * Compare Splose against the portal for one window.
+ *
+ *   localEvents        rows: { id, user_id, splose_id, start_time, end_time, title }
+ *                      (non-deleted events that carry a Splose id)
+ *   sploseAppointments normalised appointments in the same window
+ *   pendingEventIds    Set of event ids with a live queue row — their local
+ *                      times are ahead of Splose on purpose, so no 'moved'
+ *   now                Date, injected for tests
+ *   recentHours        how young a Splose appointment must be to count as
+ *                      'created' in Splose (history is not an alert)
+ *
+ * Returns [{ kind, sploseAppointmentId, eventId, userId, practitionerId,
+ *            fingerprint, details }]
+ */
+function detectExternalChanges({ localEvents, sploseAppointments, pendingEventIds, now, recentHours = 24, graceMinutes = 3 }) {
+  const pending = pendingEventIds || new Set();
+  const nowMs = (now || new Date()).getTime();
+  const bySplose = new Map();
+  for (const a of sploseAppointments || []) bySplose.set(String(a.id), a);
+  const known = new Set();
+  const alerts = [];
+
+  for (const ev of localEvents || []) {
+    if (!ev.splose_id) continue;
+    known.add(String(ev.splose_id));
+    // A soft-deleted local event is the portal's own cancellation: its Splose
+    // appointment is known (so it is never re-imported as "created") and
+    // nothing about it is a Splose-side change.
+    if (ev.is_deleted) continue;
+    // Cancelled in the portal (Cancel, not Delete): the cancel is the portal's own.
+    if (String(ev.status || '').toLowerCase() === 'cancelled') continue;
+    const appt = bySplose.get(String(ev.splose_id));
+    const base = { eventId: ev.id, userId: ev.user_id, sploseAppointmentId: String(ev.splose_id) };
+    if (!appt) {
+      alerts.push({ ...base, kind: 'deleted', fingerprint: 'deleted',
+        details: { title: ev.title, start: ev.start_time, end: ev.end_time } });
+      continue;
+    }
+    if (isCancelledAppointment(appt)) {
+      const p = (appt.patients || [])[0] || {};
+      alerts.push({ ...base, kind: 'cancelled', practitionerId: appt.practitionerId,
+        fingerprint: 'cancelled:' + (p.cancellationReason || ''),
+        details: { title: ev.title, start: ev.start_time, end: ev.end_time,
+          reason: p.cancellationReason || null, note: p.cancellationNote || null } });
+      continue;
+    }
+    if (pending.has(ev.id)) continue;
+    // Just written by the portal: give Splose a moment to reflect it before
+    // reading a difference as a Splose-side move.
+    if (ev.last_synced_to_splose && nowMs - new Date(ev.last_synced_to_splose).getTime() < graceMinutes * 60000) continue;
+    if (minutesApart(ev.start_time, appt.start) >= 1 || minutesApart(ev.end_time, appt.end) >= 1) {
+      alerts.push({ ...base, kind: 'moved', practitionerId: appt.practitionerId,
+        fingerprint: 'moved:' + appt.start + '/' + appt.end,
+        details: { title: ev.title, from: { start: ev.start_time, end: ev.end_time },
+          to: { start: appt.start, end: appt.end } } });
+    }
+  }
+
+  for (const a of sploseAppointments || []) {
+    if (known.has(String(a.id))) continue;
+    if (pending.has('splose:' + String(a.id))) continue; // the portal is cancelling it right now
+    if (isCancelledAppointment(a)) continue;
+    const created = a.createdAt ? new Date(a.createdAt).getTime() : NaN;
+    if (isNaN(created) || nowMs - created > recentHours * 3600000) continue;
+    alerts.push({ kind: 'created', sploseAppointmentId: String(a.id), eventId: null, userId: null,
+      practitionerId: a.practitionerId, fingerprint: 'created:' + a.start + '/' + a.end,
+      details: { start: a.start, end: a.end, serviceId: a.serviceId, locationId: a.locationId,
+        patientId: ((a.patients || [])[0] || {}).patientId || null } });
+  }
+  return alerts;
+}
+
+/**
+ * Which events may be offered to Splose (SQL, for alias `a`): booked in the
+ * portal, or made in Outlook and then confirmed in Blocks to review as a
+ * direct client session (9 Dec 2026). A guessed block is not enough: it is
+ * held out of invoicing until someone confirms it, and out of Splose too.
+ */
+function sploseOfferableSql(a = 'e') {
+  return `(${a}.created_by_source = 'app' OR (${a}.created_by_source = 'outlook'
+    AND ${a}.custom_metadata->'booking'->>'group' = 'direct'
+    AND EXISTS (SELECT 1 FROM event_block_reviews br WHERE br.event_id = ${a}.id AND br.status = 'confirmed')))`;
+}
+
+/** PURE — the JS side of sploseOfferableSql for rows that carry `confirmed_outlook_session`. */
+function isSploseOfferable(ev) {
+  return !!ev && (ev.created_by_source === 'app' || (ev.created_by_source === 'outlook' && ev.confirmed_outlook_session === true));
+}
+
+/**
+ * Client sessions that never reached Splose and have nothing queued: a client
+ * session (client_id set, booked in the portal or a confirmed Outlook block)
+ * with no splose_id and no live queue row. Pure; the watcher feeds it rows and
+ * live queue event ids.
+ */
+function detectUnlinked({ localEvents, pendingEventIds }) {
+  const pending = pendingEventIds || new Set();
+  return (localEvents || [])
+    // An event the owner chose to ignore (080) is never offered again.
+    .filter(ev => ev && !ev.splose_id && ev.client_id && isSploseOfferable(ev) && !ev.is_deleted && !ev.splose_sync_ignored_at && !pending.has(ev.id))
+    .map(ev => ({
+      kind: 'unlinked', eventId: ev.id, userId: ev.user_id, practitionerId: null,
+      // No Splose id exists yet; the local id keys the alert so it is recorded once.
+      sploseAppointmentId: 'local:' + ev.id, fingerprint: 'unlinked',
+      details: { title: ev.title, start: ev.start_time, end: ev.end_time, clientId: ev.client_id },
+    }));
+}
+
+// ── Queue ────────────────────────────────────────────────────────────────────
+
+/**
+ * Record a draft change for an event, merging into any live pending row.
+ * Returns the resulting row, or null when the change cancelled itself out.
+ */
+async function enqueueChange(db, { userId, createdBy, eventId, action, payload }) {
+  // "Ignore permanently" (080): this booking is never written to Splose, so
+  // no edit, move or re-queue may put it back in the queue.
+  const ign = await db.pool.query(
+    `SELECT splose_sync_ignored_at FROM events WHERE id = $1`, [eventId]);
+  if (ign && ign.rows && ign.rows[0] && ign.rows[0].splose_sync_ignored_at) return null;
+  // A support activity (splose-activity-sync.js) is its own row per client;
+  // an appointment change never merges into one, nor the other way round.
+  const isActivity = !!(payload && payload.target === 'activity');
+  const { rows } = isActivity
+    ? await db.pool.query(
+      `SELECT id, action, payload FROM splose_sync_queue
+        WHERE event_id = $1 AND status IN ('pending', 'failed')
+          AND payload->>'target' = 'activity' AND payload->>'patientId' = $2 LIMIT 1`,
+      [eventId, String(payload.patientId)])
+    : await db.pool.query(
+      `SELECT id, action, payload FROM splose_sync_queue
+        WHERE event_id = $1 AND status IN ('pending', 'failed')
+          AND COALESCE(payload->>'target', '') <> 'activity' LIMIT 1`,
+      [eventId]);
+  const existing = rows[0] || null;
+  const merged = coalesceChange(existing, { action, payload });
+  if (merged === 'discard') {
+    if (existing) {
+      await db.pool.query(
+        `UPDATE splose_sync_queue SET status = 'discarded', updated_at = NOW() WHERE id = $1`,
+        [existing.id]
+      );
+    }
+    return null;
+  }
+  if (!merged) return null;
+  if (existing) {
+    const r = await db.pool.query(
+      `UPDATE splose_sync_queue
+          SET action = $2, payload = $3::jsonb, status = 'pending', error = NULL, updated_at = NOW()
+        WHERE id = $1 RETURNING *`,
+      [existing.id, merged.action, JSON.stringify(merged.payload)]
+    );
+    return r.rows[0];
+  }
+  const r = await db.pool.query(
+    `INSERT INTO splose_sync_queue (user_id, created_by, event_id, action, payload)
+     VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING *`,
+    [userId, createdBy || userId, eventId, merged.action, JSON.stringify(merged.payload)]
+  );
+  return r.rows[0];
+}
+
+/** Live queue rows for a user (pending, publishing, failed), oldest first. */
+async function listPending(db, userId) {
+  const { rows } = await db.pool.query(
+    `SELECT q.*, e.title AS event_title, e.start_time, e.end_time, e.splose_id, e.client_name, e.client_id,
+            e.custom_metadata AS event_meta
+       FROM splose_sync_queue q
+       JOIN events e ON e.id = q.event_id
+      WHERE q.user_id = $1 AND q.status IN ('pending', 'publishing', 'failed')
+        AND e.splose_sync_ignored_at IS NULL
+      ORDER BY q.created_at`,
+    [userId]
+  );
+  return rows;
+}
+
+// ── Publisher ────────────────────────────────────────────────────────────────
+
+const DEFAULT_GAP_MS = 1500;   // ~40 calls/min, leaving headroom for the pollers
+const RETRY_429_MS   = 5000;
+const MAX_ATTEMPTS   = 3;
+
+function createPublisher(deps) {
+  const {
+    db, sploseApi, io = null,
+    gapMs = DEFAULT_GAP_MS,
+    sleep = (ms) => new Promise(r => setTimeout(r, ms)),
+    log = () => {},
+  } = deps;
+
+  const running = new Map();   // userId → { batchId, total, done, startedAt }
+
+  function status(userId) {
+    return running.get(String(userId)) || null;
+  }
+
+  function emit(userId, payload) {
+    try { if (io) io.to(`user:${userId}`).emit('sploseSyncProgress', payload); } catch (_) { /* best effort */ }
+  }
+
+  async function practitionerFor(userId) {
+    const { rows } = await db.pool.query(
+      'SELECT splose_practitioner_id FROM therapist_profiles WHERE user_id = $1 LIMIT 1', [userId]
+    );
+    return rows[0] && rows[0].splose_practitioner_id ? rows[0].splose_practitioner_id : null;
+  }
+
+  let _reasonCache = null;
+  async function defaultReasonId() {
+    if (_reasonCache === null) _reasonCache = await sploseApi.getCancellationReasons();
+    const other = _reasonCache.find(r => /^other$/i.test(r.reason || '')) || _reasonCache[0];
+    return other ? other.id : null;
+  }
+
+  let _locationCache = null;
+  async function defaultLocationId() {
+    if (_locationCache === null) _locationCache = await sploseApi.getLocations();
+    const live = _locationCache.filter(l => !l.archived);
+    return live.length === 1 ? live[0].id : null;
+  }
+
+  let _activityServices = null;
+  async function activityServiceFor(kind) {
+    if (_activityServices === null) _activityServices = await sploseApi.getServices();
+    return require('./splose-activity-sync').serviceForKind(kind, _activityServices);
+  }
+
+  /**
+   * A support activity (report, non-face-to-face) — a RECORD in Splose, never
+   * billed from there. Splose can only create one. Idempotent: an activity the
+   * event already holds for this client is adopted, and a retry first looks in
+   * Splose for the one an earlier, unanswered attempt may have made.
+   */
+  async function publishActivity(row) {
+    const A = require('./splose-activity-sync');
+    const p = row.payload || {};
+    const F = require('./feature-flags');
+    // Checked here as well as in splose-api.js, so no path (manual, auto-sync)
+    // and no client stand-in can send one with Splose writes off.
+    if (!F.isSploseWriteEnabled()) throw F.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose write-back');
+    if (!F.isSploseActivitiesEnabled()) {
+      const e = new Error('Splose support activities are switched off in this environment — discard this change');
+      e.code = 'ACTIVITIES_DISABLED'; throw e;
+    }
+    if (row.action !== 'create' || A.isByHand(row)) {
+      const e = new Error(A.byHandMessage(row.action)); e.code = 'ACTIVITY_MANUAL'; throw e;
+    }
+    if (!p.patientId) { const e = new Error('No Splose client on this activity'); e.code = 'PATIENT_MISSING'; throw e; }
+    const { rows: [ev] } = await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [row.event_id]);
+    const held = ev && ev.custom_metadata && ev.custom_metadata.sploseActivities
+      ? ev.custom_metadata.sploseActivities[String(p.patientId)] : null;
+    if (held && held.id) return { sploseId: String(held.id), activity: true, adopted: true };
+    const serviceId = p.serviceId || await activityServiceFor(p.bookingKind);
+    if (!serviceId) { const e = new Error('Choose a Splose support-activity service for this work'); e.code = 'SERVICE_MISSING'; throw e; }
+    const practitionerId = p.practitionerId || await practitionerFor(row.user_id);
+    if (!practitionerId) { const e = new Error('This therapist is not linked to a Splose practitioner'); e.code = 'PRACTITIONER_MISSING'; throw e; }
+    if (Number(row.attempts) > 0 && typeof sploseApi.getSupportActivities === 'function') {
+      const all = await sploseApi.getSupportActivities();
+      const same = (all || []).filter(a => a && !a.archived && !a.deletedAt
+        && String(a.patientId) === String(p.patientId) && String(a.practitionerId) === String(practitionerId)
+        && a.start && a.end && minutesApart(a.start, p.start) < 1 && minutesApart(a.end, p.end) < 1);
+      if (same.length === 1) return { sploseId: String(same[0].id), activity: true, adopted: true };
+    }
+    const locationId = p.locationId || await defaultLocationId();
+    if (!locationId) { const e = new Error('Choose a Splose location for this activity'); e.code = 'LOCATION_MISSING'; throw e; }
+    const caseId = p.caseId || await activeCaseFor(p.patientId);
+    const a = await sploseApi.createSupportActivity({
+      start: p.start, end: p.end, serviceId, locationId, practitionerId, patientId: p.patientId, caseId,
+      note: p.note || 'Record only — invoiced from the Opal portal',
+    });
+    return { sploseId: String(a.id), activity: true };
+  }
+
+  async function activeCaseFor(patientId) {
+    const all = await sploseApi.fetchAllCases();
+    const mine = all.filter(c => String(c.patientId) === String(patientId) && !c.archived && !c.deletedAt);
+    const active = mine.filter(c => c.status === 'Active' || c.isActive);
+    const pick = active.length ? active : mine;
+    if (pick.length === 1) return pick[0].id;
+    if (pick.length > 1) { const e = new Error('This client has more than one case — choose one in the review list'); e.code = 'CASE_AMBIGUOUS'; throw e; }
+    const e = new Error('This client has no active case in Splose'); e.code = 'CASE_MISSING'; throw e;
+  }
+
+  /** One queue row → one Splose call (with 429 retries). Returns { sploseId }. */
+  async function publishRow(row, event) {
+    const p = row.payload || {};
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        if (p.target === 'activity') return await publishActivity(row);
+        if (row.action === 'create') {
+          if (!p.patientId)  { const e = new Error('No Splose client on this appointment'); e.code = 'PATIENT_MISSING'; throw e; }
+          if (!p.serviceId)  { const e = new Error('Choose a Splose service for this appointment'); e.code = 'SERVICE_MISSING'; throw e; }
+          const practitionerId = p.practitionerId || await practitionerFor(row.user_id);
+          if (!practitionerId) { const e = new Error('This therapist is not linked to a Splose practitioner'); e.code = 'PRACTITIONER_MISSING'; throw e; }
+          const locationId = p.locationId || await defaultLocationId();
+          if (!locationId) { const e = new Error('Choose a Splose location for this appointment'); e.code = 'LOCATION_MISSING'; throw e; }
+          const caseId = p.caseId || await activeCaseFor(p.patientId);
+          const appt = await sploseApi.createAppointment({
+            start: p.start || event.start_time, end: p.end || event.end_time,
+            serviceId: p.serviceId, locationId, practitionerId, patientId: p.patientId, caseId,
+            note: p.note || '',
+          });
+          return { sploseId: String(appt.id) };
+        }
+        const sploseId = event.splose_id || row.splose_appointment_id;
+        if (!sploseId) { const e = new Error('This appointment has not been created in Splose yet'); e.code = 'NOT_IN_SPLOSE'; throw e; }
+        // Check before write: what does Splose hold right now? A cancelled or
+        // vanished appointment makes a cancel a no-op and a move impossible.
+        let live = null, gone = false;
+        if (typeof sploseApi.getAppointment === 'function') {
+          try { live = await sploseApi.getAppointment(sploseId); }
+          catch (err) { const st = err.response && err.response.status; if (st === 404) gone = true; else throw err; }
+          if (live && isCancelledAppointment(live)) gone = true;
+        }
+        if (gone) {
+          if (row.action === 'cancel') return { sploseId: String(sploseId), alreadyGone: true };
+          const e = new Error('Splose had already cancelled this appointment, so the move was dropped and the portal copy was cancelled to match');
+          e.code = 'SPLOSE_GONE'; throw e;
+        }
+        if (row.action === 'update') {
+          if (live && live.start && live.end && minutesApart(live.start, p.start || event.start_time) < 1 && minutesApart(live.end, p.end || event.end_time) < 1) {
+            return { sploseId: String(sploseId), unchanged: true }; // already where we want it
+          }
+          await sploseApi.updateAppointment(sploseId, {
+            start: p.start || event.start_time, end: p.end || event.end_time,
+            ...(p.note !== undefined ? { note: p.note } : {}),
+            ...(p.serviceId ? { serviceId: p.serviceId } : {}),
+          });
+          return { sploseId: String(sploseId) };
+        }
+        if (row.action === 'cancel') {
+          const reasonId = p.reasonId || await defaultReasonId();
+          try {
+            await sploseApi.cancelAppointment(sploseId, reasonId, p.cancelNote || 'Cancelled from the Opal portal');
+          } catch (err) {
+            const st = err.response && err.response.status;
+            // 409: Splose already holds it cancelled. 404: Splose no longer has
+            // it at all. Either way the appointment is gone from the diary, which
+            // is what this row asked for — record it as done, not as a failure
+            // to retry for ever.
+            if (st === 409 || st === 404) return { sploseId: String(sploseId), alreadyGone: true };
+            throw err;
+          }
+          return { sploseId: String(sploseId) };
+        }
+        throw new Error('Unknown action ' + row.action);
+      } catch (err) {
+        const status = err.response && err.response.status;
+        if (status === 429 && attempt < MAX_ATTEMPTS) {
+          await sleep(RETRY_429_MS * attempt);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Gave up after retries');
+  }
+
+  /**
+   * Publish this user's live queue (or a chosen subset). Runs to completion;
+   * callers normally fire-and-forget and poll status(). Never throws for a
+   * single row's failure — that row is marked failed and the run continues.
+   */
+  async function publish(userId, { queueIds = null, batchId = null, overrides = {} } = {}) {
+    const key = String(userId);
+    if (running.has(key)) return { alreadyRunning: true, ...running.get(key) };
+    // Claim the slot before the first await so a status() call made straight
+    // after the request returns sees the run as started.
+    const state = { batchId: batchId || null, total: 0, done: 0, failed: 0, startedAt: new Date().toISOString(), current: null, results: [] };
+    running.set(key, state);
+
+    const params = [userId];
+    let idFilter = '';
+    if (Array.isArray(queueIds) && queueIds.length) { params.push(queueIds); idFilter = ' AND q.id = ANY($2::uuid[])'; }
+    let rows;
+    try {
+      ({ rows } = await db.pool.query(
+        `SELECT q.*, e.start_time, e.end_time, e.splose_id, e.title
+           FROM splose_sync_queue q JOIN events e ON e.id = q.event_id
+          WHERE q.user_id = $1 AND q.status IN ('pending', 'failed')${idFilter}`,
+        params
+      ));
+    } catch (err) { running.delete(key); throw err; }
+    const plan = planPublish(rows);
+    state.total = plan.length;
+    emit(userId, { phase: 'start', ...state });
+
+    try {
+      for (let i = 0; i < plan.length; i++) {
+        const row = plan[i];
+        // Row-level overrides from the review list (service, case, reason…)
+        const o = overrides[row.id] || {};
+        row.payload = { ...(row.payload || {}), ...o };
+        state.current = { id: row.id, action: row.action, title: row.title };
+        // Claim the row only while it is still live: a row linked to an
+        // existing Splose appointment or ignored (080) after this run read
+        // the queue must never be written — a create here would duplicate.
+        const claim = await db.pool.query(
+          `UPDATE splose_sync_queue SET status = 'publishing', payload = $2::jsonb, batch_id = $3, attempts = attempts + 1, updated_at = NOW()
+            WHERE id = $1 AND status IN ('pending', 'failed')`,
+          [row.id, JSON.stringify(row.payload), state.batchId]
+        );
+        if (claim && claim.rowCount === 0) {
+          state.results.push({ id: row.id, ok: true, action: row.action, skipped: 'resolved_elsewhere' });
+          state.done++;
+          emit(userId, { phase: 'progress', ...state });
+          continue;
+        }
+        const event = { start_time: row.start_time, end_time: row.end_time, splose_id: row.splose_id };
+        try {
+          const { sploseId, activity } = await publishRow(row, event);
+          await db.pool.query(
+            `UPDATE splose_sync_queue SET status = 'done', splose_appointment_id = $2, error = NULL, published_at = NOW(), updated_at = NOW() WHERE id = $1`,
+            [row.id, sploseId]
+          );
+          if (activity) {
+            // An activity id is never events.splose_id (that means an appointment).
+            await db.pool.query(
+              `UPDATE events SET custom_metadata = jsonb_set(COALESCE(custom_metadata, '{}'::jsonb), '{sploseActivities}',
+                        COALESCE(custom_metadata->'sploseActivities', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb), true),
+                      last_synced_to_splose = NOW(), updated_at = NOW()
+                WHERE id = $1`,
+              [row.event_id, String(row.payload.patientId),
+               JSON.stringify({ id: sploseId, start: row.payload.start, end: row.payload.end })]
+            );
+          } else if (row.action === 'create') {
+            await db.pool.query(
+              `UPDATE events SET splose_id = $2, client_id = COALESCE(client_id, $3), last_synced_to_splose = NOW(), updated_at = NOW() WHERE id = $1`,
+              [row.event_id, sploseId, row.payload.patientId ? String(row.payload.patientId) : null]
+            );
+          } else {
+            await db.pool.query(`UPDATE events SET last_synced_to_splose = NOW(), updated_at = NOW() WHERE id = $1`, [row.event_id]);
+          }
+          await db.pool.query(
+            `INSERT INTO sync_log (event_id, action, source, target, status) VALUES ($1, $2, 'app', 'splose', 'success')`,
+            [row.event_id, row.action === 'create' ? 'created' : row.action === 'cancel' ? 'deleted' : 'updated']
+          ).catch(() => {});
+          state.results.push({ id: row.id, ok: true, action: row.action, sploseId });
+        } catch (err) {
+          if (err.code === 'SPLOSE_GONE') {
+            // Reconcile rather than fail: Splose is the record, and it says the
+            // appointment is gone. Drop the queued change and cancel the portal copy.
+            await db.pool.query(
+              `UPDATE splose_sync_queue SET status = 'discarded', error = $2, updated_at = NOW() WHERE id = $1`,
+              [row.id, err.message]
+            );
+            await db.pool.query(
+              `UPDATE events SET is_deleted = TRUE, deleted_at = NOW(), last_modified_by = 'splose', updated_at = NOW() WHERE id = $1`,
+              [row.event_id]
+            );
+            if (typeof deps.onLocalCancelled === 'function') { try { await deps.onLocalCancelled(row.event_id, userId); } catch (_) { /* best effort */ } }
+            await db.pool.query(
+              `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'deleted', 'splose', 'app', 'success', $2)`,
+              [row.event_id, err.message]
+            ).catch(() => {});
+            state.results.push({ id: row.id, ok: true, action: row.action, reconciled: 'cancelled_in_splose', note: err.message });
+            log(`Splose publish: row ${row.id} reconciled — ${err.message}`);
+            state.done++;
+            emit(userId, { phase: 'progress', ...state });
+            if (i < plan.length - 1 && gapMs > 0) await sleep(gapMs);
+            continue;
+          }
+          const msg = summariseError(err);
+          await db.pool.query(
+            `UPDATE splose_sync_queue SET status = 'failed', error = $2, updated_at = NOW() WHERE id = $1`,
+            [row.id, msg]
+          );
+          await db.pool.query(
+            `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, $2, 'app', 'splose', 'failed', $3)`,
+            [row.event_id, row.action === 'create' ? 'created' : row.action === 'cancel' ? 'deleted' : 'updated', msg]
+          ).catch(() => {});
+          state.failed++;
+          state.results.push({ id: row.id, ok: false, action: row.action, error: msg });
+          log(`Splose publish: row ${row.id} (${row.action}) failed — ${msg}`);
+        }
+        state.done++;
+        emit(userId, { phase: 'progress', ...state });
+        if (i < plan.length - 1 && gapMs > 0) await sleep(gapMs);
+      }
+    } finally {
+      state.current = null;
+      state.finishedAt = new Date().toISOString();
+      running.delete(key);
+      lastRun.set(key, state);
+      emit(userId, { phase: 'done', ...state });
+    }
+    return state;
+  }
+
+  const lastRun = new Map();
+  function lastResult(userId) { return lastRun.get(String(userId)) || null; }
+
+  return { publish, status, lastResult };
+}
+
+// ── Watcher (changes made inside Splose) ─────────────────────────────────────
+
+function createWatcher(deps) {
+  const {
+    db, sploseApi, io = null,
+    windowDays = 14,
+    recentHours = 24,
+    now = () => new Date(),
+    log = () => {},
+    // Sync settings (081), both optional:
+    //   decideAlert(alert, userId) → 'keep' | 'drop' | 'auto'
+    //   autoApply(alert, userId)   → { outcome: 'linked'|'imported'|'ask'|'skipped' }
+    decideAlert = null,
+    autoApply = null,
+  } = deps;
+
+  let running = false;
+  const state = { lastRunAt: null, lastOk: null, lastError: null, lastAlerts: 0 };
+
+  async function userForPractitioner(practitionerId) {
+    if (!practitionerId) return null;
+    const { rows } = await db.pool.query(
+      'SELECT user_id FROM therapist_profiles WHERE splose_practitioner_id = $1 LIMIT 1', [String(practitionerId)]
+    );
+    return rows[0] ? rows[0].user_id : null;
+  }
+
+  async function run() {
+    if (running) return { skipped: true };
+    running = true;
+    const t0 = now();
+    try {
+      const startDate = new Date(t0.getTime() - 1 * 86400000).toISOString().slice(0, 10);
+      const endDate   = new Date(t0.getTime() + windowDays * 86400000).toISOString().slice(0, 10);
+      const appts = await sploseApi.getAppointments(startDate, endDate, null, { fresh: true });
+      if (appts && appts._fetchComplete === false) {
+        state.lastError = 'Splose page fetch incomplete — skipped';
+        return { skipped: true, reason: 'incomplete' };
+      }
+      const { rows: local } = await db.pool.query(
+        `SELECT id, user_id, splose_id, start_time, end_time, title, last_synced_to_splose, is_deleted, status FROM events
+          WHERE splose_id IS NOT NULL
+            AND start_time >= $1::timestamptz AND start_time <= $2::timestamptz`,
+        [new Date(t0.getTime() - 1 * 86400000).toISOString(), new Date(t0.getTime() + windowDays * 86400000).toISOString()]
+      );
+      const { rows: pendingRows } = await db.pool.query(
+        `SELECT q.event_id, e.splose_id FROM splose_sync_queue q LEFT JOIN events e ON e.id = q.event_id
+          WHERE q.status IN ('pending', 'publishing', 'failed')`
+      );
+      const pendingEventIds = new Set(pendingRows.map(r => r.event_id));
+      // Splose ids with a live queue row are also "the portal's" — a cancel that
+      // has not been written yet must not come back as a new booking.
+      for (const r of pendingRows) if (r.splose_id) pendingEventIds.add('splose:' + String(r.splose_id));
+      const alerts = detectExternalChanges({ localEvents: local, sploseAppointments: appts, pendingEventIds, now: t0, recentHours });
+      // Portal bookings that never reached Splose and have nothing queued.
+      const { rows: unlinkedRows } = await db.pool.query(
+        `SELECT e.id, e.user_id, e.title, e.start_time, e.end_time, e.client_id, e.created_by_source, e.is_deleted, e.splose_id, e.splose_sync_ignored_at,
+                (e.created_by_source = 'outlook') AS confirmed_outlook_session
+           FROM events e
+          WHERE e.splose_id IS NULL AND e.client_id IS NOT NULL AND ${sploseOfferableSql('e')}
+            AND (e.is_deleted IS NULL OR e.is_deleted = FALSE)
+            AND LOWER(COALESCE(e.status, '')) <> 'cancelled'
+            AND e.splose_sync_ignored_at IS NULL
+            AND e.start_time >= $1::timestamptz AND e.start_time <= $2::timestamptz`,
+        [new Date(t0.getTime() - 1 * 86400000).toISOString(), new Date(t0.getTime() + windowDays * 86400000).toISOString()]
+      );
+      alerts.push(...detectUnlinked({ localEvents: unlinkedRows, pendingEventIds }));
+
+      let inserted = 0;
+      const notify = new Map();
+      for (const a of alerts) {
+        const userId = a.userId || await userForPractitioner(a.practitionerId);
+        let verdict = 'keep';
+        if (decideAlert) {
+          // Unreadable settings must not silence a warning: fall back to asking.
+          try { verdict = (await decideAlert(a, userId)) || 'keep'; } catch (_) { verdict = 'keep'; }
+        }
+        if (verdict === 'drop') continue;
+        const r = await db.pool.query(
+          `INSERT INTO splose_change_alerts (user_id, event_id, splose_appointment_id, kind, fingerprint, details)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+           ON CONFLICT (splose_appointment_id, kind, fingerprint) DO NOTHING
+           RETURNING id`,
+          [userId, a.eventId, a.sploseAppointmentId, a.kind, a.fingerprint.slice(0, 120), JSON.stringify(a.details || {})]
+        );
+        if (r.rows.length) {
+          inserted++;
+          if (verdict === 'auto' && autoApply && userId) {
+            // Recorded first, so the import is on file either way; closed only
+            // when it really happened.
+            let out = null;
+            try { out = await autoApply(a, userId); } catch (err) { log('Splose auto-import failed: ' + summariseError(err)); }
+            if (out && (out.outcome === 'linked' || out.outcome === 'imported' || out.outcome === 'skipped')) {
+              await db.pool.query(
+                `UPDATE splose_change_alerts SET acknowledged_at = NOW(), verdict = 'valid', note = $2 WHERE id = $1`,
+                [r.rows[0].id, out.outcome === 'skipped' ? 'Already in the portal' : 'Brought in automatically (Sync settings)']);
+              continue;
+            }
+          }
+          if (userId) notify.set(userId, (notify.get(userId) || 0) + 1);
+        }
+      }
+      for (const [userId, count] of notify) {
+        try { if (io) io.to(`user:${userId}`).emit('sploseExternalChange', { count }); } catch (_) { /* best effort */ }
+      }
+      state.lastRunAt = t0.toISOString(); state.lastOk = t0.toISOString(); state.lastError = null; state.lastAlerts = inserted;
+      if (inserted) log(`Splose watcher: ${inserted} new change alert(s)`);
+      return { alerts: inserted };
+    } catch (err) {
+      state.lastRunAt = t0.toISOString(); state.lastError = summariseError(err);
+      log('Splose watcher failed: ' + state.lastError);
+      return { error: state.lastError };
+    } finally {
+      running = false;
+    }
+  }
+
+  return { run, state };
+}
+
+// ── Auto-sync (publish on its own after a quiet period) ──────────────────────
+//
+// "Sync Splose" stays for review, but a change should not have to wait for
+// it: every queued change nudges a per-user timer, and when the calendar has
+// been quiet for `delayMs` (never longer than `maxWaitMs` after the first
+// nudge) the publishable part of that user's queue is written through the
+// same paced publisher. The lag is the rate-limit protection: a burst of
+// drags collapses into one run, runs never overlap (one at a time across all
+// users, at least `minGapMs` apart), and each run is itself spaced 1.5 s per
+// call, so the pollers keep their headroom under Splose's 60 calls a minute.
+//
+// Only changes that need nothing from the user go automatically: moves and
+// cancellations always; a new booking only when it already names its client
+// and service. Rows that failed once, and creates still waiting for a
+// service, stay in the review list — the auto run never retries a failure,
+// so a wrong row cannot burn the rate limit every minute.
+
+const AUTO_SYNC_DELAY_MS    = 45 * 1000;
+const AUTO_SYNC_MAX_WAIT_MS = 3 * 60 * 1000;
+const AUTO_SYNC_MIN_GAP_MS  = 15 * 1000;
+
+/** Pure: which live rows may be published without a review step. */
+function autoPublishable(rows) {
+  return (rows || []).filter((r) => {
+    if (r.status !== 'pending') return false;
+    if (Number(r.attempts || 0) > 0) return false;
+    if (r.action === 'create') {
+      const p = r.payload || {};
+      return !!(p.patientId && p.serviceId);
+    }
+    return r.action === 'update' || r.action === 'cancel';
+  });
+}
+
+function createAutoSync(deps) {
+  const {
+    db, publisher,
+    delayMs = AUTO_SYNC_DELAY_MS,
+    maxWaitMs = AUTO_SYNC_MAX_WAIT_MS,
+    minGapMs = AUTO_SYNC_MIN_GAP_MS,
+    now = () => Date.now(),
+    log = () => {},
+  } = deps;
+
+  const timers = new Map();   // userId → { handle, firstTouchAt, dueAt }
+  let chain = Promise.resolve();
+  let lastRunEndedAt = 0;
+  let stopped = false;
+
+  function schedule(userId, waitMs, firstTouchAt) {
+    const key = String(userId);
+    const cur = timers.get(key);
+    if (cur && cur.handle) clearTimeout(cur.handle);
+    const handle = setTimeout(() => { fire(key).catch((e) => log('Splose auto-sync: ' + e.message)); }, Math.max(0, waitMs));
+    if (handle && typeof handle.unref === 'function') handle.unref();
+    timers.set(key, { handle, firstTouchAt, dueAt: now() + Math.max(0, waitMs) });
+  }
+
+  /** A change was queued for this user: (re)start their quiet-period timer. */
+  function touch(userId) {
+    if (stopped) return;
+    const key = String(userId);
+    const cur = timers.get(key);
+    const first = cur && cur.firstTouchAt ? cur.firstTouchAt : now();
+    // Debounce, but never let a busy calendar postpone its sync for ever.
+    const wait = Math.min(delayMs, Math.max(0, first + maxWaitMs - now()));
+    schedule(key, wait, first);
+  }
+
+  async function fire(key) {
+    timers.delete(key);
+    if (stopped) return null;
+    // Someone is already publishing this user (a manual Sync Splose, say):
+    // come back after another quiet period rather than colliding.
+    if (publisher.status(key)) { schedule(key, delayMs, now()); return null; }
+    const sinceLast = now() - lastRunEndedAt;
+    if (sinceLast < minGapMs) { schedule(key, minGapMs - sinceLast, now()); return null; }
+
+    const run = chain.then(async () => {
+      if (stopped) return null;
+      const { rows } = await db.pool.query(
+        `SELECT id, action, status, attempts, payload FROM splose_sync_queue
+          WHERE user_id = $1 AND status IN ('pending', 'failed')`, [key]
+      );
+      const ready = autoPublishable(rows);
+      if (!ready.length) return { skipped: true, reason: 'nothing_ready' };
+      const batchId = require('crypto').randomUUID();
+      if (db.logAuditEvent) {
+        await db.logAuditEvent({
+          actorUserId: null, action: 'splose_sync_auto_started', targetType: 'splose_sync_queue', targetId: batchId,
+          metadata: { forUser: key, queueIds: ready.length, trigger: 'auto' },
+        }).catch(() => {});
+      }
+      log(`Splose auto-sync: writing ${ready.length} change(s) for ${key}`);
+      try {
+        return await publisher.publish(key, { queueIds: ready.map(r => String(r.id)), batchId, auto: true });
+      } finally {
+        lastRunEndedAt = now();
+      }
+    });
+    chain = run.catch(() => {});
+    return run;
+  }
+
+  function status(userId) {
+    const t = timers.get(String(userId));
+    return t ? { dueAt: new Date(t.dueAt).toISOString(), firstTouchAt: new Date(t.firstTouchAt).toISOString() } : null;
+  }
+
+  /** Tests and shutdown: drop every timer; nothing further fires. */
+  function stop() {
+    stopped = true;
+    for (const t of timers.values()) if (t.handle) clearTimeout(t.handle);
+    timers.clear();
+  }
+
+  return { touch, status, stop, _fire: fire };
+}
+
+module.exports = {
+  coalesceChange,
+  autoPublishable,
+  createAutoSync,
+  AUTO_SYNC_DELAY_MS,
+  AUTO_SYNC_MAX_WAIT_MS,
+  AUTO_SYNC_MIN_GAP_MS,
+  planPublish,
+  summariseError,
+  detectExternalChanges,
+  detectUnlinked,
+  sploseOfferableSql,
+  isSploseOfferable,
+  isCancelledAppointment,
+  enqueueChange,
+  listPending,
+  createPublisher,
+  createWatcher,
+  DEFAULT_GAP_MS,
+};

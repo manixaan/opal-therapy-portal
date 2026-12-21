@@ -322,11 +322,41 @@ describe('the changed assets are cache-busted', () => {
   test('both onboarding assets carry the new version', () => {
     // Azure staging does not revalidate on ETag; a stale onboarding.js there
     // would call routes the old code does not know about.
-    expect(SHELL).toContain('href="/onboarding.css?v=8"');
+    expect(SHELL).toContain('href="/onboarding.css?v=9"');
     // 10: the management surface is handed to onboarding-journey.js.
-    expect(SHELL).toContain('src="/onboarding.js?v=11"');
-    expect(SHELL).toContain('src="/onboarding-journey.js?v=13"');
-    expect(SHELL).toContain('href="/onboarding-journey.css?v=10"');
+    expect(SHELL).toContain('src="/onboarding.js?v=17"');
+    expect(SHELL).toContain('src="/onboarding-journey.js?v=82"');
+    expect(SHELL).toContain('href="/onboarding-journey.css?v=44"');
+  });
+
+  test('no markup is built and thrown away — a statement never begins with "+ \'"', () => {
+    // Deleting the first line of a `body += '…' + '…'` chain leaves valid JS that
+    // renders nothing: that is how the "Upload the signed letter" button vanished.
+    const JOURNEY = fs.readFileSync(path.join(FRONTEND, 'onboarding-journey.js'), 'utf8');
+    const lines = JOURNEY.split('\n');
+    const orphans = [];
+    let prev = '';
+    lines.forEach((line, i) => {
+      if (/^\s*\+ /.test(line) && /[{;]\s*$/.test(prev)) orphans.push(i + 1);
+      if (line.trim() && !/^\s*\/\//.test(line)) prev = line;
+    });
+    expect(orphans).toEqual([]);
+    expect(JOURNEY).toMatch(/body \+= '<div class="oj-actions"><label class="oj-btn oj-btn-primary oj-file">Upload the signed letter</);
+  });
+
+  test('View opens the document beside what was read from it, and a correction goes through the guarded routes', () => {
+    const JOURNEY = fs.readFileSync(path.join(FRONTEND, 'onboarding-journey.js'), 'utf8');
+    const VIEWER = fs.readFileSync(path.join(FRONTEND, 'docpreview.js'), 'utf8');
+    expect(JOURNEY).toMatch(/side: \{ label: 'What the portal read from this document'/);
+    expect(JOURNEY).toContain("'/reading'");
+    expect(JOURNEY).toContain("'/resolve', { method: 'POST', body: { decision: 'correct', value: value } }");
+    // The panel never decides what a user may see: a masked field arrives masked and is rendered disabled.
+    expect(JOURNEY).toMatch(/f\.canEdit \? ' oninput=/);
+    // Verify is one press — in the list and beside the document — and never asks for a reference or a reason.
+    expect(JOURNEY).toContain("OnboardingJourney.readingVerify()");
+    expect(JOURNEY).not.toMatch(/portalPrompt\('Verified against the register/);
+    expect(VIEWER).toContain('id="dp-side"');
+    expect(VIEWER).toMatch(/S\.side = opts\.side && typeof opts\.side\.render === 'function'/);
   });
 
   test('no new tab was added — this all lives inside the existing one', () => {
@@ -365,5 +395,37 @@ describe('accessibility', () => {
     for (const cls of ['ob-journey-step', 'ob-pack-list', 'ob-review-row']) {
       expect(`${cls}:${responsive.includes(cls)}`).toBe(`${cls}:true`);
     }
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  THE PORTAL ROUTE (owner decisions, Oct 2026)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('the journey screen follows the portal route', () => {
+  const JOURNEY = fs.readFileSync(path.join(FRONTEND, 'onboarding-journey.js'), 'utf8');
+
+  test('B-16: treating clinician is the Owner\'s choice on the form, never hard-coded', () => {
+    expect(JOURNEY).not.toMatch(/isTreatingTherapist:\s*true/);
+    expect(JOURNEY).toContain('oj-f-treating');
+  });
+
+  test('B-17: every published package can be chosen — no title allowlist', () => {
+    expect(JOURNEY).not.toContain('liveRe');
+  });
+
+  test('Stage 2 releases and invites; Stage 3 activates only when ready (decisions 1 and 2)', () => {
+    expect(JOURNEY).toContain('portalDocumentationPanel');
+    expect(JOURNEY).toContain('Release the onboarding to the starter');
+    expect(JOURNEY).toContain('resendInvitation');
+    expect(JOURNEY).toMatch(/A\.ok \? '' : ' disabled aria-disabled="true"'/);
+  });
+
+  test('the verify-offer confirmation no longer promises a release that does not happen (B-23)', () => {
+    expect(JOURNEY).not.toContain('the onboarding documentation is released to the employee');
+  });
+
+  test('the account dialog never chooses a role (B-4)', () => {
+    expect(MODULE).not.toMatch(/radio\('portalRole'/);
   });
 });

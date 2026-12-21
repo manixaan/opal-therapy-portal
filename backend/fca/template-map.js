@@ -9,13 +9,16 @@
  * asserted by tests/fca-docx-engine.test.js against the shipped template, so
  * this file cannot silently drift from the document.
  *
- * VERIFIED TEMPLATE FACTS (fca-v1.docx, sha256 0c7ab702…90318d — re-hashed
- * 24 Aug 2026 after the layout-only Letter→A4 pgSz fix; controls unchanged)
- *   58 unique w:tag content controls, 84 occurrences in total.
- *   25 of them are section/anchor controls, 33 are scalar (text) controls.
- *   15 scalar tags repeat, up to 5 times (OPAL_THERAPIST_FULL_NAME).
- *   Parts carrying controls: word/document.xml (81), word/header6.xml (2:
- *   OPAL_CLIENT_PREFERRED_NAME, OPAL_CLIENT_NDIS_NUMBER), word/footer6.xml
+ * VERIFIED TEMPLATE FACTS (fca-v1.docx, sha256 6d3792fc…297a84 — re-hashed
+ * 17 Sep 2026 after removing the preferred-name, pronouns and two NDIS-goal
+ * controls plus the "Assessment purpose and scope" and "Consent and
+ * information sharing" prompts; the header now carries the full name, and
+ * physical sizes follow the Anti-Bribery and Corruption Standard PDF: Arial 11pt body on 1.25 lines, 14pt H1, 9pt tables and footer, 1in side margins; the logo sits in the running header band; 18 Sep 2026: document-control page removed with its reviewer/status rows moved into the Professional Declaration, all page-break-before flags dropped, contents list re-tabbed to the 1in column; 20 Sep 2026: 9 blank lines end the cover (12 fit; 36 was a misread that left page 2 empty) so Contents starts on page 2 with no page break; label/value tables moved to the new 'OPAL – Details Table' gallery style — dark first column with white text, no header row — and body text colour moved into the document defaults so a table style's white is never overridden; the duplicate TOC1–3 styles merged into single ones under Word's own 'toc N' names; 16 Dec 2026: Primary Disability and Other Conditions rows removed from the Participant Details table, and the recipients table and both subheadings removed from Referral Information, the Assessment synthesis table removed, and the Contact and Review and status blocks removed from the Professional Declaration)
+ *   44 unique w:tag content controls, 59 occurrences in total.
+ *   25 of them are section/anchor controls, 19 are scalar (text) controls.
+ *   11 scalar tags repeat, up to 3 times.
+ *   Parts carrying controls: word/document.xml (56), word/header6.xml (2:
+ *   OPAL_CLIENT_FULL_NAME, OPAL_CLIENT_NDIS_NUMBER), word/footer6.xml
  *   (1: OPAL_REPORT_DOCUMENT_ID).
  *   Optional controls are NESTED inside required parents — the five assessment
  *   tools inside ASSESSMENT_METHOD, the nine domains + the custom-section
@@ -27,9 +30,8 @@
  * from Splose at request time and provides only: id, firstname, lastname,
  * fullName, email, mobilePhone, ndisNumber and address parts.
  *
- * Every other participant fact the template asks for (preferred name,
- * pronouns, date of birth, plan dates, disability, goals, nominee, referrer,
- * support coordinator) has no Splose field. Those durable facts live in the
+ * Every other participant fact the template asks for (date of birth, plan
+ * dates, disability, conditions, nominee, referrer, support coordinator) has no Splose field. Those durable facts live in the
  * organisation-scoped OPAL CLIENT REPORT PROFILE (fca_client_profiles and its
  * versioned NDIS plans/goals), which SUPPLEMENTS Splose and never replaces it.
  * Anything still absent is marked MISSING and flagged to the therapist. It is
@@ -77,7 +79,7 @@ const SECTIONS = [
     description: 'Participant and assessor identity block, document control table.' },
   { tag: 'OPAL_SECTION_REFERRAL_INFORMATION', group: 'core', parent: null, required: true,
     label: 'Referral Information', title: 'Referral Information',
-    description: 'Reason for referral, purpose and scope, consent, report recipients.' },
+    description: 'Who referred the participant, what for, and why the assessment is required.' },
   { tag: 'OPAL_SECTION_PARTICIPANT_INFORMATION', group: 'core', parent: null, required: true,
     label: 'Participant Information', title: 'Participant Information',
     description: 'Background, living situation, supports, disability, conditions, goals.' },
@@ -195,37 +197,35 @@ const OPTIONAL_SECTION_TAGS = SECTIONS.filter((s) => !s.required).map((s) => s.t
 // non-document parts a tag also appears in.
 const SCALAR_TAGS = [
   // ── Participant: Splose-authoritative identity and contact ───────────────
-  { tag: 'OPAL_CLIENT_FULL_NAME', label: 'Full name', layer: 'splose', field: 'fullName', occurrences: 3 },
-  { tag: 'OPAL_CLIENT_NDIS_NUMBER', label: 'NDIS number', layer: 'splose', field: 'ndisNumber', occurrences: 4, parts: ['word/header6.xml'] },
+  { tag: 'OPAL_CLIENT_FULL_NAME', label: 'Full name', layer: 'splose', field: 'fullName', occurrences: 3, parts: ['word/header6.xml'] },
+  { tag: 'OPAL_CLIENT_NDIS_NUMBER', label: 'NDIS number', layer: 'splose', field: 'ndisNumber', occurrences: 3, parts: ['word/header6.xml'] },
   { tag: 'OPAL_CLIENT_ADDRESS', label: 'Address', layer: 'splose', field: 'formattedAddress', occurrences: 1 },
   { tag: 'OPAL_CLIENT_EMAIL', label: 'Email', layer: 'splose', field: 'email', occurrences: 1 },
   { tag: 'OPAL_CLIENT_PHONE', label: 'Phone', layer: 'splose', field: 'mobilePhone', occurrences: 1 },
 
   // ── Participant: durable facts the client profile owns ───────────────────
-  { tag: 'OPAL_CLIENT_PREFERRED_NAME', label: 'Preferred name', layer: 'client_profile', profileField: 'preferred_name', occurrences: 2, parts: ['word/header6.xml'],
-    note: 'Splose has no preferred-name field. A first name is NOT a preferred name and is never substituted.' },
   { tag: 'OPAL_CLIENT_DATE_OF_BIRTH', label: 'Date of birth', layer: 'client_profile', profileField: 'date_of_birth', isDate: true, occurrences: 1 },
-  { tag: 'OPAL_CLIENT_PRONOUNS', label: 'Pronouns', layer: 'client_profile', profileField: 'pronouns', occurrences: 1 },
-  { tag: 'OPAL_CLIENT_PRIMARY_DISABILITY', label: 'Primary disability', layer: 'client_profile', profileField: 'primary_disability', occurrences: 1 },
-  { tag: 'OPAL_CLIENT_OTHER_CONDITIONS', label: 'Other conditions', layer: 'client_profile', profileField: 'other_conditions', occurrences: 1 },
-  { tag: 'OPAL_CLIENT_NOMINEE_DETAILS', label: 'Nominee or guardian', layer: 'client_profile', profileField: 'nominee_details', occurrences: 1 },
-  { tag: 'OPAL_CLIENT_SUPPORT_COORDINATOR_DETAILS', label: 'Support coordinator', layer: 'client_profile', profileField: 'support_coordinator_details', occurrences: 1 },
-  { tag: 'OPAL_CLIENT_REFERRER_DETAILS', label: 'Referrer', layer: 'client_profile', profileField: 'referrer_details', occurrences: 1,
+  // occurrences: 0 — the input field and its storage stay, but the document
+  // has no control for it (removed 16 Dec 2026). The report covers these in
+  // its written sections.
+  { tag: 'OPAL_CLIENT_PRIMARY_DISABILITY', label: 'Primary disability', layer: 'client_profile', profileField: 'primary_disability', occurrences: 0 },
+  { tag: 'OPAL_CLIENT_OTHER_CONDITIONS', label: 'Other conditions', layer: 'client_profile', profileField: 'other_conditions', occurrences: 0 },
+  { tag: 'OPAL_CLIENT_NOMINEE_DETAILS', label: 'Nominee or guardian', layer: 'client_profile', profileField: 'nominee_details', occurrences: 0 },
+  { tag: 'OPAL_CLIENT_SUPPORT_COORDINATOR_DETAILS', label: 'Support coordinator', layer: 'client_profile', profileField: 'support_coordinator_details', occurrences: 0 },
+  { tag: 'OPAL_CLIENT_REFERRER_DETAILS', label: 'Referrer', layer: 'client_profile', profileField: 'referrer_details', occurrences: 0,
     note: 'Suggested from the profile but genuinely report-specific in practice — referrals change, so the per-report override is expected to be used often.' },
 
   // ── Participant: current NDIS plan (versioned; never overwritten) ─────────
   { tag: 'OPAL_CLIENT_NDIS_PLAN_START', label: 'NDIS plan start', layer: 'client_profile', profilePlanField: 'plan_start', isDate: true, occurrences: 1 },
   { tag: 'OPAL_CLIENT_NDIS_PLAN_END', label: 'NDIS plan end', layer: 'client_profile', profilePlanField: 'plan_end', isDate: true, occurrences: 1 },
-  { tag: 'OPAL_CLIENT_NDIS_GOAL_1', label: 'NDIS goal 1', layer: 'client_profile', profilePlanField: 'goal:0', occurrences: 1,
-    note: 'The template exposes only two goal controls. Goals are stored unbounded and ordered by sort_order; goal 1 is the current plan\'s FIRST goal.' },
-  { tag: 'OPAL_CLIENT_NDIS_GOAL_2', label: 'NDIS goal 2', layer: 'client_profile', profilePlanField: 'goal:1', occurrences: 1,
-    note: 'The current plan\'s SECOND goal. Any third or later goal is stored and queryable but has no control in fca-v1 and is not rendered.' },
+  // fca-v1 no longer carries goal controls (removed 17 Sep 2026). Goals are
+  // still stored on the plan and rendered by other templates via `goal:N`.
 
   // ── Assessor: portal-sourced ─────────────────────────────────────────────
-  { tag: 'OPAL_THERAPIST_FULL_NAME', label: 'Assessor name', layer: 'portal', field: 'therapistName', occurrences: 5 },
-  { tag: 'OPAL_THERAPIST_CREDENTIALS', label: 'Assessor credentials', layer: 'portal', field: 'therapistRoleTitle', occurrences: 4 },
-  { tag: 'OPAL_THERAPIST_EMAIL', label: 'Assessor email', layer: 'portal', field: 'therapistEmail', occurrences: 3 },
-  { tag: 'OPAL_THERAPIST_PHONE', label: 'Assessor phone', layer: 'portal', field: 'therapistPhone', occurrences: 3 },
+  { tag: 'OPAL_THERAPIST_FULL_NAME', label: 'Assessor name', layer: 'portal', field: 'therapistName', occurrences: 3 },
+  { tag: 'OPAL_THERAPIST_CREDENTIALS', label: 'Assessor credentials', layer: 'portal', field: 'therapistRoleTitle', occurrences: 3 },
+  { tag: 'OPAL_THERAPIST_EMAIL', label: 'Assessor email', layer: 'portal', field: 'therapistEmail', occurrences: 2 },
+  { tag: 'OPAL_THERAPIST_PHONE', label: 'Assessor phone', layer: 'portal', field: 'therapistPhone', occurrences: 2 },
   { tag: 'OPAL_THERAPIST_ORGANISATION', label: 'Organisation', layer: 'portal', field: 'organisationName', occurrences: 2 },
   { tag: 'OPAL_THERAPIST_AHPRA_NUMBER', label: 'AHPRA number', layer: 'portal', field: 'ahpraNumber', occurrences: 2,
     note: 'Read from an active credentials row whose type or name mentions AHPRA. MISSING when no such credential exists.' },
@@ -237,27 +237,29 @@ const SCALAR_TAGS = [
   { tag: 'OPAL_THERAPIST_PROVIDER_NUMBER', label: 'NDIS provider number', layer: 'report', occurrences: 2 },
 
   // ── Report control: issued by Opal at draft creation ─────────────────────
-  { tag: 'OPAL_REPORT_DOCUMENT_ID', label: 'Document ID', layer: 'server', field: 'documentReference', occurrences: 3, parts: ['word/footer6.xml'],
+  { tag: 'OPAL_REPORT_DOCUMENT_ID', label: 'Document ID', layer: 'server', field: 'documentReference', occurrences: 1, parts: ['word/footer6.xml'],
     note: 'Issued once, when the draft is created, and persisted. Regenerating a report never renumbers it.' },
   { tag: 'OPAL_REPORT_DATE', label: 'Report date', layer: 'server', field: 'reportDate', isDate: true, occurrences: 2 },
-  { tag: 'OPAL_REPORT_VERSION', label: 'Report version', layer: 'server', field: 'reportVersion', occurrences: 2 },
-  { tag: 'OPAL_REPORT_STATUS', label: 'Report status', layer: 'server', field: 'reportStatus', occurrences: 1 },
+  { tag: 'OPAL_REPORT_STATUS', label: 'Report status', layer: 'server', field: 'reportStatus', occurrences: 0 },
 
   // ── Report control: report-specific, therapist-supplied ──────────────────
   // Deliberately NOT auto-issued. Each of these is a fact about the world that
   // this portal genuinely does not hold, and a plausible-looking guess in a
   // clinical document is worse than a visible gap.
-  { tag: 'OPAL_REPORT_ISSUE_DATE', label: 'Issue date', layer: 'report', isDate: true, occurrences: 2,
+  { tag: 'OPAL_REPORT_ISSUE_DATE', label: 'Issue date', layer: 'report', isDate: true, occurrences: 1,
     note: 'The date the report is ISSUED to the participant is a real event that has not happened yet. It is never today\'s date by default.' },
-  { tag: 'OPAL_REPORT_REVIEWER_NAME', label: 'Reviewer name', layer: 'report', occurrences: 1,
+  { tag: 'OPAL_REPORT_REVIEWER_NAME', label: 'Reviewer name', layer: 'report', occurrences: 0,
     note: 'A second clinician who reviewed the report. Never the author, and never assumed.' },
-  { tag: 'OPAL_REPORT_REVIEWER_ROLE', label: 'Reviewer role', layer: 'report', occurrences: 1 },
-  { tag: 'OPAL_REPORT_AUTHORISED_RECIPIENTS', label: 'Authorised recipients', layer: 'report', occurrences: 1,
+  { tag: 'OPAL_REPORT_REVIEWER_ROLE', label: 'Reviewer role', layer: 'report', occurrences: 0 },
+  { tag: 'OPAL_REPORT_AUTHORISED_RECIPIENTS', label: 'Authorised recipients', layer: 'report', occurrences: 0,
     note: 'Who the participant has consented to receive this report. Only a human knows this.' },
 ];
 
 const SCALAR_BY_TAG = new Map(SCALAR_TAGS.map((s) => [s.tag, s]));
 const SCALAR_TAG_LIST = SCALAR_TAGS.map((s) => s.tag);
+
+/** Fields the portal still collects but the document no longer prints. */
+const UNPRINTED_TAGS = SCALAR_TAGS.filter((s) => s.occurrences === 0).map((s) => s.tag);
 
 // ── Layer-derived tag sets ──────────────────────────────────────────────────
 const SPLOSE_AUTHORITATIVE_TAGS = SCALAR_TAGS.filter((s) => s.layer === 'splose').map((s) => s.tag);
@@ -411,6 +413,7 @@ module.exports = {
   SCALAR_TAGS,
   SCALAR_BY_TAG,
   SCALAR_TAG_LIST,
+  UNPRINTED_TAGS,
   SPLOSE_AUTHORITATIVE_TAGS,
   PORTAL_TAGS,
   SERVER_TAGS,

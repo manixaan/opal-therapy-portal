@@ -1,0 +1,548 @@
+/* Invoicing — Owner Portal (calendar-driven NDIS invoices, travel, rural trips).
+   Tokens only (theme.css re-values them for night mode); the invoice "paper"
+   preview stays light like every other paper preview. */
+.inv-page { padding: 16px; max-width: 1360px; }
+.inv-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.inv-head h1 { margin: 0 0 4px; }
+.inv-sub { font-size: 13px; color: var(--muted); }
+.inv-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.inv-subnav { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--border); margin-bottom: 16px; padding-bottom: 8px; }
+.inv-subnav button { background: none; border: 1px solid transparent; padding: 6px 12px; border-radius: var(--radius-sm); cursor: pointer; color: var(--ink-soft); font-size: 13px; font-weight: 600; display: inline-flex; gap: 6px; align-items: center; }
+.inv-subnav button.active { color: var(--accent); border-color: var(--border); background: var(--panel); }
+.inv-subnav .cnt { font-size: 11px; background: var(--danger-soft); color: var(--danger-ink); border-radius: 999px; padding: 0 7px; }
+.inv-subnav .cnt:empty, .inv-subnav .cnt[data-zero] { display: none; }
+
+.inv-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.inv-card { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; background: var(--panel); cursor: pointer; text-align: left; font: inherit; color: inherit; }
+.inv-card:hover, .inv-card:focus-visible { border-color: var(--accent); outline: none; }
+.inv-card .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+.inv-card .val { font-size: 20px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.inv-card.warn .val { color: var(--danger); }
+
+.inv-panel { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px 16px; margin-bottom: 16px; background: var(--panel); }
+.inv-panel h3 { margin: 0 0 10px; font-size: 14px; }
+/* A long unbroken message (a Teams link, an address) wraps instead of widening the page (fix12 G1-3). */
+#view-invoicing :is(.inv-note, .inv-warn, .inv-error, .inv-held, .inv-attn-card, .inv-xero-strip) { overflow-wrap: anywhere; min-width: 0; }
+.inv-note { font-size: 12.5px; color: var(--ink-soft); background: var(--panel-soft); border: 1px solid var(--border-soft); padding: 10px 12px; border-radius: var(--radius-sm); margin-bottom: 12px; }
+.inv-warn { font-size: 12.5px; color: var(--warn-ink); background: var(--warn-soft); padding: 9px 12px; border-radius: var(--radius-sm); margin-bottom: 12px; }
+.inv-error { font-size: 12.5px; color: var(--danger-ink); background: var(--danger-soft); padding: 9px 12px; border-radius: var(--radius-sm); margin-bottom: 12px; }
+.inv-ok { font-size: 12.5px; color: var(--ok-ink); background: var(--ok-soft); padding: 9px 12px; border-radius: var(--radius-sm); margin-bottom: 12px; }
+.inv-empty { font-size: 13px; color: var(--muted); padding: 24px 8px; text-align: center; }
+
+/* Filters */
+.inv-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.inv-filters input, .inv-filters select, .inv-form input, .inv-form select, .inv-form textarea, .inv-modal input, .inv-modal select, .inv-modal textarea {
+  font: inherit; font-size: 13px; padding: 6px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); }
+.inv-filters input[type=search] { min-width: 240px; flex: 1 1 240px; max-width: 360px; }
+.inv-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.inv-chip { font-size: 12px; border: 1px solid var(--border); background: var(--panel); color: var(--ink-soft); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
+.inv-chip.on { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
+
+/* Table */
+.inv-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); }
+.inv-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.inv-table th { text-align: left; padding: 10px 10px; font-size: 12px; color: var(--ink-soft); background: var(--panel-soft); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.inv-table th.sortable { cursor: pointer; }
+.inv-table th.sorted { color: var(--accent); }
+.inv-table td { padding: 10px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+.inv-table tr:last-child td { border-bottom: none; }
+.inv-table td.num, .inv-table th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.inv-table tr.clickable { cursor: pointer; }
+.inv-table tr.clickable:hover td { background: var(--panel-soft); }
+.inv-link { color: var(--accent); font-weight: 600; background: none; border: none; padding: 0; cursor: pointer; font: inherit; text-align: left; }
+.inv-link:hover { text-decoration: underline; }
+.inv-dim { color: var(--muted); font-size: 12px; }
+
+/* Status pills */
+.inv-pill { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; background: var(--panel-sunk); color: var(--ink-soft); }
+.inv-pill.DRAFT { background: var(--panel-sunk); color: var(--ink-soft); }
+.inv-pill.NEEDS_ATTENTION { background: var(--warn-soft); color: var(--warn-ink); }
+.inv-pill.READY { background: var(--info-soft); color: var(--info-ink); }
+.inv-pill.SENT { background: var(--accent-soft); color: var(--accent-ink); }
+.inv-pill.PART_PAID { background: var(--warn-soft); color: var(--warn-ink); }
+.inv-pill.PAID { background: var(--ok-soft); color: var(--ok-ink); }
+.inv-pill.OVERDUE { background: var(--danger-soft); color: var(--danger-ink); }
+.inv-pill.VOID { background: var(--panel-sunk); color: var(--muted); text-decoration: line-through; }
+.inv-pill.BLOCKING { background: var(--danger-soft); color: var(--danger-ink); }
+.inv-pill.WARNING { background: var(--warn-soft); color: var(--warn-ink); }
+.inv-pill.mmm { background: var(--info-soft); color: var(--info-ink); }
+
+/* Skeleton */
+.inv-skel { height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--panel-sunk), var(--panel-soft), var(--panel-sunk)); background-size: 200% 100%; animation: inv-shimmer 1.2s infinite; margin: 10px 0; }
+@keyframes inv-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .inv-skel { animation: none; } }
+
+/* Detail */
+.inv-detail-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.inv-detail-head h2 { margin: 0; font-size: 26px; color: var(--accent-deep); display: flex; gap: 10px; align-items: center; }
+.inv-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.inv-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+@media (max-width: 1060px) { .inv-detail-grid { grid-template-columns: 1fr; } }
+.inv-side .inv-panel { padding: 12px 14px; }
+.inv-progress { height: 8px; border-radius: 999px; background: var(--panel-sunk); overflow: hidden; margin: 6px 0 4px; }
+.inv-progress > i { display: block; height: 100%; background: var(--ok); }
+.inv-kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: 12.5px; }
+.inv-kv .k { color: var(--muted); }
+
+/* Paper (always light, like other paper previews) */
+.inv-paper { background: #fff; color: #1f2a2e; border: 1px solid #e2e6e6; border-radius: 4px; box-shadow: var(--shadow-sm); overflow: hidden; }
+.inv-paper .band { height: 10px; background: #0f7c6c; }
+.inv-paper .pad { padding: 26px 30px; }
+.inv-paper h2 { margin: 0; font-size: 26px; font-weight: 600; color: #1f2a2e; }
+.inv-paper .top { display: flex; justify-content: space-between; align-items: flex-start; }
+.inv-paper .top img { height: 70px; }
+.inv-paper .parties { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 24px 0 18px; font-size: 13px; }
+@media (max-width: 700px) { .inv-paper .parties { grid-template-columns: 1fr; } }
+.inv-paper .parties b { display: block; margin: 10px 0 2px; }
+.inv-paper .parties b:first-child { margin-top: 0; }
+.inv-paper table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.inv-paper th { text-align: left; padding: 8px 6px; border-bottom: 2px solid #1f2a2e; font-size: 12px; }
+.inv-paper td { padding: 9px 6px; border-bottom: 1px solid #e2e6e6; vertical-align: top; }
+.inv-paper td.num, .inv-paper th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.inv-paper tr.removed td { color: #99a2a5; text-decoration: line-through; }
+.inv-paper tr.removed td.acts { text-decoration: none; }
+.inv-paper .code { font-size: 11px; color: #5d6b70; word-break: break-all; }
+.inv-code-sel { font: inherit; font-size: 11px; max-width: 190px; padding: 3px 4px; border: 1px dashed #b8c4c8; border-radius: 6px; background: transparent; color: inherit; }
+.inv-code-sel:focus { outline: 2px solid #5b8a96; outline-offset: 1px; border-style: solid; }
+.inv-form .inv-code-sel { max-width: none; width: 100%; font-size: 13px; padding: 6px; }
+.inv-paper .totals { margin-left: auto; width: 290px; margin-top: 12px; font-size: 13px; }
+.inv-paper .totals div { display: flex; justify-content: space-between; padding: 3px 0; }
+.inv-paper .totals .strong { font-weight: 700; font-size: 14px; border-top: 1px solid #e2e6e6; padding-top: 6px; }
+.inv-paper .acts { white-space: nowrap; text-align: right; }
+.inv-paper .mini { font-size: 11px; background: none; border: 1px solid #d7dcdc; border-radius: 6px; padding: 2px 6px; color: #3c4a4f; cursor: pointer; margin-left: 2px; }
+.inv-paper .mini:hover { border-color: #0f7c6c; color: #0f7c6c; }
+.inv-paper .calc { background: #f6f8f8; border: 1px solid #e2e6e6; border-radius: 8px; padding: 10px 12px; font-size: 12px; color: #3c4a4f; }
+.inv-paper .calc .kv { display: grid; grid-template-columns: 190px 1fr; gap: 3px 12px; }
+.inv-paper .calc .legs { margin-top: 8px; }
+.inv-paper .calc .legs div { padding: 2px 0; }
+.inv-paper .calc .legs .out { color: #99a2a5; }
+.inv-paper .src { font-size: 11px; color: #0f7c6c; }
+.inv-paper .draft-mark { font-size: 12px; font-weight: 700; color: #c2412e; letter-spacing: .1em; }
+
+/* Modal / drawer */
+.inv-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.inv-modal { background: var(--panel); color: var(--ink); border-radius: var(--radius-lg); width: 560px; max-width: 100%; max-height: 92vh; overflow: auto; box-shadow: var(--shadow-lg); }
+.inv-modal.wide { width: 860px; }
+.inv-modal header { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 1; background: var(--panel); }
+.inv-modal header h3 { margin: 0; font-size: 15px; }
+.inv-modal .body { padding: 16px 18px; }
+.inv-modal footer { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; background: var(--panel-soft); position: sticky; bottom: 0; z-index: 1; flex-wrap: wrap; }
+.inv-x { background: none; border: none; font-size: 20px; cursor: pointer; color: var(--muted); line-height: 1; }
+.inv-seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.inv-seg button { background: var(--panel); border: none; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; color: var(--ink-soft); }
+.inv-seg button + button { border-left: 1px solid var(--border); }
+.inv-seg button.on { background: var(--accent); color: #fff; }
+.inv-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 14px; }
+.inv-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-soft); font-weight: 600; }
+.inv-form label.wide { grid-column: 1 / -1; }
+.inv-form label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 500; }
+.inv-form textarea { min-height: 64px; resize: vertical; }
+.inv-field-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin: 10px 0; }
+.inv-summary { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
+.inv-summary div { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; }
+.inv-summary b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+.inv-summary span { font-size: 12px; color: var(--muted); }
+
+/* Trip detail tabs */
+.inv-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 0 14px; }
+.inv-tabs button { background: none; border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; cursor: pointer; color: var(--ink-soft); }
+.inv-tabs button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.inv-recon { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.inv-recon div { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; }
+.inv-recon b { display: block; font-variant-numeric: tabular-nums; font-size: 16px; }
+.inv-recon span { font-size: 11.5px; color: var(--muted); }
+
+/* Calendar hooks */
+.inv-cal-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; box-sizing: border-box; padding: 0 12px; font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; border-radius: var(--radius-sm); border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast); }
+.inv-cal-btn:hover, .inv-cal-btn:focus-visible { background: var(--accent-deep); border-color: var(--accent-deep); outline: none; }
+.inv-cal-billing { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-soft); font-size: 12.5px; }
+.inv-cal-billing .row2 { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.inv-cal-billing select { font: inherit; font-size: 12px; padding: 4px 28px 4px 8px; min-width: 0; width: auto; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background-color: var(--panel); color: var(--ink); text-overflow: ellipsis; }
+.inv-cal-billing .inv-att-help { margin-top: 4px; font-size: 11.5px; line-height: 1.4; }
+
+@media (max-width: 640px) {
+  .inv-page { padding: 10px; }
+  .inv-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .inv-card { padding: 9px 11px; }
+  .inv-card .val { font-size: 17px; }
+  .inv-head-actions .btn { flex: 1 1 auto; }
+  .inv-filters input[type=search] { min-width: 0; max-width: none; }
+  .inv-detail-head h2 { font-size: 21px; }
+  .inv-paper .pad { padding: 16px; }
+}
+
+/* ── Night mode ──────────────────────────────────────────────────────────
+   The light washes, pale chips and dark inks above, re-valued for
+   <html data-theme="dark"> from the theme tokens: lifted warm surfaces,
+   tinted status chips with their *-ink text, low-contrast borders.
+   Night-only (one extra type selector of weight, so state rules still win);
+   day mode is untouched. */
+html:where([data-theme="dark"]) .inv-paper { background: var(--panel); color: var(--info-ink); border-color: var(--border); }
+html:where([data-theme="dark"]) .inv-paper h2 { color: var(--info-ink); }
+html:where([data-theme="dark"]) .inv-paper td { border-bottom-color: var(--border); }
+html:where([data-theme="dark"]) .inv-paper .code { color: var(--ink-soft); }
+html:where([data-theme="dark"]) .inv-paper .totals .strong { border-top-color: var(--border); }
+html:where([data-theme="dark"]) .inv-paper .mini { border-color: var(--border); color: var(--ink-soft); }
+html:where([data-theme="dark"]) .inv-paper .mini:hover { color: var(--accent-ink); }
+html:where([data-theme="dark"]) .inv-paper .calc { background: var(--panel); border-color: var(--border); color: var(--ink-soft); }
+html:where([data-theme="dark"]) .inv-paper .src { color: var(--accent-ink); }
+html:where([data-theme="dark"]) .inv-paper .draft-mark { color: var(--danger-ink); }
+
+/* Send selected (21 Nov 2026): tick column + sticky action bar. */
+.inv-table th.inv-sel, .inv-table td.inv-sel { width: 34px; text-align: center; padding-left: 6px; padding-right: 6px; }
+.inv-table td.inv-sel input, .inv-table th.inv-sel input { width: 16px; height: 16px; cursor: pointer; }
+.inv-send-bar { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+  margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border, #e4ded6); border-radius: 10px; background: var(--panel, #fff);
+  box-shadow: 0 -4px 14px rgba(0, 0, 0, .06); font-size: 13.5px; }
+.inv-send-bar[hidden] { display: none; }
+/* Bulk actions on ticked invoices (9 Dec 2026). */
+.inv-bulk-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.inv-table tr.inv-ticked td { background: var(--info-soft, #eef4fb); }
+.btn.inv-blocked { opacity: .6; cursor: help; }
+.inv-pill.xero { background: var(--info-soft); color: var(--info-ink); }
+
+/* ── Edit in place (the invoice paper becomes the editor) ─────────────────── */
+.inv-ce { display: inline-block; min-width: 3ch; padding: 1px 4px; margin: -1px -4px; border-radius: 4px; outline: 1px dashed #b9c4c6; outline-offset: 0; cursor: text; }
+.inv-ce:hover { background: #f3f7f7; }
+.inv-ce:focus { outline: 2px solid var(--accent); background: #fff; }
+.inv-ce.num { text-align: right; min-width: 5ch; }
+.inv-ce:empty::before { content: attr(data-ph); color: #9aa5a8; }
+.inv-ce-date { font: inherit; font-size: 12.5px; border: 1px dashed #b9c4c6; border-radius: 4px; padding: 1px 4px; background: #fff; color: #1d2b2f; }
+.inv-new-line td { background: #f7fbfb; }
+/* A typed line the server has not saved (audit A6). */
+.inv-new-line.inv-unsaved td { box-shadow: inset 0 0 0 1px var(--danger); }
+.inv-line-x { color: var(--danger); font-weight: 700; min-width: 28px; }
+.inv-edit-hint { border-left: 3px solid var(--accent); }
+.inv-save-bad { color: var(--danger-ink); font-size: 12px; }
+.btn.danger { color: var(--danger-ink); border-color: var(--danger-soft); }
+.btn.danger:hover { background: var(--danger-soft); }
+/* Case noting and travel sit under their session: indent them slightly. */
+.inv-paper tr.inv-line-nf2f > td:nth-child(2), .inv-paper tr.inv-line-travel_labour > td:nth-child(2) { padding-left: 18px; }
+
+/* ── Quick fix pop-up ─────────────────────────────────────────────────────── */
+.inv-qf { grid-template-columns: 1fr; max-width: 420px; }
+.inv-check { display: flex !important; align-items: center; gap: 8px; flex-direction: row !important; }
+.inv-check input { width: auto; }
+
+/* ── Background run progress ──────────────────────────────────────────────── */
+.inv-progress-line { display: flex; align-items: center; gap: 10px; font-weight: 600; margin: 6px 0; }
+.inv-spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--accent); animation: inv-spin 0.9s linear infinite; }
+@keyframes inv-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .inv-spin { animation: none; border-top-color: var(--border); } }
+
+/* ── Invoice page: the invoice full width, one status line above it ───────── */
+.inv-detail-full { max-width: 980px; }
+.inv-detail-full .inv-paper { width: 100%; }
+.inv-xero-strip { font-size: 12.5px; color: var(--ink-soft); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 12px; margin-bottom: 12px; }
+.inv-paydetails { margin-top: 22px; padding-top: 12px; border-top: 1px solid #e3e7e8; font-size: 12px; line-height: 1.55; color: #3b4a4e; }
+.inv-paydetails::first-line { font-weight: 700; }
+
+/* Sync line under the header: when drafts last caught up, and Sync now */
+.inv-sync { margin: -4px 0 10px; font-size: 12.5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+/* Lifecycle (migration 098): Splose-style outlined Email / SMS buttons, sent note. */
+.btn.inv-outline { background: transparent; border: 1px solid var(--accent, #2563eb); color: var(--accent, #2563eb); display: inline-flex; align-items: center; gap: 6px; }
+.btn.inv-outline:hover:not([disabled]) { background: var(--accent-soft, rgba(37, 99, 235, 0.08)); }
+.btn.inv-outline[disabled] { border-color: var(--border, #d0d5dd); color: var(--muted, #8a8f98); cursor: not-allowed; opacity: 0.8; }
+.inv-ico { font-size: 0.95em; line-height: 1; flex: none; }
+svg.inv-ico { display: block; }
+.btn.inv-undo { display: inline-flex; align-items: center; gap: 6px; }
+.inv-sent-note { font-size: 12px; color: var(--muted, #6b7280); align-self: center; }
+
+/* Back to the invoice after following a source link to the calendar (3 Dec 2026). */
+.inv-return-chip { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 1200;
+  font: inherit; font-size: 13px; font-weight: 600; padding: 9px 16px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--accent, #2f6f63); background: var(--accent, #2f6f63); color: #fff;
+  box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.inv-return-chip:hover { filter: brightness(1.08); }
+.inv-return-chip:focus-visible { outline: 3px solid var(--accent-soft, #cfe5df); outline-offset: 2px; }
+/* Source links on Needs attention items (table rows and invoice banners). */
+.inv-table .src, .inv-warn .src, .inv-note .src { font-size: 12px; margin-top: 4px; }
+/* The minutes a time line is priced from, under its 2 dp quantity (4 Dec 2026). */
+.inv-qty-min { font-size: 11px; font-weight: 400; }
+
+/* ── Split screen (4 Dec 2026): the real calendar on the left, the invoice on
+   the right. Both views are shown side by side below the tabs. ─────────── */
+body.inv-split #view-calendar,
+body.inv-split #view-invoicing {
+  display: block; position: fixed; top: var(--inv-split-top, 0); bottom: 0;
+  overflow: auto; box-sizing: border-box;
+}
+body.inv-split #view-calendar { left: 0; width: 58vw; z-index: 5; background: var(--bg); border-right: 1px solid var(--border); }
+body.inv-split #view-invoicing {
+  right: 0; width: 42vw; z-index: 6; background: var(--bg);
+  box-shadow: -10px 0 28px rgba(15, 23, 42, .10);
+  animation: invSplitIn .28s var(--ease-out, ease-out);
+}
+@keyframes invSplitIn { from { transform: translateX(48px); opacity: .5; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { body.inv-split #view-invoicing { animation: none; } }
+.inv-split-bar { display: none; }
+body.inv-split .inv-split-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  position: sticky; top: -16px; z-index: 20; margin: -16px -16px 10px; padding: 8px 16px;
+  background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12.5px;
+}
+/* Split screen shows just the Mon–Sun calendar (owner, 4 Dec 2026): no mini-month
+   sidebar, no banners, and only Day/Week/Month, Today, arrows and the date in the
+   toolbar. Everything comes back when the split ends. */
+body.inv-split #view-calendar :is(.cal-sidebar, .btn-cal-sidebar, #outlook-connect-banner, #case-noting-card,
+  .cal-topbar .spacer, .cal-topbar .inv-cal-btn, .cal-topbar .splose-sync-btn, .cal-topbar .cal-legend-wrap,
+  .cal-topbar .tz-label, .cal-topbar #cal-sync-strip, .cal-topbar .btn-add-event) { display: none !important; }
+body.inv-split #view-calendar .cal-topbar { flex-wrap: wrap; row-gap: 6px; }
+body.inv-split #view-calendar .cal-topbar .week-label { white-space: nowrap; }
+body.inv-split #view-calendar, body.inv-split #view-invoicing { overflow-x: hidden; }
+/* The event the invoice is about, and the invoice line it is on. */
+body.inv-split .session.inv-split-pick { outline: 3px solid var(--accent); outline-offset: 1px; z-index: 6; }
+#inv-section tr.inv-line-pick > td { background: var(--accent-soft); }
+/* Right-click → Open details: the side panel opens on the left, over the calendar;
+   its backdrop leaves the invoice usable. */
+body.inv-split .detail-drawer { right: auto; left: 0; width: min(var(--sheet-w, 440px), 58vw); max-width: 58vw; transform: translateX(-102%); }
+body.inv-split .detail-drawer.show { transform: none; }
+/* The whole panel shows within the split, never a sideways scroll (owner, 7 Dec 2026):
+   a long unbroken value (a Teams link as the location, a long title or address)
+   wraps inside its row instead of widening the panel's grid column past the panel. */
+body.inv-split .detail-drawer .row > *,
+body.inv-split .detail-drawer :is(.detail-header > div, .detail-body) { min-width: 0; }
+body.inv-split .detail-drawer :is(.row, .detail-title, .detail-subtitle) { overflow-wrap: anywhere; }
+body.inv-split .detail-drawer .bd-scroll { overflow-x: hidden; }
+/* The same on the invoice side: a long unbroken value in a line (a held line naming a link) wraps. */
+body.inv-split #view-invoicing td { overflow-wrap: anywhere; }
+/* The invoice fits its side of the split (fix12 G1-3): a narrower margin, the
+   parties one under another, headers allowed to wrap — and if a line still
+   cannot fit, the paper scrolls sideways instead of cutting the amounts off. */
+body.inv-split #view-invoicing .inv-paper { overflow-x: auto; }
+body.inv-split #view-invoicing .inv-paper .pad { padding: 16px 14px; }
+body.inv-split #view-invoicing .inv-paper .parties { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+body.inv-split #view-invoicing .inv-paper .top img { height: 48px; }
+body.inv-split #view-invoicing .inv-paper :is(th, td) { padding-left: 4px; padding-right: 4px; }
+body.inv-split #view-invoicing .inv-paper th.num { white-space: normal; }
+body.inv-split #view-invoicing .inv-paper .totals { width: auto; max-width: 290px; }
+body.inv-split #view-invoicing .inv-detail-full { min-width: 0; }
+body.inv-split .detail-backdrop { right: 42vw; }
+/* Drag on the calendar to book beside the invoice: the booking sheet opens on the left. */
+body.inv-split #booking-side-panel { max-width: 58vw; }
+body.inv-split #booking-panel-backdrop { right: 42vw; }
+
+/* Needs attention (4 Dec 2026): the whole row opens the item; Dismiss is the one, bigger, button. */
+/* Cards grouped by day — they read the same at full width and in the split screen. */
+.inv-attn-list { display: flex; flex-direction: column; gap: 18px; container-type: inline-size; width: 100%; box-sizing: border-box; }
+.inv-attn-day { display: flex; flex-direction: column; gap: 8px; }
+.inv-attn-dayhead { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); position: sticky; top: 0; z-index: 1;
+  background: var(--bg); padding: 6px 0 4px; }
+.inv-attn-card { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--warn, #d9a514);
+  border-radius: var(--radius-md, 10px); padding: 10px 12px 10px 14px; cursor: pointer;
+  transition: background var(--t-fast, .12s), border-color var(--t-fast, .12s), box-shadow var(--t-fast, .12s); }
+.inv-attn-card.blocking { border-left-color: var(--danger, #d92d20); }
+.inv-attn-card:hover { border-color: var(--accent); box-shadow: 0 2px 10px rgba(15, 23, 42, .06); }
+.inv-attn-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.inv-attn-card.picked { background: var(--accent-soft); border-color: var(--accent); }
+.inv-attn-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.inv-attn-top .inv-pill { white-space: nowrap; }
+.inv-attn-who { font-weight: 700; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.inv-attn-top .inv-dismiss { margin-left: auto; font-size: 13px; padding: 6px 16px; min-height: 32px; }
+.inv-attn-top .inv-attn-goto { margin-left: auto; font-size: 13px; padding: 6px 14px; min-height: 32px; white-space: nowrap;
+  border-color: var(--accent); color: var(--accent); }
+.inv-attn-top .inv-attn-goto + .inv-dismiss { margin-left: 0; }
+/* Fix + Go to invoice (6 Dec 2026): the card itself only opens the calendar beside the list. */
+.inv-attn-top .inv-attn-acts { margin-left: auto; display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.inv-attn-top .inv-attn-acts .inv-attn-goto { margin-left: 0; }
+.inv-attn-top .inv-attn-acts + .inv-dismiss { margin-left: 0; }
+/* An unfolded card (6 Dec 2026): what is needed to fix it, inside the card. */
+.inv-attn-card.expanded { cursor: default; background: var(--panel); border-color: var(--accent, #0f766e);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, .08); }
+.inv-attn-expand { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); display: flex;
+  flex-direction: column; gap: 8px; cursor: auto; }
+.inv-attn-fixtitle { font-weight: 700; font-size: 14px; color: var(--ink); }
+.inv-attn-expand .inv-form { margin: 0; }
+.inv-attn-expand .inv-form label.wide, .inv-attn-expand .inv-form input[name="address"],
+.inv-attn-expand .inv-form input[name="serviceAddress"] { width: 100%; box-sizing: border-box; }
+.inv-attn-fixfoot { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.inv-form label.inv-qf-check, .inv-qf-check { display: flex; flex-direction: row; gap: 8px; align-items: flex-start; font-weight: 400; font-size: 13px; margin-top: 6px; }
+.inv-qf-check input { margin-top: 2px; }
+.inv-attn-msg { margin-top: 6px; font-size: 13.5px; line-height: 1.45; color: var(--ink); }
+.inv-attn-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+
+/* Wide screens (4 Dec 2026): use the whole width. The day sits in a left rail,
+   and each card is one row: what | who + what to do | which event | Dismiss.
+   Narrow (split screen, phone) keeps the stacked card above. */
+@container (min-width: 900px) {
+  .inv-attn-day { display: grid; grid-template-columns: 150px minmax(0, 1fr); column-gap: 20px; row-gap: 8px; align-items: start; }
+  .inv-attn-dayhead { grid-column: 1; grid-row: 1; padding-top: 12px; position: static; }
+  .inv-attn-dayhead .inv-dim { display: block; font-weight: 400; }
+  .inv-attn-card { grid-column: 2; display: grid; align-items: center; column-gap: 18px; row-gap: 2px;
+    grid-template-columns: 220px minmax(0, 1fr) minmax(170px, 260px) auto auto;
+    grid-template-areas: "pill who meta goto dismiss" "pill msg meta goto dismiss"; padding: 10px 14px 10px 16px; }
+  .inv-attn-top { display: contents; }
+  .inv-attn-top .inv-pill { grid-area: pill; justify-self: start; white-space: normal; }
+  .inv-attn-who { grid-area: who; }
+  .inv-attn-msg { grid-area: msg; margin-top: 0; }
+  .inv-attn-meta { grid-area: meta; margin-top: 0; flex-direction: column; gap: 2px; }
+  .inv-attn-top .inv-dismiss { grid-area: dismiss; margin-left: 0; }
+  .inv-attn-top .inv-attn-goto { grid-area: goto; margin-left: 0; }
+  .inv-attn-top .inv-attn-acts { grid-area: goto; margin-left: 0; justify-content: flex-end; }
+  .inv-attn-card .inv-attn-expand { grid-column: 1 / -1; grid-row: 3; }
+}
+
+/* Travel breakdown under a provider-travel line (4 Dec 2026). */
+.inv-tb-btn { font-size: 12px; margin-top: 4px; }
+.calc-row > td { background: var(--panel-soft, #faf8f4); }
+.inv-tb { padding: 6px 4px 10px; font-size: 13px; line-height: 1.5; color: var(--ink); max-width: 760px; }
+.inv-tb ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
+.inv-tb li > b { display: block; margin-bottom: 2px; }
+.inv-tb p { margin: 2px 0; }
+.inv-tb-t { border-collapse: collapse; width: 100%; max-width: 520px; margin: 4px 0; font-size: 12.5px; }
+.inv-tb-t td { padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+.inv-tb-t td.num { text-align: right; white-space: nowrap; }
+.inv-tb-t tr.out td { color: var(--muted); }
+.inv-tb-t tr.me td { font-weight: 700; }
+.inv-tb-t tr.tot td { border-bottom: 0; font-weight: 600; }
+.inv-tb-notes { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft, #fdf3dc); font-size: 12.5px; }
+.inv-tb-notes ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* ── Motion (6 Dec 2026) ─────────────────────────────────────────────────
+   One easing, three short durations: things fade and slide into place and
+   fold away instead of popping. Height folds (attention cards, travel
+   breakdown, removed rows) run from invoicing.js with the Web Animations API;
+   everything here is CSS. Reduced motion turns it all off (end of section). */
+:root { --inv-ease: cubic-bezier(.2, .8, .2, 1); --inv-t-fast: 140ms; --inv-t: 200ms; --inv-t-slow: 260ms; }
+@keyframes invFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes invFadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes invDialogIn { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes invChipIn { from { opacity: 0; transform: translate(-50%, 14px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+/* Pop-ups: the backdrop fades, the dialog rises and settles. A pop-up that
+   replaces another keeps the dim (no double fade). Leaving ones ignore clicks. */
+.inv-backdrop { animation: invFadeIn var(--inv-t) ease-out; }
+.inv-backdrop .inv-modal { animation: invDialogIn var(--inv-t-slow) var(--inv-ease); }
+.inv-backdrop.inv-swap { animation: none; }
+.inv-backdrop.inv-swap .inv-modal { animation: invFadeIn var(--inv-t-fast) ease-out; }
+.inv-backdrop.inv-leaving { pointer-events: none; }
+.inv-x { border-radius: 6px; transition: color var(--inv-t-fast), background-color var(--inv-t-fast); }
+.inv-x:hover { color: var(--ink); background: var(--panel-soft); }
+
+/* Content that replaces a loading skeleton fades up (class added by invoicing.js). */
+.inv-enter { animation: invFadeUp var(--inv-t) var(--inv-ease) both; }
+/* Skeletons wait a moment before showing, so a quick load never flashes them. */
+.inv-skel { animation: invFadeIn var(--inv-t) ease-out 120ms both, inv-shimmer 1.2s infinite; }
+
+/* Hover and press feedback, and smooth state changes. */
+.inv-subnav button { transition: color var(--inv-t-fast), background-color var(--inv-t-fast), border-color var(--inv-t-fast); }
+.inv-subnav button:not(.active):hover { color: var(--ink); background: var(--panel-soft); }
+.inv-card { transition: border-color var(--inv-t-fast), box-shadow var(--inv-t-fast), transform var(--inv-t-fast) var(--inv-ease); }
+.inv-card:hover { box-shadow: 0 2px 10px rgba(15, 23, 42, .06); }
+.inv-card:active { transform: scale(.985); }
+.inv-chip { transition: background-color var(--inv-t-fast), border-color var(--inv-t-fast), color var(--inv-t-fast); }
+.inv-chip:not(.on):hover { border-color: var(--accent); color: var(--ink); }
+.inv-table td { transition: background-color var(--inv-t-fast); }
+.inv-tabs button, .inv-seg button { transition: background-color var(--inv-t-fast), border-color var(--inv-t-fast), color var(--inv-t-fast); }
+.inv-paper .mini { transition: border-color var(--inv-t-fast), color var(--inv-t-fast); }
+.inv-paper td { transition: background-color var(--inv-t); }
+.inv-progress > i { transition: width var(--inv-t-slow) var(--inv-ease); }
+.inv-attn-card { transition: background var(--inv-t-fast), border-color var(--inv-t-fast), box-shadow var(--inv-t), transform var(--inv-t-fast) var(--inv-ease); }
+.inv-attn-card:not(.expanded):active:not(:has(button:active, input:active, select:active)) { transform: scale(.995); }
+.inv-attn-card:focus-visible { transition: outline-offset var(--inv-t-fast); }
+.inv-attn-card.inv-leaving, .inv-attn-day.inv-leaving, .inv-attn-expand.inv-leaving { pointer-events: none; }
+
+/* Notes that appear beside the calendar, and the split screen's calendar side. */
+#inv-attn-pick:not([hidden]), #inv-split-mismatch { animation: invFadeUp var(--inv-t) var(--inv-ease); }
+body.inv-split #view-calendar { animation: invFadeIn var(--inv-t-slow) ease-out; }
+
+/* Back-to-invoice chip rises in from the bottom edge. */
+.inv-return-chip { animation: invChipIn var(--inv-t-slow) var(--inv-ease); transition: filter var(--inv-t-fast); }
+.inv-return-chip.inv-leaving { pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .inv-backdrop, .inv-backdrop .inv-modal, .inv-enter, .inv-return-chip, .inv-skel,
+  #inv-attn-pick:not([hidden]), #inv-split-mismatch, body.inv-split #view-calendar { animation: none !important; }
+  .inv-card:active, .inv-attn-card:active { transform: none !important; }
+  .inv-progress > i { transition: none; }
+}
+/* A Finalise the server would refuse (Needs attention) is shown greyed out (6 Dec 2026). */
+.btn.primary[disabled] { background: var(--muted, #8a8f98); border-color: transparent; color: #fff; cursor: not-allowed; opacity: 0.55; box-shadow: none; }
+/* A line held by an open Needs attention item about its session (audit B202, 6 Dec 2026). */
+.inv-held { margin-top: 4px; font-size: 12px; color: var(--warn-ink, #8a4b00); background: #fff4e0; border-radius: 6px; padding: 3px 6px; }
+html:where([data-theme="dark"]) .inv-held { color: #ffd59a; background: rgba(255, 170, 60, 0.14); }
+
+/* Invoicing starts from (owner, 7 Dec 2026): a line under the header, and the change dialog. */
+.inv-start { margin: -6px 0 10px; font-size: 12.5px; }
+.inv-start .inv-link { font-size: 12.5px; }
+.inv-start-sent { font-size: 12.5px; margin-bottom: 12px; }
+.inv-start-sent ul { margin: 6px 0 0; padding-left: 18px; }
+.inv-start-sent li { margin: 2px 0; overflow-wrap: anywhere; }
+
+/* Period picker + date filters (owner, 7 Dec 2026): big date fields where the whole box opens
+   the calendar, the range in words, and range buttons on the Invoices list. */
+.inv-period { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel-soft); padding: 12px; margin-bottom: 12px; }
+.inv-seg-full { display: flex; width: 100%; }
+.inv-seg-full button { flex: 1 1 0; padding: 8px 6px; white-space: nowrap; }
+.inv-period-dates { display: flex; align-items: flex-end; gap: 10px; margin-top: 12px; }
+.inv-period-dates .inv-datef { flex: 1 1 0; }
+.inv-period-arrow { color: var(--muted); font-size: 18px; padding-bottom: 10px; }
+.inv-period-words { margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--ink); }
+.inv-period-words.bad { color: var(--danger-ink); }
+.inv-datef { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.inv-datef-lbl { font-size: 11.5px; font-weight: 600; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .04em; }
+.inv-datef-box { position: relative; display: flex; align-items: center; }
+.inv-datef-box > .inv-ico { position: absolute; left: 11px; color: var(--accent); pointer-events: none; z-index: 2; }
+.inv-modal .inv-datef input[type=date], .inv-datef input[type=date] {
+  width: 100%; min-width: 0; font: inherit; font-size: 15px; font-weight: 500; padding: 10px 12px 10px 36px; min-height: 44px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); cursor: pointer; position: relative; }
+.inv-datef input[type=date]:hover { border-color: var(--accent); }
+.inv-datef input[type=date]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The browser's own small calendar icon is stretched invisibly over the whole field, so a click anywhere opens it. */
+.inv-datef input[type=date]::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: auto; height: auto; opacity: 0; cursor: pointer; }
+
+.inv-dfilter { position: relative; display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); }
+.inv-dfilter.on { border-color: var(--accent); background: var(--accent-soft); }
+.inv-dfilter-btn { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; font: inherit; font-size: 13px; padding: 6px 10px; cursor: pointer; color: var(--ink); }
+.inv-dfilter-btn .inv-ico { color: var(--accent); }
+.inv-dfilter-lbl { color: var(--ink-soft); font-weight: 600; }
+.inv-dfilter-val { color: var(--ink); }
+.inv-dfilter.on .inv-dfilter-val { color: var(--accent-ink); font-weight: 600; }
+.inv-dfilter-x { background: none; border: none; border-left: 1px solid var(--border); padding: 0 9px; font-size: 16px; line-height: 1; color: var(--muted); cursor: pointer; }
+.inv-dfilter-x:hover { color: var(--ink); }
+.inv-dpop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: 320px; max-width: calc(100vw - 32px); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: 0 10px 30px rgba(0,0,0,.14); padding: 12px; }
+.inv-dpop-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.inv-dpop-presets button { font: inherit; font-size: 12.5px; padding: 7px 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink-soft); cursor: pointer; }
+.inv-dpop-presets button:hover { border-color: var(--accent); color: var(--ink); }
+.inv-dpop-presets button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.inv-dpop-custom { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.inv-dpop-custom input[type=date] { font-size: 13px; padding: 8px 8px 8px 32px; min-height: 38px; }
+.inv-dpop-custom .inv-datef-box > .inv-ico { left: 9px; }
+.inv-dpop-foot { display: flex; justify-content: space-between; margin-top: 12px; }
+.inv-more-btn.on { border-color: var(--accent); color: var(--accent-ink); }
+.inv-count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.inv-clear-link { background: none; border: none; font: inherit; font-size: 12.5px; color: var(--accent-ink); text-decoration: underline; cursor: pointer; padding: 4px; }
+.inv-more[hidden] { display: none; }
+.inv-more { padding: 10px; border: 1px dashed var(--border); border-radius: var(--radius-sm); background: var(--panel-soft); }
+.inv-amt input { width: 90px; }
+@media (max-width: 640px) {
+  .inv-seg-full { flex-wrap: wrap; }
+  .inv-seg-full button { flex: 1 1 30%; border-top: 1px solid var(--border); }
+  .inv-period-dates { flex-direction: column; align-items: stretch; }
+  .inv-period-arrow { display: none; }
+  .inv-dfilter { flex: 1 1 100%; }
+}
+
+/* A fixed Needs attention item (owner, 7 Dec 2026): a green "✓ Completed" over the card, then it folds away. */
+.inv-attn-row.inv-done { position: relative; pointer-events: none; overflow: hidden; }
+.inv-attn-row.inv-done > :not(.inv-done-badge) { transition: opacity .2s ease, filter .2s ease; opacity: .25; filter: blur(1px); }
+.inv-done-badge {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, #1f8a5b 14%, transparent);
+  animation: inv-done-in .25s ease both;
+}
+.inv-done-pill {
+  display: inline-flex; align-items: center; gap: 8px; padding: 7px 16px 7px 8px; border-radius: 999px;
+  background: #1f8a5b; color: #fff; font-size: 14.5px; font-weight: 700; letter-spacing: .01em;
+  box-shadow: 0 4px 14px rgba(31, 138, 91, .35);
+}
+.inv-done-tick svg { display: block; }
+.inv-done-tick circle { fill: #fff; }
+.inv-done-tick path { fill: none; stroke: #1f8a5b; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 16; stroke-dashoffset: 16; animation: inv-done-draw .35s .12s ease forwards; }
+@keyframes inv-done-in { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes inv-done-draw { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .inv-done-badge { animation: none; }
+  .inv-done-tick path { animation: none; stroke-dashoffset: 0; }
+}

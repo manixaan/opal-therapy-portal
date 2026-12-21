@@ -97,6 +97,11 @@ router.use('/api/whodas', (req, res, next) => {
 });
 
 router.use('/api/whodas', requireAuth);
+// A therapist sees and writes only clients on her own Splose caseload (spec
+// 3 Dec 2026, C2). Owner/admin are practice-wide. See splose-caseload.js.
+const { caseloadParam, caseloadBody, filterToCaseload } = require('./splose-caseload');
+router.param('clientId', caseloadParam);
+router.use('/api/whodas', caseloadBody);
 
 function requireClinicalRead(req, res, next) {
   const role = req.user?.role;
@@ -368,7 +373,10 @@ async function loadAssessment(req, id) {
       WHERE a.id = $3 AND a.organisation_id = $1 AND ${VISIBILITY_SQL}`,
     [orgOf(req), req.user.id, id]
   );
-  return rows[0] || null;
+  const row = rows[0] || null;
+  // Her own caseload only (spec 3 Dec 2026, C2): another therapist's client reads as not found.
+  if (row && (await filterToCaseload(req, [row], (r) => r.client_id)).length === 0) return null;
+  return row;
 }
 
 router.get('/api/whodas/assessments/:id', requireClinicalRead, safe(async (req, res) => {

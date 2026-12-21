@@ -9,8 +9,9 @@
  *  - Pagination: id_gt / id_lt query params — NO "limit" param (server rejects it)
  *  - Date range: startDate / endDate (YYYY-MM-DD) — NOT start_date / end_date
  *  - Envelope:  { data: [...], links: { previousPage?, nextPage? } }
- *  - Write:     POST /appointments, PUT /appointments/{id}, POST /patients
- *  - Cancellation is READ-ONLY from API — must be done in Splose UI
+ *  - Write:     POST /appointments, PUT /appointments/{id}, POST /patients,
+ *               POST /appointments/{id}/cancellation (reasonId required —
+ *               documented Sept 2026; proven live by scripts/splose-cancel-probe.js)
  */
 
 const axios = require('axios');
@@ -19,41 +20,94 @@ const axios = require('axios');
 
 const BASE_URL = (process.env.SPLOSE_BASE_URL || 'https://api.splose.com') + '/v1';
 
-function client() {
+// The practice API key. Seeded from the environment; splose-credentials.js
+// replaces it at boot and whenever the Owner connects or disconnects Splose
+// in Settings (migration 069). Every caller goes through client(), so one
+// setter is the whole surface. A key change empties the response cache —
+// that cache is keyed by path only and must never serve one tenant's data
+// under another key.
+let _apiKey = process.env.SPLOSE_API_KEY || null;
+
+function setApiKey(key) {
+  const next = key ? String(key) : null;
+  if (next !== _apiKey) { _cache.clear(); _inflight.clear(); }
+  _apiKey = next;
+}
+function getApiKey() { return _apiKey; }
+function isConfigured() { return !!_apiKey; }
+
+function client(keyOverride) {
+  const key = keyOverride || _apiKey;
+  if (!key) {
+    const err = new Error('Splose is not connected');
+    err.code = 'splose_not_connected';
+    throw err;
+  }
   return axios.create({
     baseURL: BASE_URL,
     headers: {
-      Authorization: `Bearer ${process.env.SPLOSE_API_KEY}`,
+      Authorization: `Bearer ${key}`,
       'Content-Type': 'application/json',
     },
     timeout: 15000,
   });
 }
 
+/**
+ * Prove a CANDIDATE key against Splose before it is stored — a direct call
+ * outside the throttle queue and cache. Returns what the practice looks like
+ * so the Owner can confirm they pasted the right key.
+ */
+async function testKey(candidateKey) {
+  const c = client(candidateKey);
+  const r = await c.get('/practitioners', { params: { limit: 50 } });
+  const list = r.data?.data || [];
+  return { ok: true, practitioners: list.length, names: list.slice(0, 5).map((p) => `${p.firstname || ''} ${p.lastname || ''}`.trim()) };
+}
+
 // ─── Rate-limit queue ─────────────────────────────────────────────────────────
 // Splose enforces ~2 req/s. We serialize all outbound calls through a queue
 // with a minimum gap of 600 ms between requests. On a 429 we back off 5 s
-// and retry up to 3 times.
+// and retry up to 3 times. A transient transport failure (connection reset,
+// timeout, a 502/503/504 from Splose's edge) is retried once after 1 s — a
+// GET is safe to repeat, and one blip should not reach the user as an error.
 
 const RATE_LIMIT_MS  = 600;
 const RETRY_AFTER_MS = 5000;
 const MAX_RETRIES    = 3;
+const TRANSIENT_RETRY_MS = 1000;
+const TRANSIENT_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'ENOTFOUND', 'EPIPE', 'ECONNREFUSED']);
+const isTransient = (err) => [502, 503, 504].includes(err?.response?.status) || (!err?.response && TRANSIENT_CODES.has(err?.code));
 let   _lastRequestAt = 0;
 let   _queue         = Promise.resolve();
 
 function _throttledGet(axiosInstance, path, config = {}) {
-  _queue = _queue.then(async () => {
+  // The queue is a promise chain. It must be chained on a SETTLED promise:
+  // chaining on the previous call's own promise meant one rejection (a 400,
+  // a network blip, the 15 s timeout) left `_queue` rejected for ever, so
+  // every later Splose read in the process failed with that stale error
+  // until a restart (7 Sep 2026 — the caseload picker's persistent 500).
+  const run = _queue.then(async () => {
     const now = Date.now();
     const wait = Math.max(0, _lastRequestAt + RATE_LIMIT_MS - now);
     if (wait > 0) await new Promise(r => setTimeout(r, wait));
     _lastRequestAt = Date.now();
 
     let lastErr;
+    let transientRetried = false;
     for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
       try {
         return await axiosInstance.get(path, config);
       } catch (err) {
         lastErr = err;
+        if (!transientRetried && isTransient(err)) {
+          transientRetried = true;
+          console.warn(`⏳ Splose ${err.response?.status || err.code} — retrying once in ${TRANSIENT_RETRY_MS}ms for ${path}`);
+          await new Promise(r => setTimeout(r, TRANSIENT_RETRY_MS));
+          _lastRequestAt = Date.now();
+          attempt--; // a transport blip does not use up a 429 attempt
+          continue;
+        }
         if (err.response?.status === 429) {
           const backoff = RETRY_AFTER_MS * (attempt + 1);
           console.warn(`⏳ Splose 429 (attempt ${attempt + 1}/${MAX_RETRIES}) — backing off ${backoff}ms for ${path}`);
@@ -69,7 +123,8 @@ function _throttledGet(axiosInstance, path, config = {}) {
     }
     throw lastErr;
   });
-  return _queue;
+  _queue = run.catch(() => {});
+  return run;
 }
 
 // ─── In-memory cache ──────────────────────────────────────────────────────────
@@ -99,13 +154,15 @@ function invalidateCache(key) {
 // wait for the same promise rather than firing duplicate requests.
 const _inflight = new Map();
 
-async function fetchAllPages(path, params = {}) {
+async function fetchAllPages(path, params = {}, opts = {}) {
   // Only cache parameterless full-list fetches (appointments, cases, patients…)
   const hasParams = Object.keys(params).length > 0;
   const cacheKey = hasParams ? null : path;
 
   if (cacheKey) {
-    const cached = _cacheGet(cacheKey);
+    // opts.fresh: skip the cached copy (the result still refreshes the cache)
+    // — for reads that must reflect something the user just did in Splose.
+    const cached = opts.fresh ? null : _cacheGet(cacheKey);
     if (cached) return cached;
     // If an identical fetch is already running, wait for it
     if (_inflight.has(cacheKey)) return _inflight.get(cacheKey);
@@ -228,10 +285,12 @@ async function getLocations() {
 
 // ─── Appointments ─────────────────────────────────────────────────────────────
 
-async function getAppointments(startDate, endDate, practitionerId = null) {
+async function getAppointments(startDate, endDate, practitionerId = null, opts = {}) {
   // Splose /appointments accepts NO date filter params — cursor-only pagination.
-  // We fetch all appointments and filter by date client-side.
-  const allItems = await fetchAllPages('/appointments');
+  // We fetch all appointments and filter by date client-side. opts.fresh skips
+  // the 10-minute list cache (the change watcher must never judge Splose from
+  // a copy taken before the portal's own write).
+  const allItems = await fetchAllPages('/appointments', {}, opts);
   const start = startDate ? new Date(startDate) : null;
   const end   = endDate   ? new Date(endDate + 'T23:59:59') : null;
 
@@ -327,7 +386,39 @@ async function updateAppointment(id, data) {
   if (data.note !== undefined) payload.note     = data.note;
   if (data.serviceId)         payload.serviceId = data.serviceId;
   const response = await c.put(`/appointments/${id}`, payload);
+  invalidateCache('/appointments'); // the cached list now describes the past
   return normaliseAppointment(response.data);
+}
+
+/**
+ * Cancel an appointment. WRITE — behind ENABLE_SPLOSE_WRITE like every other
+ * mutation. Splose requires a cancellation reason id (see
+ * getCancellationReasons); the reason drives short-notice charging on the
+ * Splose side, so callers must not invent one.
+ */
+async function cancelAppointment(id, reasonId, note) {
+  const flags = require('./feature-flags');
+  if (!flags.isSploseWriteEnabled()) {
+    throw flags.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose appointment cancellation');
+  }
+  if (!reasonId) {
+    const err = new Error('A Splose cancellation reason is required');
+    err.code = 'CANCELLATION_REASON_REQUIRED';
+    throw err;
+  }
+  const c = client();
+  const response = await c.post(`/appointments/${id}/cancellation`, {
+    reasonId: Number(reasonId),
+    note: note || '',
+  });
+  invalidateCache('/appointments');
+  return response.data;
+}
+
+/** Cancellation reasons (read, cached) — [{ id, reason, code, archived }]. */
+async function getCancellationReasons() {
+  const items = await fetchAllPages('/cancellation-reasons');
+  return items.filter(r => !r.archived && !r.deletedAt);
 }
 
 // ─── Busy times ───────────────────────────────────────────────────────────────
@@ -439,9 +530,26 @@ function extractPatientAddress(p) {
 }
 
 async function getPatient(id) {
-  const c = client();
-  const response = await c.get(`/patients/${id}`);
-  const p = response.data;
+  // Through the throttle queue like every list read: a bare c.get here raced
+  // the queue's own traffic (directory rebuilds, the sync) into Splose's
+  // ~2 req/s limit, and a 429 had no retry — Opal Assist's "Could not reach
+  // Splose to confirm the client" (Nov 2026).
+  const response = await _throttledGet(client(), `/patients/${id}`);
+  return toPatient(response.data);
+}
+
+/**
+ * The patient from the cached full list, or null when the list is not
+ * cached or does not hold them — no network call either way. A null means
+ * "ask Splose", never "does not exist".
+ */
+function peekPatient(id) {
+  const list = _cacheGet('/patients');
+  const p = list && list.find((x) => String(x.id) === String(id));
+  return p ? toPatient(p) : null;
+}
+
+function toPatient(p) {
   const addr = extractPatientAddress(p);
   return {
     id:           p.id,
@@ -502,6 +610,61 @@ async function getPatients() {
     });
 }
 
+/**
+ * A Splose patient's date of birth. Splose names its patient fields in lower
+ * case (`firstname`, `lastname`, `birthdate` — the portal's own patient views
+ * read p.birthdate); the camel-case spellings are kept for safety. Without
+ * `birthdate` no date was ever read, so every client would have been held for
+ * a missing date of birth (master review, G3 static risk).
+ */
+function patientDateOfBirth(p) {
+  if (!p) return null;
+  return p.birthdate || p.dateOfBirth || p.birthDate || p.dob || null;
+}
+
+/**
+ * The recorded identifying details of every active patient, for the
+ * de-identifier's known-value matcher ONLY (backend/assist/known-values.js).
+ * Deliberately separate from getPatients(): that list travels to the browser;
+ * this one carries birth dates and must never leave the server or be logged.
+ * Shares the same cached /patients fetch, so it costs no extra Splose call.
+ */
+async function getPatientIdentifiers() {
+  const items = await fetchAllPages('/patients');
+  return items.filter((p) => !p.archived && !p.deletedAt).map((p) => ({
+    id: p.id,
+    dateOfBirth: patientDateOfBirth(p),
+    phones: [p.mobilePhone, p.homePhone, p.workPhone, p.phone, p.phoneNumber].filter(Boolean),
+    ndisNumber: p.ndisNumber || null,
+    medicareNumber: p.medicareNumber || p.medicare || null,
+    addressL1: extractPatientAddress(p).addressL1 || null,
+    suburb: extractPatientAddress(p).suburb || null,
+  }));
+}
+
+/**
+ * What invoicing needs from each active patient: name, NDIS number, address
+ * and how the plan is managed (ndisInfo.fundManagement). Server-only, like
+ * getPatientIdentifiers(); shares the cached /patients fetch.
+ */
+async function getPatientBillingDetails() {
+  const items = await fetchAllPages('/patients');
+  return items.filter((p) => !p.archived && !p.deletedAt).map((p) => {
+    const addr = extractPatientAddress(p);
+    return {
+      id: p.id,
+      fullName: `${p.firstname || ''} ${p.lastname || ''}`.trim(),
+      email: p.email || null,
+      ndisNumber: p.ndisNumber || null,
+      fundManagement: (p.ndisInfo && p.ndisInfo.fundManagement) || null,
+      formattedAddress: addr.formattedAddress || null,
+      // Early intervention is decided by age on the session date (owner, 7 Dec 2026).
+      // Server-only like the rest of this list; never sent to the browser or logged.
+      dateOfBirth: patientDateOfBirth(p),
+    };
+  });
+}
+
 // ─── Cases ────────────────────────────────────────────────────────────────────
 
 async function getCase(id) {
@@ -510,13 +673,20 @@ async function getCase(id) {
   return response.data;
 }
 
-async function fetchAllCases() {
-  return fetchAllPages('/cases');
+async function fetchAllCases(opts = {}) {
+  return fetchAllPages('/cases', {}, opts);
 }
 
 // ─── Support activities ───────────────────────────────────────────────────────
 
 async function createSupportActivity(data) {
+  const flags = require('./feature-flags');
+  if (!flags.isSploseWriteEnabled()) {
+    throw flags.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose write-back');
+  }
+  if (!flags.isSploseActivitiesEnabled()) {
+    throw flags.featureDisabledError('ENABLE_SPLOSE_SUPPORT_ACTIVITIES', 'Splose support activities');
+  }
   const c = client();
   const response = await c.post('/support-activities', {
     start: data.start,
@@ -539,8 +709,8 @@ async function getContacts() {
 
 // ─── Invoices ─────────────────────────────────────────────────────────────────
 
-async function getInvoices(params = {}) {
-  return fetchAllPages('/invoices', params);
+async function getInvoices(params = {}, opts = {}) {
+  return fetchAllPages('/invoices', params, opts);
 }
 
 // ─── Payments ─────────────────────────────────────────────────────────────────
@@ -551,8 +721,8 @@ async function getPayments() {
 
 // ─── Support activities (read) ────────────────────────────────────────────────
 
-async function getSupportActivities() {
-  return fetchAllPages('/support-activities');
+async function getSupportActivities(opts = {}) {
+  return fetchAllPages('/support-activities', {}, opts);
 }
 
 // ─── Support items ────────────────────────────────────────────────────────────
@@ -564,6 +734,13 @@ async function getSupportItems() {
 // ─── Exports ──────────────────────────────────────────────────────────────────
 
 module.exports = {
+  getPatientIdentifiers,
+  getPatientBillingDetails,
+  patientDateOfBirth,
+  setApiKey,
+  getApiKey,
+  isConfigured,
+  testKey,
   testConnection,
   getServices,
   getPractitioners,
@@ -572,11 +749,14 @@ module.exports = {
   getAppointment,
   createAppointment,
   updateAppointment,
+  cancelAppointment,
+  getCancellationReasons,
   getBusyTimes,
   getBusyTimeTypes,
   createBusyTime,
   getAvailabilities,
   getPatient,
+  peekPatient,
   getPatients,
   createPatient,
   getCase,

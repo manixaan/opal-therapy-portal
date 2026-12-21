@@ -1179,24 +1179,18 @@
       subtitle: a.applicantName,
       body: '<div class="ob-note is-warn">Cancelling stops this onboarding: any invitation link '
         + 'stops working immediately, and an account that never became staff is deactivated. '
-        + 'Nothing is deleted — the record and its history are kept.</div>'
-        + '<div class="ob-field">'
-        + '  <label for="ob-cx-reason">Why is it being cancelled?<span class="ob-req-mark" aria-hidden="true">*</span></label>'
-        + '  <textarea id="ob-cx-reason" name="reason" maxlength="500" required'
-        + '            placeholder="e.g. Started in error, or the candidate withdrew."></textarea>'
-        + '</div>',
+        + 'Nothing is deleted — the record and its history are kept.</div>',
       footer: '<button class="btn" onclick="Onboarding.closeModal()">Keep it</button>'
         + '<button class="btn primary" onclick="Onboarding.confirmCancelAssignment()">Cancel onboarding</button>',
     });
   }
 
   async function confirmCancelAssignment() {
-    var v = modalValues();
-    if (!v.reason || !v.reason.trim()) { modalError('A reason is required.'); return; }
     if (S.busy) return;
     S.busy = true;
+    // A confirmation, not a questionnaire: the route still records a reason, and this is it.
     var res = await api('/api/onboarding/assignments/' + encodeURIComponent(assignmentId())
-      + '/cancel', { method: 'POST', body: { reason: v.reason.trim() } });
+      + '/cancel', { method: 'POST', body: { reason: 'Cancelled by the practice' } });
     S.busy = false;
     if (!res.ok) { modalError(res.error); return; }
     closeModal();
@@ -1209,8 +1203,10 @@
     var res = await api('/api/onboarding/assignments/' + encodeURIComponent(assignmentId())
       + '/resend-invite', { method: 'POST', body: {} });
     if (!res.ok) { toast(res.error, true); return; }
-    toast(res.emailSent ? 'Invitation resent'
-      : 'Email is not configured — use “Copy link” to share it manually', !res.emailSent);
+    // Resend always issues a NEW link (the old one stops working), so an
+    // expired invitation is never a dead end.
+    toast(res.message || (res.emailSent ? 'A new invitation link has been emailed'
+      : 'A new link is ready — use “Copy link” to share it'), !res.emailSent && !res.message);
   }
 
   async function showInviteLink() {
@@ -1471,9 +1467,10 @@
       + '<div class="ob-section-card">'
       + '  <div class="ob-section-head"><h2>Who is joining?</h2></div>'
       + '  <div class="ob-section-body"><div class="ob-form">'
-        // WHO, then WHAT THEY DO, then — recommended from those two — WHICH
-        // PACKAGE. The package used to be the first question, which asked the
-        // Owner to make the technical choice before the human one.
+        // WHO, then WHAT THEY DO, then WHICH PACKAGE. The package used to be
+        // the first question, which asked the Owner to make the technical
+        // choice before the human one. The Owner picks the package themselves;
+        // the portal does not recommend one from the role and employment type.
       + '  <div class="ob-form-row">'
       + '    <div class="ob-field"><label for="ob-a-name">Full name<span class="ob-req-mark" aria-hidden="true">*</span></label>'
       + '      <input type="text" id="ob-a-name" name="applicantName" required maxlength="200"'
@@ -1494,12 +1491,12 @@
       + '  </div>'
       + '  <div class="ob-form-row is-thirds">'
       + '    <div class="ob-field"><label for="ob-a-rolecat">Role category</label>'
-      + '      <select id="ob-a-rolecat" name="roleCategory" onchange="Onboarding.recommendPackage()">'
+      + '      <select id="ob-a-rolecat" name="roleCategory">'
       + '        <option value="occupational_therapist">Occupational therapist</option>'
       + '        <option value="administration">Administration</option>'
       + '      </select></div>'
       + '    <div class="ob-field"><label for="ob-a-emptype">Employment type<span class="ob-req-mark" aria-hidden="true">*</span></label>'
-      + '      <select id="ob-a-emptype" name="employmentType" required onchange="Onboarding.recommendPackage()">'
+      + '      <select id="ob-a-emptype" name="employmentType" required>'
       + '        <option value="full_time">Full-time</option>'
       + '        <option value="part_time">Part-time</option>'
       + '        <option value="casual">Casual</option>'
@@ -1516,7 +1513,7 @@
           + '" data-role="' + esc(p.roleCategory || '') + '">' + esc(p.title) + '</option>';
       }).join('')
       + '    </select>'
-      + '    <p class="ob-hint" id="ob-a-package-hint" aria-live="polite"></p>'
+      + '    <p class="ob-hint" id="ob-a-package-hint">Choose the package that matches this role.</p>'
       + '  </div></div>'
       + '  <div class="ob-form-row is-single"><div class="ob-field">'
       + '    <label for="ob-a-role">Portal access when they join</label>'
@@ -1598,38 +1595,7 @@
       + '</div>'
       + '</div>';
 
-    recommendPackage();
     refreshEmailTemplate();
-  }
-
-  /**
-   * Suggest the package that matches the role and employment type chosen.
-   *
-   * A SUGGESTION, not a selection: it moves the dropdown and says why, and the
-   * Owner can change it back. Silently pre-selecting would be the same
-   * mechanic with the check removed.
-   *
-   * The scoring lives on the server, so this and the API agree by construction
-   * rather than by two implementations happening to match.
-   */
-  async function recommendPackage() {
-    var hint = doc.getElementById('ob-a-package-hint');
-    var select = doc.getElementById('ob-a-package');
-    if (!hint || !select) return;
-
-    var v = startValues();
-    var qs = 'roleCategory=' + encodeURIComponent(v.roleCategory || '')
-      + '&employmentType=' + encodeURIComponent(v.employmentType || '');
-    var res = await api('/api/onboarding/packages/recommend?' + qs);
-    if (!res.ok || !res.recommended) {
-      hint.textContent = 'Choose the package that matches this role.';
-      return;
-    }
-    // Only move the selection while the Owner has not overridden it.
-    if (!select.dataset.touched) select.value = res.recommended.packageId;
-    hint.textContent = 'Recommended: ' + res.recommended.title + '. '
-      + res.recommended.reason + ' You can choose a different one.';
-    select.onchange = function () { select.dataset.touched = '1'; };
   }
 
   /**
@@ -2428,6 +2394,7 @@
       subtitle: 'Organisation configuration and who can manage onboarding.',
       wide: true,
       body: ''
+        + practiceDetailsCard(s, user().role === 'owner')
         + '<div class="ob-section-card"><div class="ob-section-head"><h2>Organisation</h2></div>'
         + '<div class="ob-section-body">'
         + '  <div class="ob-note is-info">These answers change what the portal states is legally '
@@ -2482,6 +2449,62 @@
         + (perms.ok ? renderPermissions(perms) : ''),
       footer: '<button class="btn" onclick="Onboarding.closeModal()">Close</button>',
     });
+  }
+
+  /**
+   * The practice's own details — printed on every letter of offer, contract
+   * and onboarding email (Oct 2026: these were fixed in code). The Owner edits
+   * them; anyone else with the settings open sees them read-only.
+   */
+  var PRACTICE_FIELDS = [
+    ['practiceName', 'Practice name', 'text'], ['practiceAbn', 'ABN', 'text'], ['practiceAcn', 'ACN', 'text'],
+    ['practicePhone', 'Practice phone', 'tel'], ['practiceEmail', 'Practice email', 'email'],
+    ['practiceAddress', 'Street address (blank: none printed)', 'text'],
+    ['offerSignatoryName', 'Signatory — name', 'text'], ['offerSignatoryTitle', 'Signatory — title', 'text'],
+    ['offerSignatoryEmail', 'Signatory — email', 'email'], ['offerSignatoryPhone', 'Signatory — phone', 'tel'],
+    ['returnEmail', 'Where returns and replies go (blank: practice email)', 'email'],
+    ['defaultWorkLocation', 'Default work location for new offers', 'text'],
+  ];
+  function practiceDetailsCard(s, editable) {
+    var fund = s.defaultSuperFund || {};
+    var f = function (k, label, type, value) {
+      return '<div class="ob-field"><label for="ob-p-' + k + '">' + esc(label) + '</label>'
+        + '<input type="' + type + '" id="ob-p-' + k + '" name="' + k + '" maxlength="200" value="' + esc(value == null ? '' : value) + '"'
+        + (editable ? '' : ' readonly') + '><p class="ob-hint ob-field-error" id="ob-p-err-' + k + '" hidden></p></div>';
+    };
+    return '<div class="ob-section-card"><div class="ob-section-head"><h2>Practice details</h2></div>'
+      + '<div class="ob-section-body">'
+      + '<div class="ob-note is-info">Printed on every letter of offer, contract and onboarding email. '
+      + (editable ? 'Only you, as the practice owner, can change them.' : 'Only the practice owner can change them.') + '</div>'
+      + '<div class="ob-form"><div class="ob-form-row is-thirds">'
+      + PRACTICE_FIELDS.map(function (x) { return f(x[0], x[1], x[2], s[x[0]]); }).join('')
+      + '</div><h3 class="ob-mt-3">Default super fund (the employer section of the super choice)</h3><div class="ob-form-row is-thirds">'
+      + f('fundName', 'Fund name', 'text', fund.name) + f('fundAbn', 'Fund ABN', 'text', fund.abn) + f('fundUsi', 'Fund USI', 'text', fund.usi)
+      + '</div>'
+      + (editable ? '<div><button class="btn primary" onclick="Onboarding.savePracticeDetails()">Save practice details</button></div>' : '')
+      + '</div></div></div>';
+  }
+
+  async function savePracticeDetails() {
+    var body = {};
+    PRACTICE_FIELDS.forEach(function (x) {
+      var el = doc.getElementById('ob-p-' + x[0]);
+      if (el) body[x[0]] = el.value.trim();
+    });
+    var v = function (id) { var el = doc.getElementById('ob-p-' + id); return el && el.value.trim() ? el.value.trim() : null; };
+    body.defaultSuperFund = { name: v('fundName'), abn: v('fundAbn'), usi: v('fundUsi') };
+    doc.querySelectorAll('.ob-field-error').forEach(function (el) { el.hidden = true; el.textContent = ''; });
+    var res = await api('/api/onboarding/settings', { method: 'PUT', body: body });
+    if (!res.ok) {
+      var fields = (res.details && res.details.fields) || {};
+      Object.keys(fields).forEach(function (k) {
+        var el = doc.getElementById('ob-p-err-' + (k === 'defaultSuperFund' ? 'fundAbn' : k));
+        if (el) { el.textContent = fields[k]; el.hidden = false; }
+      });
+      toast(res.error, true);
+      return;
+    }
+    toast('Practice details saved');
   }
 
   function renderPermissions(perms) {
@@ -2767,6 +2790,23 @@
             + ' rel="noopener noreferrer">open the official page</a>.</p>';
         }
       }
+    } else if (r.attachedDocument) {
+      // The practice's own document for this person — their contract or
+      // position description. The acknowledgement is against exactly this file.
+      var ad = r.attachedDocument;
+      body += '<div class="ob-inline-actions ob-mb-3"><a class="btn" href="' + esc(ad.url) + '" target="_blank" rel="noopener">Open '
+        + esc(ad.fileName) + '</a></div>';
+      if (ad.mime === 'application/pdf') {
+        body += '<iframe class="ob-doc-frame" title="' + esc(req.title) + '" src="' + esc(ad.url) + '"></iframe>';
+      }
+    } else if (r.attachedDocument === null) {
+      openModal({
+        title: req.title,
+        body: '<div class="ob-note is-info">The practice has not attached this document yet. You do not need to do anything — '
+          + 'it will appear here when it is ready.</div>',
+        footer: '<button class="btn primary" onclick="Onboarding.closeModal()">Close</button>',
+      });
+      return;
     } else if (req.externalUrl) {
       body += '<p>This is published by an external body. Open it, read it, then confirm below.</p>'
         + '<p class="ob-mt-3"><a class="btn" href="' + esc(req.externalUrl) + '" target="_blank"'
@@ -2819,6 +2859,26 @@
   }
 
   // ── Employee: forms ───────────────────────────────────────────────────────
+
+  /**
+   * The payroll privacy notice (APP 5), shown with every payroll form. The
+   * tick is required by the server, which records the version accepted with
+   * the payroll data.
+   */
+  var PAYROLL_NOTICE_VERSION = 'payroll-xero-2026-09';
+  function payrollNotice(d) {
+    return '<div class="ob-note is-info" id="ob-payroll-notice">'
+      + '<strong>How we use your payroll details.</strong> Opal Therapy collects your bank account, tax and '
+      + 'superannuation details to pay you and to meet its tax and super obligations. Once the practice owner '
+      + 'approves them, they are sent over a secure server connection to Xero, the payroll system, to create '
+      + 'your employee record. Full values are visible only to the practice owner or an authorised admin, '
+      + 'and every access is recorded. To correct anything after you have saved it, ask the practice and the '
+      + 'form will be reopened for you. Notice version ' + PAYROLL_NOTICE_VERSION + '.'
+      + '<div class="ob-check ob-mt-3"><input type="checkbox" id="ob-payroll-notice-ok" name="payrollNoticeAccepted"'
+      + (d && d.privacyNoticeAcceptedAt ? ' checked' : '') + '>'
+      + '<label for="ob-payroll-notice-ok">I have read this and agree to my details being sent to Xero for payroll</label></div>'
+      + '</div>';
+  }
 
   var FORMS = {
     personal_details: function (values) {
@@ -2873,6 +2933,7 @@
         + '<div class="ob-sensitive-note">These details are encrypted before they are stored. '
         + 'After you save them, only the last four digits are ever shown — to you or to anyone at '
         + 'the practice.</div>'
+        + payrollNotice(d)
         + (have ? '<div class="ob-note">Currently on file: <span class="ob-masked">'
           + esc(d.bsbMasked || '') + '</span> <span class="ob-masked">••••'
           + esc(have) + '</span>. Entering new details replaces them.</div>' : '')
@@ -2892,6 +2953,7 @@
         + '<div class="ob-sensitive-note">Your tax file number is encrypted before it is stored, and '
         + 'is never displayed again — not to you and not to the practice. It is released once, to '
         + 'payroll, and that release is recorded.</div>'
+        + payrollNotice(d)
         + '<div class="ob-field"><span class="ob-strong" id="ob-tax-method-label">'
         + 'How would you like to provide your tax details?</span>'
         + '<div class="ob-radio-group ob-mt-3" role="radiogroup" aria-labelledby="ob-tax-method-label">'
@@ -2944,6 +3006,7 @@
         + '<div class="ob-note is-info">Super now has to reach your fund within days of each payday, '
         + 'so settling this before your first pay matters. If you do not nominate a fund we will ask '
         + 'the ATO whether you have a stapled fund that follows you between jobs.</div>'
+        + payrollNotice(d)
         + '<div class="ob-field"><span class="ob-strong" id="ob-super-label">Where should your super go?</span>'
         + '<div class="ob-radio-group ob-mt-3" role="radiogroup" aria-labelledby="ob-super-label">'
         + radio('superChoiceType', 'apra_fund', 'My existing super fund',
@@ -3118,6 +3181,17 @@
         + (r.prefill
           ? '<div class="ob-note is-ok"><strong>We filled this in for you.</strong> '
             + esc(r.prefill.message) + '</div>'
+          : '')
+        // The employer's section of the super choice (who is paying, under
+        // which ABN, and the default fund) — from the practice's settings.
+        + (req.formKey === 'super_setup' && r.employer
+          ? '<div class="ob-note is-info"><strong>Your employer:</strong> ' + esc(r.employer.name)
+            + (r.employer.abn ? ' · ABN ' + esc(r.employer.abn) : '')
+            + (r.employer.defaultFund && r.employer.defaultFund.name
+              ? '<br>Default fund if you do not choose one: ' + esc(r.employer.defaultFund.name)
+                + (r.employer.defaultFund.usi ? ' (USI ' + esc(r.employer.defaultFund.usi) + ')' : '')
+              : '')
+            + '</div>'
           : '')
         + builder(r.values),
       footer: '<button class="btn" onclick="Onboarding.closeModal()">Cancel</button>'
@@ -4090,12 +4164,10 @@
       subtitle: a.name || '',
       body: '<div class="ob-note is-info">We will generate a temporary password and show it to you '
         + 'once. They will be asked to choose their own the first time they sign in.</div>'
-        + '<div class="ob-field"><label>Portal access</label>'
-        + radio('portalRole', 'employee', 'Employee',
-          'Their own calendar, their own clients, their own records.', true)
-        + radio('portalRole', 'admin', 'Admin',
-          'Practice-wide scheduling and travel. No financials, no user management.', false)
-        + '</div>'
+        // The role is the one agreed on the onboarding record and is granted
+        // only when the Owner presses Activate — this dialog never changes it.
+        + '<p class="ob-hint">Portal access: the role agreed on the onboarding record'
+        + (a.proposedRole ? ' (' + esc(titleCase(a.proposedRole)) + ')' : '') + ', granted when you activate them.</p>'
         + field2('Sign-in email', 'loginEmail', 'email', a.loginEmail || a.email || '')
         + '<p class="ob-hint">This is what they type to sign in. It can be their personal address '
         + 'or an Opal Therapy one — whichever they will actually use.</p>',
@@ -4108,7 +4180,7 @@
   async function submitCreateAccount() {
     var v = modalValues();
     var res = await api('/api/onboarding/assignments/' + encodeURIComponent(assignmentId())
-      + '/account', { method: 'POST', body: { portalRole: v.portalRole, loginEmail: v.loginEmail } });
+      + '/account', { method: 'POST', body: { loginEmail: v.loginEmail } });
     if (!res.ok) { modalError(res.error); return; }
     showCredential(res, 'Account created');
     await refreshAssignment();
@@ -4628,6 +4700,7 @@
   var api_ = {
     open: open,
     nav: nav,
+    openModal: openModal,
     closeModal: closeModal,
     applyFilters: applyFilters,
     // management
@@ -4668,7 +4741,6 @@
     openPackage: openPackage,
     downloadPackageZip: downloadPackageZip,
     backToPackages: backToPackages,
-    recommendPackage: recommendPackage,
     // journey
     journeyAction: journeyAction,
     generatePack: generatePack,
@@ -4713,6 +4785,7 @@
     submitImport: submitImport,
     applyImport: applyImport,
     saveSettings: saveSettings,
+    savePracticeDetails: savePracticeDetails,
     savePermissions: savePermissions,
     // employee
     openDocument: openDocument,

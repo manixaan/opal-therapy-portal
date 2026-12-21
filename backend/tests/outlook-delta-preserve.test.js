@@ -146,7 +146,8 @@ describe('upsertOutlookEvent — an existing row is never wiped by a partial pay
     expect(params[UPD.title]).toBeNull();
     expect(params[UPD.location]).toBeNull();
     expect(params[UPD.categories]).toBeNull();
-    expect(sql).toMatch(/title\s*=\s*COALESCE\(\$1,\s*title\)/);
+    // A portal-cancelled session keeps its title against Outlook's "Cancelled: …" echo (29 Nov 2026).
+    expect(sql).toMatch(/title\s*=\s*CASE WHEN LOWER\(COALESCE\(status, ''\)\) = 'cancelled' THEN title ELSE COALESCE\(\$1,\s*title\) END/);
     expect(sql).toMatch(/categories\s*=\s*COALESCE\(\$5,\s*categories\)/);
 
     // The exact literal that destroyed 517 rows must never be sent again.
@@ -211,8 +212,11 @@ describe('upsertOutlookEvent — an existing row is never wiped by a partial pay
     primeExistingRow();
     await db.upsertOutlookEvent(USER_ID, { outlookId: OL_ID, title: 'Session' });
     const [sql, params] = writeCall();
-    expect(sql).toMatch(/start_time\s*=\s*COALESCE\(\$2,\s*start_time\)/);
-    expect(sql).toMatch(/end_time\s*=\s*COALESCE\(\$3,\s*end_time\)/);
+    // The timing columns keep their COALESCE (absent = preserve), now inside a
+    // CASE that also shields an unpushed app-side move from an older echo —
+    // but not from an Outlook change made after the portal edit ($13).
+    expect(sql).toMatch(/start_time\s*=\s*CASE WHEN last_modified_by = 'app' AND sync_status = 'pending' AND \(\$13::timestamptz IS NULL OR \(\$13::timestamptz AT TIME ZONE 'UTC'\) <= last_modified_at\) THEN start_time ELSE COALESCE\(\$2,\s*start_time\) END/);
+    expect(sql).toMatch(/end_time\s*=\s*CASE WHEN last_modified_by = 'app' AND sync_status = 'pending' AND \(\$13::timestamptz IS NULL OR \(\$13::timestamptz AT TIME ZONE 'UTC'\) <= last_modified_at\) THEN end_time\s+ELSE COALESCE\(\$3,\s*end_time\)\s+END/);
     expect(params[UPD.start]).toBeUndefined();
     expect(params[UPD.end]).toBeUndefined();
   });

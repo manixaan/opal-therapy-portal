@@ -77,13 +77,17 @@
   var KNOWN_TABS = [
     'calendar', 'profile', 'casenotes', 'resources', 'book',
     'contacts', 'activity', 'billing', 'ndis', 'dormant',
-    'travel', 'logbook', 'accounting', 'settings', 'support', 'purchases',
+    'travel', 'logbook', 'accounting', 'finance', 'invoicing', 'settings', 'support', 'purchases',
+    'timesheets',
     // Interview Preparation. A normal tab that may carry a record id, the same
     // shape as 'casenotes': '#interviews' is the library, and
     // '#interviews/record/<id>' is one interview. It is NOT a PAGE_TAB — an
     // idless address here names the library, which is a real screen, so it
     // must degrade to itself rather than elsewhere.
     'interviews',
+    // Employees. The same shape as 'interviews': '#employees' is the
+    // register, '#employees/record/<userId>' is one person's profile.
+    'employees',
     'fca', 'letter',
     // The assessment surface. Like the two wizards it is a full-screen view
     // rather than a tab, but it carries a RECORD ID rather than a step number:
@@ -120,7 +124,12 @@
   // 'pd' is the one resources view that carries an id of its own: '#resources/pd'
   // is the catalogue, '#resources/pd/<id>' is one event. That is why the id rule
   // below tests for either view rather than for 'detail' alone.
-  var RH_VIEWS = ['home', 'library', 'saved', 'learning', 'admin', 'detail', 'pd', 'instruments', 'assignment'];
+  //
+  // 'lwedit' is the Owner's learning-workflow editor ('#resources/lwedit/<id>').
+  // It renders INSTEAD of the Learning console, so without an address of its
+  // own Back landed on the same console the editor was already covering and
+  // appeared to do nothing. Id-only: idless it degrades to Assign Learning.
+  var RH_VIEWS = ['home', 'library', 'saved', 'learning', 'admin', 'detail', 'pd', 'instruments', 'assignment', 'lwedit'];
 
   /** Resources views that may carry a record id.
    *  'instruments' joins them because each assessment has an information page
@@ -128,8 +137,11 @@
    *  '#resources/instruments/<key>' is one assessment. Without an address the
    *  page could not be linked to and Back skipped straight past it.
    *  'assignment' is a learning-assignment player ('#resources/assignment/<id>')
-   *  — id-only: without an id RH2.nav degrades it to My Learning. */
-  var RH_VIEWS_WITH_ID = ['detail', 'pd', 'instruments', 'assignment'];
+   *  — id-only: without an id RH2.nav degrades it to My Learning.
+   *  'library' carries the open folder ('#resources/library/<folder-id>', or
+   *  '.../recycle-bin') so Back/Forward walk folders and a reload stays in
+   *  one. Like 'pd', idless it is itself: the top of the Library. */
+  var RH_VIEWS_WITH_ID = ['detail', 'pd', 'instruments', 'assignment', 'lwedit', 'library'];
 
   /** Onboarding sub-views. Mirrors MANAGE_VIEWS in onboarding.js; an
    *  unrecognised value — including the retired dashboard/active/employees/
@@ -198,6 +210,7 @@
       if (!inList(RH_VIEWS, view)) view = 'home';
       var rid = safeId(s.id);
       if (view === 'detail' && !rid) view = 'library'; // "#resources/detail/" with no id
+      if (view === 'lwedit' && !rid) view = 'learning'; // an idless editor address is the console
       out.view = view;
       // An idless '#resources/pd/' is still a valid address — it is the
       // catalogue — so unlike 'detail' it degrades to itself, not elsewhere.
@@ -221,6 +234,8 @@
       out.id = safeId(s.id) || null;
 
     } else if (out.tab === 'interviews') {
+      out.id = safeId(s.id) || null;
+    } else if (out.tab === 'employees') {
       out.id = safeId(s.id) || null;
 
     } else if (out.tab === 'waitlist') {
@@ -274,6 +289,8 @@
       // degrades to itself rather than losing the segment.
       else if (s.view === 'instruments') out += '/instruments' + (s.id ? '/' + encodeURIComponent(s.id) : '');
       else if (s.view === 'assignment') out += '/assignment' + (s.id ? '/' + encodeURIComponent(s.id) : '');
+      else if (s.view === 'lwedit') out += '/lwedit' + (s.id ? '/' + encodeURIComponent(s.id) : '');
+      else if (s.view === 'library') out += '/library' + (s.id ? '/' + encodeURIComponent(s.id) : '');
       else if (s.view && s.view !== 'home') out += '/' + s.view;
     } else if (s.tab === 'onboarding') {
       // '#onboarding' IS Track Onboarding, so it needs no segment of its own.
@@ -288,6 +305,8 @@
       if (s.id) out += '/record/' + encodeURIComponent(s.id);
     } else if (s.tab === 'waitlist') {
       if (s.view && s.view !== 'all') out += '/' + s.view;
+    } else if (s.tab === 'employees') {
+      if (s.id) out += '/record/' + encodeURIComponent(s.id);
     } else if (inList(WIZARD_TABS, s.tab)) {
       if (s.step) out += '/step-' + s.step;
     } else if (inList(PAGE_TABS, s.tab)) {
@@ -342,6 +361,8 @@
       st.id = decodeSegment(lower(parts[1]) === 'record' ? parts[2] : parts[1]);
     } else if (tab === 'waitlist') {
       st.view = parts[1];
+    } else if (tab === 'employees') {
+      st.id = decodeSegment(lower(parts[1]) === 'record' ? parts[2] : parts[1]);
     } else if (inList(WIZARD_TABS, tab)) {
       var m = /^step-(\d{1,3})$/.exec(lower(parts[1] || ''));
       if (m) st.step = parseInt(m[1], 10);
@@ -395,12 +416,24 @@
     return s;
   }
 
+  /* How opening an overlay writes history (20 Nov 2026). Switching an open
+     overlay to another record of the same kind — event A's drawer to event
+     B's — REPLACES the entry: stacking them meant closing B went Back to A,
+     and the drawer reopened on the event the user had just left. */
+  function overlayWriteMode(prev, next) {
+    var p = prev ? normaliseRoute(prev) : null;
+    var n = normaliseRoute(next);
+    if (p && p.overlay && n.overlay && p.overlay === n.overlay && routesEqual(baseOf(p), baseOf(n))) return 'replace';
+    return pushOrReplace(p, n);
+  }
+
   var helpers = {
     encodeRoute: encodeRoute,
     decodeRoute: decodeRoute,
     normaliseRoute: normaliseRoute,
     routesEqual: routesEqual,
     pushOrReplace: pushOrReplace,
+    overlayWriteMode: overlayWriteMode,
     baseOf: baseOf,
     DEFAULT_TAB: DEFAULT_TAB,
     KNOWN_TABS: KNOWN_TABS,
@@ -438,6 +471,7 @@
     inNav: 0,        // >0 while a hooked navigation function is running
     lastBackAt: 0,   // throttle for history.back() (anti double-fire)
     booted: false,   // deep-link restore has run
+    bootPending: false, // a no-hash landing is waiting for settings to settle
     rhView: null,    // Resource Hub sub-view (RH2 exports no state object)
     rhId: null,
     obView: null,    // Onboarding sub-view (same reason as rhView)
@@ -473,6 +507,12 @@
     var mode = lower(global.__calendarMode) || '';
     if (mode === 'master') return 'scheduler';
     return inList(CAL_MODES, mode) ? mode : null;
+  }
+
+  function employeeRecordId() {
+    var em = global.Employees;
+    if (!em || !isFn(em.currentRecordId)) return null;
+    try { return safeId(em.currentRecordId()) || null; } catch (e) { return null; }
   }
 
   function interviewRecordId() {
@@ -516,16 +556,17 @@
     else if (tab === 'casenotes') st.id = caseNoteSelectedId();
     else if (tab === 'interviews') st.id = interviewRecordId();
     else if (tab === 'waitlist') st.view = waitlistZone();
+    else if (tab === 'employees') st.id = employeeRecordId();
     return st;
   }
 
   /* ── Writing history ──────────────────────────────────────────────────── */
 
-  function writeRoute(state) {
+  function writeRoute(state, forceMode) {
     if (NAV.restoring) return;                     // restoration never pushes
     if (!NAV.booted) return;                       // never clobber the arrival hash
     var next = normaliseRoute(state);
-    var mode = pushOrReplace(NAV.current, next);
+    var mode = forceMode || pushOrReplace(NAV.current, next);
     var url = encodeRoute(next);
     try {
       if (mode === 'push') hist.pushState({ opalNav: url }, '', url);
@@ -563,12 +604,33 @@
     st.overlayId = id || null;
     var next = normaliseRoute(st);
     if (!next.overlay) return;                     // normalisation rejected it
+    // A close is still waiting for its history.back() to land. Writing now
+    // would put this overlay's entry ABOVE the one being popped, and the
+    // traversal would then land on the OLD overlay's entry — popstate
+    // restored the previous event into the drawer the user had just opened
+    // for another one (20 Nov 2026). Write it once the pop has landed.
+    if (backPending()) { NAV.deferredOverlay = next; return; }
     if (routesEqual(next, NAV.current)) return;    // already the current entry
-    writeRoute(next);
+    writeRoute(next, overlayWriteMode(NAV.current, next));
+  }
+
+  // history.back() is asynchronous; its popstate normally lands within a
+  // frame. The window bounds a back() that never produces one (no entry to
+  // go back to), so a later real Back is never swallowed.
+  var BACK_PENDING_MS = 1000;
+  function backPending() {
+    return !!(NAV.pendingBackAt && Date.now() - NAV.pendingBackAt < BACK_PENDING_MS);
   }
 
   function closeOverlay(kind, id) {
     if (NAV.restoring || NAV.inNav || !NAV.booted) return;
+    // Closed again before the earlier close's pop landed: the overlay opened
+    // in between was never written, so there is nothing to go back over —
+    // just never write it.
+    if (backPending() && NAV.deferredOverlay && NAV.deferredOverlay.overlay === kind) {
+      NAV.deferredOverlay = null;
+      return;
+    }
     if (!NAV.current || NAV.current.overlay !== kind) return;
     if (id && NAV.current.overlayId && NAV.current.overlayId !== safeId(id)) return;
 
@@ -577,7 +639,9 @@
     NAV.lastBackAt = now;
 
     NAV.current = baseOf(NAV.current);             // demote first — see (c) above
-    try { hist.back(); } catch (e) { /* nothing we can do */ }
+    NAV.pendingBackAt = now;
+    NAV.deferredOverlay = null;
+    try { hist.back(); } catch (e) { NAV.pendingBackAt = 0; }
   }
 
   function supportPopOpen() { return !!q('.sp-show'); }
@@ -856,6 +920,16 @@
       }
     }
 
+    if (t.tab === 'employees' && global.Employees) {
+      // Same as interviews: the dispatch opens the register; a restored
+      // address naming a person has to open that person. Both are idempotent.
+      if (t.id && isFn(global.Employees.openRecord)) {
+        try { global.Employees.openRecord(t.id); } catch (e) {}
+      } else if (isFn(global.Employees.open)) {
+        try { global.Employees.open(); } catch (e) {}
+      }
+    }
+
     if (t.tab === 'onboarding' && global.Onboarding) {
       // restore() calls switchTab but no per-tab loader, so a deep link, a
       // Back press or a Forward press would otherwise land on an empty
@@ -890,6 +964,17 @@
       } else if (t.view === 'assignment' && t.id && isFn(global.RH2.openAssignment)) {
         try { global.RH2.openAssignment(t.id); } catch (e) {}
         NAV.rhView = 'assignment'; NAV.rhId = t.id;
+      } else if (t.view === 'library' && t.id && isFn(global.RH2.libOpenFolder)) {
+        // A folder (or the recycle bin) of the Library — Back, Forward or a
+        // reload lands in that folder rather than at the top.
+        try { global.RH2.libOpenFolder(t.id); } catch (e) {}
+        NAV.rhView = 'library'; NAV.rhId = t.id;
+      } else if (t.view === 'lwedit' && t.id && isFn(global.RH2.laEdit)) {
+        // Forward (or a reload) re-opens the editor over the Learning console;
+        // laEdit itself refuses for anyone who is not the Owner.
+        if (isFn(global.RH2.nav)) { try { global.RH2.nav('learning'); } catch (e) {} }
+        try { global.RH2.laEdit(t.id); } catch (e) {}
+        NAV.rhView = 'lwedit'; NAV.rhId = t.id;
       } else if (isFn(global.RH2.nav)) {
         try { global.RH2.nav(t.view || 'home'); } catch (e) {}
         NAV.rhView = t.view || 'home'; NAV.rhId = null;
@@ -1063,7 +1148,21 @@
         return function (view) {
           var out = orig.apply(this, arguments);
           NAV.rhView = lower(view) || 'home';
-          NAV.rhId = null;
+          // Returning to the Library lands in the folder the reader was last
+          // in, so the address names that folder too.
+          NAV.rhId = (NAV.rhView === 'library' && isFn(global.RH2.libCurrentFolder))
+            ? (safeId(global.RH2.libCurrentFolder()) || null) : null;
+          syncBase();
+          return out;
+        };
+      });
+      // Opening a Library folder is a real navigation: its own history entry,
+      // so Back walks up through the folders the reader came down.
+      hookMethod('RH2', 'libOpenFolder', function (orig) {
+        return function (id) {
+          var out = orig.apply(this, arguments);
+          NAV.rhView = 'library';
+          NAV.rhId = safeId(id) || null;
           syncBase();
           return out;
         };
@@ -1108,6 +1207,32 @@
           var out = orig.apply(this, arguments);
           NAV.rhView = 'instruments';
           NAV.rhId = safeId(key) || null;
+          syncBase();
+          return out;
+        };
+      });
+      // The learning-workflow editor covers the Learning console, so opening
+      // it is a real navigation: it gets its own entry and Back closes it.
+      // laEdit is async — the address is written when the editor is asked
+      // for, the same moment the user sees the page change.
+      hookMethod('RH2', 'laEdit', function (orig) {
+        return function (id) {
+          var out = orig.apply(this, arguments);
+          NAV.rhView = 'lwedit';
+          NAV.rhId = safeId(id) || null;
+          syncBase();
+          return out;
+        };
+      });
+      // Closing through the editor's own button returns to the console. The
+      // close can be declined (unsaved changes) — it reports whether it
+      // happened, and only a real close moves the address.
+      hookMethod('RH2', 'laEditorClose', function (orig) {
+        return function () {
+          var out = orig.apply(this, arguments);
+          if (out === false) return out;
+          NAV.rhView = 'learning';
+          NAV.rhId = null;
           syncBase();
           return out;
         };
@@ -1227,12 +1352,59 @@
            isFn(global.switchTab);
   }
 
-  function bootRestore() {
+  /* A fresh landing with no hash (every sign-in lands on '/') takes the
+     user's saved calendar default view from /api/settings, which resolves
+     after role gating. Revealing first showed Week and then jumped to the
+     saved view on screen, so that landing waits under the cloak for the
+     first settings load to settle (10 Oct 2026). Bounded: the shell is never
+     held hidden on settings' account for longer than this, and the head's
+     7 s fallback still stands. A hash route sets its own view, so it never
+     waits. */
+  var SETTINGS_WAIT_MS = 1500;
+
+  function hasInitialHash() {
+    return !!INITIAL_HASH.replace(/^#+/, '').replace(/\/+/g, '');
+  }
+
+  /** Run fn once, when mockup_v3.html's first settings load settles or after ms. */
+  function whenSettingsSettled(ms, fn) {
+    var done = false;
+    function go() { if (done) return; done = true; fn(); }
+    if (global.__settingsSettled) { go(); return; }
+    try { global.addEventListener('opal:settings-settled', go, { once: true }); } catch (e) {}
+    global.setTimeout(go, ms);
+  }
+
+  function bootRestore(noWait) {
+    if (NAV.booted || NAV.bootPending) return;
+    if (!noWait && !hasInitialHash()) {
+      // NAV.booted stays false while waiting, so a late setCalendarMode from
+      // the settings load writes no history; the canonical route is recorded
+      // once, with replaceState, when the wait ends.
+      NAV.bootPending = true;
+      whenSettingsSettled(SETTINGS_WAIT_MS, function () {
+        NAV.bootPending = false;
+        bootSettle();
+      });
+      return;
+    }
+    bootSettle();
+  }
+
+  function bootSettle() {
     if (NAV.booted) return;
     NAV.booted = true;
+    try { bootRestoreRoute(); }
+    finally {
+      // The tab bar and starting screen are settled: lift the boot cloak
+      // (mockup_v3.html) so the raw default layout never flashes first.
+      if (isFn(global.revealShell)) global.revealShell();
+    }
+  }
 
+  function bootRestoreRoute() {
     var raw = INITIAL_HASH;
-    var hasHash = !!raw.replace(/^#+/, '').replace(/\/+/g, '');
+    var hasHash = hasInitialHash();
 
     if (!hasHash) {
       // No hash: the app's default behaviour is untouched. Record where it
@@ -1258,7 +1430,7 @@
       global.setTimeout(function () { waitForApp((attempt || 0) + 1); }, 100);
       return;
     }
-    bootRestore();   // ~6s — settle anyway rather than never routing at all
+    bootRestore(true);   // ~6s — settle anyway (no further settings wait) rather than never routing at all
   }
 
   /* ── Wiring ──────────────────────────────────────────────────────────── */
@@ -1267,6 +1439,19 @@
     var st = (ev && ev.state && ev.state.opalNav)
       ? decodeRoute(ev.state.opalNav)
       : decodeRoute((global.location && global.location.hash) || '');
+    // The pop our own close asked for. If an overlay was opened while it was
+    // in flight, keep what is on screen (do not restore — that would close it,
+    // or reopen the old one) and record the new overlay on top.
+    if (backPending()) {
+      var deferred = NAV.deferredOverlay;
+      NAV.pendingBackAt = 0;
+      NAV.deferredOverlay = null;
+      if (deferred) {
+        NAV.current = normaliseRoute(st);
+        writeRoute(deferred, overlayWriteMode(NAV.current, deferred));
+        return;
+      }
+    }
     restore(st);
   });
 
@@ -1370,6 +1555,12 @@
       if (NAV.restoring) return;
       var z = lower(zone);
       writeRoute({ tab: 'waitlist', view: inList(WL_VIEWS, z) ? z : 'all' });
+    },
+
+    /** Employees does the same: pushEmployee(userId) on open, pushEmployee(null) back on the register. */
+    pushEmployee: function (id) {
+      if (NAV.restoring) return;
+      writeRoute({ tab: 'employees', id: safeId(id) || null });
     },
 
     /** Programmatic navigation, e.g. OpalNav.go({ tab: 'calendar', view: 'month' }). */

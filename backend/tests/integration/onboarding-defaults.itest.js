@@ -97,7 +97,7 @@ describe('Edit onboarding', () => {
     const start = async (body) => (await agent.post('/api/onboarding/journey/records').send(body)).body.record.id;
     const ot = await start({ name: 'Jane Smith', personalEmail: 'jane@example.com', position: 'Occupational Therapist', roleCategory: 'occupational_therapist', employmentType: 'full_time', isTreatingTherapist: true, mobileCommunityRole: true, usesOwnVehicle: true, childRelatedWork: 'yes', ndisRiskAssessedRole: 'yes', startDate: '2026-11-02' });
     const admin = await start({ name: 'Bob Brown', personalEmail: 'bob@example.com', position: 'Admin', roleCategory: 'administration', employmentType: 'full_time', isTreatingTherapist: false, startDate: '2026-11-02' });
-    for (const id of [ot, admin]) await agent.post(`/api/onboarding/journey/records/${id}/offer/skip`);
+    for (const id of [ot, admin]) { await agent.post(`/api/onboarding/journey/records/${id}/offer/skip`); await agent.post(`/api/onboarding/journey/records/${id}/pack/prepare`); }
     const otPack = (await agent.get(`/api/onboarding/journey/records/${ot}/pack`)).body.pack.items.filter((i) => i.status === 'included');
     expect(otPack.map((i) => i.code)).not.toContain('PACK_FIRST_AID');
     expect(otPack.find((i) => i.code === 'PACK_CONTRACT')).toMatchObject({ title: 'Employment Contract', required: false });
@@ -116,7 +116,8 @@ describe('Edit onboarding', () => {
     // Upload the file behind a default that has none; it publishes to the library and reaches new records.
     const fresh = await agent.get(`/api/onboarding/journey/defaults/${otFull.id}`);
     const superItem = fresh.body.phases.documentation.items.find((i) => i.code === 'PACK_SUPER_CHOICE');
-    expect(superItem.file.previewUrl).toBeNull();
+    // Records already prepared published the shipped Stage 2 file for it; the practice's upload replaces that.
+    expect(superItem.file.previewUrl).toBeTruthy();
     const up = await agent.post(`/api/onboarding/journey/defaults/${otFull.id}/items/PACK_SUPER_CHOICE/file`).send({ phase: 'documentation', fileName: 'super-choice.pdf', fileMime: 'application/pdf', fileData: Buffer.from('%PDF-1.4 super').toString('base64') });
     expect(up.status).toBe(201);
     expect(up.body.items.find((i) => i.code === 'PACK_SUPER_CHOICE').file.previewUrl).toBeTruthy();
@@ -131,8 +132,14 @@ describe('Edit onboarding', () => {
     expect(parkingAfter.file.previewUrl).toBeTruthy();
     const bytes = await agent.get(parkingAfter.file.previewUrl);
     expect(bytes.status).toBe(200);
+    // The published file can be renamed in place; its title and bytes stay.
+    const fileRenamed = await agent.patch(`/api/onboarding/journey/defaults/${otFull.id}/items/${parking.code}/file`).send({ phase: 'documentation', fileName: 'Parking map (2026).pdf' });
+    expect(fileRenamed.status).toBe(200);
+    expect(fileRenamed.body.items.find((i) => i.code === parking.code)).toMatchObject({ title: 'Parking map', file: { fileName: 'Parking map (2026).pdf' } });
+    expect((await agent.patch(`/api/onboarding/journey/defaults/${otFull.id}/items/${parking.code}/file`).send({ phase: 'documentation', fileName: ' ' })).status).toBe(400);
     const later = await start({ name: 'Kim Lee', personalEmail: 'kim@example.com', position: 'OT', roleCategory: 'occupational_therapist', employmentType: 'full_time', isTreatingTherapist: true, startDate: '2026-11-02' });
     await agent.post(`/api/onboarding/journey/records/${later}/offer/skip`);
+    await agent.post(`/api/onboarding/journey/records/${later}/pack/prepare`);
     const laterPack = (await agent.get(`/api/onboarding/journey/records/${later}/pack`)).body.pack.items;
     expect(laterPack.find((i) => i.code === 'PACK_SUPER_CHOICE').file.source).toBe('library');
     expect(laterPack.find((i) => i.title === 'Parking map').file.source).toBe('library');

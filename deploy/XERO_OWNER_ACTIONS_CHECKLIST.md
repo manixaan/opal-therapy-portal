@@ -18,7 +18,7 @@ approve controlled draft-invoice testing (last section).
 | ☐ | 3 | OAuth2 grant type | **Authorization Code** flow |
 | ☐ | 4 | Company/URL | your practice details |
 | ☐ | 5 | **Staging redirect URI** | `https://opal-portal-staging.azurewebsites.net/api/accounting/xero/callback` |
-| ☐ | 6 | (Production redirect URI — later) | `https://portal.opaltherapy.com.au/api/accounting/xero/callback` |
+| ☐ | 6 | **Production redirect URI** | `https://opal-portal-prod.azurewebsites.net/api/accounting/xero/callback` |
 | ☐ | 7 | Copy the **Client ID** | (used in step B) |
 | ☐ | 8 | Generate a **Client secret**, copy it | (used in step B) — shown once |
 
@@ -38,7 +38,8 @@ read -rs XERO_CLIENT_ID;      export XERO_CLIENT_ID
 read -rs XERO_CLIENT_SECRET;  export XERO_CLIENT_SECRET
 # webhook key only if/when you enable webhooks (section E) — optional now:
 # read -rs XERO_WEBHOOK_KEY;   export XERO_WEBHOOK_KEY
-bash deploy/staging-xero-config.sh
+bash deploy/staging-xero-config.sh          # staging
+bash deploy/staging-xero-config.sh prod     # production
 ```
 
 This stores the secrets in Key Vault, points the app settings at them via Key
@@ -49,7 +50,7 @@ The script prints the exact redirect URI to double-check against step 5.
 
 | ✅ | # | Action |
 |---|---|---|
-| ☐ | 9 | Sign into the staging portal as the **owner** account |
+| ☐ | 9 | Sign into the staging (or production) portal as the **owner** account |
 | ☐ | 10 | Go to **Accounting → Xero Connection → Connect Xero** |
 | ☐ | 11 | Authorise, and **select the Xero organisation** (use the Xero **Demo Company** first if you want zero real-data risk) |
 | ☐ | 12 | Back in the portal, click **Sync now** |

@@ -100,8 +100,12 @@ async function upsertResolved({ organisationId, assignmentId, runId, key, outcom
        status = EXCLUDED.status, outcome = EXCLUDED.outcome, outcome_reason = EXCLUDED.outcome_reason,
        resolution = EXCLUDED.resolution, conflict_options = EXCLUDED.conflict_options, updated_at = NOW()
      WHERE onboarding_extracted_fields.resolution IS DISTINCT FROM 'owner'
-       AND onboarding_extracted_fields.status IN ('proposed', 'accepted')
        AND onboarding_extracted_fields.value_source = 'extraction'
+       AND (onboarding_extracted_fields.status IN ('proposed', 'accepted')
+            -- A later document that DISAGREES with a value already applied
+            -- reopens it as a conflict for the Owner (audit B-6); it used to
+            -- be counted as a conflict and then silently dropped.
+            OR (onboarding_extracted_fields.status = 'applied' AND EXCLUDED.outcome = 'conflict'))
      RETURNING *`,
     [organisationId, assignmentId, runId || null, def.group, key, def.label, sensitive ? 'sensitive' : 'standard',
       hasValue && !sensitive ? String(value) : null, hasValue && sensitive ? encryptField(String(value)) : null,
@@ -176,12 +180,17 @@ async function listReturns(assignmentId, { includeArchived = false } = {}, q = p
   const { rows } = await q.query(
     `SELECT id, organisation_id, assignment_id, title, file_name, file_mime, file_size_bytes, file_sha256, storage_backend, storage_key,
             page_count, text_status, text_chars, sensitivity, status, uploaded_by, uploaded_at, archived_at,
-            pack_item_id, match_status, match_confidence, document_kind, signature_status, pd_document_id
+            pack_item_id, match_status, match_confidence, document_kind, signature_status, pd_document_id, check_result
        FROM onboarding_returned_documents
       WHERE assignment_id = $1 ${includeArchived ? '' : "AND status = 'active'"}
       ORDER BY uploaded_at ASC, id ASC`, [assignmentId]
   );
   return rows;
+}
+
+/** The portal's reading of a returned document — which fields were filled, which were blank. */
+async function setDocumentCheck(docId, check, q = pool) {
+  await q.query(`UPDATE onboarding_returned_documents SET check_result = $2 WHERE id = $1`, [docId, check ? JSON.stringify(check) : null]);
 }
 
 async function setDocumentMatch(docId, { packItemId, matchStatus, matchConfidence, documentKind, signatureStatus }, q = pool) {
@@ -199,6 +208,18 @@ async function assignDocumentToItem(docId, packItemId, q = pool) {
   const { rows } = await q.query(
     `UPDATE onboarding_returned_documents SET pack_item_id = $2, match_status = 'manual', match_confidence = 'high' WHERE id = $1 RETURNING *`,
     [docId, packItemId]
+  );
+  return rows[0] || null;
+}
+
+/** The Owner takes a document out of its slot: it is held for them to place, and the automation leaves it alone. */
+async function unassignDocument(docId, q = pool) {
+  const { rows } = await q.query(
+    `UPDATE onboarding_returned_documents SET pack_item_id = NULL, match_status = 'manual', match_confidence = NULL WHERE id = $1 RETURNING *`, [docId]
+  );
+  await q.query(
+    `UPDATE onboarding_pack_items SET returned_document_id = NULL, returned_at = NULL, verification_status = 'pending', verification_mode = NULL, attention_reason = NULL, updated_at = NOW()
+      WHERE returned_document_id = $1`, [docId]
   );
   return rows[0] || null;
 }
@@ -344,6 +365,7 @@ async function getPayrollApproval(userId, q = pool) {
 }
 
 module.exports = {
+  setDocumentCheck, unassignDocument,
   upsertCandidate, listCandidates, revealCandidate,
   upsertResolved, listResolved, getResolvedRaw, revealResolved, resolveByOwner, markFieldsApplied,
   listReturns, setDocumentMatch, assignDocumentToItem, markItemReturned, setItemVerification,

@@ -157,21 +157,40 @@ describe('the owner page is ONE catalogue, not a set of shelves', () => {
 
   test('the search box is filtered state, with no collection cursor behind it', () => {
     expect(fn('aslResetFilters')).not.toContain('collection');
-    expect(VISIBLE).toContain("asl: { q: '' }");
+    expect(VISIBLE).toContain("asl: { q: '', tab: 'inductions', view: 'grid', category: '', filterOpen: false, menu: null }");
   });
 
-  test('Upcoming professional development', () => {
-    expect(page).toContain('Upcoming professional development');
+
+
+  test('the page is three tabs — the library first, then the two questions that follow from it', () => {
+    // Inductions is the catalogue; Assignments and Staff progress are the
+    // same renderers the Admin console uses, reached without leaving here.
+    for (const tab of [['inductions', 'Inductions'], ['assignments', 'Assignments'], ['staff', 'Staff progress']]) {
+      expect(`${tab[0]}:${page.includes("['" + tab[0] + "', '" + tab[1] + "']")}`).toBe(`${tab[0]}:true`);
+    }
+    expect(page).toContain("id=\"asl-tab-' + t[0] + '\"");
+    expect(page).toContain("RH2.aslTab(\\'");
+    expect(page).toContain("if (a.tab === 'assignments')");
+    expect(page).toContain("if (a.tab === 'staff')");
+    expect(page).toContain('renderLaStaff()');
+    expect(fn('aslTab')).toContain("if (t === 'assignments' && !S.la.assignments) loadLaAssignments();");
   });
 
-  test('Recently added', () => {
-    expect(page).toContain('Recently added');
-    expect(page).toContain('ASL_RECENT_LIMIT');
+  test('the catalogue is a grid of course cards, or the same cards as rows', () => {
+    expect(page).toContain("a.view === 'list' ? 'rh2-course-rows' : 'rh2-course-grid'");
+    expect(page).toContain("RH2.aslView(\\'grid\\')");
+    expect(page).toContain("RH2.aslView(\\'list\\')");
+    expect(fn('aslWorkflowCard')).toContain('layout: S.asl.view');
+    expect(CSS).toMatch(/\.rh2-course-grid\s*\{[^}]*grid-template-columns/);
+    expect(CSS).toMatch(/\.rh2-course-list\s*\{[^}]*flex-direction: row/);
   });
 
-  test('Recently added reports; it is no longer a way into a collection', () => {
-    const recent = page.slice(page.indexOf('Recently added'));
-    expect(recent).not.toContain('aslOpenCollection');
+  test('the filter narrows by category and can show archived items', () => {
+    expect(page).toContain('RH2.aslFilterToggle()');
+    expect(page).toContain("RH2.aslCategory(this.value)");
+    expect(page).toContain('RH2.laToggleArchived(this.checked)');
+    expect(fn('aslVisible')).toContain('S.asl.category');
+    expect(fn('aslCategories')).toContain('w.category');
   });
 });
 
@@ -179,24 +198,19 @@ describe('the owner page is ONE catalogue, not a set of shelves', () => {
 //  THE CATALOGUE SEARCH
 // ═════════════════════════════════════════════════════════════════════════════
 
-describe('the catalogue search sits in the header, not beside it', () => {
+describe('the catalogue toolbar: search, filter, layout', () => {
   const page = fn('renderAssignLearning');
 
-  test('the field has its own full-width row under the heading', () => {
+  test('search, filter and the layout toggle sit in one toolbar row', () => {
+    expect(page).toContain('rh2-asl-tools');
     expect(page).toContain('rh2-learn-cat-search');
-    expect(CSS).toMatch(/\.rh2-learn-cat-search\s*\{[^}]*grid-column:\s*1 \/ -1/);
+    expect(CSS).toMatch(/\.rh2-asl-tools\s*\{[^}]*display: flex/);
+    expect(CSS).toMatch(/\.rh2-asl-tools \.rh2-learn-cat-search\s*\{[^}]*flex: 1 1/);
   });
 
-  test('the header is a grid, so the heading and the actions cannot drift apart', () => {
-    // It used to be one flex row, where the field was pushed rightwards by
-    // whatever happened to sit beside it and settled at a different height
-    // from the heading it belongs to.
-    expect(CSS).toMatch(/\.rh2-learn-cat-head\s*\{[^}]*display:\s*grid/);
-    expect(CSS).toMatch(/\.rh2-learn-cat-head\s*\{[^}]*align-items:\s*center/);
-  });
-
-  test('it collapses to one column on a phone rather than overflowing', () => {
-    expect(CSS).toMatch(/@media \(max-width: 640px\)[\s\S]*?\.rh2-learn-cat-head \{ grid-template-columns: 1fr; \}/);
+  test('the grid collapses to one column on a phone rather than overflowing', () => {
+    expect(CSS).toMatch(/@media \(max-width: 640px\)[\s\S]*?\.rh2-course-grid \{ grid-template-columns: 1fr; \}/);
+    expect(CSS).toMatch(/@media \(max-width: 860px\)[\s\S]*?\.rh2-cb-work \{ grid-template-columns: 1fr; \}/);
   });
 
   test('search still filters, and can still be cleared', () => {
@@ -225,8 +239,33 @@ describe('an item on Assign Learning offers three actions, and only three', () =
     // offered — never how the item itself is described.
     expect(HUB).toContain('rows.map(aslWorkflowCard).join');
     expect(HUB).toContain('rows.map(laLibraryCard).join');
-    expect(fn('aslWorkflowCard')).toContain("laWorkflowCard(w, { actions: 'primary' })");
+    expect(fn('aslWorkflowCard')).toContain("laWorkflowCard(w, { actions: 'primary', layout: S.asl.view })");
     expect(fn('laLibraryCard')).toContain("laWorkflowCard(w, { actions: 'lifecycle' })");
+  });
+
+  test('the card is a thumbnail, a title, a status word and a menu — and the title opens the builder', () => {
+    expect(card).toContain('rh2-course-thumb');
+    expect(card).toContain('aslThumbSvg()');
+    expect(card).toContain('rh2-course-status-');
+    expect(card).toContain('aria-haspopup="menu"');
+    expect(card).toContain('role="menu"');
+    expect(card).toContain('RH2.aslMenu(event,');
+    // The whole card opens it: the thumbnail and the body carry the same
+    // handler, and the footer stops the click so Assign and the menu stay theirs.
+    expect(card).toContain("var openFn = !archived ? 'RH2.laEdit(");
+    expect(card).toContain('<div class="rh2-course-body rh2-course-clickable"\' + openAttr');
+    expect(card).toContain('<div class="rh2-course-foot" onclick="event.stopPropagation()">');
+    // The status is derived from the record, never typed on the card.
+    const status = fn('aslStatus');
+    for (const word of ['Archived', 'Empty', 'Draft', 'Draft changes', 'Published']) {
+      expect(`${word}:${status.includes("'" + word + "'")}`).toBe(`${word}:true`);
+    }
+    expect(status).toContain('w.has_unpublished_changes');
+  });
+
+  test('one menu open at a time, closed by any click elsewhere', () => {
+    expect(fn('aslMenu')).toContain('S.asl.menu = S.asl.menu === id ? null : id');
+    expect(HUB).toContain("if (S.asl && S.asl.menu && !(e.target.closest && e.target.closest('.rh2-course-menuwrap'))) aslMenuClose();");
   });
 
   test('Assign is present and is the primary action', () => {
@@ -293,111 +332,149 @@ describe('an item on Assign Learning offers three actions, and only three', () =
 //  learner's page could carry.
 // ═════════════════════════════════════════════════════════════════════════════
 
-describe('learner, preview and edit walk the same steps', () => {
+describe('the reader is one page; the builder is the Owner\'s own workspace', () => {
   const player = fn('renderAssignment');
   const editor = fn('renderLaEditor');
 
-  test('both modes render through the shared header, rail and nav', () => {
-    for (const shared of ['indHeader(', 'indNav(', 'indStep(']) {
-      expect(`player ${shared}:${player.includes(shared)}`).toBe(`player ${shared}:true`);
-      expect(`editor ${shared}:${editor.includes(shared)}`).toBe(`editor ${shared}:true`);
+  test('the reader renders through the shared header, which carries no rail', () => {
+    expect(player).toContain('indHeader(');
+    expect(fn('indHeader')).not.toContain('indRail');
+    // The step machinery is gone, not hidden: nothing to switch back on.
+    for (const gone of ['indRail', 'indNav', 'indGo', 'indJump', 'indStep', 'indStepCount',
+      'indFirstStep', 'indStepLabel', 'indTocRow', 'indChoiceRead', 'alResumeStep', 'alAutoSection',
+      'indOverviewRead']) {
+      expect(`${gone}:${VISIBLE.includes(gone)}`).toBe(`${gone}:false`);
     }
-    expect(fn('indHeader')).toContain('indRail(');
+    expect(CSS).not.toContain('.rh2-ind-rail');
+    expect(CSS).not.toContain('.rh2-ind-nav');
   });
 
-  test('the step model is shared: each section and a close; edit alone keeps its settings step', () => {
-    expect(fn('indStepCount')).toContain('+ 2');
-    // A reader has no workflow settings, so the learner and the preview open
-    // straight onto the first section; the editor's step 0 is where the
-    // title and description are fields.
-    expect(fn('indFirstStep')).toContain("'edit' ? 0 : 1");
-    for (const body of [player, editor]) {
-      expect(body).toContain('step > sections.length');
+  test('the reader sees ONE continuous list of items, then the closing block', () => {
+    expect(player).toContain('rh2-ind-flat');
+    expect(player).toContain('indSectionRead(s, i + 1, sections.length, true)');
+    expect(player).toContain('indFinishRead(a, sections, mode)');
+    // Sections organise the editor; the learner never sees the split, so the
+    // knowledge check and the sign-off sit inside the induction, not under a
+    // "make it formal" heading of their own.
+    const read = fn('indSectionRead');
+    expect(read).toMatch(/var out = flat\s*\?\s*''/);
+    expect(read).not.toContain("flat\n      ? (secCount > 1");
+    expect(CSS).toMatch(/\.rh2-ind-flatsec \+ \.rh2-ind-flatsec\s*\{[^}]*border-top/);
+  });
+
+  test('the builder is a bar, three tabs, a curriculum rail and an edit pane', () => {
+    expect(editor).toContain('rh2-cb-bar');
+    for (const tab of ['curriculum', 'settings', 'publish']) {
+      expect(`${tab}:${editor.includes("['" + tab + "', ")}`).toBe(`${tab}:true`);
     }
-    expect(editor).toContain('if (step === 0)');
-    // No introduction screen stands before the learner's first section.
-    expect(player).not.toContain('indOverviewRead');
-    expect(VISIBLE).not.toContain('indOverviewRead');
+    expect(editor).toContain("RH2.laCbTab(\\'");
+    expect(editor).toContain("ui.tab === 'curriculum' ? laCbRail(ed) : ''");
+    expect(editor).toContain('laCbPane(ed)');
+    expect(fn('laCbRail')).toContain('RH2.laSecAdd()');
+    expect(fn('laCbPane')).toContain('laCbPickPane(ed, sel.si)');
+    expect(fn('laCbPane')).toContain('laCbChapterPane(ed, s, sel.si)');
+    expect(fn('laCbPane')).toContain('laCbLessonPane(ed, it, sel.si, sel.ii)');
+    // Adding or moving a chapter moves the builder's cursor, never a step.
+    expect(fn('laSecAdd')).not.toContain('.step');
+    expect(fn('laSecMove')).not.toContain('.step');
+    expect(fn('laEdit')).not.toContain('keepStep');
+    expect(fn('laEdit')).toContain('ui: keepUi');
   });
 
-  test('Next and Back exist, are bounded, and are the same control', () => {
-    const nav = fn('indNav');
-    expect(nav).toContain('RH2.indGo(-1)');
-    expect(nav).toContain('RH2.indGo(1)');
-    expect(nav).toContain('Back');
-    expect(nav).toContain('Next');
-    // The editor cannot go back past its settings step and no mode can go on
-    // past the close; a READER's Back on the first section is never dead —
-    // it leaves the induction the way it was entered.
-    expect(nav).toContain("(step === 0 ? 'disabled ' : '')");
-    expect(nav).toContain("(step === last ? 'disabled ' : '')");
-    expect(nav).toContain("backOut ? 'RH2.alBack()' : 'RH2.indGo(-1)'");
-    expect(fn('indGo')).toContain('Math.min(n - 1');
-    expect(fn('indGo')).toContain('indFirstStep(mode)');
-  });
-
-  test('a section is a SCREEN, not a card in a stack', () => {
-    // The old player rendered every section at once and hid the content in
-    // accordions. One section per step is the change; a forEach over all of
-    // them inside the renderer would be the regression.
-    expect(player).toContain('indSectionRead(sections[step - 1]');
-    expect(editor).toContain('indSectionEdit(sections[step - 1]');
-    expect(player).not.toMatch(/sections\s*\|\|\s*\[\]\)\.forEach/);
-    expect(VISIBLE).not.toContain('RH2.alToggle(');
-  });
-
-  test('every mode can jump to a named step, so nothing is a dead end', () => {
-    expect(fn('indRail')).toContain('RH2.indJump(');
-    expect(fn('indTocRow')).toContain('RH2.indJump(');
-  });
-
-  test('the rail marks the current step by more than colour', () => {
-    expect(fn('indRail')).toContain('aria-current="step"');
-    expect(CSS).toMatch(/\.rh2-ind-railbtn\.is-on\s*\{[^}]*border-color/);
+  test('what is still owed scrolls to the item itself, on the same page', () => {
+    expect(fn('indFinishRead')).toContain('RH2.alJumpItem(');
+    expect(fn('indFinishRead')).not.toContain('indTocRow(');
+    expect(fn('indSectionRead')).toContain('id="rh2-item-');
+    expect(fn('alJumpItem')).toContain("getElementById('rh2-item-'");
   });
 });
 
-describe('edit mode is the learner\'s screen with the fields exposed', () => {
+describe('the builder edits the same draft the learner receives', () => {
   const editor = fn('renderLaEditor');
 
-  test('opening Edit is already editing — there is no second control', () => {
+  test('opening Edit lands in the builder on the first chapter — there is no second control', () => {
     // The failure this pins: an "Edit" button that opens something read-only
     // with another "Edit" inside it.
     expect(fn('laEdit')).toContain("api('/api/learning/workflows/'");
     expect(editor).not.toMatch(/Enable editing|Edit content<|>Edit<\/button>/);
-    expect(fn('indSectionEdit')).toContain('RH2.laSecField(');
-    expect(fn('laEditorItemHtml')).toContain("\\'title\\',this.value");
-    expect(fn('laEditorItemHtml')).toContain("\\'body\\',this.value");
+    expect(fn('laCbPane')).toContain("if (!ui.sel && ed.sections.length) ui.sel = { kind: 'c', si: 0, ii: -1 };");
+    expect(fn('laCbChapterPane')).toContain('RH2.laSecField(');
+    expect(fn('laCbLessonPane')).toContain("\\'title\\',this.value");
+    // The body is a rich field: it saves through laRichInput → laItemField(si, ii, 'body', text).
+    expect(fn('laCbLessonPane')).toContain("':body'");
+    expect(fn('laRichInput')).toContain("laItemField(Number(parts[1]), Number(parts[2]), parts[3], text)");
   });
 
-  test('the heading is the input, in the place the learner reads it', () => {
-    expect(fn('indHeader')).toContain("mode === 'edit'");
-    expect(fn('indHeader')).toContain("RH2.laMeta(\\'title\\',this.value)");
-    expect(fn('indSectionEdit')).toContain('rh2-ind-sectitle-in');
+  test('the title is typed in the bar, and the rail follows a rename without a re-render', () => {
+    expect(editor).toContain("RH2.laMeta(\\'title\\',this.value)");
+    expect(editor).toContain('rh2-cb-title');
+    expect(fn('laSecField')).toContain("getElementById('la-cb-c-' + si)");
+    expect(fn('laItemField')).toContain("'#la-cb-l-' + si + '-' + ii + ' .rh2-cb-ltext'");
   });
 
   test('every content element the model supports stays editable', () => {
-    const item = fn('laEditorItemHtml');
-    for (const editable of ['ack_statement', 'required', 'minutes', 'laQField(', 'laResPickOpen(']) {
+    const item = fn('laCbLessonPane');
+    for (const editable of ['ack_statement', 'required', 'minutes', 'laQField(', 'laResPickOpen(', 'laItemWalkthroughHtml(it, si, ii)']) {
       expect(`${editable}:${item.includes(editable)}`).toBe(`${editable}:true`);
     }
   });
 
   test('saving goes through the existing draft lifecycle, not a new one', () => {
-    // Draft is saved; a version is cut by Publish or by assigning. Nothing
-    // here may publish silently.
-    const save = fn('laSave');
+    // Draft is saved; a version is cut by assigning. Nothing here may
+    // publish silently — the Publish tab reports state and assigns.
+    const save = fn('laSaveNow');
     expect(save).toContain("method: 'PUT'");
     expect(save).toContain('expectedUpdatedAt');
     expect(save).not.toContain('/publish');
-    expect(editor).toContain('RH2.laPublish(');
-    expect(editor).toContain('Learners receive v');
+    expect(VISIBLE).not.toContain('laPublish');
+    expect(fn('laCbPublishPane')).toContain('Learners receive v');
+    expect(fn('laCbPublishPane')).toContain('RH2.laCbAssign()');
+    expect(fn('laCbAssign')).toMatch(/laSave\(\)[\s\S]{0,80}laAssignOpen\(ed\.id\)/);
   });
 
-  test('the step the Owner was on survives a save', () => {
-    // laSave re-opens from the server's normalised copy; being thrown back to
-    // the overview on every save is how an editor teaches people not to save.
-    expect(fn('laEdit')).toContain('keepStep');
+  test('Save and Discard are explicit; nothing autosaves under the caret', () => {
+    const head = fn('laCbPaneHead');
+    expect(head).toContain('RH2.laSave()');
+    expect(head).toContain('RH2.laCbDiscard()');
+    expect(head).not.toContain('laCbDiscard()"' + ' disabled');
+    expect(VISIBLE).not.toContain('laAutosaveSchedule');
+    expect(fn('laCbDiscard')).toContain('JSON.parse(ed._saved)');
+    expect(fn('laEdit')).toContain('S.la.editor._saved = S.la.editor._snap;');
+    // The bar reports the state, and typing updates it in place.
+    expect(editor).toContain('rh2-learn-ed-save');
+    expect(fn('laCbSaveState')).toContain("'All changes saved'");
+    expect(fn('laCbMarkDirty')).toContain("getElementById('la-cb-savestate')");
+    expect(fn('render')).toContain('if (S.la && S.la.editor) laTrack();');
+    // Preview and Assign save first, so what is shown is what is on screen.
+    expect(fn('laCbPreview')).toMatch(/laSave\(\)[\s\S]{0,80}laPreview\(ed\.id\)/);
+  });
+
+  test('undo puts the content back one step, and that is itself a change', () => {
+    const undo = fn('laUndo');
+    expect(undo).toContain('ed._undo.pop()');
+    expect(undo).toContain('ed._dirty = true');
+    expect(fn('laTrack')).toContain('ed._undo.push(ed._snap)');
+    // The history survives the reload a save triggers.
+    expect(fn('laEdit')).toContain('_undo: keepUndo');
+  });
+
+  test('leaving the editor saves and says so; nothing is asked', () => {
+    const leave = fn('laEditorLeave');
+    expect(leave).toContain('laSave()');
+    expect(leave).toContain("toast('Saved'");
+    expect(leave).toContain("toast('Not saved'");
+    expect(VISIBLE).not.toContain('Discard unsaved changes to this workflow?');
+    expect(fn('laEditorClose')).toContain('laEditorLeave()');
+    expect(fn('laNav')).toContain('laEditorLeave()');
+    expect(fn('nav')).toContain('laEditorLeave()');
+    // A save that lands after the editor was left never re-opens it.
+    expect(fn('laSaveNow')).toContain('stillOpen');
+  });
+
+  test('a save re-opens the same page, with the cursor carried across', () => {
+    expect(fn('laSaveNow')).toContain('laEdit(ed.id)');
+    expect(fn('laEdit')).not.toContain('keepStep');
+    expect(fn('laEdit')).not.toMatch(/step: /);
   });
 });
 
@@ -411,92 +488,55 @@ describe('edit mode is the learner\'s screen with the fields exposed', () => {
 //  behind a Settings toggle instead of dominating every step.
 // ═════════════════════════════════════════════════════════════════════════════
 
-describe('edit mode reads as the learner\'s screen until a click', () => {
-  const item = fn('laEditorItemHtml');
+describe('the curriculum rail and the edit pane', () => {
+  const rail = fn('laCbRail');
+  const lesson = fn('laCbLessonPane');
 
-  test('content is the learner\'s rendering, not a permanent field', () => {
-    // The body renders through the same markdown renderer the learner gets;
-    // an always-open textarea is the configuration editor this replaced.
-    expect(item).toContain('mdRender(it.body)');
-    for (const region of ["laEditable(k + '-title'", "laEditable(k + '-body'", "laEditable(k + '-ack'"]) {
-      expect(`${region}:${item.includes(region)}`).toBe(`${region}:true`);
+  test('chapters and lessons can be dragged, and moved with arrows for the keyboard', () => {
+    expect(rail).toContain('draggable="true"');
+    expect(rail).toContain('RH2.laDragStart(event,');
+    expect(rail).toContain('RH2.laDrop(event,');
+    expect(fn('laDrop')).toContain('ed.sections.splice(d.si, 1)[0]');
+    expect(fn('laDrop')).toContain('to.items.splice(idx, 0, it)');
+    expect(fn('laCbChapterPane')).toContain('RH2.laSecMove(');
+    expect(lesson).toContain('RH2.laItemMove(');
+  });
+
+  test('the selected chapter or lesson is announced, and a chapter with no lessons says Draft', () => {
+    expect(rail).toContain('aria-current=');
+    expect(rail).toContain("(draft ? '<span class=\"rh2-cb-draft\">Draft</span>' : '')");
+    expect(rail).toContain('aria-expanded=');
+  });
+
+  test('adding a lesson asks what kind, grouped by what it is for', () => {
+    const pick = fn('laCbPickPane');
+    expect(pick).toContain('Deliver learning content');
+    expect(pick).toContain('Assess your learners');
+    for (const type of ['content', 'resource', 'task', 'quiz', 'acknowledgement']) {
+      expect(`${type}:${HUB.includes("type: '" + type + "', title:")}`).toBe(`${type}:true`);
     }
+    expect(pick).toContain("RH2.laItemAdd(' + si + ',\\'' + t.type + '\\')");
   });
 
-  test('a click opens the field in place; closing it is blur', () => {
-    expect(fn('laEditable')).toContain('RH2.laEditStart(');
-    expect(fn('laInAttrs')).toContain('RH2.laEditStop(');
-    // One region open at a time — everything else stays the learner's screen.
-    expect(fn('laEditStart')).toContain('ed.editing = String(key)');
-    // A field the user is still in never closes under their caret: the
-    // deferred close checks focus before it fires.
-    expect(fn('laEditStop')).toContain('doc.activeElement === el');
-    // A link inside the rendered prose stays a link — clicking it to check
-    // it must not also open the region's editor.
-    expect(fn('laEditable')).toContain("closest(\\'a\\')");
+  test('a new chapter or lesson is born with a name the server will accept', () => {
+    // The server refuses an untitled section or item; a fresh one must never
+    // make Save fail on the Owner's first click.
+    expect(fn('laSecAdd')).toContain("title: 'New chapter'");
+    expect(fn('laItemAdd')).toContain("title: t ? t.title : 'Lesson'");
   });
 
-  test('configuration sits behind the Settings toggle, off the primary surface', () => {
-    const gate = item.indexOf('if (setOpen)');
-    const body = item.indexOf('rh2-learn-item-body');
-    expect(gate).toBeGreaterThan(-1);
-    // Required, minutes, ordering, removal and the resource link render only
-    // inside the settings strip — between the gate and the learner's body.
-    for (const cfg of ['laItemFlag(', 'laItemMove(', 'laItemRemove(', 'laResPickOpen(']) {
-      const at = item.indexOf(cfg);
-      expect(`${cfg} gated:${at > gate && at < body}`).toBe(`${cfg} gated:true`);
-    }
-    expect(item).toContain('RH2.laSettings(');
+  test('the quiz is edited as options-per-line with the correct answer chosen from them', () => {
+    expect(lesson).toContain('Answer options, one per line');
+    expect(lesson).toContain("\\'optionsText\\',this.value");
+    expect(lesson).toContain("\\'correctIndex\\',Number(this.value)");
+    expect(lesson).toContain('RH2.laQAdd(');
   });
 
-  test('the learner\'s interactive elements are shown, inert — and removed ones are not depicted', () => {
-    // The Owner sees the learner's screen: the REAL interactions stay as
-    // inert buttons, and the controls the learner no longer has (per-item
-    // Mark complete, Open resource) are not depicted at all — a resource is
-    // its launch tile, a reading records itself on Next.
-    for (const btn of ['disabled>I acknowledge', 'disabled>Submit answers']) {
-      expect(`${btn}:${item.includes(btn)}`).toBe(`${btn}:true`);
-    }
-    expect(item).not.toContain('Mark complete');
-    expect(item).not.toContain('Open resource');
-    expect(item).toContain('rh2-ind-launch-hint');
-    expect(item).not.toContain('alMarkComplete');
-  });
-
-  test('the quiz is edited as the learner answers it', () => {
-    // The ticked radio IS the correct answer, and options open inline — no
-    // correct-option number field, no one-line-per-option textarea.
-    expect(item).toContain('RH2.laQCorrect(');
-    expect(item).toContain('RH2.laQOptionAdd(');
-    expect(item).not.toContain('Correct option #');
-    expect(item).not.toContain('One answer option per line');
-  });
-
-  test('a new question can receive its first option', () => {
-    // optionsText '' cannot hold "one empty line" (the join of [''] is ''),
-    // so the renderer synthesises that line while its field is open. Without
-    // it, + Add option is a no-op on a fresh question and the quiz is stuck
-    // at zero options forever.
-    expect(item).toContain("laEditing(qk + '-o' + lines.length)");
-  });
-
-  test('dropping an option renumbers the screen before the next click', () => {
-    // laQOptionDone rewrites the option lines on blur. The usual DEFERRED
-    // close would leave the rendered radios carrying pre-drop indexes for a
-    // beat, and a tick landed in that window would silently mark the wrong
-    // answer — so a close that dropped lines renders immediately. Clearing
-    // the ticked option itself resets the tick to the first option rather
-    // than letting it slide onto a neighbour.
-    const done = fn('laQOptionDone');
-    expect(done).toContain('ciDropped');
-    expect(done).toMatch(/if \(dropped && ed && ed\.editing === String\(key\)\) \{\s*\n\s*ed\.editing = null;\s*\n\s*render\(\);/);
-  });
-
-  test('the section title is the learner\'s heading until clicked', () => {
-    const sec = fn('indSectionEdit');
-    expect(sec).toContain('rh2-ind-sectitle');
-    expect(sec).toContain('laEditable(sk');
-    expect(sec).toContain('Section settings');
+  test('deleting asks first when there is something to lose', () => {
+    expect(fn('laSecRemove')).toContain('portalConfirm(');
+    expect(fn('laItemRemove')).toContain('portalConfirm(');
+    expect(lesson).toContain('RH2.laItemRemove(');
+    expect(fn('laCbChapterPane')).toContain('RH2.laSecRemove(');
   });
 });
 
@@ -523,10 +563,10 @@ describe('preview shows the learner experience and changes nothing', () => {
     expect(fn('renderAssignment')).toContain('Preview &mdash; read only, nothing is saved');
   });
 
-  test('it opens on the first section, exactly as the learner does', () => {
+  test('it opens on the whole induction, exactly as the learner does', () => {
     // No Start-Preview screen, no introduction: the preview IS the learner
     // journey, from its first real screen.
-    expect(prev).toContain('step: again ? S.assignment.step : 1');
+    expect(prev).toContain('previewDone: again ? S.assignment.previewDone : {}');
     expect(VISIBLE).not.toContain('Start the preview');
   });
 
@@ -561,34 +601,55 @@ describe('the induction is one clear interaction path', () => {
     expect(card).not.toContain('rh2-btn');
   });
 
-  test('a started induction asks continue-or-restart once, and restart only navigates', () => {
-    expect(fn('openAssignment')).toContain("status === 'in_progress'");
-    expect(fn('indChoiceRead')).toContain('Continue where you left off');
-    expect(fn('indChoiceRead')).toContain('Restart from beginning');
-    // Restart replays from the first section; recorded progress is never
-    // reset or re-posted by choosing it. (alChoice has a flat body, so the
-    // bounded match below is exactly that body.)
-    const choice = (HUB.match(/function alChoice\(which\) \{[^{}]*\}/) || [''])[0];
-    expect(choice).toContain('st.choice = null');
-    expect(choice).not.toContain('api(');
-    expect(fn('alResumeStep')).toContain('alItemDone');
+  test('a started induction says In progress and offers Restart induction, which really resets', () => {
+    // Opening an assigned induction starts it, so the chip reads In progress
+    // from the first look.
+    expect(fn('openAssignment')).toContain("status === 'assigned'");
+    expect(fn('openAssignment')).toContain("'/start'");
+    expect(fn('laStatusChip')).toContain("a.status === 'in_progress'");
+    expect(fn('laStatusChip')).toContain('In progress');
+    // Restart is the learner's own act on a started induction — never in
+    // preview, never on a completed record — and it goes through the server.
+    const finish = fn('indFinishRead');
+    expect(finish).toContain("mode === 'learner' && a.status === 'in_progress'");
+    expect(finish).toContain('RH2.alRestart()');
+    expect(finish).toContain('Restart induction');
+    const restart = fn('alRestart');
+    expect(restart).toContain('portalConfirm(');
+    expect(restart).toContain("'/restart'");
+    expect(restart).toContain("a.status !== 'in_progress') return");
+    expect(restart).toContain('completed_items: {}');
+    expect(restart).toContain('loadMyLearning()');
+    // No client-side "restart" that only moved a cursor remains.
+    expect(VISIBLE).not.toContain('alChoice');
+    expect(VISIBLE).not.toContain('Restart from beginning');
   });
 
-  test('re-entering the open induction keeps the reader\'s place', () => {
+  test('starting an induction changes its chip colour, not its place in the list', () => {
+    const list = fn('renderMyAssignments');
+    expect(list).toContain('rows.map(myAssignmentCard)');
+    expect(list).not.toContain('rh2-learn-group');
+    expect(list).not.toContain("'In progress'");
+    expect(fn('laStatusChip')).toContain('rh2-chip-doing">In progress');
+    expect(CSS).toMatch(/\.rh2-chip-doing\s*\{[^}]*background/);
+  });
+
+  test('re-entering the open induction keeps its loaded data', () => {
     expect(fn('openAssignment')).toContain('sameId');
-    expect(fn('openAssignment')).toContain('step: sameId ? S.assignment.step : 1');
+    expect(fn('openAssignment')).toContain('data: sameId ? S.assignment.data : null');
   });
 
-  test('passive items carry no buttons — reading past a section records it', () => {
+  test('passive items carry no buttons — Mark as Complete records them', () => {
     const body = fn('alItemBody');
     expect(body).not.toContain('Mark complete');
     expect(body).not.toContain('Open resource');
-    expect(fn('indGo')).toContain('alAutoSection');
-    // Only readings and tasks are recorded by passing; never arriving at the
-    // closing screen, and never an acknowledgement or a knowledge check.
-    const auto = fn('alAutoSection');
-    expect(auto).toContain("it.type === 'content' || it.type === 'task'");
-    expect(fn('indGo')).toContain('to <= indSections(mode).length');
+    // With no Next to page past, the one deliberate completion sweeps up every
+    // counted reading, task and resource; acknowledgements and knowledge
+    // checks stay the learner's own acts.
+    const finish = fn('alFinish');
+    expect(finish).toContain("(t === 'content' || t === 'task' || t === 'resource')");
+    expect(finish).not.toContain("'acknowledgement'");
+    expect(VISIBLE).not.toContain('alAutoSection');
   });
 
   test('a resource item is a launch tile: the walkthrough directly, or the resource', () => {
@@ -612,9 +673,9 @@ describe('the induction is one clear interaction path', () => {
     // closing sweep still marks complete — an induction nobody actually took.
     expect(fn('alWalkModule')).toContain("item.type === 'task' && item.walkthrough_key");
     expect(fn('indSectionRead')).toContain("it.type === 'resource' || mod");
-    // Paging past a section never records a walkthrough task — only its
-    // walkthrough finishing, or the deliberate closing sweep, does.
-    expect(fn('alAutoSection')).toContain('!it.walkthrough_key');
+    // A walkthrough task records when its walkthrough finishes, or at the
+    // deliberate closing sweep — nothing on the page ticks it by itself.
+    expect(fn('alWalkReturn')).toContain('finished');
     // A non-resource tile with no resolvable walkthrough opens nothing,
     // rather than a phantom resource page.
     expect(fn('alOpenWalk')).toContain("if (item.type !== 'resource') return;");
@@ -622,6 +683,30 @@ describe('the induction is one clear interaction path', () => {
     // load model and the save projection, though no editor control shows it.
     expect(fn('laEdit')).toContain("walkthrough_key: it.walkthrough_key || ''");
     expect(fn('laEditorContentForApi')).toContain('out.walkthrough_key = it.walkthrough_key');
+  });
+
+  test('a portal walkthrough step (a resource step) is editable too, not only the Splose tasks', () => {
+    // The portal induction imports its walkthroughs as RESOURCE steps whose
+    // hub slug is the walkthrough key. The editor used to offer "Edit this
+    // walkthrough" only to task steps, so every portal walkthrough looked
+    // uneditable. The slug now rides along on the Owner's load and the tile
+    // resolves it — but only when it really is a walkthrough, never for a
+    // plain document.
+    const tile = fn('laItemWalkHtml');
+    expect(tile).toContain("it.type === 'resource' && it.resource_slug");
+    expect(tile).toContain('OpalInduction.moduleForSlug(slug)');
+    expect(tile).toContain('shelf.some(function (w) { return w.key === slug; })');
+    expect(fn('laEdit')).toContain("resource_slug: it.resource_slug || ''");
+    expect(ROUTES).toContain('draft_content: await attachResourceSlugs(wf.draft_content, orgOf(req))');
+    // The slug is read-only: the save projection never sends it back.
+    expect(fn('laEditorContentForApi')).not.toContain('resource_slug');
+  });
+
+  test('the walkthrough behind a lesson is reachable from its pane', () => {
+    const item = fn('laCbLessonPane');
+    expect(item).toContain('laItemWalkHtml(it)');
+    expect(item).toContain("if (it.type === 'task')");
+    expect(item).toContain('laItemWalkthroughHtml(it, si, ii)');
   });
 
   test('completion is the closing screen\'s one deliberate act', () => {
@@ -877,8 +962,8 @@ describe('the shell', () => {
     // pin lives in THREE files: here, assessment-surface-guards.test.js and
     // templates-frontend-guards.test.js — bump all of them together, or CI
     // fails on whichever was forgotten.
-    expect(SHELL).toContain('/resourcehub.css?v=r18');
-    expect(SHELL).toContain('/resourcehub.js?v=r32');
+    expect(SHELL).toContain('/resourcehub.css?v=r34');
+    expect(SHELL).toContain('/resourcehub.js?v=r57');
   });
 
   test('the dialog and its styles exist for every class the JS renders', () => {
@@ -886,7 +971,7 @@ describe('the shell', () => {
       'rh2-dialog-backdrop', 'rh2-dialog', 'rh2-dialog-head', 'rh2-dialog-body',
       'rh2-dialog-foot', 'rh2-avatar', 'rh2-learn-staff-has', 'rh2-learn-assign-bar',
       'rh2-page-intro', 'rh2-learn-cannot', 'rh2-row-btn',
-      'rh2-learn-cat-head', 'rh2-learn-cat-search', 'rh2-ind-rail', 'rh2-ind-nav',
+      'rh2-learn-cat-head', 'rh2-learn-cat-search',
       'rh2-ind-item', 'rh2-ind-toc',
     ]) {
       expect(`${cls}:${CSS.includes('.' + cls)}`).toBe(`${cls}:true`);
@@ -929,7 +1014,7 @@ describe('the new learning item dialog', () => {
   });
 
   test('it collects a name and a category, and the category list is data-driven', () => {
-    const dlg = fn('renderLaCreate');
+    const dlg = fn('renderLaCreate') + fn('laCreateDocumentForm');
     expect(dlg).toContain('la-new-title');
     expect(dlg).toContain('la-new-cat');
     expect(dlg).toContain('S.la.categories');
@@ -956,12 +1041,64 @@ describe('the new learning item dialog', () => {
   });
 
   test('the dialog is mounted wherever the assignment dialog is', () => {
-    // Otherwise it would be unreachable from one of the owner surfaces.
-    expect(HUB.match(/renderLaAssign\(\) \+ renderLaCreate\(\)/g).length).toBe(3);
+    // Otherwise it would be unreachable from one of the owner surfaces —
+    // the builder included, since Publish assigns from inside it.
+    expect(fn('renderLa')).toContain('renderLaAssign() + renderLaCreate()');
+    expect(fn('renderAssignLearning')).toContain('renderLaAssign() + renderLaCreate()');
+    expect(fn('renderAssignLearning')).toContain("renderLaEditor() + renderLaAssign() + renderLaCreate()");
   });
 
   test('it is narrower than the people picker', () => {
     expect(CSS).toContain('.rh2-dialog-sm');
+  });
+
+  test('the header offers ONE way in, and the dialog asks for a template first', () => {
+    // Import existing, Walkthroughs and New learning item were three buttons
+    // and three decisions before anything was started. One button now; the
+    // template is the dialog's first question, then the name.
+    const page = fn('renderAssignLearning');
+    const header = page.slice(page.indexOf('rh2-asl-head'), page.indexOf('rh2-asl-tabs'));
+    expect(header).toContain('+ New induction');
+    expect(header).not.toContain('Import existing');
+    expect(header).not.toContain('OpalWorkshop.open()');
+    expect((header.match(/rh2-btn-primary/g) || []).length).toBe(1);
+
+    const dlg = fn('renderLaCreate');
+    expect(dlg).toContain("'Name your new induction' : 'Choose a template'");
+    expect(dlg).toContain('LA_TEMPLATES.map(');
+    expect(dlg).toContain("RH2.laCreateKind(\\'' + t.kind + '\\')");
+    for (const kind of ['document', 'starter', 'walkthrough', 'import']) {
+      expect(`${kind}:${HUB.includes("{ kind: '" + kind + "', title:")}`).toBe(`${kind}:true`);
+    }
+    expect(dlg).toContain("c.kind === 'walkthrough' ? laCreateWalkthroughForm(c)");
+    expect(fn('laCreateDocumentForm')).toContain('RH2.laCreateBack()');
+    expect(fn('laCreateWalkthroughForm')).toContain('RH2.laCreateBack()');
+    const kind = fn('laCreateKind');
+    expect(kind).toContain("c.kind = 'walkthrough'");
+    expect(fn('laCreateSubmit')).toContain('OpalWorkshop.createNew(title)');
+    expect(VISIBLE).toContain('function laCreateWalkthroughForm(');
+    // The workshop never falls back to the browser's own prompt() dialog.
+    const WORKSHOP = fs.readFileSync(path.join(FRONTEND, 'workshop.js'), 'utf8');
+    expect(WORKSHOP).not.toMatch(/\bprompt\(/);
+    expect(WORKSHOP).toContain('wk-new-title');
+    // Save is the whole lifecycle: it also makes the walkthrough live.
+    expect(WORKSHOP).not.toContain('Publish to staff');
+    expect(WORKSHOP).not.toContain('OpalWorkshop.publish()');
+    expect(WORKSHOP.slice(WORKSHOP.indexOf('async function save('), WORKSHOP.indexOf('async function save(') + 1500)).toContain("'/publish'");
+    expect(kind).toContain('laImport()');
+    expect(kind).toContain("c.kind = kind === 'starter' ? 'starter' : 'document'");
+    expect(fn('laCreate')).toContain('kind: null');
+    expect(CSS).toContain('.rh2-learn-kind-tile');
+  });
+
+  test('the starter template is content the server will accept as-is', () => {
+    // A starter that fails validation would leave the Owner with a named,
+    // empty induction and an error — worse than Blank.
+    const starter = fn('laStarterContent');
+    expect(starter).toContain('ack_statement = ');
+    expect(starter).toMatch(/options: \['[^']+', '[^']+'\]/);
+    expect(fn('laCreateSubmit')).toContain("c.kind === 'starter'");
+    expect(fn('laCreateSubmit')).toContain('content: laStarterContent()');
   });
 });
 
@@ -972,11 +1109,11 @@ describe('the new learning item dialog', () => {
 describe('the empty library', () => {
   const page = fn('renderAssignLearning');
 
-  test('search and the archived toggle are not offered against an empty list', () => {
+  test('search and the filter are not offered against an empty list', () => {
     // Controls that cannot do anything are noise: with nothing to filter, the
-    // empty state below carries the only call to action.
-    expect(page).toMatch(/\(all\.length[\s\S]{0,220}rh2-learn-cat-actions/);
-    expect(page).toMatch(/rh2-learn-cat-search[\s\S]{0,1200}: ''\)/);
+    // empty state carries the only call to action and the toolbar never renders.
+    expect(page.indexOf('No learning items here yet')).toBeGreaterThan(-1);
+    expect(page.indexOf('No learning items here yet')).toBeLessThan(page.indexOf('rh2-asl-tools'));
   });
   test('the empty state offers the import as well as a fresh start', () => {
     // The practice's inductions already exist as Resource Hub learning paths
@@ -997,7 +1134,7 @@ describe('the empty library', () => {
 
   test('exactly one create button renders when the library is empty', () => {
     // Two identical primary buttons on one screen is the defect this pins.
-    const emptyBranch = page.slice(page.indexOf('if (!all.length) {'), page.indexOf('} else if (!rows.length) {'));
+    const emptyBranch = page.slice(page.indexOf('if (!all.length) {'), page.indexOf('// Toolbar'));
     expect((emptyBranch.match(/RH2\.laCreate\(\)/g) || []).length).toBe(1);
     expect((emptyBranch.match(/RH2\.laImport\(\)/g) || []).length).toBe(1);
   });

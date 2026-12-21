@@ -17,7 +17,7 @@
  * (1–7) or NULL. Nothing in this file maps an area to a zone.
  *
  * ATTACHMENTS (emails, PDFs, Word, Excel, images, text, Outlook .msg) are OFF
- * unless WAITLIST_ATTACHMENTS_ENABLED=true (054's WAITLIST_EMAIL_EVIDENCE_ENABLED
+ * unless WAITLIST_ATTACHMENTS_ENABLED=true (the earlier WAITLIST_EMAIL_EVIDENCE_ENABLED
  * also works). The type is decided server-side from extension + leading
  * bytes. Files are stored through the shared storage abstraction, never
  * forwarded or sent anywhere. Attachments inside an uploaded .eml are stored
@@ -304,7 +304,7 @@ function previewKindOf(format) {
   return (FORMATS[format] && FORMATS[format].preview) || null;
 }
 
-/** Back-compat for the 054 contract (.eml only). */
+/** Back-compat for the original .eml-only contract (.eml only). */
 function validateEmlUpload({ fileName, fileData }) {
   if (!fileData) return 'File content is required';
   const name = String(fileName || '');
@@ -503,7 +503,7 @@ function emlHeaders(buf) {
 }
 
 function evidenceEnabled() {
-  // WAITLIST_EMAIL_EVIDENCE_ENABLED is the 054 name; both switch on file storage.
+  // WAITLIST_EMAIL_EVIDENCE_ENABLED is the earlier name; both switch on file storage.
   return process.env.WAITLIST_ATTACHMENTS_ENABLED === 'true'
     || process.env.WAITLIST_EMAIL_EVIDENCE_ENABLED === 'true';
 }

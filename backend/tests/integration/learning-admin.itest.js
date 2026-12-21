@@ -309,6 +309,32 @@ test('a failing bridge never fails the employee completion', async () => {
   expect(r.body.assignment_completed).toBe(true);
 });
 
+test('sections that unlock in order: a locked item is refused until the section before is done', async () => {
+  const owner = await agentFor('owner', org.id);
+  const wf = await createWorkflow(owner, { content: { sequential: true, sections: [
+    { title: 'First', items: [{ key: 'i-a', type: 'content', title: 'Read first', required: true }] },
+    { title: 'Second', items: [{ key: 'i-b', type: 'content', title: 'Read next', required: true }] },
+  ] } });
+  expect((await owner.agent.get(`/api/learning/workflows/${wf.id}`)).body.workflow.draft_content.sequential).toBe(true);
+  const emp = await agentFor('therapist', org.id);
+  await owner.agent.post(`/api/learning/workflows/${wf.id}/assign`).send({ userIds: [emp.user.id] });
+  const asg = (await emp.agent.get('/api/learning/my')).body.assignments[0];
+
+  // The learner receives the flag the player draws from.
+  expect((await emp.agent.get(`/api/learning/my/${asg.id}`)).body.content.sequential).toBe(true);
+
+  const early = await emp.agent.post(`/api/learning/my/${asg.id}/items/i-b/complete`).send({});
+  expect(early.status).toBe(409);
+  const { rows } = await db.pool.query(
+    'SELECT COUNT(*)::int AS n FROM learning_item_progress WHERE assignment_id = $1', [asg.id]);
+  expect(rows[0].n).toBe(0);
+
+  expect((await emp.agent.post(`/api/learning/my/${asg.id}/items/i-a/complete`).send({})).status).toBe(200);
+  const next = await emp.agent.post(`/api/learning/my/${asg.id}/items/i-b/complete`).send({});
+  expect(next.status).toBe(200);
+  expect(next.body.assignment_completed).toBe(true);
+});
+
 // ═══ Staff rollups feed the review step ══════════════════════════════════════
 
 test('staff reports completed_workflow_ids alongside active_workflow_ids', async () => {
@@ -521,13 +547,13 @@ test('the Splose induction imports with launchable lessons and a formal close', 
   const pItems = pDetail.body.workflow.draft_content.sections.flatMap((s) => s.items);
   expect(pItems.some((i) => i.walkthrough_key || /^Splose/.test(i.title))).toBe(false);
 
-  // The formal close the curriculum asks for: a server-scored knowledge
-  // check at the 80% pass mark, and the first-day checklist acknowledgement.
+  // The close the curriculum asks for: a server-scored knowledge check at
+  // the 80% pass mark. No acknowledgement — the first-day checklist was
+  // dropped; the walkthroughs already cover every line of it.
   const quiz = items.find((i) => i.type === 'quiz');
   expect(quiz.quiz.passThreshold).toBe(80);
   expect(quiz.quiz.questions).toHaveLength(10);
-  const ack = items.find((i) => i.type === 'acknowledgement');
-  expect(ack.ack_statement).toMatch(/source of truth/);
+  expect(items.some((i) => i.type === 'acknowledgement')).toBe(false);
 
   // What a learner receives keeps the walkthrough key (the player needs it)
   // and never the answer key.
@@ -543,6 +569,125 @@ test('the Splose induction imports with launchable lessons and a formal close', 
     .forEach((t) => expect(t.walkthrough_key).toMatch(/^splose-/));
   const empQuiz = empItems.find((i) => i.type === 'quiz');
   empQuiz.quiz.questions.forEach((q) => expect(q.correctIndex).toBeUndefined());
+});
+
+test('an induction pack imports as a draft with its walkthroughs published beside the built-ins', async () => {
+  const catalogue = require('../../walkthrough-catalogue');
+  const owner = await agentFor('owner', org.id);
+  const res = await owner.agent.post('/api/learning/workflows/import');
+  const made = res.body.created.find((c) => c.title === 'Writing a Case Note');
+  expect(made).toBeTruthy();
+
+  const detail = await owner.agent.get(`/api/learning/workflows/${made.id}`);
+  expect(detail.body.workflow.category).toBe('clinical');
+  expect(Number(detail.body.workflow.current_version)).toBe(0); // a draft until the Owner assigns
+  expect(detail.body.workflow.draft_content.sequential).toBe(true);
+  const keys = detail.body.workflow.draft_content.sections.flatMap((s) => s.items)
+    .filter((i) => i.type === 'task' && i.walkthrough_key).map((i) => i.walkthrough_key);
+  expect(keys).toEqual(['case-note-paper-trail', 'case-note-build', 'case-note-clock', 'case-note-ai']);
+
+  // Every launch tile has a published walkthrough behind it — and the first
+  // custom row did not hide the shipped built-ins (catalogueFor serves them
+  // only while an organisation has no rows at all).
+  const mods = await catalogue.catalogueFor(org.id);
+  keys.forEach((k) => expect(mods.find((m) => m.key === k && m.version === 1)).toBeTruthy());
+  expect(mods.some((m) => m.key === 'portal-getting-started' && m.source === 'builtin')).toBe(true);
+
+  // An Owner's workshop edit to a pack walkthrough survives a later import,
+  // and nothing is duplicated.
+  await db.pool.query(
+    `UPDATE walkthrough_modules SET title = 'Owner retitled' WHERE organisation_id = $1 AND key = 'case-note-ai'`,
+    [org.id]);
+  const again = await owner.agent.post('/api/learning/workflows/import');
+  expect(again.body.skipped.some((s) => s.title === 'Writing a Case Note' && s.reason === 'already_present')).toBe(true);
+  const { rows } = await db.pool.query(
+    `SELECT key, title FROM walkthrough_modules WHERE organisation_id = $1 AND key LIKE 'case-note-%' ORDER BY key`,
+    [org.id]);
+  expect(rows).toHaveLength(4);
+  expect(rows.find((r) => r.key === 'case-note-ai').title).toBe('Owner retitled');
+});
+
+test('induction packs are placed once per organisation at startup, and a deleted draft never comes back', async () => {
+  const { autoPlaceInductionPacks } = require('../../learning-routes');
+  const packTitles = require('../../induction-packs').loadPacks().packs
+    .filter((p) => p.walkthroughs.length).map((p) => p.title).sort();
+  await agentFor('owner', org.id);
+  const noOwner = await seedOrganisation('No Owner Org');
+
+  const first = await autoPlaceInductionPacks();
+  expect(first.filter((x) => x.organisationId === org.id).map((x) => x.title).sort()).toEqual(packTitles);
+  expect(first.some((x) => x.organisationId === noOwner.id)).toBe(false);
+  const { rows: drafts } = await db.pool.query(
+    `SELECT title, current_version FROM learning_workflows WHERE organisation_id = $1`, [org.id]);
+  expect(drafts.map((r) => r.title).sort()).toEqual(packTitles);
+  drafts.forEach((r) => expect(Number(r.current_version)).toBe(0));
+
+  // Idempotent, and an Owner's deletion sticks: the installed walkthroughs
+  // are the marker, so the deleted pack is not placed again.
+  expect(await autoPlaceInductionPacks()).toEqual([]);
+  await db.pool.query(`DELETE FROM learning_workflows WHERE organisation_id = $1 AND title = $2`, [org.id, packTitles[0]]);
+  expect(await autoPlaceInductionPacks()).toEqual([]);
+
+  // The switch turns it off entirely.
+  const other = await seedOrganisation('Second Org');
+  await agentFor('owner', other.id);
+  process.env.INDUCTION_PACKS_AUTOPLACE = 'false';
+  try {
+    expect(await autoPlaceInductionPacks()).toEqual([]);
+  } finally {
+    delete process.env.INDUCTION_PACKS_AUTOPLACE;
+  }
+  expect((await autoPlaceInductionPacks()).every((x) => x.organisationId === other.id)).toBe(true);
+});
+
+test('the hosted refresh updates untouched inductions, keeps portal edits, and a preview saves nothing', async () => {
+  const { autoPlaceInductionPacks } = require('../../learning-routes');
+  const { refreshHosted } = require('../../scripts/import-induction-packs');
+  await agentFor('owner', org.id);
+  await autoPlaceInductionPacks();
+  const q = (sql, args) => db.pool.query(sql, args).then((r) => r.rows);
+  const [a, b, c, removed] = await q(`SELECT id, title FROM learning_workflows WHERE organisation_id = $1 ORDER BY title`, [org.id]);
+  const old = JSON.stringify({ sections: [{ title: 'Old', items: [] }] });
+  // As placed from an older pack (a), edited in the portal (b), assigned (c), deleted (removed).
+  await q(`UPDATE learning_workflows SET draft_content = $2 WHERE id = ANY($1)`, [[a.id, b.id, c.id], old]);
+  await q(`UPDATE learning_workflows SET updated_at = created_at + interval '1 hour' WHERE id = $1`, [b.id]);
+  await q(`UPDATE learning_workflows SET current_version = 1 WHERE id = $1`, [c.id]);
+  await q(`DELETE FROM learning_workflows WHERE id = $1`, [removed.id]);
+  await q(`UPDATE walkthrough_module_versions v SET steps = '[]' FROM walkthrough_modules m
+            WHERE m.id = v.module_id AND m.organisation_id = $1 AND m.key IN ('case-note-ai','case-note-clock')`, [org.id]);
+  await q(`UPDATE walkthrough_modules SET updated_at = created_at + interval '1 hour' WHERE organisation_id = $1 AND key = 'case-note-ai'`, [org.id]);
+
+  const state = async () => ({
+    wf: Object.fromEntries((await q(`SELECT id, draft_content FROM learning_workflows WHERE organisation_id = $1`, [org.id]))
+      .map((r) => [r.id, r.draft_content.sections[0].title])),
+    mods: Object.fromEntries((await q(`SELECT key, current_version FROM walkthrough_modules WHERE organisation_id = $1`, [org.id]))
+      .map((r) => [r.key, Number(r.current_version)])),
+  });
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const before = await state();
+    await refreshHosted(true);
+    expect(await state()).toEqual(before);
+
+    await refreshHosted(false);
+    const after = await state();
+    expect(after.wf[a.id]).not.toBe('Old');
+    expect(after.wf[b.id]).toBe('Old');
+    expect(after.wf[c.id]).toBe('Old');
+    expect(after.wf[removed.id]).toBeUndefined();
+    expect(after.mods['case-note-clock']).toBe(before.mods['case-note-clock'] + 1);
+    expect(after.mods['case-note-ai']).toBe(before.mods['case-note-ai']);
+
+    await refreshHosted(false);
+    expect(await state()).toEqual(after);
+
+    // A later revision still goes in: a refresh does not count as an edit.
+    await q(`UPDATE learning_workflows SET draft_content = $2 WHERE id = $1`, [a.id, old]);
+    await refreshHosted(false);
+    expect((await state()).wf[a.id]).toBe(after.wf[a.id]);
+  } finally {
+    log.mockRestore();
+  }
 });
 
 test('a path whose resources are gone is reported, not silently dropped', async () => {

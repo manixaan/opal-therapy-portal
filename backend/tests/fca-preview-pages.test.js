@@ -10,11 +10,12 @@
  * elements, how big they are, and whether they are separate sheets.
  *
  * ── The defect these exist for ──────────────────────────────────────────────
- * The Opal template starts each major section on a new page with
- * `w:pageBreakBefore`. docx-preview 0.4.0 parses that property and never acts
- * on it — it breaks pages only on `w:br w:type="page"` runs and section breaks
- * — so the whole report came out as ONE page element: a single sheet metres
- * long, with no boundaries to space apart. See fca/preview-pagination.js.
+ * docx-preview 0.4.0 breaks pages only on `w:br w:type="page"` runs and
+ * section breaks. The Opal template carries NEITHER — the download must hold
+ * no page breaks at all (18 Sep 2026) — so unaided, the whole report renders
+ * as ONE page element: a single sheet metres long. The preview stream
+ * therefore starts a page at every report section instead; the download is
+ * untouched. See fca/preview-pagination.js.
  *
  * jsdom cannot run the vendored jszip build (its async scheduler never
  * settles), so the Node zip library is injected as window.JSZip. The renderer
@@ -108,24 +109,29 @@ afterAll(() => { if (rendered) rendered.close(); });
 
 // ── The document's own breaks ───────────────────────────────────────────────
 
-describe('the document declares its page breaks, and they survive to the preview', () => {
-  test('the composed report carries pageBreakBefore, not explicit break runs', async () => {
+describe('the download carries no page breaks; the preview starts each section on a page', () => {
+  test('the composed report carries NO page breaks of any kind — the download flows naturally', async () => {
     const xml = await documentXml(composed);
-    expect((xml.match(/<w:pageBreakBefore\b/g) || []).length).toBeGreaterThanOrEqual(15);
+    expect((xml.match(/<w:pageBreakBefore\b/g) || []).length).toBe(0);
     expect((xml.match(/<w:br w:type="page"/g) || []).length).toBe(0);
   });
 
-  test('the preview stream restates every one of them as a break the renderer reads', async () => {
+  test('the preview stream breaks before Contents and before every report section', async () => {
     const xml = await documentXml(composed);
-    const before = (xml.match(/<w:pageBreakBefore\b/g) || []).length;
+    const out = paginateDocumentXml(xml);
+    // 24 catalogue sections minus the 5 assessment-tool sub-blocks. Contents
+    // is a page start too, but the cover ends with a section break so no
+    // extra break is needed there — 19 breaks for 19 sections.
+    expect(out.sections).toBe(19);
+    expect(out.inserted).toBe(19);
     const next = await documentXml(paginated);
-    expect((next.match(/<w:br w:type="page"/g) || []).length).toBe(before);
+    expect((next.match(/<w:br w:type="page"/g) || []).length).toBe(19);
     expect((next.match(/<w:pageBreakBefore\b/g) || []).length).toBe(0);
   });
 
-  test('the DOWNLOAD is untouched — Word honours the property itself', async () => {
+  test('the DOWNLOAD is untouched — no break is written into the file the therapist edits', async () => {
     const xml = await documentXml(composed);
-    expect(xml).toContain('<w:pageBreakBefore');
+    expect(xml).not.toContain('<w:pageBreakBefore');
     expect(xml).not.toContain('<w:br w:type="page"');
     // …and the preview's rewrite is not shared with it: the same composition,
     // asked for twice, still produces the download's own unmodified XML.
@@ -145,6 +151,90 @@ describe('the document declares its page breaks, and they survive to the preview
     expect(out.found).toBe(1);
     expect(out.inserted).toBe(0);
     expect(out.xml).not.toContain('w:type="page"');
+  });
+
+  test('a CONTINUOUS section break does not end the page — the cover\'s one still gets a break after it', () => {
+    const xml = '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+      + '<w:body>'
+      + '<w:p><w:r><w:t>cover</w:t></w:r></w:p>'
+      + '<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr></w:p>'
+      + '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>contents</w:t></w:r></w:p>'
+      + '</w:body></w:document>';
+    const out = paginateDocumentXml(xml);
+    expect(out.inserted).toBe(1);
+  });
+
+  test('the master pushes Contents off the cover with blank lines, never a page break', async () => {
+    const xml = await documentXml(templateBuffer);
+    const cover = xml.slice(0, xml.indexOf('<w:p><w:pPr><w:sectPr>'));
+    // 12 lines fit under the cover in Word; 9 leaves room for the section
+    // paragraph and a client name that wraps. One too many is an empty page 2.
+    expect(cover.endsWith('<w:p/>'.repeat(9))).toBe(true);
+    expect(cover.endsWith('<w:p/>'.repeat(10))).toBe(false);
+    expect(cover).not.toContain('<w:br w:type="page"');
+  });
+
+  test('the preview drops those blank lines — its own break does the job, so page 2 is never an empty sheet', async () => {
+    expect(await documentXml(composed)).toContain('<w:p/>'.repeat(9));
+    expect(await documentXml(paginated)).not.toContain('<w:p/><w:p/>');
+  });
+
+  test('callouts keep their text clear of the left line, in Word and in both previews', async () => {
+    const zip = await JSZip.loadAsync(templateBuffer);
+    const styles = await zip.file('word/styles.xml').async('string');
+    const css = ['templates.css', 'fca.css'].map((f) => fs.readFileSync(
+      path.join(__dirname, '..', '..', 'frontend', 'current', f), 'utf8'));
+    for (const id of ['Placeholder', 'ClinicalPrompt', 'KeyFinding', 'Recommendation']) {
+      const style = styles.match(new RegExp(`w:styleId="OPAL–${id}".*?</w:style>`, 's'))[0];
+      expect(style).toMatch(/<w:left [^>]*w:space="12"/);
+      for (const sheet of css) expect(sheet).toContain(`_opal–${id.toLowerCase()}"]`);
+    }
+  });
+
+  test('label/value tables use the Details style: dark first COLUMN, no dark header row, white label text', async () => {
+    const zip = await JSZip.loadAsync(templateBuffer);
+    const styles = await zip.file('word/styles.xml').async('string');
+    const details = styles.match(/w:styleId="OPAL–DetailsTable".*?<\/w:style>/s)[0];
+    expect(details).toContain('<w:name w:val="OPAL – Details Table"/>');
+    expect(details).toMatch(/w:type="firstCol">.*?<w:color w:val="FFFFFF"\/>.*?w:fill="2F5651"/s);
+    expect(details).not.toContain('w:type="firstRow"');
+    // No paragraph style under a table may force dark text over a dark cell.
+    for (const id of ['Normal', 'OPAL–Body', 'OPAL–TableBody']) {
+      const style = styles.match(new RegExp(`w:styleId="${id}".*?</w:style>`, 's'))[0];
+      expect(style).not.toContain('<w:color');
+    }
+    const tables = (await documentXml(templateBuffer)).match(/<w:tbl>.*?<\/w:tbl>/gs);
+    const detailTables = tables.filter((t) => t.includes('<w:tblStyle w:val="OPAL–DetailsTable"/>'));
+    expect(detailTables).toHaveLength(3);
+    for (const t of detailTables) {
+      expect(t).toContain('w:firstRow="0"');
+      // the first row's value cell is pale like any other — never the dark header fill
+      const valueCell = t.match(/<w:tc>.*?<\/w:tc>/gs)[1];
+      expect(valueCell).toContain('w:fill="F4F7F5"');
+    }
+  });
+
+  test('the PREVIEW paints the text of a dark label cell white — no table style out-ranks the label style', () => {
+    const win = rendered.win;
+    const label = Array.from(rendered.host.querySelectorAll('p'))
+      .find((p) => p.textContent.trim() === 'Participant Name');
+    expect(label).toBeTruthy();
+    const span = label.querySelector('span');
+    expect(win.getComputedStyle(span).color.replace(/\s/g, '')).toMatch(/^(rgb\(255,255,255\)|#ffffff)$/i);
+    // The table styles carry no text colour of their own for the previewer to rank above it.
+    const css = Array.from(rendered.host.querySelectorAll('style')).map((e) => e.textContent).join('\n');
+    expect(css).not.toMatch(/table\.[^{]*opal–(details)?table span\s*\{[^}]*color/i);
+  });
+
+  test('one contents style per level, under Word\'s own names — Update Field keeps the Opal look', async () => {
+    const zip = await JSZip.loadAsync(templateBuffer);
+    const styles = await zip.file('word/styles.xml').async('string');
+    for (const n of [1, 2, 3]) {
+      const found = styles.match(new RegExp(`<w:style [^>]*w:styleId="TOC${n}">.*?</w:style>`, 'gs'));
+      expect(found).toHaveLength(1);
+      expect(found[0]).toContain(`<w:name w:val="toc ${n}"/>`);
+      expect(found[0]).toContain('<w:i w:val="0"/>');
+    }
   });
 
   test('a leading pageBreakBefore does not produce an empty first page', () => {
@@ -174,6 +264,23 @@ describe('the document declares its page breaks, and they survive to the preview
     const out = paginateDocumentXml(xml);
     expect(out.found).toBe(1);
     expect(out.inserted).toBe(0);
+  });
+
+  test('a section control starts a page; an assessment-tool sub-block does not', () => {
+    const xml = '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+      + '<w:body><w:p><w:r><w:t>cover</w:t></w:r></w:p>'
+      + '<w:sdt><w:sdtPr><w:tag w:val="OPAL_SECTION_ASSESSMENT_METHOD"/></w:sdtPr><w:sdtContent>'
+      + '<w:p><w:r><w:t>Assessment Method</w:t></w:r></w:p>'
+      + '<w:sdt><w:sdtPr><w:tag w:val="OPAL_SECTION_ASSESSMENT_TOOL_WHODAS"/></w:sdtPr><w:sdtContent>'
+      + '<w:p><w:r><w:t>WHODAS</w:t></w:r></w:p></w:sdtContent></w:sdt>'
+      + '</w:sdtContent></w:sdt>'
+      + '<w:sdt><w:sdtPr><w:tag w:val="OPAL_SECTION_APPENDICES"/></w:sdtPr><w:sdtContent>'
+      + '<w:p><w:r><w:t>Appendices</w:t></w:r></w:p></w:sdtContent></w:sdt>'
+      + '</w:body></w:document>';
+    const out = paginateDocumentXml(xml);
+    expect(out.sections).toBe(2);
+    expect(out.inserted).toBe(2);
+    expect(out.found).toBe(0);
   });
 
   test('a package it cannot rewrite is returned exactly as it arrived', async () => {

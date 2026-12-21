@@ -43,6 +43,9 @@ const { readMaster } = require('./catalogue');
 const { severDocx, scrubPortalSurface } = require('./export-boundary');
 const { readDocumentModel } = require('./document-model');
 const { renderTemplatePdf } = require('./pdf-export');
+const {
+  APPENDICES_SECTION_TAG, insertAppendixEntries, mergeAppendixPdfs, appendixItems,
+} = require('./appendices');
 
 const HEADING_LEVELS = [1, 2, 3];
 
@@ -115,15 +118,22 @@ function manifestCatalogue(template) {
   };
 }
 
-function sectionStructure(template, row) {
+function sectionStructure(template, row, { hasAppendices = false } = {}) {
   if (!template.sectionCatalogue) return { sections: [], dependentRows: [] };
 
   const stored = (row && row.sections && typeof row.sections === 'object'
     && !Array.isArray(row.sections)) ? row.sections : {};
 
+  // An attached appendix needs somewhere to print: the Appendices section is
+  // put back whenever the document carries one, whatever the stored choice.
+  let selectedStored = Array.isArray(stored.selected) ? stored.selected : undefined;
+  if (hasAppendices && selectedStored && !selectedStored.includes(APPENDICES_SECTION_TAG)) {
+    selectedStored = [...selectedStored, APPENDICES_SECTION_TAG];
+  }
+
   const cat = manifestCatalogue(template);
   const { selectedSections, sectionOrder } = normaliseSelection({
-    selectedSections: Array.isArray(stored.selected) ? stored.selected : undefined,
+    selectedSections: selectedStored,
     sectionOrder: Array.isArray(stored.order) ? stored.order : undefined,
   }, cat);
 
@@ -160,7 +170,11 @@ function sectionStructure(template, row) {
   }
 
   const sections = manifest.sections.map((s) => {
-    const lv = s.kind === 'custom' ? levelByCustomTag.get(s.tag) : levels[s.tag];
+    // A custom section with no stored level takes the template's own default
+    // (a letter's sections print at Heading 3, not the builder's Heading 2).
+    const lv = s.kind === 'custom'
+      ? (levelByCustomTag.get(s.tag) || template.customDefaultLevel)
+      : levels[s.tag];
     return HEADING_LEVELS.includes(lv) ? { ...s, headingLevel: lv } : s;
   });
 
@@ -176,7 +190,8 @@ function sectionStructure(template, row) {
  */
 async function composePortalDocx(state) {
   const { template, row, scalarData } = state;
-  const structure = sectionStructure(template, row);
+  const appendices = Array.isArray(state.appendices) ? state.appendices : [];
+  const structure = sectionStructure(template, row, { hasAppendices: appendices.length > 0 });
   const composed = await composeDocx({
     templateBuffer: readMaster(template),
     manifest: {
@@ -185,23 +200,31 @@ async function composePortalDocx(state) {
       sections: structure.sections,
       excludedTags: [],
       dependentRows: structure.dependentRows,
+      outline: template.headingOutline ? ((row.sections && row.sections.outline) || null) : null,
     },
     options: {
       controlParts: template.controlParts,
       customSectionAnchor: template.customSectionAnchor,
-      // Clinician-created sections use the FCA's own builder — the only
-      // template with a section catalogue is the FCA, and its custom
-      // sections must look identical whichever surface composed them.
+      // Clinician-created sections use the FCA's own builder, so a custom
+      // section looks identical in every template that offers them.
       buildCustomSection: template.sectionCatalogue ? FCA_OPTIONS.buildCustomSection : null,
       multilineTags: template.multilineTags,
       dropParagraphWhenEmpty: template.optionalLineTags || new Set(),
+      // Narratives written as one paragraph per line, and table rows left
+      // out when every value in them is empty.
+      paragraphTags: template.paragraphTags || null,
+      dropRowWhenEmpty: template.optionalRowTags || null,
       // A template whose sections can change must keep its cached contents
       // list honest; the others ship the master's own TOC untouched.
       rebuildToc: Boolean(template.sectionCatalogue),
       label: `template:${template.id}`,
     },
   });
-  const buffer = Buffer.isBuffer(composed) ? composed : composed.buffer;
+  let buffer = Buffer.isBuffer(composed) ? composed : composed.buffer;
+
+  // Every attachment is named inside the Appendices section, so the contents
+  // list and the Word download both carry it.
+  buffer = await insertAppendixEntries(buffer, appendices);
 
   // The master's template-maintainer language ("Using this FCA template",
   // the TEMPLATE CONTROL header band) is for people MAINTAINING the master,
@@ -312,11 +335,18 @@ async function exportDocument(state, format) {
   }
 
   const model = await readDocumentModel(severed.buffer);
-  const buffer = await renderTemplatePdf({
+  let buffer = await renderTemplatePdf({
     model,
     title,
     footer: template.footer,
   });
+
+  // The PDF is where attachments travel whole: a divider page per appendix,
+  // then its own pages, after the report.
+  const appendices = Array.isArray(state.appendices) ? state.appendices : [];
+  if (appendices.length) {
+    buffer = await mergeAppendixPdfs(buffer, await appendixItems(appendices));
+  }
 
   return {
     buffer,

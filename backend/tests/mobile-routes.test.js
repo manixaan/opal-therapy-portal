@@ -29,7 +29,11 @@ jest.mock('../email', () => ({
 }));
 
 jest.mock('../outlook-oauth', () => ({}));
-jest.mock('../splose-api',    () => ({}));
+jest.mock('../splose-api',    () => ({
+  getPatient:    jest.fn(),
+  getPatients:   jest.fn(),
+  fetchAllCases: jest.fn(),
+}));
 
 const request = require('supertest');
 const bcrypt  = require('bcryptjs');
@@ -37,6 +41,7 @@ const express = require('express');
 const session = require('express-session');
 const bodyParser = require('body-parser');
 const db = require('../database');
+const sploseApi = require('../splose-api');
 
 function buildMobileApp() {
   const app = express();
@@ -229,6 +234,7 @@ describe('authentication boundaries', () => {
     ['GET', '/api/mobile/calendar'],
     ['GET', '/api/mobile/travel'],
     ['GET', `/api/mobile/appointments/${EVENT_A.id}`],
+    ['GET', '/api/mobile/clients'],
     ['GET', '/api/mobile/voice-notes'],
     ['POST', '/api/mobile/voice-notes'],
     ['PATCH', `/api/mobile/voice-notes/${EVENT_A.id}`],
@@ -306,6 +312,41 @@ describe('GET /api/mobile/today', () => {
     expect(db.getEventsForTherapists.mock.calls[0][1].startDate).toBe('2026-08-09T16:00:00.000Z');
   });
 
+  test('owner with NO therapist profile still sees appointments their user owns — like the portal calendar', async () => {
+    const OWNER = { ...USER_A, id: 'aaaaaaaa-1111-4111-8111-11111111ow02', email: 'owner2@opaltherapy.com.au', role: 'owner', therapist_profile_id: null };
+    USERS[OWNER.id] = OWNER;
+    const OWN_EVENT = { ...EVENT_A, id: 'dddddddd-3333-4333-8333-333333333340', user_id: OWNER.id, therapist_profile_id: null, title: 'Owner session' };
+    const OTHER_USERS_EVENT = { ...EVENT_B };
+    const base = db.pool.query.getMockImplementation();
+    db.pool.query.mockImplementation(async (sql, params) => {
+      if (/FROM events\s+WHERE user_id = \$1/.test(String(sql))) {
+        // Emulates the user_id filter: only the caller's own rows come back.
+        return { rows: [OWN_EVENT, OTHER_USERS_EVENT].filter((e) => e.user_id === params[0]) };
+      }
+      return base(sql, params);
+    });
+    const agent = await loginAs(OWNER);
+    const res = await agent.get('/api/mobile/today?date=2026-08-10');
+    expect(res.status).toBe(200);
+    expect(res.body.appointments.map((a) => a.id)).toEqual([OWN_EVENT.id]);
+    expect(res.body.warnings ?? []).toEqual([]); // the route omits the key when there is nothing to warn about
+    // No profile → the profile-scoped query is never issued.
+    expect(db.getEventsForTherapists).not.toHaveBeenCalled();
+
+    // A quiet day is not an unlinked account: with appointments on other
+    // days, an empty window must NOT raise the "not linked" notice.
+    db.pool.query.mockImplementation(async (sql, params) => {
+      const q = String(sql);
+      if (/FROM events\s+WHERE user_id = \$1/.test(q) && !/LIMIT 1/.test(q)) return { rows: [] }; // nothing in this window
+      if (/SELECT 1 FROM events WHERE user_id = \$1/.test(q)) return { rows: [{ '?column?': 1 }] }; // but a diary exists
+      return base(sql, params);
+    });
+    const quiet = await agent.get('/api/mobile/today?date=2026-09-06');
+    expect(quiet.status).toBe(200);
+    expect(quiet.body.appointments).toEqual([]);
+    expect(quiet.body.warnings ?? []).toEqual([]);
+  });
+
   test('account without a therapist profile gets empty diary + warning, not an error', async () => {
     const noProfile = { ...USER_A, therapist_profile_id: null };
     db.getUser.mockImplementation(async () => ({ ...noProfile }));
@@ -364,6 +405,99 @@ describe('GET /api/mobile/calendar', () => {
   });
 });
 
+describe('calendar parity with the portal', () => {
+  const dayRoute = require('../billing/day-route');
+
+  test('Outlook copies of portal travel legs are hidden, as the portal hides them', async () => {
+    const mirror = { ...EVENT_A, id: 'eeeeeeee-0000-4000-8000-000000000001',
+      event_type: 'travel', title: 'Travel', custom_metadata: { travelLegKey: 'leg:1' } };
+    db.getEventsForTherapists.mockResolvedValue([EVENT_A, mirror]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get('/api/mobile/calendar?date=2026-08-10');
+    expect(res.body.days[0].appointments.map((a) => a.id)).toEqual([EVENT_A.id]);
+  });
+
+  test('asks for every event touching the window, not only ones contained in it', async () => {
+    const agent = await loginAs(USER_A);
+    await agent.get('/api/mobile/calendar?date=2026-08-10');
+    expect(db.getEventsForTherapists.mock.calls[0][1].overlap).toBe(true);
+    const own = db.pool.query.mock.calls.map(([sql]) => String(sql).replace(/\s+/g, ' '))
+      .find((q) => q.includes('FROM events WHERE user_id = $1') && q.includes('ORDER BY start_time'));
+    expect(own).toContain('start_time < $3 AND end_time > $2');
+  });
+
+  test('an event crossing Perth midnight shows on both days', async () => {
+    // 22:00 Perth on the 10th → 02:00 Perth on the 11th.
+    const late = { ...EVENT_A, start_time: '2026-08-10T14:00:00.000Z', end_time: '2026-08-10T18:00:00.000Z' };
+    db.getEventsForTherapists.mockResolvedValue([late]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get('/api/mobile/calendar?date=2026-08-10&range=week');
+    const ids = (d) => res.body.days.find((x) => x.date === d).appointments.map((a) => a.id);
+    expect(ids('2026-08-10')).toEqual([EVENT_A.id]);
+    expect(ids('2026-08-11')).toEqual([EVENT_A.id]);
+    expect(ids('2026-08-12')).toEqual([]);
+  });
+
+  test('an event ending exactly at midnight stays on its own day', async () => {
+    const toMidnight = { ...EVENT_A, start_time: '2026-08-10T14:00:00.000Z', end_time: '2026-08-10T16:00:00.000Z' };
+    db.getEventsForTherapists.mockResolvedValue([toMidnight]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get('/api/mobile/calendar?date=2026-08-10&range=week');
+    expect(res.body.days.find((x) => x.date === '2026-08-11').appointments).toEqual([]);
+  });
+
+  test('all-day events are flagged with the portal\'s 23-hour rule', async () => {
+    const allDay = { ...EVENT_A, start_time: '2026-08-09T16:00:00.000Z', end_time: '2026-08-10T16:00:00.000Z' };
+    db.getEventsForTherapists.mockResolvedValue([allDay, EVENT_A2]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get('/api/mobile/calendar?date=2026-08-10');
+    const [a, b] = res.body.days[0].appointments;
+    expect(a.isAllDay).toBe(true);
+    expect(b.isAllDay).toBe(false);
+  });
+
+  test('a hand-set address (JSONB) reaches the phone as text, never an object', async () => {
+    const pinned = { ...EVENT_A, manual_location: { address: '5 Pinned Way, Bateman WA 6150', lat: -32, lng: 115 } };
+    db.getEventsForTherapists.mockResolvedValue([pinned]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get('/api/mobile/calendar?date=2026-08-10');
+    expect(res.body.days[0].appointments[0].location).toBe('5 Pinned Way, Bateman WA 6150');
+    const travel = await agent.get('/api/mobile/travel?date=2026-08-10');
+    expect(travel.body.trips[0].toAddress).toBe('5 Pinned Way, Bateman WA 6150');
+  });
+
+  test('the first drive starts at the day\'s work base when one is set', async () => {
+    const ymd = '2026-08-10';
+    const base = db.pool.query.getMockImplementation();
+    db.pool.query.mockImplementation(async (sql, params) => {
+      if (String(sql).includes('SELECT work_location_schedule, default_work_location FROM users')) {
+        return { rows: [{
+          default_work_location: { homes: [{ id: 'h1', label: 'Home', addr: '1 Home St, Canning Vale WA 6155' }] },
+          work_location_schedule: { [dayRoute.weekKeyForDate(ymd)]: { [dayRoute.dayKeyForDate(ymd)]: 'h1' } },
+        }] };
+      }
+      return base(sql, params);
+    });
+    db.getEventsForTherapists.mockResolvedValue([EVENT_A, EVENT_A2]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get(`/api/mobile/travel?date=${ymd}`);
+    expect(res.body.trips[0]).toMatchObject({ fromAddress: '1 Home St, Canning Vale WA 6155', fromLabel: 'Home' });
+    expect(res.body.trips[1]).toMatchObject({ fromAddress: '12 Smith Street, Willetton', fromLabel: null });
+  });
+
+  test('no work base set: the first drive still has no origin', async () => {
+    db.getEventsForTherapists.mockResolvedValue([EVENT_A]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get('/api/mobile/travel?date=2026-08-10');
+    expect(res.body.trips[0]).toMatchObject({ fromAddress: null, fromLabel: null });
+  });
+
+  test('the parity rules sit behind the same sign-in guard', async () => {
+    expect((await request(app).get('/api/mobile/calendar?date=2026-08-10')).status).toBe(401);
+    expect((await request(app).get('/api/mobile/travel?date=2026-08-10')).status).toBe(401);
+  });
+});
+
 describe('GET /api/mobile/appointments/:id', () => {
   test('own appointment returns detail with travel + maps fields', async () => {
     const agent = await loginAs(USER_A);
@@ -419,6 +553,22 @@ describe('GET /api/mobile/travel', () => {
     });
     // Scoped to own profile.
     expect(db.getEventsForTherapists.mock.calls[0][0]).toEqual([TP_A]);
+  });
+
+  test('fix12 G2-1: online blocks with an address are never trips — the calendar\'s and the invoice\'s rule', async () => {
+    const addr = { location: '9 Jones Way, Willetton WA 6155' };
+    db.getEventsForTherapists.mockResolvedValue([
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000001', ...addr, custom_metadata: { booking: { kind: 'telehealth', group: 'direct' } } },
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000002', ...addr, is_teams_meeting: true },
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000003', ...addr, custom_metadata: { booking: { kind: 'mdt', group: 'direct' }, travel: { online: true } } },
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000004', ...addr, is_teams_meeting: true, custom_metadata: { booking: { kind: 'mdt', group: 'direct' } } },
+      { ...EVENT_A, id: '11111111-0000-4000-8000-000000000005', ...addr, custom_metadata: { booking: { kind: 'case_noting', group: 'nf2f' } } },
+      EVENT_A,
+    ]);
+    const agent = await loginAs(USER_A);
+    const res = await agent.get('/api/mobile/travel?date=2026-08-10');
+    expect(res.status).toBe(200);
+    expect(res.body.trips.map((t) => t.appointmentId)).toEqual([EVENT_A.id]);
   });
 
   test('cancelled appointments produce no trips', async () => {
@@ -600,3 +750,66 @@ describe('voice notes', () => {
 // workflow). Its coverage lives in tests/case-note-routes.test.js, and
 // tests/ai-single-gateway-guards.test.js pins that no AI generation can
 // return to this file.
+
+// ═══ /api/mobile/clients — the "Link a client" picker ═══════════════════════
+
+describe('GET /api/mobile/clients', () => {
+  const PATIENTS = [
+    { id: 'pt-1', firstname: 'Liam', lastname: 'Carter', fullName: 'Liam Carter', suburb: 'Willetton',
+      ndisNumber: '430000001', mobilePhone: '0400000000', email: 'liam@example.test',
+      formattedAddress: '12 Smith Street, Willetton WA 6155' },
+    { id: 'pt-2', firstname: 'Ava', lastname: 'Nguyen', fullName: 'Ava Nguyen', suburb: 'Perth',
+      ndisNumber: '430000002', mobilePhone: '0400000001', email: 'ava@example.test',
+      formattedAddress: '1 Test Terrace, Perth WA 6000' },
+  ];
+  const CASES = [
+    { id: 'c1', patientId: 'pt-1', practitionerId: 'prac-A', isOpen: true },
+    { id: 'c2', patientId: 'pt-2', practitionerId: 'prac-B', isOpen: true },
+  ];
+  const MAPPED_A = { ...USER_A, id: 'aaaaaaaa-1111-4111-8111-11111111ma01', email: 'mapped.a@opaltherapy.com.au', tp_splose_practitioner_id: 'prac-A' };
+  const READ_ONLY = { ...USER_A, id: 'aaaaaaaa-1111-4111-8111-11111111ro01', email: 'ro@opaltherapy.com.au', role: 'read_only', tp_splose_practitioner_id: 'prac-A' };
+  const OWNER = { ...USER_A, id: 'aaaaaaaa-1111-4111-8111-11111111ow01', email: 'owner@opaltherapy.com.au', role: 'owner' };
+
+  beforeEach(() => {
+    Object.assign(USERS, { [MAPPED_A.id]: MAPPED_A, [READ_ONLY.id]: READ_ONLY, [OWNER.id]: OWNER });
+    sploseApi.getPatients.mockResolvedValue(PATIENTS);
+    sploseApi.fetchAllCases.mockResolvedValue(CASES);
+  });
+
+  test('therapist gets ONLY their open-case clients, in a compact identity-minimal shape', async () => {
+    const res = await (await loginAs(MAPPED_A)).get('/api/mobile/clients');
+    expect(res.status).toBe(200);
+    expect(res.body.scope).toBe('caseload');
+    expect(res.body.clients).toEqual([{ id: 'pt-1', fullName: 'Liam Carter', suburb: 'Willetton' }]);
+    const raw = JSON.stringify(res.body);
+    for (const leak of ['ndisNumber', '430000001', 'mobilePhone', 'email', 'Smith Street', 'pt-2', 'Ava']) {
+      expect(raw).not.toContain(leak);
+    }
+  });
+
+  test('owner gets the practice directory, sorted by name', async () => {
+    const res = await (await loginAs(OWNER)).get('/api/mobile/clients');
+    expect(res.status).toBe(200);
+    expect(res.body.scope).toBe('practice');
+    expect(res.body.clients.map((c) => c.fullName)).toEqual(['Ava Nguyen', 'Liam Carter']);
+    expect(sploseApi.fetchAllCases).not.toHaveBeenCalled();
+  });
+
+  test('read_only is refused; an unmapped therapist fails closed — Splose is never called', async () => {
+    const ro = await (await loginAs(READ_ONLY)).get('/api/mobile/clients');
+    expect(ro.status).toBe(403);
+    expect(ro.body.code).toBe('splose_read_only_denied');
+    const un = await (await loginAs(USER_A)).get('/api/mobile/clients'); // USER_A has no mapping
+    expect(un.status).toBe(403);
+    expect(un.body.code).toBe('practitioner_mapping_required');
+    expect(sploseApi.getPatients).not.toHaveBeenCalled();
+  });
+
+  test('Splose unreachable is a 502 with no detail leaked', async () => {
+    sploseApi.getPatients.mockRejectedValue(new Error('ECONNREFUSED splose.internal:443'));
+    const res = await (await loginAs(MAPPED_A)).get('/api/mobile/clients');
+    expect(res.status).toBe(502);
+    expect(res.body.code).toBe('client_lookup_failed');
+    expect(JSON.stringify(res.body)).not.toContain('splose.internal');
+  });
+});

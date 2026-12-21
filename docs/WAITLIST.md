@@ -16,7 +16,7 @@ decisions at the end of this page are made.
 | Area | Free text (e.g. *Kununurra*), with a datalist of areas already used. Filter by area, or group rows by area. |
 | MMM zone | Optional **MM1–MM7**, recorded by the user and **never inferred** from the area. Blank means "not recorded". |
 | Zone switching | One-click switcher **All · MM1 … MM7 · No zone**, each with a live count; ←/→ move between zones. Each zone has a linkable address: `#waitlist/mm7`. |
-| Attachments | Attach emails (`.eml`, `.msg`), PDFs, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), images (`.png`, `.jpg`) and text (`.txt`) to a row, several at once, each with an optional label (e.g. *Referral form*). Files can also be chosen **while adding a new row** and are uploaded once it is saved. 10 MB per file, 25 items per row. The server checks the extension **and** the file's leading bytes, so a renamed file is refused. Off unless `WAITLIST_ATTACHMENTS_ENABLED=true` (the 054 name `WAITLIST_EMAIL_EVIDENCE_ENABLED` still works). |
+| Attachments | Attach emails (`.eml`, `.msg`), PDFs, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), images (`.png`, `.jpg`) and text (`.txt`) to a row, several at once, each with an optional label (e.g. *Referral form*). Files can also be chosen **while adding a new row** and are uploaded once it is saved. 10 MB per file, 25 items per row. The server checks the extension **and** the file's leading bytes, so a renamed file is refused. Off unless `WAITLIST_ATTACHMENTS_ENABLED=true` (the earlier name `WAITLIST_EMAIL_EVIDENCE_ENABLED` still works). |
 | Attachments inside an email | When an `.eml` is attached, the supported files inside it (e.g. a referral PDF) are stored as their own items labelled *From email* and listed under the email, so they can be previewed directly. Unsupported types (e.g. `.exe`) are skipped. |
 | Quick view | Click a file name or **Preview**. PDF and Word open in the portal's shared `DocPreview` viewer, the same one the Resource Hub uses. Images and text open in a waitlist viewer with the same look. Emails show **text only** (headers + plain text; HTML is reduced to text; links, images and remote content are never loaded). Excel, `.doc` and `.msg` have no preview and offer **Download**. Esc closes the viewer. |
 | Import emails as rows | **Import emails** takes `.eml` files or a `.zip` of them (expanded in the browser). Each email becomes a new row prefilled from its **headers only**: sender name and address and the email's date. The subject and body are not read into fields, because that is where therapy detail lives. Area defaults to *To be confirmed*, the MMM zone stays blank unless one is chosen for the batch, and the admin note says to confirm the details. The email and the files inside it are attached to the row. Importing the same Message-ID again is refused and names the existing row. |
@@ -44,7 +44,7 @@ decisions at the end of this page are made.
 
 ## Files
 
-`backend/migrations/054_waitlist.sql`, `055_waitlist_attachments.sql` (format,
+`backend/migrations/126_waitlist.sql`, `127_waitlist_attachments.sql` (format,
 label, source email, Message-ID; wider `file_mime`) · `backend/waitlist-routes.js`
 (mounted in `server.js`, 16 MB JSON limit on `/api/waitlist` for a base64 10 MB file) · `frontend/current/waitlist.{js,css}`
 · tab, view, ROLE_NAV and loader in `mockup_v3.html` · `#waitlist/<zone>` in

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="t" font-family="Inter, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <title id="t">Tell the truth and keep the report easy to follow: no difficulties in a domain, say so briefly; difficulties, show the planner the issues; never invent, exaggerate or pad</title>
+  <rect width="720" height="405" rx="22" fill="#F7F6F2"/>
+  <text x="28" y="44" font-size="18" font-weight="500" fill="#6B7C80">Tell the truth, and keep the report easy to follow</text>
+  <rect x="28" y="64" width="664" height="92" rx="18" fill="#fff" stroke="#14988A" stroke-width="2.5"/>
+  <rect x="48" y="78" width="250" height="34" rx="17" fill="#14988A"/>
+  <text x="173" y="101" font-size="16" font-weight="700" fill="#fff" text-anchor="middle">No difficulties in a domain</text>
+  <text x="48" y="139" font-size="17" font-weight="600" fill="#1E2B2F">Say so in a sentence or two, then move on.</text>
+  <rect x="28" y="170" width="664" height="114" rx="18" fill="#fff" stroke="#23395B" stroke-width="2.5"/>
+  <rect x="48" y="184" width="230" height="34" rx="17" fill="#23395B"/>
+  <text x="163" y="207" font-size="16" font-weight="700" fill="#fff" text-anchor="middle">Difficulties in a domain</text>
+  <text x="48" y="245" font-size="17" font-weight="600" fill="#1E2B2F">Include enough for the planner to see the issues:</text>
+  <text x="48" y="268" font-size="17" font-weight="600" fill="#1E2B2F">specific assessments, observations and examples.</text>
+  <rect x="28" y="298" width="664" height="88" rx="18" fill="#fff" stroke="#D9614E" stroke-width="2.5"/>
+  <circle cx="60" cy="319" r="11" fill="#D9614E"/>
+  <path d="M56 315 L64 323 M64 315 L56 323" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>
+  <text x="82" y="326" font-size="19" font-weight="800" fill="#A3402F">Never</text>
+  <rect x="48" y="340" width="180" height="34" rx="17" fill="#D9614E"/>
+  <text x="138" y="362" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">invent information</text>
+  <rect x="242" y="340" width="206" height="34" rx="17" fill="#D9614E"/>
+  <text x="345" y="362" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">exaggerate difficulties</text>
+  <rect x="462" y="340" width="210" height="34" rx="17" fill="#D9614E"/>
+  <text x="567" y="362" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">bury the planner in detail</text>
+</svg>

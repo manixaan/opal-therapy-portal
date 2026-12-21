@@ -101,7 +101,10 @@ async function settled(agent, body) {
   const id = res.body.record.id;
   const skip = await agent.post(`/api/onboarding/journey/records/${id}/offer/skip`);
   expect(skip.status).toBe(200);
-  return { id, base: `/api/onboarding/journey/records/${id}`, pack: skip.body.pack };
+  // The paper document pack is now a secondary route, prepared on request (owner decision 1).
+  const prepared = await agent.post(`/api/onboarding/journey/records/${id}/pack/prepare`);
+  expect(prepared.status).toBe(200);
+  return { id, base: `/api/onboarding/journey/records/${id}`, pack: prepared.body.pack };
 }
 
 beforeAll(() => {
@@ -133,20 +136,31 @@ describe('the default pack', () => {
     const codes = (p) => p.items.filter((i) => i.status === 'included').map((i) => i.code);
 
     expect(ot.pack.prepared).toBe(true);
-    expect(codes(ot.pack)).toEqual(expect.arrayContaining(['PACK_CONTRACT', 'PACK_NEW_EMPLOYEE_DETAILS', 'PACK_SUPER_CHOICE', 'REQ_FWIS', 'REQ_AHPRA', 'REQ_WWCC', 'REQ_NDIS_SCREENING', 'REQ_DRIVERS_LICENCE', 'PACK_FIRST_AID', 'PACK_CPR', 'PACK_PASSPORT_VISA', 'PACK_POLICE_CHECK']));
-    expect(codes(admin.pack)).toEqual(expect.arrayContaining(['PACK_CONTRACT', 'REQ_CEIS', 'REQ_FWIS']));
-    expect(codes(admin.pack)).not.toContain('REQ_AHPRA');
-    expect(codes(admin.pack)).not.toContain('PACK_FIRST_AID');
+    // The one documentation list, for every role and contract type (CEIS / FTCIS follow the contract type).
+    const LIST = ['PACK_CONTRACT', 'PACK_SUPER_CHOICE', 'PACK_FWIS', 'PACK_NEW_EMPLOYEE_DETAILS', 'REQ_DRIVERS_LICENCE', 'REQ_IDENTITY', 'REQ_RIGHT_TO_WORK', 'REQ_AHPRA', 'PACK_FIRST_AID', 'REQ_NDIS_SCREENING', 'REQ_WWCC', 'PACK_POLICE_CHECK', 'REQ_TAX_SETUP'];
+    expect(codes(ot.pack).filter((c) => c !== 'PACK_CEIS' && c !== 'PACK_FTCIS')).toEqual(LIST);
+    expect(codes(admin.pack).filter((c) => c !== 'PACK_CEIS' && c !== 'PACK_FTCIS')).toEqual(LIST);
+    expect(codes(ot.pack).includes('PACK_CEIS')).toBe(OT.employmentType === 'casual');
+    expect(codes(admin.pack).includes('PACK_CEIS')).toBe(ADMIN.employmentType === 'casual');
+    expect(admin.pack.items.find((i) => i.code === 'REQ_AHPRA').required).toBe(false);
+    expect(ot.pack.items.find((i) => i.code === 'REQ_AHPRA').required).toBe(true);
+    expect(ot.pack.items.find((i) => i.code === 'REQ_AHPRA')).toMatchObject({ group: 'supporting', parentCode: 'PACK_NEW_EMPLOYEE_DETAILS' });
 
     const contract = ot.pack.items.find((i) => i.code === 'PACK_CONTRACT');
-    expect(contract).toMatchObject({ sendsDocument: true, employeeReturns: true, requiresVerification: true, required: true, origin: 'default' });
-    expect(contract.file).toMatchObject({ source: 'library', previewKind: 'pdf' });
+    expect(contract).toMatchObject({ sendsDocument: true, employeeReturns: true, requiresVerification: true, required: true, origin: 'default', group: 'attachment' });
+    expect(contract.file).toMatchObject({ source: 'library', previewKind: 'pdf', placeholder: false });
     expect(contract.file.previewUrl).toBe(`${ot.base}/pack/items/${contract.id}/preview`);
-    // A library document with no file yet says so instead of pretending.
+    // A library document with no file yet gets the shipped Stage 2 file published for it, so the pack goes out end to end.
     const superChoice = ot.pack.items.find((i) => i.code === 'PACK_SUPER_CHOICE');
-    expect(superChoice.file.source).toBe('link');
-    expect(superChoice.file.previewUrl).toBeNull();
-    expect(ot.pack.counts.missingFiles).toBeGreaterThan(0);
+    expect(superChoice.file).toMatchObject({ source: 'library', placeholder: false, previewKind: 'pdf', fileName: 'Superannuation Form.pdf' });
+    const ned = ot.pack.items.find((i) => i.code === 'PACK_NEW_EMPLOYEE_DETAILS');
+    // The fixture seeded a practice file for this one: it stays — a shipped file never overrides the practice's own.
+    expect(ned.file).toMatchObject({ source: 'library', placeholder: false });
+    expect(ot.pack.counts.missingFiles).toBe(0);
+    expect(ot.pack.counts.placeholders).toBe(0);
+    const ph = await agent.get(superChoice.file.previewUrl).buffer().parse(binary);
+    expect(ph.status).toBe(200);
+    expect(ph.body.slice(0, 5).toString()).toBe('%PDF-');
   });
 
   test('every document previews from the portal', async () => {
@@ -163,13 +177,36 @@ describe('the default pack', () => {
   });
 });
 
+describe('the Contract of Employment goes out filled', () => {
+  test('the fillable master is composed from the Stage 1 offer terms; without view permission it is refused', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const jane = await settled(agent, OT);
+    const contract = jane.pack.items.find((i) => i.code === 'PACK_CONTRACT');
+    const master = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'onboarding-templates', 'stage2', 'contract-of-employment.docx'));
+    const put = await agent.post(`${jane.base}/pack/items/${contract.id}/file`).send({ fileName: 'Contract of Employment.docx', fileMime: DOCX, fileData: master.toString('base64') });
+    expect(put.status).toBe(201);
+
+    const res = await agent.get(`${jane.base}/pack/items/${contract.id}/download`).buffer().parse(binary);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-disposition']).toContain(`Contract of Employment - ${OT.name} - Opal Therapy.docx`);
+    const zip = await require('jszip').loadAsync(res.body);
+    const xml = await zip.file('word/document.xml').async('string');
+    expect(xml).toContain(OT.name);
+    expect(xml).toContain(OT.position);
+    expect(xml).not.toMatch(/\[PORTAL/);
+
+    const { agent: therapist } = await agentFor({ role: 'therapist', email: 'therapist@example.com' });
+    expect((await therapist.get(`${jane.base}/pack/items/${contract.id}/download`)).status).toBe(403);
+  });
+});
+
 describe('editing one person\'s pack', () => {
   test('rename, replace the file, add a document, remove one — and nobody else changes', async () => {
     const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
     const jane = await settled(agent, OT);
     const other = await settled(agent, { ...OT, name: 'Kim Lee', personalEmail: 'kim@example.com' });
     const contract = jane.pack.items.find((i) => i.code === 'PACK_CONTRACT');
-    const fwis = jane.pack.items.find((i) => i.code === 'REQ_FWIS');
+    const fwis = jane.pack.items.find((i) => i.code === 'PACK_FWIS');
 
     const renamed = await agent.patch(`${jane.base}/pack/items/${contract.id}`).send({ title: 'Contract of Employment — Jane Smith' });
     expect(renamed.status).toBe(200);
@@ -181,15 +218,20 @@ describe('editing one person\'s pack', () => {
     expect(item.file).toMatchObject({ source: 'own', previewKind: 'docx', fileName: 'Jane contract.docx' });
     const bytes = await agent.get(item.file.previewUrl).buffer().parse(binary);
     expect(bytes.body.toString()).toBe('PK-docx-jane');
+    // The file itself can be renamed without touching the document title; a blank name is refused.
+    const fileRenamed = await agent.patch(`${jane.base}/pack/items/${contract.id}/file`).send({ fileName: 'Jane Smith - Contract.docx' });
+    expect(fileRenamed.status).toBe(200);
+    expect(fileRenamed.body.pack.items.find((i) => i.id === contract.id)).toMatchObject({ title: 'Contract of Employment — Jane Smith', file: { source: 'own', fileName: 'Jane Smith - Contract.docx' } });
+    expect((await agent.patch(`${jane.base}/pack/items/${contract.id}/file`).send({ fileName: '' })).status).toBe(400);
 
     const removed = await agent.post(`${jane.base}/pack/items/${fwis.id}/remove`).send({ reason: 'given in person' });
     expect(removed.status).toBe(200);
     expect(removed.body.pack.items.find((i) => i.id === fwis.id)).toMatchObject({ status: 'removed', removedReason: 'given in person' });
 
     const lib = await agent.get(`${jane.base}/pack/library`);
-    const notice = lib.body.documents.find((d) => d.code === 'POL_COLLECTION_NOTICE');
-    expect(notice.alreadyInPack).toBe(true);
-    expect((await agent.post(`${jane.base}/pack/items`).send({ documentId: notice.id })).status).toBe(409);
+    const contractDoc = lib.body.documents.find((d) => d.code === 'DOC_CONTRACT_TEMPLATE');
+    expect(contractDoc.alreadyInPack).toBe(true);
+    expect((await agent.post(`${jane.base}/pack/items`).send({ documentId: contractDoc.id })).status).toBe(409);
     const leave = lib.body.documents.find((d) => d.code === 'POL_LEAVE');
     expect(leave.alreadyInPack).toBe(false);
     const added = await agent.post(`${jane.base}/pack/items`).send({ documentId: leave.id, employeeReturns: false, required: false });
@@ -198,6 +240,32 @@ describe('editing one person\'s pack', () => {
     const uploaded = await agent.post(`${jane.base}/pack/items`).send({ title: 'Parking map', employeeReturns: false, fileName: 'parking.pdf', fileMime: 'application/pdf', fileData: Buffer.from('%PDF map').toString('base64') });
     expect(uploaded.status).toBe(201);
     expect(uploaded.body.pack.items.find((i) => i.title === 'Parking map').file.source).toBe('own');
+    // Several files on one document: attachments, each removable on its own, all in the ZIP.
+    const att1 = await agent.post(`${jane.base}/pack/items/${contract.id}/attachments`).send({ fileName: 'schedule-a.pdf', fileMime: 'application/pdf', fileData: Buffer.from('%PDF schedule A').toString('base64') });
+    expect(att1.status).toBe(201);
+    const att2 = await agent.post(`${jane.base}/pack/items/${contract.id}/attachments`).send({ fileName: 'schedule-b.pdf', fileMime: 'application/pdf', fileData: Buffer.from('%PDF schedule B').toString('base64') });
+    const withBoth = att2.body.pack.items.find((i) => i.id === contract.id);
+    expect(withBoth.attachments.map((a) => a.fileName)).toEqual(['schedule-a.pdf', 'schedule-b.pdf']);
+    const attBytes = await agent.get(withBoth.attachments[0].previewUrl).buffer().parse(binary);
+    expect(attBytes.body.toString()).toBe('%PDF schedule A');
+    const zipRes = await agent.get(`${jane.base}/pack/zip`).buffer().parse(binary);
+    const zipped = await require('jszip').loadAsync(zipRes.body);
+    expect(Object.keys(zipped.files).filter((n) => /schedule.a|schedule.b/i.test(n))).toHaveLength(2);
+    // An attachment can be renamed in place; a blank name is refused.
+    const attRenamed = await agent.patch(`${jane.base}/pack/items/${contract.id}/attachments/${withBoth.attachments[1].id}`).send({ fileName: 'Schedule B (signed).pdf' });
+    expect(attRenamed.status).toBe(200);
+    expect(attRenamed.body.pack.items.find((i) => i.id === contract.id).attachments[1].fileName).toBe('Schedule B (signed).pdf');
+    expect((await agent.patch(`${jane.base}/pack/items/${contract.id}/attachments/${withBoth.attachments[1].id}`).send({ fileName: '  ' })).status).toBe(400);
+    const dropped = await agent.delete(`${jane.base}/pack/items/${contract.id}/attachments/${withBoth.attachments[0].id}`);
+    expect(dropped.status).toBe(200);
+    expect(dropped.body.pack.items.find((i) => i.id === contract.id).attachments.map((a) => a.fileName)).toEqual(['Schedule B (signed).pdf']);
+    expect((await agent.delete(`${jane.base}/pack/items/${contract.id}/attachments/${withBoth.attachments[0].id}`)).status).toBe(404);
+    // A file dropped on a section files under that section; an unknown section falls to the default.
+    const filed = await agent.post(`${jane.base}/pack/items`).send({ title: 'Passport scan', section: 'identity', employeeReturns: false, required: false, fileName: 'passport.pdf', fileMime: 'application/pdf', fileData: Buffer.from('%PDF passport').toString('base64') });
+    expect(filed.status).toBe(201);
+    expect(filed.body.pack.items.find((i) => i.title === 'Passport scan')).toMatchObject({ section: 'identity', origin: 'added' });
+    const misfiled = await agent.post(`${jane.base}/pack/items`).send({ title: 'Odd one', section: 'nonsense', employeeReturns: false });
+    expect(misfiled.body.pack.items.find((i) => i.title === 'Odd one').section).toBe('policies');
 
     // Reverting the replacement goes back to the library copy.
     const reverted = await agent.delete(`${jane.base}/pack/items/${contract.id}/file`);
@@ -206,7 +274,7 @@ describe('editing one person\'s pack', () => {
     // Kim's pack is exactly as it was.
     const kim = await agent.get(`${other.base}/pack`);
     expect(kim.body.pack.items.find((i) => i.code === 'PACK_CONTRACT').title).toBe('Contract of Employment');
-    expect(kim.body.pack.items.find((i) => i.code === 'REQ_FWIS').status).toBe('included');
+    expect(kim.body.pack.items.find((i) => i.code === 'PACK_FWIS').status).toBe('included');
     expect(kim.body.pack.items.some((i) => i.title === 'Parking map')).toBe(false);
 
     // Renaming is refused with an empty name; a viewer cannot edit at all.
@@ -242,9 +310,8 @@ describe('Prepare Onboarding Email', () => {
     expect(new Date(p.email.dueAt).getTime() - Date.now()).toBeGreaterThan(6 * 86400000);
     expect(p.email.body).toContain(`by ${due}.`);
     expect(p.email.body).toContain('PS. Call me');
-    expect(p.zip).toMatchObject({ documentCount: 3 });
-    expect(p.zip.manifest.map((m) => m.fileName)).toEqual(['01 - Contract of Employment — Jane Smith.pdf', '02 - Fair Work Information Statement.pdf', '03 - New Employee Details Form.pdf']);
-    expect(p.zip.omissions.some((o) => o.code === 'PACK_SUPER_CHOICE')).toBe(true);
+    expect(p.zip.manifest.map((m) => m.fileName).filter((n) => !/CEIS|FTCIS\)/.test(n) || /FWIS/.test(n))).toEqual(['01 - Contract of Employment — Jane Smith.pdf', '02 - Superannuation Form.pdf', '03 - FWIS (and FTCIS CEIS).pdf', `${String(p.zip.documentCount).padStart(2, '0')} - New Employee Details.pdf`]);
+    expect(p.zip.omissions).toEqual([]);
     expect(p.editable).toBe(true);
 
     const call = createDraft.mock.calls[0][0];
@@ -254,13 +321,14 @@ describe('Prepare Onboarding Email', () => {
     expect(call.html).toContain(`by ${due}.`);
     const zip = await JSZip.loadAsync(call.attachment);
     expect(Object.keys(zip.files)).toContain('01 - Contract of Employment — Jane Smith.pdf');
-    expect(await zip.file('00 - Read Me First.txt').async('string')).toContain('• Passport / visa documentation — your own copy');
+    expect(await zip.file('00 - Read Me First.txt').async('string')).toContain('• New Employee Details, together with:');
+    expect(await zip.file('00 - Read Me First.txt').async('string')).toContain('○ Passport photo page (identity and right to work) — your own copy');
 
     // The stored ZIP is what the download serves, and the draft is stale once the pack changes.
     const dl = await agent.get(`${jane.base}/pack/zip`).buffer().parse(binary);
     expect(dl.headers['content-type']).toBe('application/zip');
     expect(dl.body.equals(call.attachment)).toBe(true);
-    const fwis = p.items.find((i) => i.code === 'REQ_FWIS');
+    const fwis = p.items.find((i) => i.code === 'PACK_FWIS');
     const removed = await agent.post(`${jane.base}/pack/items/${fwis.id}/remove`);
     expect(removed.body.pack.email.draftId).toBeNull();
     await agent.post(`${jane.base}/pack/email/draft`);
