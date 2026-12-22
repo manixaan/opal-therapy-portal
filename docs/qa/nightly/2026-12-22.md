@@ -8,13 +8,13 @@ deploy, keeping portal edits and assigned ones") — **the same commit the
 2026-12-17 through -21 audits read. This is the sixth audit in a row to
 read the exact same commit.**
 
-Counts across the 13 tracker features, unchanged from 2026-12-21: **2
-proven** (Opa Mobile Companion, Inductions), **1 built-untested** (Xero
-Integration Works), **2 needs-refinement** (Employee Personal Page, Portal
-Onboarding Workflow — see the label fix below), **4 tab-unproven**
-(Clinical resources, Interactive Assessments, Report Templates,
-Portal–Splose–Outlook Integration Works), **1 broken** (Professional
-Development), **1 split** (Automated Reminders — untouched +
+Counts across the 13 tracker features: **2 proven** (Opa Mobile Companion,
+Inductions), **1 built-untested** (Xero Integration Works), **1
+needs-refinement** (Employee Personal Page), **4 tab-unproven** (Clinical
+resources, Interactive Assessments, Report Templates, Portal–Splose–Outlook
+Integration Works), **2 broken** (Professional Development, Portal
+Onboarding Workflow — moved from `needs-refinement` tonight, see the label
+fix below), **1 split** (Automated Reminders — untouched +
 needs-refinement), **2 untouched** (Password Master Document, Update Opal
 Docs Register — not coding tasks).
 
