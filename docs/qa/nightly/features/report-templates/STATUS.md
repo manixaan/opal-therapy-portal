@@ -5,7 +5,7 @@
 **Addressed this window:** no — the heavy activity below was on
 2026-12-16/17, already covered by the 2026-12-17 audit; zero commits have
 touched `backend/`/`frontend/current/` since (develop's HEAD, `b8dbc2e`,
-is unchanged across the 2026-12-17 through -20 audits and tonight's (2026-12-21))
+is unchanged across the 2026-12-17 through -21 audits and tonight's (2026-12-22))
 **Created (any code exists):** yes
 
 ## Located

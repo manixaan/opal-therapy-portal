@@ -23,9 +23,9 @@ investigated:
    109 integration test files (2240 tests, 2239 passed, 1 failed):
    `expect(fail.status).toBeGreaterThanOrEqual(500)` received `201`
    instead (test file line 121). The code is unchanged across the last
-   four audits (`develop`'s HEAD is still `b8dbc2e`), and this exact case
-   has now failed the same way on the 2026-12-19, -20 and tonight's
-   (2026-12-21) audits, which traced it to **this
+   five audits (`develop`'s HEAD is still `b8dbc2e`), and this exact case
+   has now failed the same way on the 2026-12-19, -20, -21 and tonight's
+   (2026-12-22) audits — the fourth night running — which traced it to **this
    sandbox running as root** (confirmed with `id` tonight too):
    `fs.chmodSync` does not block a root-owned process from writing, so the
    simulated storage failure never actually happens here and the upload
@@ -73,7 +73,7 @@ style. One route does use the standard middleware:
   `stage2-pilot-readiness.itest.js`: **pass** (weekly full integration
   run, 2026-12-20). `readonly-and-hardening.itest.js`: **4 of 5 cases
   pass; D-6/D-7 fails** — see above. Re-run again tonight
-  (2026-12-21, targeted, not the full suite — today is not Sunday):
+  (2026-12-22, targeted, not the full suite — today is not Sunday):
   identical result, 4/5 pass, same D-7 failure (`201` instead of `>=500`).
 
 ## TODO/FIXME

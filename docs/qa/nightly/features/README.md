@@ -8,9 +8,9 @@ All 13 tracker cards are currently at stage `idea` — the labels below come
 entirely from what the code and tests prove, not from the tracker stage.
 
 `develop`'s HEAD (`b8dbc2e`) is unchanged since the 2026-12-17 audit — the
-same commit was audited on 2026-12-17 through -20 and tonight (2026-12-21),
-the fifth audit in a row to read it. "Addressed this window" below means
-"since the last real audit (2026-12-20)", which for every feature is "no".
+same commit was audited on 2026-12-17 through -21 and tonight (2026-12-22),
+the sixth audit in a row to read it. "Addressed this window" below means
+"since the last real audit (2026-12-21)", which for every feature is "no".
 
 | Folder | Tracker stage | Evidence label | Addressed this window | Start |
 |---|---|---|---|---|
@@ -19,7 +19,7 @@ the fifth audit in a row to read it. "Addressed this window" below means
 | [inductions](inductions/STATUS.md) | idea | proven | no | [START](inductions/START.md) |
 | [professional-development](professional-development/STATUS.md) | idea | broken | no | [START](professional-development/START.md) |
 | [employee-personal-page-my-profile-tab](employee-personal-page-my-profile-tab/STATUS.md) | idea | needs-refinement | no | [START](employee-personal-page-my-profile-tab/START.md) |
-| [portal-onboarding-workflow](portal-onboarding-workflow/STATUS.md) | idea | needs-refinement | no | [START](portal-onboarding-workflow/START.md) |
+| [portal-onboarding-workflow](portal-onboarding-workflow/STATUS.md) | idea | broken | no | [START](portal-onboarding-workflow/START.md) |
 | [interactive-assessments](interactive-assessments/STATUS.md) | idea | tab-unproven | no | [START](interactive-assessments/START.md) |
 | [report-templates](report-templates/STATUS.md) | idea | tab-unproven | no | [START](report-templates/START.md) |
 | [xero-integration-works](xero-integration-works/STATUS.md) | idea | built-untested | no | [START](xero-integration-works/START.md) |
