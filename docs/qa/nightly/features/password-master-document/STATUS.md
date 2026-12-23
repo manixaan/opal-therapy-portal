@@ -1,30 +1,26 @@
 # Password Master Document
 
-**Tracker stage:** idea · **Tracker environment:** none
-**Evidence label:** untouched
-**Addressed this window:** no
-**Created (any code exists):** no
+- Tracker stage: idea
+- Tracker environment: none
+- Evidence label: **untouched**
+- Addressed since the last audit (2026-12-22): no
+- Created (any code exists): no
 
-## Located
+## Located files
 
-Nothing in the codebase matches this feature. It is an operational task (a
-document to create on OneDrive), not a coding task — no route, data access,
-frontend page, or test file applies. Checked: `grep -ril "password master"`
-across `backend/` and `frontend/current/` — no hits.
+None. This is a OneDrive document that exists outside the codebase — a `grep -rli` across the repo
+for "password master" / "master password" finds nothing, which is expected.
 
-## Tests
+## Open tasks from the tracker
 
-None — there is no code to test.
+None recorded.
 
-## Open tracker tasks
+## Commits in the window
 
-None recorded on this card.
+*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
 
-## Commits in the change window touching this feature
-
-None (no code exists to touch).
+None.
 
 ## Disagreement
 
-None. Tracker stage is `idea`, which claims nothing built; the evidence
-agrees.
+No.

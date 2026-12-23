@@ -1,39 +1,45 @@
-/opal-fast-change
+Not a coding task — no /opal-* skill applies.
 
 ## Idea
+
 Update Opal Docs Register
 
 ## Why
+
 (not yet written in the tracker)
 
 ## Who uses it
+
 (not yet written in the tracker)
 
 ## What they see
+
 (not yet written in the tracker)
 
 ## What should happen
+
 (not yet written in the tracker)
 
 ## Outcome
+
 (not yet written in the tracker)
 
+## Decisions
+
+(none recorded)
+
 ## Where it lives today
-Nothing yet — there is no code for this in the opal-therapy-portal
-repository. It is an Excel documentation register kept and linked in
-SharePoint, not a portal feature.
+
+Nothing in this repository. The document register lives in SharePoint as an Excel file.
 
 ## Start here
-This is not a coding task. The tracker's own next_action is "Update the
-Excel documentation register directly in SharePoint" — do that in SharePoint,
-not in this repository. The open task "Update Excel Sheet to include all
-documentation required" is a spreadsheet/organising job (add columns,
-add one row per required document type, mark what exists, attach SharePoint
-links). No file, route, or test applies.
+
+This is organising work for a person, not a Claude Code session: open the existing Excel register in
+SharePoint, add the missing document-type columns and rows the tracker's checklist describes, and
+link/attach the relevant files there.
 
 ## Done means
-Nothing in this repository changes. The task is done when the SharePoint
-register lists every required document type with its exists/relevant/
-onboarding-relevant/formatting-status columns filled in and linked.
+
+The SharePoint register is updated and shared back to Anthony for review — no test, no commit.
 
 Tracker: 45c66127-e21b-47c5-be70-6c9c61952126

@@ -1,45 +1,55 @@
 /opal-critical
 
 ## Idea
+
 Employee Personal Page (My Profile Tab)
 
 ## Why
+
 (not yet written in the tracker)
 
 ## Who uses it
+
 (not yet written in the tracker)
 
 ## What they see
+
 (not yet written in the tracker)
 
 ## What should happen
+
 (not yet written in the tracker)
 
 ## Outcome
+
 (not yet written in the tracker)
 
+## Decisions
+
+(none recorded)
+
 ## Where it lives today
-`backend/profile-routes.js` (leave, CPD, documents, credentials,
-work-locations, notifications), the "My Profile" tab in
-`frontend/current/mockup_v3.html` (banner `PROFILE TAB`, line 4701). Guarded
-correctly (owner-only `canApprove` check) — see `STATUS.md` — but the
-approval RBAC has no dedicated automated test.
+
+`backend/profile-routes.js` (leave, CPD, documents, credentials), Profile tab at
+`frontend/current/mockup_v3.html:4701`. Guard logic is correct but inline rather than going through
+`permissions.js`.
 
 ## Start here
-This is CRITICAL-level work (permissions on employment data). Open
-`backend/profile-routes.js` and find the `leave/:id/approve`,
-`leave/:id/reject`, `cpd/:id/approve`, `cpd/:id/reject`,
-`credentials/:id/verify` routes and the `canApprove(user)` helper near the
-top of the file. Add a new test file (or extend
-`backend/tests/credential-surface-guards.test.js`, the neighbouring
-pattern) asserting: a non-owner (therapist/admin/read_only) gets 403 on
-each of those five routes, and an owner gets through to the real handler.
-Use `supertest` against the mounted router, the house pattern for route
-tests per `.claude/rules/tests.md`.
+
+1. Open `backend/profile-routes.js` and find the leave approve/reject, CPD approve/reject, and
+   `credentials/:id/verify` routes.
+2. Write a test (follow the `supertest`-against-mounted-router pattern used in
+   `tests/credential-surface-guards.test.js`) that asserts a non-owner gets 403 and an owner gets 200
+   on each of those routes — per `.claude/rules/tests.md`, "an endpoint test that never checks the 403
+   path is half a test," and right now none of these routes have that check at all.
+3. While there, consider moving the inline `canApprove(user)` check onto `permissions.js`'s
+   `requirePermission` pattern, matching the rest of the backend's convention — optional, but it's the
+   house style.
 
 ## Done means
-The new test passes locally (`npx jest tests/<new-file>.test.js`), proving
-non-owner-refused / owner-allowed on all five approval routes — this closes
-the tracker's own next_action and moves the feature to `proven`.
+
+A new or extended test file proves non-owner is refused and owner is let through on leave/CPD/credential
+approval routes, and it passes. Evidence label moves to `proven` once combined with the tracker's own
+browser walkthrough task.
 
 Tracker: 83bb9988-52ba-4f8c-85ba-7b65aca189b2

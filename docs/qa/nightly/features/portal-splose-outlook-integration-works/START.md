@@ -1,44 +1,55 @@
-/opal-critical
+/opal-feature
 
 ## Idea
+
 Portal - Splose - Outlook | Integration Works
 
 ## Why
+
 (not yet written in the tracker)
 
 ## Who uses it
+
 (not yet written in the tracker)
 
 ## What they see
+
 (not yet written in the tracker)
 
 ## What should happen
+
 (not yet written in the tracker)
 
 ## Outcome
+
 (not yet written in the tracker)
 
+## Decisions
+
+(none recorded)
+
 ## Where it lives today
-`backend/routes.js` (Splose booking sync), `backend/splose-sync-routes.js`
-(saved-vs-synced indicator), `backend/travel-sync-routes.js` +
-`backend/billing/calendar-travel-minutes.js` (travel time), and
-`backend/travel-outlook-sync.js` (Outlook read-only feed). Guarded, heavily
-tested, and under active recent development — see `STATUS.md`. Dead code
-note: `backend/routes-outlook-integration.js` is unreachable and can be
-removed in a separate cleanup task.
+
+`backend/travel-sync-routes.js`, `backend/splose-link-routes.js`, `backend/splose-sync-routes.js`,
+`backend/splose-api.js`, `backend/splose-poller.js`, `backend/splose-draft-sync.js`,
+`backend/outlook-oauth.js`, `backend/billing/calendar-travel-minutes.js`, `frontend/current/travel.js`.
+All guarded, all unit+integration tests passing against mocks.
 
 ## Start here
-This touches scheduling, billing-adjacent travel data, and two external
-systems — CRITICAL level. Connect a real (non-production) Splose and
-Outlook account on staging, as the tracker's own next_action asks, and run
-one real two-way booking sync: create a booking in the portal, confirm it
-reaches Splose; create one in Splose, confirm it reaches the portal; and
-confirm Outlook mirrors the result read-only. Log the result (a dated entry
-alongside `docs/qa/BROWSER_QA_RESULTS.md`'s existing format).
+
+1. This needs a real connected Splose account and a real connected Outlook account on staging — not
+   something to do from a development session against mocks.
+2. Once connected, walk through one real two-way booking sync: create a booking in the Portal, confirm
+   it lands in Splose; make a change in Splose, confirm the Portal's "saved but not synced" indicator
+   and resync pick it up.
+3. Confirm travel time calculates correctly for a real day's bookings (the `197380e` commit from
+   2026-12-12 changed how a drive freezes on arrival — worth specifically re-checking that behaviour
+   against a real day).
+4. Log the result in `docs/qa/BROWSER_QA_RESULTS.md`.
 
 ## Done means
-A logged real two-way sync result. All the unit/integration coverage
-already passes against mocks; this is the one missing piece before calling
-the feature `proven`.
+
+A `docs/qa/BROWSER_QA_RESULTS.md` entry proving one real two-way sync worked end to end. Evidence
+label moves to `proven`.
 
 Tracker: eba1c6a7-3ba4-420f-acf4-1c5838991138

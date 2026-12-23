@@ -1,70 +1,43 @@
 # Interactive Assessments
 
-**Tracker stage:** idea · **Tracker environment:** none
-**Evidence label:** tab-unproven
-**Addressed this window:** no
-**Created (any code exists):** yes (WHODAS 2.0 only — other catalogue entries remain pending, as the tracker itself describes)
+- Tracker stage: idea
+- Tracker environment: none
+- Evidence label: **tab-unproven**
+- Addressed since the last audit (2026-12-22): no
+- Created (any code exists): yes
 
-## Located
+## Located files
 
-- Routes: `backend/whodas-routes.js` (`/api/whodas`), `backend/assessments-routes.js` (`/api/assessments`)
-- Data access: `backend/whodas/` (template registry, scoring), `backend/assessments/availability.js` (catalogue/eligibility)
-- Frontend: no standalone tab banner — rendered as panels inside the Case
-  Notes tab's client-profile area (`#whodas-root`/`#assessment-root`/`#cp-assessments`,
-  `mockup_v3.html:22046`, `29046`), loaded by `/whodas.js?v=5`, gated by
-  `backend/feature-flags.js`'s `isWhodasAssessmentEnabled()`.
+- `backend/whodas-routes.js` — `router.use('/api/whodas', requireAuth)` + `requireClinicalRead/Write`
+  per route. File header states every route 404s unless `ENABLE_WHODAS_ASSESSMENT === 'true'` (fails
+  closed when unset).
+- `backend/whodas/` (`instrument.js`, `scoring.js`, `template-registry.js`, field maps, templates)
+- `frontend` WHODAS overlay (`whodas-root`) mounted inside the Case Notes assessment panel — not a
+  standalone tab.
 
-## Guard check
-
-Pass. `router.use('/api/whodas', requireAuth)` plus `requireClinicalRead`/
-`requireClinicalWrite` on every individual route; `assessments-routes.js`
-uses the same pattern (`requireCatalogue`/`requireClinicalRead`/`Write`).
+No AI-gateway or model calls found in `whodas-routes.js` or `backend/whodas/` — this is not an
+AI-governance case.
 
 ## Tests and results
 
-- `node --check`: clean on both route files.
-- Unit — `backend/tests/assessment-catalogue.test.js`,
-  `assessment-surface-guards.test.js`, `whodas-external-completion.test.js`,
-  `whodas-frontend-guards.test.js`, `whodas-scoring.test.js`,
-  `whodas-templates.test.js`, `feature-flags.test.js` (WHODAS section):
-  **all pass** (weekly full unit run).
-- Integration — `backend/tests/integration/assessments.itest.js`,
-  `whodas.itest.js`, `contractor-caseload.itest.js`: **all pass** (weekly
-  full integration run: 108/109 suites passed overall; the one failure is
-  unrelated — see Professional Development's STATUS.md).
+- `npx jest tests/whodas-external-completion.test.js tests/whodas-frontend-guards.test.js
+  tests/whodas-scoring.test.js tests/whodas-templates.test.js` → pass (4 suites, 355 tests)
+- `tests/integration/whodas.itest.js` exists but was not run this pass (left for a dedicated,
+  isolated run given the shared-database contention noted elsewhere in this audit).
 
-## TODO/FIXME
+## Open tasks from the tracker
 
-None found in `whodas-routes.js`, `assessments-routes.js`.
+"Assessment Review" — a manual, non-coding review task (deciding which of the other assessments in the
+Assessment tab to keep/remove and sourcing originals). All checklist items `todo`; not evidence
+against the WHODAS code itself.
 
-## The `ENABLE_WHODAS_ASSESSMENT` flag
+## Commits in the window
 
-Exists (`backend/feature-flags.js:101`), defaults to `false`
-(`.env.example:230`) and fails closed: `server.js:700-718` re-verifies
-template/field-map integrity at boot and force-disables the flag if
-verification fails. This is a deliberate WHO-copyright licensing gate
-(`feature-flags.js:91-101`), not an oversight, and is itself tested
-(`tests/feature-flags.test.js:92`, `tests/integration/whodas.itest.js:112`
-both assert the fail-closed 404 when the flag is off/invalid). Whether the
-flag is actually **on** in any live environment is a runtime/ops fact this
-audit cannot and should not check (it would require reading a live
-environment's env vars) — that is exactly the tracker's own next_action.
+*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
 
-## Why `tab-unproven`
-
-No E2E spec and no `docs/qa/BROWSER_QA_RESULTS.md` entry proves the WHODAS
-panel renders and completes for a real user in a browser, despite strong
-unit+integration coverage of the gating and scoring logic.
-
-## Open tracker tasks
-
-- "Assessment Review" — `todo`. A human review/sorting job (keep vs. remove
-  each pending assessment, source originals) — not a coding task.
-
-## Commits in the change window touching this feature
-
-None of the located files changed in the last 14 days.
+None. No commit since 2026-12-09 touches `backend/whodas*` or its frontend overlay.
 
 ## Disagreement
 
-None.
+No — matches the tracker's own prior read. No `docs/qa/BROWSER_QA_RESULTS.md` entry proves a WHODAS
+assessment renders or completes for a client in a browser.

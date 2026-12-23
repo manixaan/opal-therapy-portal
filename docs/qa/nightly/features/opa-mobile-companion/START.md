@@ -1,8 +1,6 @@
-This feature is proven. It is proven by: `backend/tests/mobile-calendar.test.js`,
-`mobile-event-edit.test.js`, `mobile-move.test.js`, `mobile-routes.test.js`,
-`case-note-routes.test.js` (all passing), plus the integration files listed
-in `STATUS.md`. The remaining work on this tracker card is a manual device
-walkthrough on the Opa Mobile test device, which no Claude Code session can
-perform — see the tracker's own next_action.
+Proven: `tests/mobile-routes.test.js` + 4 other unit files (173/173) and 7 integration files (34/34,
+run individually) all pass, with the AI case-noting path confirmed to go through
+`backend/ai/ai-gateway.js` only. The only remaining step is the tracker's own manual walkthrough on
+the test device — not a code gap.
 
 Tracker: e786d774-43bf-4a8b-826d-94bcb97a9613

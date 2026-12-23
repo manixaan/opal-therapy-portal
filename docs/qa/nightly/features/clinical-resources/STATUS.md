@@ -1,60 +1,49 @@
 # Clinical resources
 
-**Tracker stage:** idea · **Tracker environment:** none
-**Evidence label:** tab-unproven
-**Addressed this window:** no (no commits to the located files in the last 14 days)
-**Created (any code exists):** yes
+- Tracker stage: idea
+- Tracker environment: none
+- Evidence label: **tab-unproven**
+- Addressed since the last audit (2026-12-22): no
+- Created (any code exists): yes
 
-## Located
+## Located files
 
-- Routes: `backend/resource-library-routes.js` (mounted `/api/rh2/library`), `backend/resource-hub-r2-routes.js`
-- Data access: `backend/resource-file-intake.js` (the privacy-override gate — `canOverride`/`acknowledgesAll`), `backend/resource-file-quality.js`, `backend/resource-privacy-scan.js`, `backend/resource-privacy-reasons.js`
-- Frontend: `frontend/current/mockup_v3.html:5529` `<!-- ============ RESOURCES TAB (Resource Hub R1) ============ -->`
+- `backend/resource-library-routes.js` — upload-with-privacy-override at line 1137
+  (`POST /api/rh2/library/folders/:id/upload`), replace-with-override at line 1290
+  (`POST /api/rh2/library/resources/:id/replace`).
+- `backend/resource-file-intake.js` — privacy scan / `canOverride` logic.
+- `backend/tests/integration/resource-library-sharepoint.itest.js` — describe block "a privacy
+  refusal: the checklist, and 'upload anyway' for bare patterns only" (lines 677–754).
 
-## Guard check
+## Guard
 
-Pass. Router-level `requireAuth`; every write route (folder create/patch,
-delete, move, upload, replace, versions/restore, resource patch) sits behind
-`requireManager = requireRole('owner','admin')`; recycle-bin purge/empty
-behind `requireOwnerOnly = requireRole('owner')`. The privacy-override path
-is only ever reached through these manager/owner-gated upload routes.
+`router.use('/api/rh2/library', requireAuth, ...)` (line 71) plus `requireRole('owner','admin')`
+(`requireManager`, line 50) on both the upload and replace routes.
 
 ## Tests and results
 
-- `node --check`: clean on `resource-file-intake.js`, `resource-library-routes.js`.
-- Unit — `backend/tests/resource-library-frontend-guards.test.js`,
-  `resource-library-rules.test.js`, `resource-hub-badge-guards.test.js`,
-  `resource-hub-final.test.js`: **all pass** (weekly full unit run).
-- Integration — `backend/tests/integration/resource-library-sharepoint.itest.js`
-  (directly exercises `privacyAcknowledged` overrides), `resource-library.itest.js`,
-  `resource-hub-r2.itest.js`, `resource-hub-v1.itest.js`: **all pass**
-  (weekly full integration run: 108/109 suites passed overall; the one
-  failure is unrelated — see Professional Development's STATUS.md).
+`DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
+tests/integration/resource-library-sharepoint.itest.js --runInBand -t "privacy refusal" --forceExit`
+→ 6 passed, 0 failed (name-filtered to this feature's block).
 
-## TODO/FIXME
+Running the whole file unfiltered shows 18 failed/18 passed out of 36 — those failures are in
+unrelated SharePoint-live-sync describe blocks (e.g. folder-create against a real SharePoint
+connection, which doesn't exist in this sandbox). Isolating by name confirms the privacy-override
+tests themselves all pass; don't be alarmed by a whole-file run showing failures here.
 
-None found in the located files.
+## Open tasks from the tracker
 
-## Why `tab-unproven`
+None recorded.
 
-The backend code and integration tests for the override mechanics look
-solid and match the tracker's description (pattern-only privacy reasons,
-all-items-acknowledged, re-scan on the acknowledging upload). But
-`docs/qa/BROWSER_QA_RESULTS.md` (2026-08-01, flow G) only checked a
-therapist's read-only Resource Hub view — it never walked the owner's
-privacy-override upload. No E2E spec touches it either. This matches the
-tracker's own next_action verbatim: "Walk the privacy-refusal override as
-owner in a browser."
+## Commits in the window
 
-## Open tracker tasks
+*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
 
-None recorded on this card.
-
-## Commits in the change window touching this feature
-
-None of the located files changed in the last 14 days.
+None. No commit since 2026-12-09 touches `resource-library-routes.js`, `resource-file-intake.js`, or
+this test file.
 
 ## Disagreement
 
-None. Tracker stage is `idea`; the evidence exceeds it but the tracker
-itself does not overclaim.
+No — matches the tracker's own prior read. `docs/qa/BROWSER_QA_RESULTS.md` has a Resource Hub entry
+("G — Resource Hub", 4/4 pass) but it covers starter-resource visibility and folder-create permission
+only, not the privacy-override upload/acknowledge flow — no relevant entry for the override itself.

@@ -1,69 +1,50 @@
 # Automated Reminders
 
-**Tracker stage:** idea · **Tracker environment:** none
-**Evidence label:** split — "Automated Client Appt Reminders" is **untouched**; "Therapist Snapshot" is **needs-refinement**
-**Addressed this window:** no
-**Created (any code exists):** no, for client reminders; yes, for the Snapshot
+- Tracker stage: idea
+- Tracker environment: none
+- Evidence label: **split** — untouched (client reminder) + tab-unproven (Therapist Snapshot)
+- Addressed since the last audit (2026-12-22): no
+- Created (any code exists): partially — see split below
 
-## Located — "Automated Client Appt Reminders"
+This tracker card bundles two very different pieces of work and doesn't fit one of the six canonical
+labels honestly as a single value — reporting it as "split" (the convention this branch has used on
+prior nights for this same card) keeps the snapshot's real progress visible instead of burying it
+under the client-reminder's "untouched".
 
-**None found.** No SMS/Twilio integration, no cron/scheduler
-(`grep -rl "node-cron\|cron.schedule"` across `backend/` → zero hits), no
-code path that sends a client a pre-appointment confirmation message. The
-only "reminder" code that exists is unrelated: `backend/credential-reminder.js`
-(employee credential-completion nudges) and `backend/snapshot-routes.js`'s
-`/api/snapshot/reminders` (a therapist's own personal to-do reminders on
-their Snapshot widget, self-scoped to that user). This sub-feature is
-entirely unbuilt.
+## Sub-task A — "Automated Client Appt Reminders" (24hr client appointment reminders)
 
-## Located — "Therapist Snapshot"
+- Located files: **none**. No SMS/Twilio/email-reminder/cron-scheduler code exists anywhere in `backend/`.
+- Guard: n/a
+- Tests: n/a — no code to test
+- Tracker checklist: all 7 top-level items and every child item are still `todo` (confirm appointment
+  data, choose SMS/email, design the confirm step, add an editable reminder-time setting, build the
+  scheduler, send+log, test the flow safely).
 
-- Routes: `backend/snapshot-routes.js` (`/api/snapshot/billable-hours`, `/reminders`, `/tasks`)
-- Frontend: `frontend/current/reports.js` + the "Daily & Weekly Snapshot"
-  modal in `mockup_v3.html` (`#report-modal`, ~L25509; opened via the header
-  icon at L4552; auto-open logic at L8710-8734; billable-target/progress-bar
-  settings at L6988-7275). It is a modal/panel, not a tab — no
-  `============ TAB` banner.
+## Sub-task B — "Therapist Snapshot" (existing widget, wants refinement)
 
-## Guard check (Snapshot)
+- Located files: `backend/snapshot-routes.js` (self-scoped-by-design per its own header comment —
+  "personal productivity data, not practice data" — matches the exception in `.claude/rules/backend-api.md`),
+  `backend/billing/snapshot-hours.js` (billable-hours calculation), `frontend/current/reports.js` (the
+  snapshot panel opened from the header icon — not its own `mockup_v3.html` tab).
+- Guard: `router.use('/api/snapshot', requireAuth)` + per-route `requireRole`, self-scoped by design.
+- Tests: `npx jest tests/snapshot-hours.test.js` → pass (5/5). `DB_NAME=therapy_scheduler_audit
+  DB_PASSWORD=audit npx jest --config jest.integration.config.js tests/integration/snapshot.itest.js
+  tests/integration/snapshot-billable-hours.itest.js --runInBand` → pass (9/9).
+- No E2E spec and no `docs/qa/BROWSER_QA_RESULTS.md` entry mentions "snapshot" — nothing proves the
+  panel itself renders, so taken alone this half would be **tab-unproven**.
+- Tracker checklist: only "Find where the snapshot lives" and "Create minimise function" are done.
+  Still open: utilisation-index formula decision, layout sketch, "Add animation minimising window
+  towards top right", and the real-data accuracy test.
 
-Pass — self-scoped by design. `router.use('/api/snapshot', requireAuth)`
-(the file's own header comment: "single choke point in
-permissions.requireAuth, no extra denies here"), matching the documented
-exception for personal-data routers. `GET /api/snapshot/billable-hours`
-additionally has an explicit (redundant but harmless)
-`requireRole('read_only','therapist','admin','owner')`.
+## Commits in the window
 
-## Tests and results (Snapshot)
+*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
 
-- `node --check`: clean on `snapshot-routes.js`.
-- Unit — `backend/tests/snapshot-hours.test.js`: **passes** (weekly full
-  unit run).
-- Integration — `backend/tests/integration/snapshot.itest.js`,
-  `snapshot-billable-hours.itest.js`: **all pass** (weekly full
-  integration run: 108/109 suites passed overall; the one failure is
-  unrelated — see Professional Development's STATUS.md).
-
-## TODO/FIXME
-
-None found in `snapshot-routes.js`.
-
-## Open tracker tasks
-
-- "Automated Client Appt Reminders" — `todo`, full checklist unstarted
-  (which channel, how the client confirms, the editable time-ahead
-  setting, the checker job, test run). Matches the "nothing built" finding
-  above.
-- "Therapist Snapshot" — `todo` overall, but 2 of ~6 checklist items are
-  already done: "Find where the snapshot lives in the portal" ✓, "Create
-  minimise function on snapshot" ✓. Still open: "Add animation minimising
-  window towards the top right hand side", the weekly-utilisation-index
-  display decision, and the refreshed-layout testing.
-
-## Commits in the change window touching this feature
-
-None — `snapshot-routes.js` and `reports.js` have 0 commits in the last 14 days.
+None. No commit since 2026-12-09 touches `snapshot-routes.js`, `billing/snapshot-hours.js`, or
+`reports.js`. The one travel-related commit in the window (`197380e`, `frontend/current/travel.js`,
+drive-time freezing on arrival) is a different feature and isn't wired into the snapshot panel.
 
 ## Disagreement
 
-None.
+No — the tracker's own prior note already distinguished the two halves correctly (client reminder
+unbuilt; snapshot built/guarded/tested with 2 checklist items done). Fresh verification confirms it.

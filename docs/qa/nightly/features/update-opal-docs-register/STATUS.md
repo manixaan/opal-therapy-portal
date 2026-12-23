@@ -1,36 +1,28 @@
 # Update Opal Docs Register
 
-**Tracker stage:** idea · **Tracker environment:** none
-**Evidence label:** untouched
-**Addressed this window:** no
-**Created (any code exists):** no
+- Tracker stage: idea
+- Tracker environment: none
+- Evidence label: **untouched**
+- Addressed since the last audit (2026-12-22): no
+- Created (any code exists): no
 
-## Located
+## Located files
 
-Nothing in the codebase matches this feature. It is an operational task (an
-Excel documentation register, kept and linked in SharePoint), not a coding
-task — no route, data access, frontend page, or test file applies. Checked:
-`grep -ril "docs register\|documentation register"` across `backend/` and
-`frontend/current/` — no hits.
+None. This is a SharePoint Excel document register that exists outside the codebase — a `grep -rli`
+across `backend/`, `frontend/current/` and `docs/` for "docs register" / "document register" finds
+nothing, which is expected.
 
-## Tests
+## Open tasks from the tracker
 
-None — there is no code to test.
+"Update Excel Sheet to include all documentation required" — every checklist item `todo`, but this is
+an organising job for a person in SharePoint, not a coding task.
 
-## Open tracker tasks
+## Commits in the window
 
-- "Update Excel Sheet to include all documentation required" — status `todo`.
-  Checklist unstarted: review current register gaps, confirm the categories
-  to include, add tracking columns (exists/relevant/onboarding-relevant/
-  formatting status/SharePoint link), add one row per required document,
-  mark existing vs. to-be-created, attach/link documents in SharePoint, then
-  share the finished register for review.
+*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
 
-## Commits in the change window touching this feature
-
-None (no code exists to touch).
+None.
 
 ## Disagreement
 
-None. Tracker stage is `idea`, which claims nothing built; the evidence
-agrees.
+No.
