@@ -93,7 +93,8 @@ test('G2-5 — a session online by its type shows a pressed, disabled "Online �
   expect(block).toMatch(/aria-pressed="true" aria-disabled="true" disabled/);
 });
 
-test('G4-4 — a by-hand row shows where the activity is in Splose now, and a group of activities is not "New appointment"', () => {
+test('G4-4 — a by-hand row shows where the activity is in Splose now; new copies are appointments, labelled by kind', () => {
   expect(SYNC).toMatch(/c\.byHand && c\.inSplose && c\.inSplose\.start/);
-  expect(SYNC).toMatch(/list\.every\(isActivity\) \? 'New support activity'/);
+  expect(SYNC).not.toMatch(/New support activity|activityServices \|\||S\.activityServices/);
+  expect(SYNC).toMatch(/' · non-face-to-face' : ' · report'/);
 });

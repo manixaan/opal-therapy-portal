@@ -1,25 +1,19 @@
 'use strict';
 
 /**
- * Billable work → Splose support activities (splose-activity-sync.js).
- * Real *_test database; Splose and Microsoft mocked, no network.
- *
- * Records only (7 Dec 2026): the portal stays the sole invoicer; the copies
- * are behind ENABLE_SPLOSE_SUPPORT_ACTIVITIES (off by default).
+ * Reports and non-face-to-face work → Splose APPOINTMENTS, records only
+ * (splose-activity-sync.js). Real *_test database; Splose and Microsoft mocked.
  *
  * Pins:
- *   - with the activities flag off nothing is queued; with Splose writes off
- *     nothing is sent (the mocked client is never called)
- *   - a requested report booking queues a support-activity create (not an
- *     appointment), and the event gets no client_id (billing/travel rely on that)
- *   - case noting and travel blocks never queue anything
- *   - a non-face-to-face block queues one activity per client for that
- *     client's TIMED minutes when the timer stops — nothing before
- *   - publishing creates the activity in Splose, keeps its id on the event's
- *     metadata, never in events.splose_id, and never books an appointment
- *   - deleting an unpublished report drops its row; deleting a published one
- *     queues a cancel that fails with "change it in Splose by hand"
- *   - invoicing knows Opal's own non-face-to-face Splose copies by id
+ *   - flags off: nothing queued / nothing sent
+ *   - a report queues one copy, a non-face-to-face block one per client for its
+ *     TIMED minutes; case noting and travel nothing; no client_id on the event
+ *   - publishing books an appointment on the right service, never a support
+ *     activity; its id stays on the event's metadata, never events.splose_id
+ *   - moving or deleting the block moves or cancels that appointment
+ *   - the portal knows its own copies: the watcher and the import never bring
+ *     one back as a new booking
+ *   - a support activity made before 23 Dec 2026 is still fixed by hand
  */
 
 // Caseload scoping (3 Dec 2026) is pinned by its own tests; here any client books.
@@ -52,10 +46,13 @@ const mockSplose = {
   fetchAllCases: jest.fn(async () => [{ id: 300, patientId: 41, status: 'Active' }, { id: 301, patientId: 42, status: 'Active' }]),
   getServices: jest.fn(async () => [
     { id: 125320, title: 'Therapy Session', for: 'appointment' },
-    { id: 5001, title: 'FCA (Report Writing)', for: 'support activity' },
-    { id: 5002, title: 'Case Management', for: 'support activity' },
+    { id: 5001, title: 'Functional Capacity Assessment', code: '15_617_0128_1_3_RR', for: 'appointment' },
+    { id: 5011, title: 'Functional Capacity Assessment (Early Intervention - Under 9)', code: '15_617_0118_1_3_RR', for: 'appointment' },
+    { id: 5002, title: 'Case Management', code: '15_617_0128_1_3_NF', for: 'appointment' },
+    { id: 4001, title: 'FCA (Report Writing)', for: 'support activity', archived: true },
   ]),
   getAppointments: jest.fn(async () => []),
+  getAppointment: jest.fn(async (id) => ({ id, patients: [{ patientId: 41, status: null }] })),
   getSupportActivities: jest.fn(async () => []),
   getPatients: jest.fn(async () => []),
 };
@@ -102,6 +99,7 @@ async function agentFor(app, { role = 'therapist' } = {}) {
     `UPDATE users SET access_token = 'tok', refresh_token = 'ref', token_expires_at = NOW() + interval '1 hour' WHERE id = $1`, [user.id]);
   await db.pool.query(
     `INSERT INTO therapist_profiles (user_id, display_name, splose_practitioner_id) VALUES ($1, 'Test Therapist', '88167')`, [user.id]);
+  await db.pool.query(`INSERT INTO billing_profiles (organisation_id, client_id, date_of_birth) VALUES ($1, '41', '1990-01-01'), ($1, '42', '1990-01-01') ON CONFLICT DO NOTHING`, [org.id]);
   const agent = request.agent(app);
   expect((await agent.post('/api/auth/login').send({ email: user.email, password: PASSWORD })).status).toBe(200);
   return { agent, user, org };
@@ -128,7 +126,7 @@ async function waitForIdle(agent) {
 }
 
 describe('what goes to Splose', () => {
-  test('a requested report queues a support activity for the block, with no client_id on the event', async () => {
+  test('a requested report queues a copy for the block, with no client_id on the event', async () => {
     const { agent } = await agentFor(buildApp());
     const id = await book(agent, 'Functional Capacity Assessment (FCA) — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
     const rows = await queueFor(id);
@@ -176,100 +174,187 @@ describe('what goes to Splose', () => {
   });
 });
 
-describe('publishing a support activity', () => {
-  test('creates the activity, keeps its id on the event metadata, never books an appointment', async () => {
+const COPY = { id: '7001', start: START, end: END, as: 'appointment' };
+const metaOf = async (id) => (await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [id])).rows[0].custom_metadata;
+async function publish(agent) {
+  expect((await agent.post('/api/splose-sync/publish').send({})).status).toBeLessThan(300);
+  await waitForIdle(agent);
+}
+/** A report whose Splose record is a support activity made before 23 Dec 2026. */
+async function oldActivity(agent) {
+  const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+  await db.pool.query(`UPDATE splose_sync_queue SET status = 'done' WHERE event_id = $1`, [id]);
+  await db.pool.query(`UPDATE events SET custom_metadata = custom_metadata || jsonb_build_object('sploseActivities', $2::jsonb) WHERE id = $1`,
+    [id, JSON.stringify({ 41: { id: '8801', start: START, end: END } })]);
+  return id;
+}
+const NEW_START = '2026-09-14T04:00:00.000Z', NEW_END = '2026-09-14T06:00:00.000Z';
+
+describe('publishing a copy', () => {
+  test('books an appointment on the report\'s service; its id is on the metadata, never splose_id', async () => {
     const { agent } = await agentFor(buildApp());
     const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
-    expect((await agent.post('/api/splose-sync/publish').send({})).status).toBeLessThan(300);
-    await waitForIdle(agent);
-
-    expect(mockSplose.createAppointment).not.toHaveBeenCalled();
-    expect(mockSplose.createSupportActivity).toHaveBeenCalledWith(expect.objectContaining({
+    await publish(agent);
+    expect(mockSplose.createSupportActivity).not.toHaveBeenCalled();
+    expect(mockSplose.createAppointment).toHaveBeenCalledTimes(1);
+    expect(mockSplose.createAppointment).toHaveBeenCalledWith(expect.objectContaining({
       start: START, end: END, serviceId: 5001, patientId: 41, practitionerId: '88167', locationId: 9456, caseId: 300 }));
-    const ev = (await db.pool.query(`SELECT splose_id, custom_metadata FROM events WHERE id = $1`, [id])).rows[0];
-    expect(ev.splose_id).toBeNull();
-    expect(ev.custom_metadata.sploseActivities).toEqual({ 41: { id: '8801', start: START, end: END } });
+    const ev = (await db.pool.query(`SELECT splose_id, client_id FROM events WHERE id = $1`, [id])).rows[0];
+    expect(ev).toEqual({ splose_id: null, client_id: null });
+    expect((await metaOf(id)).sploseActivities).toEqual({ 41: COPY });
     expect((await queueFor(id))[0].status).toBe('done');
   });
 
-  test('deleting an unpublished report drops it; a published one asks for a hand fix in Splose', async () => {
+  test('early intervention by age picks the early intervention service; no date of birth asks', async () => {
+    const { agent, org } = await agentFor(buildApp());
+    await db.pool.query(`UPDATE billing_profiles SET date_of_birth = '2020-01-01' WHERE organisation_id = $1 AND client_id = '41'`, [org.id]);
+    await db.pool.query(`UPDATE billing_profiles SET date_of_birth = NULL WHERE organisation_id = $1 AND client_id = '42'`, [org.id]);
+    await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    const b = await book(agent, 'FCA — Jo M', { kind: 'fca', clientId: '42', clientName: 'Jo M' });
+    const pend = (await agent.get('/api/splose-sync/pending')).body.changes;
+    expect(pend.map(c => [c.payload.patientId, c.payload.earlyIntervention]).sort()).toEqual([[41, true], [42, null]]);
+    await publish(agent);
+    expect(mockSplose.createAppointment.mock.calls.map(c => [c[0].patientId, c[0].serviceId])).toEqual([[41, 5011]]);
+    expect((await queueFor(b))[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/no date of birth/) });
+  });
+
+  test('a retired support-activity service chosen earlier is not sent', async () => {
+    const { agent } = await agentFor(buildApp());
+    const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    await db.pool.query(`UPDATE splose_sync_queue SET status = 'failed', payload = payload || '{"serviceId":4001}' WHERE event_id = $1`, [id]);
+    await publish(agent);
+    expect(mockSplose.createAppointment.mock.calls[0][0].serviceId).toBe(5001);
+  });
+
+  test('a non-face-to-face block for two clients books one appointment each', async () => {
+    const { agent } = await agentFor(buildApp());
+    const id = await book(agent, 'Case Management', { kind: 'case-management',
+      clients: [{ clientId: '41', clientName: 'Casey L' }, { clientId: '42', clientName: 'Jo M' }] });
+    await agent.post(`/api/events/${id}/nf2f/start`);
+    await db.pool.query(`UPDATE event_billing_timers SET run_started_at = NOW() - interval '40 minutes' WHERE event_id = $1`, [id]);
+    await agent.post(`/api/events/${id}/nf2f/stop`);
+    mockSplose.createAppointment.mockResolvedValueOnce({ id: 7001 }).mockResolvedValueOnce({ id: 7002 });
+    await publish(agent);
+    const held = (await metaOf(id)).sploseActivities;
+    expect(Object.values(held).map(h => [h.id, h.as]).sort()).toEqual([['7001', 'appointment'], ['7002', 'appointment']]);
+    expect(mockSplose.createAppointment.mock.calls.every(c => c[0].serviceId === 5002)).toBe(true);
+  });
+
+  test('moving a published report moves its appointment; moving it back first clears the change', async () => {
+    const { agent } = await agentFor(buildApp());
+    const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    await publish(agent);
+    await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END });
+    expect((await queueFor(id)).filter(r => r.status !== 'done')).toEqual([expect.objectContaining({ action: 'update', status: 'pending',
+      payload: expect.objectContaining({ sploseAppointmentId: '7001', start: NEW_START, end: NEW_END }) })]);
+    await agent.patch(`/api/outlook/events/${id}`).send({ startTime: START, endTime: END });
+    expect((await queueFor(id)).filter(r => r.status === 'pending')).toEqual([]);
+
+    await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END });
+    await publish(agent);
+    expect(mockSplose.updateAppointment).toHaveBeenCalledWith('7001', { start: NEW_START, end: NEW_END });
+    expect((await metaOf(id)).sploseActivities).toEqual({ 41: { ...COPY, start: NEW_START, end: NEW_END } });
+  });
+
+  test('a copy cancelled in Splose is booked again when the block moves; the block itself is never deleted', async () => {
+    const { agent } = await agentFor(buildApp());
+    const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    await publish(agent);
+    await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END });
+    mockSplose.getAppointment.mockResolvedValueOnce({ id: 7001, patients: [{ patientId: 41, status: 'Cancelled' }] });
+    mockSplose.createAppointment.mockResolvedValueOnce({ id: 7055 });
+    await publish(agent);
+    expect(mockSplose.updateAppointment).not.toHaveBeenCalled();
+    expect((await metaOf(id)).sploseActivities['41'].id).toBe('7055');
+    expect((await db.pool.query(`SELECT is_deleted FROM events WHERE id = $1`, [id])).rows[0].is_deleted).not.toBe(true);
+  });
+
+  test('deleting an unpublished report drops it; a published one cancels its appointment', async () => {
     const { agent } = await agentFor(buildApp());
     const a = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
     expect((await agent.delete(`/api/outlook/events/${a}`)).status).toBeLessThan(300);
     expect((await queueFor(a)).map(r => r.status)).toEqual(['discarded']);
 
     const b = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
-    await agent.post('/api/splose-sync/publish').send({});
-    await waitForIdle(agent);
+    await publish(agent);
     expect((await agent.delete(`/api/outlook/events/${b}`)).status).toBeLessThan(300);
-    // Raised at once as a by-hand item — not left for a publish that may never run.
-    const live = (await queueFor(b)).filter(r => r.status !== 'done');
-    expect(live).toEqual([expect.objectContaining({ action: 'cancel', status: 'failed',
-      error: expect.stringMatching(/delete it in Splose by hand/),
-      payload: expect.objectContaining({ target: 'activity', sploseActivityId: '8801' }) })]);
-    const pend = await agent.get('/api/splose-sync/pending');
-    expect(pend.body.changes.find(c => c.action === 'cancel')).toMatchObject({ byHand: true, payload: { target: 'activity' } });
-
-    // Publishing again never sends it.
-    mockSplose.createSupportActivity.mockClear();
-    await agent.post('/api/splose-sync/publish').send({});
-    await waitForIdle(agent);
-    const after = (await queueFor(b)).find(r => r.action === 'cancel');
-    expect(after.status).toBe('failed');
-    expect(after.error).toMatch(/delete it in Splose by hand/);
-    expect(mockSplose.cancelAppointment).not.toHaveBeenCalled();
-    expect(mockSplose.createSupportActivity).not.toHaveBeenCalled();
-
-    // Done in Splose: the row closes as by_hand and the event forgets the activity.
-    const done = await agent.post(`/api/splose-sync/pending/${after.id || (await db.pool.query(`SELECT id FROM splose_sync_queue WHERE event_id = $1 AND action = 'cancel'`, [b])).rows[0].id}/done-by-hand`);
-    expect(done.status).toBe(200);
-    const closed = (await db.pool.query(`SELECT status, resolution FROM splose_sync_queue WHERE event_id = $1 AND action = 'cancel'`, [b])).rows[0];
-    expect(closed).toEqual({ status: 'done', resolution: 'by_hand' });
-    const meta = (await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [b])).rows[0].custom_metadata;
-    expect(meta.sploseActivities).toEqual({});
+    const row = (await agent.get('/api/splose-sync/pending')).body.changes.find(c => c.action === 'cancel');
+    expect(row).toMatchObject({ byHand: false, status: 'pending', clientName: 'Casey L', inSplose: { start: START, end: END } });
+    await publish(agent);
+    expect(mockSplose.cancelAppointment).toHaveBeenCalledWith('7001', 57066, expect.any(String));
+    expect((await metaOf(b)).sploseActivities).toEqual({});
   });
+});
 
-  test('moving a published report raises "change its time in Splose by hand"; moving it back clears it', async () => {
-    const { agent } = await agentFor(buildApp());
-    const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
-    await agent.post('/api/splose-sync/publish').send({});
-    await waitForIdle(agent);
-    const NEW_START = '2026-09-14T04:00:00.000Z', NEW_END = '2026-09-14T06:00:00.000Z';
-    const mv = await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END });
-    expect(mv.status).toBeLessThan(300);
-    let live = (await queueFor(id)).filter(r => r.status !== 'done');
-    expect(live).toEqual([expect.objectContaining({ action: 'update', status: 'failed',
-      error: expect.stringMatching(/change its time in Splose by hand/), payload: expect.objectContaining({ start: NEW_START, end: NEW_END }) })]);
-    // Back where Splose has it: the item is no longer needed.
-    await agent.patch(`/api/outlook/events/${id}`).send({ startTime: START, endTime: END });
-    live = (await queueFor(id)).filter(r => !['done', 'discarded'].includes(r.status));
-    expect(live).toEqual([]);
-  });
-
-  test('Done in Splose for a move records the new times; read-only accounts are refused (403)', async () => {
+describe('the portal knows its own copies', () => {
+  test('the watcher and the import never bring a copy back as a booking; a real new one still shows', async () => {
     const { agent, user } = await agentFor(buildApp());
     const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
-    await agent.post('/api/splose-sync/publish').send({});
-    await waitForIdle(agent);
-    const NEW_START = '2026-09-14T04:00:00.000Z', NEW_END = '2026-09-14T06:00:00.000Z';
-    await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END });
-    const row = (await db.pool.query(`SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status = 'failed'`, [id])).rows[0];
+    await publish(agent);
+    const now = new Date('2026-09-14T00:00:00Z');
+    const appt = (n) => ({ id: n, start: START, end: END, practitionerId: 88167, createdAt: now.toISOString(), patients: [{ patientId: 41, status: null }] });
+    const list = [appt(7001), appt(7999)];
+    mockSplose.getAppointments.mockResolvedValue(list);
+    try {
+      const draftSync = require('../../splose-draft-sync');
+      await draftSync.createWatcher({ db, sploseApi: mockSplose, now: () => now }).run();
+      const { rows } = await db.pool.query(`SELECT splose_appointment_id FROM splose_change_alerts WHERE kind = 'created'`);
+      expect(rows.map(r => r.splose_appointment_id)).toEqual(['7999']);
+      // Applying an alert about a copy, and matching a session to it, are refused too.
+      const applied = await require('../../splose-sync-routes')._applyExternalChange(
+        { kind: 'created', splose_appointment_id: '7001', details: { start: START, end: END, patientId: 41 } }, user.id);
+      expect(applied.changed).toBe(false);
+      const m = await require('../../splose-match').computeMatches({ db, sploseApi: mockSplose, userId: user.id, withNames: false,
+        rows: [{ id: 'q1', action: 'create', status: 'pending', payload: { patientId: 41, start: START, end: END } }] });
+      expect([...m.linkedIds]).toEqual(['7001']);
+      expect(id).toBeTruthy();
+    } finally { mockSplose.getAppointments.mockResolvedValue([]); }
+  });
 
-    // A read-only account is refused before anything is touched.
+  test('an old support-activity id is not mistaken for an appointment with the same number', async () => {
+    const { agent } = await agentFor(buildApp());
+    await oldActivity(agent);
+    expect((await require('../../splose-activity-sync').copyAppointmentIds(db.pool, ['8801'])).size).toBe(0);
+  });
+
+  test('a report that is itself a Splose appointment is not copied a second time', async () => {
+    const { agent, user } = await agentFor(buildApp());
+    const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    await db.pool.query(`DELETE FROM splose_sync_queue WHERE event_id = $1`, [id]);
+    await db.pool.query(`UPDATE events SET splose_id = '6001' WHERE id = $1`, [id]);
+    expect(await require('../../splose-activity-sync').queueReport(db, id, user.id)).toBe(0);
+  });
+});
+
+describe('a support activity made before 23 Dec 2026 is still fixed by hand', () => {
+  test('moving it asks for a hand fix, says where it is, and is never sent; moving back clears it', async () => {
+    const { agent } = await agentFor(buildApp());
+    const id = await oldActivity(agent);
+    await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END });
+    const row = (await agent.get('/api/splose-sync/pending')).body.changes.find(c => c.eventId === id);
+    expect(row).toMatchObject({ byHand: true, action: 'update', status: 'failed', clientName: 'Casey L', inSplose: { start: START, end: END },
+      error: expect.stringMatching(/change its time in Splose by hand/) });
+    await publish(agent);
+    expect(mockSplose.updateAppointment).not.toHaveBeenCalled();
+    expect(mockSplose.createAppointment).not.toHaveBeenCalled();
+    await agent.patch(`/api/outlook/events/${id}`).send({ startTime: START, endTime: END });
+    expect((await queueFor(id)).filter(r => !['done', 'discarded'].includes(r.status))).toEqual([]);
+  });
+
+  test('deleting it asks for a hand fix; Done in Splose closes it, guarded', async () => {
+    const { agent } = await agentFor(buildApp());
+    const id = await oldActivity(agent);
+    await agent.delete(`/api/outlook/events/${id}`);
+    const row = (await agent.get('/api/splose-sync/pending')).body.changes.find(c => c.eventId === id);
+    expect(row).toMatchObject({ byHand: true, action: 'cancel', error: expect.stringMatching(/delete it in Splose by hand/) });
+    await publish(agent);
+    expect(mockSplose.cancelAppointment).not.toHaveBeenCalled();
     const ro = await agentFor(buildApp(), { role: 'read_only' });
     expect((await ro.agent.post(`/api/splose-sync/pending/${row.id}/done-by-hand`)).status).toBe(403);
-    // Another user's row is not theirs to close.
     const other = await agentFor(buildApp());
     expect((await other.agent.post(`/api/splose-sync/pending/${row.id}/done-by-hand`)).status).toBe(404);
-
     expect((await agent.post(`/api/splose-sync/pending/${row.id}/done-by-hand`)).status).toBe(200);
-    const meta = (await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [id])).rows[0].custom_metadata;
-    expect(meta.sploseActivities['41']).toEqual({ id: '8801', start: NEW_START, end: NEW_END });
-    expect(user.id).toBeTruthy();
-    // A create row is not a by-hand item.
-    const id2 = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
-    const create = (await db.pool.query(`SELECT id FROM splose_sync_queue WHERE event_id = $1`, [id2])).rows[0];
-    expect((await agent.post(`/api/splose-sync/pending/${create.id}/done-by-hand`)).status).toBe(404);
+    expect((await metaOf(id)).sploseActivities).toEqual({});
   });
 });
 
@@ -297,7 +382,7 @@ describe('gates, idempotency, failure and retry', () => {
     const draftSync = require('../../splose-draft-sync');
     const user = (await db.pool.query(`SELECT user_id FROM events WHERE id = $1`, [id])).rows[0].user_id;
     await draftSync.createPublisher({ db, sploseApi: mockSplose, gapMs: 0 }).publish(user);
-    expect(mockSplose.createSupportActivity).not.toHaveBeenCalled();
+    expect(mockSplose.createAppointment).not.toHaveBeenCalled();
     const row = (await queueFor(id))[0];
     expect(row.status).toBe('failed');
     expect(row.error).toMatch(/switched off/);
@@ -309,23 +394,23 @@ describe('gates, idempotency, failure and retry', () => {
     process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES = 'false';
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
-    expect(mockSplose.createSupportActivity).not.toHaveBeenCalled();
-    expect((await queueFor(id))[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/support activities are switched off/) });
+    expect(mockSplose.createAppointment).not.toHaveBeenCalled();
+    expect((await queueFor(id))[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/switched off in this environment/) });
   });
 
-  test('a failed create retries; the retry adopts the activity Splose already made instead of a duplicate', async () => {
+  test('a failed create retries; the retry adopts the appointment Splose already made instead of a duplicate', async () => {
     const { agent } = await agentFor(buildApp());
     const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
     // Splose made it but the answer was lost.
-    mockSplose.createSupportActivity.mockRejectedValueOnce(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+    mockSplose.createAppointment.mockRejectedValueOnce(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
     expect((await queueFor(id))[0].status).toBe('failed');
-    mockSplose.getSupportActivities.mockResolvedValueOnce([
-      { id: 8899, patientId: 41, practitionerId: 88167, start: START, end: END }]);
+    mockSplose.getAppointments.mockResolvedValueOnce([
+      { id: 8899, serviceId: 5001, patients: [{ patientId: 41 }], practitionerId: 88167, start: START, end: END }]);
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
-    expect(mockSplose.createSupportActivity).toHaveBeenCalledTimes(1);   // only the lost attempt
+    expect(mockSplose.createAppointment).toHaveBeenCalledTimes(1);   // only the lost attempt
     expect((await queueFor(id))[0].status).toBe('done');
     const meta = (await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [id])).rows[0].custom_metadata;
     expect(meta.sploseActivities['41'].id).toBe('8899');
@@ -334,23 +419,23 @@ describe('gates, idempotency, failure and retry', () => {
   test('a failed create with nothing in Splose is created on retry, once', async () => {
     const { agent } = await agentFor(buildApp());
     const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
-    mockSplose.createSupportActivity.mockRejectedValueOnce(Object.assign(new Error('Bad gateway'), { response: { status: 502 } }));
+    mockSplose.createAppointment.mockRejectedValueOnce(Object.assign(new Error('Bad gateway'), { response: { status: 502 } }));
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
-    expect(mockSplose.createSupportActivity).toHaveBeenCalledTimes(2);
+    expect(mockSplose.createAppointment).toHaveBeenCalledTimes(2);
     expect((await queueFor(id))[0].status).toBe('done');
   });
 
-  test('an event already holding the client\'s activity is adopted, never created twice', async () => {
+  test('an event already holding the client\'s copy is adopted, never created twice', async () => {
     const { agent } = await agentFor(buildApp());
     const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
     await db.pool.query(
       `UPDATE events SET custom_metadata = custom_metadata || '{"sploseActivities":{"41":{"id":"7777"}}}'::jsonb WHERE id = $1`, [id]);
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
-    expect(mockSplose.createSupportActivity).not.toHaveBeenCalled();
+    expect(mockSplose.createAppointment).not.toHaveBeenCalled();
     expect((await queueFor(id))[0].status).toBe('done');
   });
 });
@@ -365,22 +450,5 @@ describe('invoicing', () => {
     await mk('report', { 41: { id: '9903' } });
     const ids = await require('../../billing/invoice-generation').opalActivityIds(db.pool, org.id);
     expect([...ids].sort()).toEqual(['9901', '9902', '9903']);
-  });
-});
-
-describe('master G4-4 — a by-hand item says where the activity is in Splose and whose it is', () => {
-  test('a moved and a deleted published activity list Splose\'s own times and the client by name', async () => {
-    const { agent } = await agentFor(buildApp());
-    const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
-    await agent.post('/api/splose-sync/publish').send({});
-    await waitForIdle(agent);
-    const NEW_START = '2026-09-14T04:00:00.000Z', NEW_END = '2026-09-14T06:00:00.000Z';
-    expect((await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END })).status).toBeLessThan(300);
-    let row = (await agent.get('/api/splose-sync/pending')).body.changes.find(c => c.eventId === id && c.byHand);
-    expect(row).toMatchObject({ action: 'update', clientName: 'Casey L', inSplose: { start: START, end: END },
-      payload: { start: NEW_START, end: NEW_END } });
-    expect((await agent.delete(`/api/outlook/events/${id}`)).status).toBeLessThan(300);
-    row = (await agent.get('/api/splose-sync/pending')).body.changes.find(c => c.eventId === id && c.byHand);
-    expect(row).toMatchObject({ action: 'cancel', clientName: 'Casey L', inSplose: { start: START, end: END } });
   });
 });

@@ -1,62 +1,66 @@
 'use strict';
 
 /**
- * REPORTS AND NON-FACE-TO-FACE WORK → SPLOSE SUPPORT ACTIVITIES — RECORDS ONLY
- * (first built 26 Nov 2026 on branch splose-billable-activities; revived 7 Dec
- * 2026 as records only, behind ENABLE_SPLOSE_SUPPORT_ACTIVITIES, off by default)
+ * REPORTS AND NON-FACE-TO-FACE WORK → SPLOSE APPOINTMENTS — RECORDS ONLY
+ * (support activities until 23 Dec 2026, when the practice made every Splose
+ * service an appointment service: Splose's API can create, move and cancel an
+ * appointment, but only read a support activity)
  *
- *   requested reports        → support activities, queued when booked, for the block's length
+ *   requested reports        → an appointment, queued when booked, for the block's length
  *     (FCA, AT, progress report, support letter)
- *   non-face-to-face (case   → support activities, queued when the timer stops or the time is
+ *   non-face-to-face (case   → appointments, queued when the timer stops or the time is
  *     management, resource     entered, one per client, for that client's TIMED minutes
  *     prep, emails, calls)
  *   travel, case noting,     → never
  *   PD / supervision / lunch / custom, a non-face-to-face block with no client
  *
  * THE PORTAL IS THE SOLE INVOICER (owner, 30 Nov 2026). These copies exist so
- * Splose's record of the client's work is complete; nothing is billed from
- * them (billing/invoice-generation.js SPLOSE_ACTIVITIES_BILLED stays false, and
- * even if it were switched on, Opal's own copies are skipped by id).
+ * Splose's record of the client's work is complete; nothing is billed from them.
  *
- * Gates, all fail closed: ENABLE_SPLOSE_SUPPORT_ACTIVITIES (exact 'true') and
- * ENABLE_SPLOSE_DRAFT_SYNC to queue anything; ENABLE_SPLOSE_WRITE to send
- * (splose-api.js createSupportActivity refuses without both write flags).
+ * Gates, all fail closed: ENABLE_SPLOSE_SUPPORT_ACTIVITIES (exact 'true'; the
+ * name is historical — it switches these copies on) and ENABLE_SPLOSE_DRAFT_SYNC
+ * to queue anything; ENABLE_SPLOSE_WRITE to send.
  *
- * Activities ride the same draft queue as appointments (payload.target =
- * 'activity'), so the Sync review, sync settings and auto-sync all apply.
- * A published activity's Splose id is kept on the event
- * (custom_metadata.sploseActivities: { <patientId>: { id, start, end } }),
- * never in events.splose_id — that column means "a Splose appointment", and
- * the watcher would read an activity id there as a deleted appointment.
+ * Copies ride the session queue as their own rows (payload.target = 'activity',
+ * one live row per client — index 120), so the Sync review, sync settings and
+ * auto-sync all apply. A published copy is kept on the event as
+ *   custom_metadata.sploseActivities: { <patientId>: { id, start, end, as: 'appointment' } }
+ * never in events.splose_id: that column is ONE appointment that IS the event
+ * (a block can have several clients, and a copy cancelled in Splose must not
+ * delete the portal's block). So everything that asks "does the portal know
+ * this Splose appointment?" must also ask copyAppointmentIds(), or a copy
+ * comes back as a new booking.
  *
- * Splose's API can create a support activity but has no way to move or remove
- * one. A move, a re-timed block or a delete of a PUBLISHED activity is queued
- * straight away as a "change it in Splose by hand" item (status failed, the
- * instruction as its error) so it shows in the Sync review at once, with
- * Splose writes on or off; "Done in Splose" (POST /api/splose-sync/pending/:id/
- * done-by-hand) records the hand fix. Nothing is ever sent for such a row.
+ * A record WITHOUT `as` is a real support activity made before 23 Dec 2026.
+ * Splose still cannot move or remove those: a change to one is queued as a
+ * "change it in Splose by hand" item (status failed) and never sent.
  */
 
 const REPORT_KINDS = ['fca', 'at-report', 'progress-report', 'support-letter'];
 const NF2F_ACTIVITY_KINDS = ['case-management', 'resource-prep', 'emails', 'phone-calls'];
 
-/** Which Splose support-activity service a booking kind is, by name. Unique matches only. */
+const COPY_AS = 'appointment';
+
+/** Which Splose service a booking kind is, by name: the first pattern that matches any service. */
+const CASE_MANAGEMENT = /case management/i;
+const NON_FACE = /non[- ]?face|\bnf2f\b/i;
 const SERVICE_HINT = {
-  'fca':             /\bfca\b|functional capacity/i,
-  'at-report':       /assistive tech|\bat\b/i,
-  'progress-report': /progress report/i,
-  'support-letter':  /support letter/i,
-  'case-management': /case management/i,
-  'resource-prep':   /resource/i,
-  'emails':          /non[- ]?face|\bnf2f\b/i,
-  'phone-calls':     /non[- ]?face|\bnf2f\b/i,
+  'fca':             [/\bfca\b|functional capacity/i],
+  'at-report':       [/assistive tech|\bat\b/i],
+  'progress-report': [/progress report/i],
+  'support-letter':  [/support letter/i],
+  'case-management': [CASE_MANAGEMENT],
+  'resource-prep':   [/resource/i],
+  // Splose has no service of their own for these: they are case management.
+  'emails':          [NON_FACE, CASE_MANAGEMENT],
+  'phone-calls':     [NON_FACE, CASE_MANAGEMENT],
 };
 
 function bookingOf(ev) {
   return (ev && ev.custom_metadata && ev.custom_metadata.booking) || null;
 }
 
-/** PURE — 'report' | 'nf2f' | null: does this event go to Splose as a support activity? */
+/** PURE — 'report' | 'nf2f' | null: is this event copied to Splose as a record? */
 function activityGroup(ev) {
   const b = bookingOf(ev);
   if (!b) return null;
@@ -65,13 +69,67 @@ function activityGroup(ev) {
   return null;
 }
 
-/** PURE — the Splose support-activity service for a kind, or null when none or several match. */
-function serviceForKind(kind, services) {
-  const hint = SERVICE_HINT[kind];
-  if (!hint) return null;
-  const live = (services || []).filter(s => s && !s.archived && /support\s*activit/i.test(String(s.for || '')));
-  const hits = live.filter(s => hint.test(String(s.title || s.name || '')));
-  return hits.length === 1 ? hits[0].id : null;
+/** PURE — an Early Intervention service, by name or by its Early Childhood item code (0118). */
+function isEarlyInterventionService(s) {
+  return /early\s*intervention|under\s*9/i.test(String(s.title || s.name || '')) || /_0118_/.test(String(s.code || ''));
+}
+
+/** PURE — a live service that can be booked as an appointment. */
+function isAppointmentService(s) {
+  return !!s && !s.archived && !/support\s*activit/i.test(String(s.for || ''));
+}
+
+/**
+ * PURE — the Splose appointment service for a kind, or null when none or
+ * several match. `ei` (true / false / null = age unknown) picks between the
+ * standard and the Early Intervention service when Splose has both.
+ */
+function serviceForKind(kind, services, ei = null) {
+  const live = (services || []).filter(isAppointmentService);
+  for (const hint of SERVICE_HINT[kind] || []) {
+    const hits = live.filter(s => hint.test(String(s.title || s.name || '')));
+    if (!hits.length) continue;
+    const own = ei === null ? hits : hits.filter(s => isEarlyInterventionService(s) === ei);
+    const pick = own.length ? own : hits;
+    return pick.length === 1 ? pick[0].id : null;
+  }
+  return null;
+}
+
+/**
+ * Early intervention for one client on this work's day, decided as invoicing
+ * decides it (billing/early-intervention.js): true / false, or null when the
+ * date of birth is not known.
+ */
+async function earlyInterventionFor(db, { userId, patientId, start, meta }) {
+  const EI = require('./billing/early-intervention');
+  const { rows } = await db.pool.query(
+    `SELECT to_char(bp.date_of_birth, 'YYYY-MM-DD') AS dob
+       FROM billing_profiles bp JOIN users u ON u.organisation_id = bp.organisation_id
+      WHERE u.id = $1 AND bp.client_id = $2`, [userId, String(patientId)]);
+  const serviceDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Perth' }).format(new Date(start));
+  return EI.decide({ dob: rows[0] ? rows[0].dob : null, serviceDate,
+    override: EI.overrideFor({ custom_metadata: meta }, patientId) }).ei;
+}
+
+/** PURE — is this stored record an appointment copy (not an old support activity)? */
+function isAppointmentCopy(rec) { return !!(rec && rec.id && rec.as === COPY_AS); }
+
+/**
+ * Which of these Splose appointment ids are the portal's own copies. Old
+ * support-activity ids never count: they are a different number series.
+ */
+async function copyAppointmentIds(q, ids) {
+  if (!ids || !ids.length) return new Set();
+  const r = await q.query(
+    `/* splose-appointment-copies */
+     SELECT DISTINCT a.value->>'id' AS copy_id
+       FROM events e
+       CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(e.custom_metadata->'sploseActivities') = 'object'
+                                          THEN e.custom_metadata->'sploseActivities' ELSE '{}'::jsonb END) a
+      WHERE e.custom_metadata ? 'sploseActivities'
+        AND a.value->>'as' = 'appointment' AND a.value->>'id' = ANY($1::text[])`, [ids.map(String)]);
+  return new Set(((r && r.rows) || []).map(x => x.copy_id).filter(Boolean).map(String));
 }
 
 /**
@@ -113,7 +171,7 @@ async function allowed(db, deps, userId, start) {
 
 async function loadEvent(db, eventId) {
   const { rows: [ev] } = await db.pool.query(
-    `SELECT id, user_id, title, start_time, end_time, custom_metadata, is_deleted, splose_sync_ignored_at
+    `SELECT id, user_id, title, start_time, end_time, custom_metadata, is_deleted, splose_id, splose_sync_ignored_at
        FROM events WHERE id = $1`, [eventId]);
   return ev || null;
 }
@@ -138,7 +196,7 @@ async function liveActivityRow(db, eventId, patientId) {
   return rows[0] || null;
 }
 
-/** What the Sync review says for a published activity that changed. */
+/** What the Sync review says for an old support activity that changed. */
 function byHandMessage(action) {
   return action === 'cancel'
     ? 'Splose cannot remove a support activity through its API — delete it in Splose by hand, then press Done in Splose'
@@ -179,13 +237,19 @@ async function reconcile(db, deps, ev, want, actorId) {
       continue;
     }
     if (!action) continue;
+    // Wanted again before its cancellation was sent: a pending cancel would
+    // otherwise win over this change and Splose would lose the work.
+    if (action === 'update' && isAppointmentCopy(p) && live && live.action === 'cancel') {
+      await db.pool.query(
+        `UPDATE splose_sync_queue SET status = 'discarded', error = NULL, updated_at = NOW() WHERE id = $1`, [live.id]);
+    }
     const q = await deps.draftSync.enqueueChange(db, {
       userId: ev.user_id, createdBy: actorId || ev.user_id, eventId: ev.id, action,
       payload: { target: 'activity', group, bookingKind: kind, patientId: Number(w.patientId) || w.patientId,
         start: iso(w.start), end: keep ? iso(w.end) : iso(w.start), summary: ev.title,
-        ...(p && p.id ? { sploseActivityId: String(p.id) } : {}) },
+        ...(p && p.id ? (isAppointmentCopy(p) ? { sploseAppointmentId: String(p.id) } : { sploseActivityId: String(p.id) }) : {}) },
     });
-    // Published already: Splose cannot be told. Raise the by-hand item now,
+    // An old support activity: Splose cannot be told. Raise the by-hand item now,
     // not on a publish that may never run (writes off) — it is never sent.
     if (q && isByHand(q)) {
       await db.pool.query(
@@ -232,10 +296,11 @@ async function markDoneByHand(db, queueId, userId) {
   return done;
 }
 
-/** A requested report was booked (or moved): its activity covers the block. */
+/** A requested report was booked (or moved): its copy covers the block. */
 async function queueReport(db, eventId, actorId, deps = defaultDeps()) {
   const ev = await loadEvent(db, eventId);
   if (!ev || ev.is_deleted || ev.splose_sync_ignored_at || activityGroup(ev) !== 'report') return 0;
+  if (ev.splose_id) return 0;   // the event is itself a Splose appointment: a copy would be a second one
   if (!(await allowed(db, deps, ev.user_id, ev.start_time))) return 0;
   const b = bookingOf(ev);
   return reconcile(db, deps, ev, [{ patientId: String(b.clientId), start: ev.start_time, end: ev.end_time }], actorId);
@@ -245,6 +310,7 @@ async function queueReport(db, eventId, actorId, deps = defaultDeps()) {
 async function queueNf2f(db, eventId, actorId, deps = defaultDeps()) {
   const ev = await loadEvent(db, eventId);
   if (!ev || ev.is_deleted || ev.splose_sync_ignored_at || activityGroup(ev) !== 'nf2f') return 0;
+  if (ev.splose_id) return 0;   // as above
   if (!(await allowed(db, deps, ev.user_id, ev.start_time))) return 0;
   const { rows: [row] } = await db.pool.query(`SELECT * FROM event_billing_timers WHERE event_id = $1`, [ev.id]);
   const parts = nf2fParts(ev, row || null, deps.T);
@@ -266,9 +332,9 @@ async function heldPatients(db, ev) {
 
 /**
  * The event is no longer the kind of work its Splose activities record (Swap
- * type in place — G4-3): every activity it holds or has queued is cancelled —
- * a published one becomes a "change it in Splose by hand" item, a queued one
- * is dropped. Nothing new is created from a swap (it is a local edit).
+ * type in place — G4-3): every copy it holds or has queued is cancelled — an
+ * old support activity becomes a "change it in Splose by hand" item, a queued
+ * one is dropped. Returns how many need fixing by hand. Nothing new is created from a swap (it is a local edit).
  * `prevKind` is the booking kind before the swap.
  */
 async function queueEventRetyped(db, eventId, actorId, prevKind, deps = defaultDeps()) {
@@ -279,7 +345,9 @@ async function queueEventRetyped(db, eventId, actorId, prevKind, deps = defaultD
   if (!deps.flags.isSploseActivitiesEnabled()) return 0;
   const pids = await heldPatients(db, ev);
   if (!pids.length) return 0;
-  return reconcile(db, deps, ev, pids.map(pid => ({ patientId: pid, start: ev.start_time, end: null })), actorId);
+  await reconcile(db, deps, ev, pids.map(pid => ({ patientId: pid, start: ev.start_time, end: null })), actorId);
+  const pub = published(ev);
+  return pids.filter(pid => pub[pid] && !isAppointmentCopy(pub[pid])).length;
 }
 
 /** The event moved or changed: re-derive what Splose should hold. */
@@ -288,8 +356,8 @@ async function queueEventChanged(db, eventId, actorId, deps = defaultDeps()) {
   const g = activityGroup(ev);
   if (g === 'report') return queueReport(db, eventId, actorId, deps);
   if (g === 'nf2f') return queueNf2f(db, eventId, actorId, deps);
-  // No longer a support activity (swapped to another type) but Splose still
-  // holds one for it: Splose has to be told by hand (G4-3), never silence.
+  // No longer copied work (swapped to another type) but Splose still holds a
+  // copy of it: that copy has to go (G4-3), never silence.
   if (!ev || ev.is_deleted || !deps.flags.isSploseActivitiesEnabled()) return 0;
   const pids = await heldPatients(db, ev);
   if (!pids.length) return 0;
@@ -314,6 +382,7 @@ async function queueEventDeleted(db, eventId, actorId, deps = defaultDeps()) {
 
 module.exports = {
   REPORT_KINDS, NF2F_ACTIVITY_KINDS, SERVICE_HINT,
+  COPY_AS, isAppointmentService, isEarlyInterventionService, earlyInterventionFor, isAppointmentCopy, copyAppointmentIds,
   activityGroup, serviceForKind, nf2fParts, isByHand, byHandMessage, markDoneByHand,
   queueReport, queueNf2f, queueEventChanged, queueEventDeleted, queueEventRetyped,
 };

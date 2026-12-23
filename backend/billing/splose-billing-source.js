@@ -302,11 +302,24 @@ const NOT_ISSUED = /draft|void|cancel|delet/i;
 function issued(inv) { return !!inv && !inv.isArchived && !NOT_ISSUED.test(String(inv.status || '')); }
 
 /**
+ * PURE — what an item or service code claims. Splose ends the code with its
+ * claim type: …_RR is a report, …_NF non-face-to-face, anything else a session.
+ */
+function workKind(code) {
+  const c = String(code || '').trim();
+  return /_RR$/.test(c) ? 'report' : /_NF$/.test(c) ? 'nf2f' : 'direct';
+}
+
+/**
  * PURE — what Splose has invoiced, keyed for the portal's work:
  *   byAppointment  `${apptId}|${patientId}` → Splose invoice number
  *   byClientDay    `${patientId}|${YYYY-MM-DD}|direct|report|nf2f` → number
  * From the invoices' own lines (invoiceItems: appointment / supportActivity),
- * and from the appointment and activity records' invoiceId.
+ * and from the appointment and activity records' invoiceId. Reports and
+ * non-face-to-face work are appointments in Splose since 23 Dec 2026, so an
+ * appointment's kind comes from its code: an invoiced report must never read
+ * as that day's session. Support activities are read only for what Splose
+ * invoiced from them before then.
  */
 function invoicedWork(data, { tz } = {}) {
   const invoices = Array.isArray(data && data.invoices) ? data.invoices : [];
@@ -318,26 +331,28 @@ function invoicedWork(data, { tz } = {}) {
     for (const it of Array.isArray(inv.invoiceItems) ? inv.invoiceItems : []) {
       if (!it || it.typeId == null) continue;
       const t = String(it.type || '').toLowerCase().replace(/[^a-z]/g, '');
-      if (t === 'appointment') apptItems.set(`${it.typeId}|${inv.patientId}`, numberOf(inv));
+      if (t === 'appointment') apptItems.set(`${it.typeId}|${inv.patientId}`, { number: numberOf(inv), code: it.code || null });
       else if (t === 'supportactivity') actItems.set(String(it.typeId), { number: numberOf(inv), code: it.code || null });
     }
   }
   // An invoiceId on a record counts when that invoice is issued (or is not in the list: Splose says it is invoiced).
   const viaId = id => { if (id == null) return null; const inv = byId.get(String(id)); return inv ? (issued(inv) ? numberOf(inv) : null) : `Splose invoice ${id}`; };
   const byAppointment = new Map(), byClientDay = new Map();
+  const serviceCode = id => { const s = data && data.services && id != null ? data.services.get(String(id)) : null; return s ? s.code : null; };
   for (const ap of Array.isArray(data && data.appointmentList) ? data.appointmentList : []) {
     if (!ap) continue;
     const date = ap.start ? localDate(ap.start, tz) : null;
     for (const pt of ap.patients || []) {
       if (!pt || pt.patientId == null) continue;
-      const number = apptItems.get(`${ap.id}|${pt.patientId}`) || viaId(pt.invoiceId);
+      const item = apptItems.get(`${ap.id}|${pt.patientId}`);
+      const number = item ? item.number : viaId(pt.invoiceId);
       if (!number) continue;
       byAppointment.set(`${ap.id}|${pt.patientId}`, number);
-      if (date) byClientDay.set(`${pt.patientId}|${date}|direct`, number);
+      if (date) byClientDay.set(`${pt.patientId}|${date}|${workKind((item && item.code) || serviceCode(ap.serviceId))}`, number);
     }
   }
   // An invoiced appointment outside the appointments read (wider than the run) still counts by id.
-  for (const [k, number] of apptItems) if (!byAppointment.has(k)) byAppointment.set(k, number);
+  for (const [k, item] of apptItems) if (!byAppointment.has(k)) byAppointment.set(k, item.number);
   for (const a of Array.isArray(data && data.activities) ? data.activities : []) {
     if (!a || a.patientId == null || !a.start || a.archived || a.deletedAt) continue;
     const item = actItems.get(String(a.id));
@@ -453,7 +468,7 @@ async function readInvoices({ fresh = false } = {}) {
 }
 
 module.exports = {
-  invoicedWork, issued, readInvoices,
+  invoicedWork, workKind, issued, readInvoices,
   setSploseSource, isConnected, loadForRun, loadForClient, loadDirectorySource, managementFromFund, sploseProfileFill,
   fillProfile, needsFill, activitiesInRange, serviceLabel, baseItemCode, practitionerMap, highestNumber, recordSploseHigh,
   checkNumber, warmNumberCheck, resetNumberCheck, localDate, latestInvoices,
