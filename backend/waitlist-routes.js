@@ -688,6 +688,22 @@ function validateLabel(v) {
 }
 
 /**
+ * Object-store namespace for waitlist files: waitlist/<organisation>/…
+ *
+ * The shared storage backends key by their first argument (built for employee
+ * documents, where it is the employee's user id). Keying waitlist files by the
+ * uploading admin's id would file referral emails beside that admin's own HR
+ * documents in the same blob container. A fixed waitlist/<org> prefix keeps
+ * them apart, so a container lifecycle or retention rule can target them, and
+ * nothing that walks one person's documents ever meets a referral. Reads use
+ * each row's stored storage_key, so earlier keys stay readable.
+ */
+function storageNamespace(req) {
+  const org = orgOf(req);
+  return `waitlist/${org ? String(org).replace(/[^A-Za-z0-9-]/g, '') : 'no-org'}`;
+}
+
+/**
  * Store one file against an entry through the shared storage abstraction.
  * Returns the new evidence id. Caller has validated format and size.
  */
@@ -706,7 +722,7 @@ async function storeEvidence(req, entryId, { fileName, bytes, format, label, sou
   const fileId = ins.rows[0].id;
   if (backendName !== 'db') {
     try {
-      const put = await getBackend().put({ userId: req.user.id, docId: fileId, fileName, mime, base64 });
+      const put = await getBackend().put({ userId: storageNamespace(req), docId: fileId, fileName, mime, base64 });
       await pool.query('UPDATE waitlist_evidence SET storage_backend=$2, storage_key=$3, file_data=NULL WHERE id=$1',
         [fileId, put.backend, put.storageKey]);
     } catch (putErr) {
@@ -728,8 +744,12 @@ async function storeEmlChildren(req, entryId, emlId, bytes, room) {
     if (stored >= room) { skipped += 1; continue; }
     const t = detectFormat(a.fileName, a.bytes);
     if (t.error || a.bytes.length > MAX_EVIDENCE_BYTES) { skipped += 1; continue; }
-    await storeEvidence(req, entryId, { fileName: a.fileName, bytes: a.bytes, format: t.format, label: 'From email', sourceId: emlId });
-    stored += 1;
+    // One attachment that cannot be stored (object store hiccup) is skipped,
+    // not fatal: the email itself — which still contains it — is already saved.
+    try {
+      await storeEvidence(req, entryId, { fileName: a.fileName, bytes: a.bytes, format: t.format, label: 'From email', sourceId: emlId });
+      stored += 1;
+    } catch (_) { skipped += 1; }
   }
   return { stored, skipped };
 }
@@ -859,8 +879,16 @@ router.post('/api/waitlist/import/email', safe(async (req, res) => {
   const ins = await pool.query(
     `INSERT INTO waitlist_entries (${cols.join(',')}) VALUES (${vals.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, vals);
   const entryId = ins.rows[0].id;
-  const emlId = await storeEvidence(req, entryId, {
-    fileName: cleanFileName(b.fileName), bytes: dec.bytes, format: 'eml', label: 'Referral email', messageId: h.messageId });
+  let emlId;
+  try {
+    emlId = await storeEvidence(req, entryId, {
+      fileName: cleanFileName(b.fileName), bytes: dec.bytes, format: 'eml', label: 'Referral email', messageId: h.messageId });
+  } catch (err) {
+    // Without its email the row is a half-import: remove it rather than leave
+    // a contact with no evidence (and no Message-ID to stop a clean retry).
+    await pool.query('DELETE FROM waitlist_entries WHERE id = $1', [entryId]);
+    throw err;
+  }
   const children = await storeEmlChildren(req, entryId, emlId, dec.bytes, MAX_EVIDENCE_PER_ENTRY - 1);
   const entry = await loadEntry(req, entryId);
   await audit(req, 'waitlist.entry_imported', entryId, {
