@@ -90,6 +90,95 @@
     });
   }
 
+  /* ── Reading an email's headers in the browser (reference import) ──────
+   * Only the header block (up to the first blank line, at most 64 KB) is
+   * read, and only these leave the browser: sender name, sender address,
+   * date and a SHA-256 digest of the Message-ID. Subject, body,
+   * attachments, the file name and the raw Message-ID are never sent. Mirrors the server's parser so both import paths
+   * produce the same row and the same de-duplication key. */
+  var WL_HEADER_LIMIT = 65536;
+
+  function wlBytesToLatin1(u8) {
+    var out = ''; var CH = 8192;
+    for (var i = 0; i < u8.length; i += CH) out += String.fromCharCode.apply(null, Array.prototype.slice.call(u8.subarray(i, i + CH)));
+    return out;
+  }
+
+  /** The header block of an email as text (bytes → latin1, like the server). */
+  function wlEmlHeaderText(u8) {
+    var text = wlBytesToLatin1(u8.subarray(0, WL_HEADER_LIMIT));
+    var m = /\r?\n\r?\n/.exec(text);
+    return m ? text.slice(0, m.index) : text;
+  }
+
+  function wlDecodeCharset(bytes, cs) {
+    try { return new TextDecoder(String(cs || 'utf-8').toLowerCase()).decode(bytes); } catch (_) { return wlBytesToLatin1(bytes); }
+  }
+
+  /** RFC 2047 encoded words (=?utf-8?B?…?= / =?…?Q?…?=). */
+  function wlDecodeWords(v) {
+    return String(v || '').replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=(\s+(?==\?))?/g, function (_, cs, enc, txt) {
+      var bytes;
+      try {
+        if (enc.toUpperCase() === 'B') {
+          var bin = atob(txt.replace(/[^A-Za-z0-9+/=]/g, ''));
+          bytes = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        } else {
+          var q = txt.replace(/_/g, ' '); var arr = [];
+          for (var j = 0; j < q.length; j++) {
+            if (q[j] === '=' && /^[0-9A-F]{2}$/i.test(q.substr(j + 1, 2))) { arr.push(parseInt(q.substr(j + 1, 2), 16)); j += 2; } else arr.push(q.charCodeAt(j) & 0xff);
+          }
+          bytes = new Uint8Array(arr);
+        }
+      } catch (_) { return txt; }
+      return wlDecodeCharset(bytes, cs);
+    });
+  }
+
+  /** { fromName, fromEmail, date (YYYY-MM-DD), messageId } — null where absent or malformed. */
+  function wlParseEmlHeaders(headerText) {
+    var headers = {};
+    String(headerText || '').replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/).forEach(function (line) {
+      var i = line.indexOf(':');
+      if (i <= 0) return;
+      var k = line.slice(0, i).trim().toLowerCase();
+      if (!(k in headers)) headers[k] = line.slice(i + 1).trim();
+    });
+    var from = wlDecodeWords(headers.from || '').trim();
+    var m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(from);
+    var email = (m ? m[2] : from).trim();
+    var name = m ? m[1].trim() : '';
+    var d = headers.date ? new Date(headers.date) : null;
+    var mid = headers['message-id'] ? String(headers['message-id']).trim().slice(0, 300) : '';
+    return {
+      fromName: name ? name.slice(0, 200) : null,
+      fromEmail: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.slice(0, 200) : null,
+      date: d && !isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : null,
+      messageId: mid || null,
+    };
+  }
+
+  /** SHA-256 (hex) of the Message-ID's UTF-8 bytes, via the built-in Web Crypto. */
+  async function wlDigestHex(text) {
+    var c = (global && global.crypto) || globalThis.crypto; // window in the portal; Node's Web Crypto in tests
+    var buf = await c.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
+    return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+
+  /**
+   * The exact JSON a reference import sends: sender name, sender address,
+   * date, a digest of the Message-ID (never the id itself) and the batch
+   * choices. Nothing else from the email is included.
+   */
+  async function wlReferencePayload(parsed, area, zone) {
+    var body = { headers: {
+      fromName: parsed.fromName || null, fromEmail: parsed.fromEmail || null, date: parsed.date || null,
+      messageIdHash: parsed.messageId ? await wlDigestHex(parsed.messageId) : null } };
+    if (area) body.area = area;
+    if (zone) body.mmmZone = zone;
+    return body;
+  }
+
   function wlFileSize(bytes) {
     var n = Number(bytes) || 0;
     if (!n) return '';
@@ -116,6 +205,8 @@
     wlGroupByArea: wlGroupByArea, wlNextZone: wlNextZone, WL_ZONES: ZONES,
     wlAcceptAttr: wlAcceptAttr, wlFileAllowed: wlFileAllowed, wlZipEmlNames: wlZipEmlNames,
     wlFileSize: wlFileSize, wlOrderEvidence: wlOrderEvidence,
+    wlEmlHeaderText: wlEmlHeaderText, wlParseEmlHeaders: wlParseEmlHeaders, wlDecodeWords: wlDecodeWords,
+    wlReferencePayload: wlReferencePayload, wlDigestHex: wlDigestHex, WL_HEADER_LIMIT: WL_HEADER_LIMIT,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (!global || !global.document) return;
@@ -237,10 +328,11 @@
     if (res) {
       var counts = { created: 0, duplicate: 0, failed: 0, skipped: 0 };
       res.forEach(function (r) { counts[r.status] = (counts[r.status] || 0) + 1; });
+      var skipped = S.importSkipped || 0;
       resHtml = '<p class="wl-imp-sum">' + counts.created + ' added · ' + counts.duplicate + ' already on the list · '
-        + counts.failed + ' failed' + (counts.skipped ? ' · ' + counts.skipped + ' skipped (not .eml)' : '') + '</p>'
+        + counts.failed + ' failed' + (skipped ? ' · ' + skipped + ' skipped (not .eml)' : '') + '</p>'
         + '<ul class="wl-imp-list">' + res.map(function (r) {
-          return '<li class="wl-imp-' + esc(r.status) + '"><strong>' + esc(r.ref || r.status) + '</strong> ' + esc(r.name)
+          return '<li class="wl-imp-' + esc(r.status) + '"><strong>' + esc(r.ref || r.status) + '</strong> ' + esc(r.label)
             + (r.message ? ' <span class="wl-quiet">— ' + esc(r.message) + '</span>' : '') + '</li>';
         }).join('') + '</ul>';
     }
@@ -250,7 +342,7 @@
       + '<p class="wl-quiet">Choose .eml files, or a .zip of them. Each email becomes a row prefilled from its sender and date only — never its subject or body. '
       + 'Area is set to “To be confirmed” unless you give one; the MMM zone is only what you choose below. An email already imported is skipped.</p>'
       + '<fieldset class="wl-imp-mode"><legend>What to keep</legend>'
-      + '<label><input type="radio" name="mode" value="reference" checked> Reference only — nothing from the email is stored; it stays in the mailbox</label>'
+      + '<label><input type="radio" name="mode" value="reference" checked> Reference only — your browser reads the sender and date; nothing else leaves this computer</label>'
       + (S.evidenceEnabled
         ? '<label><input type="radio" name="mode" value="file"> Store the email and its attachments on the row (may hold therapy detail)</label>'
         : '')
@@ -555,34 +647,48 @@
     if (!picked.length) { announce('Choose .eml files or a .zip first.', true); return; }
     var area = form.area.value; var zone = form.mmmZone.value;
     var modeEl = form.querySelector('input[name="mode"]:checked'); var mode = modeEl ? modeEl.value : 'reference';
-    var queue = []; var results = [];
+    // Results never show a file name or subject: names often carry clinical detail.
+    var queue = []; var results = []; var skippedOther = 0;
     for (var i = 0; i < picked.length; i++) {
       var f = picked[i];
       if (/\.zip$/i.test(f.name)) {
-        if (!global.JSZip) { results.push({ status: 'failed', name: f.name, message: 'zip support is not loaded' }); continue; }
+        if (!global.JSZip) { results.push({ status: 'failed', label: 'Zip ' + (i + 1), message: 'zip support is not loaded' }); continue; }
         try {
           var zip = await global.JSZip.loadAsync(f);
           var names = Object.keys(zip.files).filter(function (n) { return !zip.files[n].dir; });
           var emls = wlZipEmlNames(names);
-          names.forEach(function (n) { if (emls.indexOf(n) === -1 && n.indexOf('__MACOSX/') !== 0) results.push({ status: 'skipped', name: n }); });
-          emls.forEach(function (n) { queue.push({ name: n.split('/').pop(), read: function () { return zip.file(n).async('base64'); } }); });
-        } catch (_) { results.push({ status: 'failed', name: f.name, message: 'not a readable zip' }); }
+          names.forEach(function (n) { if (emls.indexOf(n) === -1 && n.indexOf('__MACOSX/') !== 0) skippedOther += 1; });
+          emls.forEach(function (n) { queue.push({
+            bytes: function () { return zip.file(n).async('uint8array'); },
+            base64: function () { return zip.file(n).async('base64'); }, name: n.split('/').pop() }); });
+        } catch (_) { results.push({ status: 'failed', label: 'Zip ' + (i + 1), message: 'not a readable zip' }); }
       } else if (/\.eml$/i.test(f.name)) {
-        (function (file) { queue.push({ name: file.name, read: function () { return readBase64(file); } }); })(f);
-      } else results.push({ status: 'skipped', name: f.name });
+        (function (file) { queue.push({
+          bytes: function () { return file.slice(0, WL_HEADER_LIMIT).arrayBuffer().then(function (b) { return new Uint8Array(b); }); },
+          base64: function () { return readBase64(file); }, name: file.name }); })(f);
+      } else skippedOther += 1;
     }
-    S.importing = true; S.importResults = results.slice(); render();
+    S.importing = true; S.importResults = results.slice(); S.importSkipped = skippedOther; render();
     for (var q = 0; q < queue.length; q++) {
       announce('Importing ' + (q + 1) + ' of ' + queue.length + '…');
-      var data = await queue[q].read().catch(function () { return ''; });
-      var body = { fileName: queue[q].name, fileData: data, mode: mode };
-      if (area) body.area = area;
-      if (zone) body.mmmZone = zone;
-      var d = await api('/api/waitlist/import/email', { method: 'POST', body: body });
-      if (d.ok) results.push({ status: 'created', name: queue[q].name, ref: d.entry.ref,
+      var label = 'Email ' + (q + 1);
+      var d;
+      if (mode === 'reference') {
+        var u8 = await queue[q].bytes().catch(function () { return null; });
+        if (!u8) { results.push({ status: 'failed', label: label, message: 'could not be read' }); S.importResults = results.slice(); continue; }
+        var parsed = wlParseEmlHeaders(wlEmlHeaderText(u8));
+        d = await api('/api/waitlist/import/reference', { method: 'POST', body: await wlReferencePayload(parsed, area, zone) });
+      } else {
+        var data = await queue[q].base64().catch(function () { return ''; });
+        var body = { fileName: queue[q].name, fileData: data, mode: mode };
+        if (area) body.area = area;
+        if (zone) body.mmmZone = zone;
+        d = await api('/api/waitlist/import/email', { method: 'POST', body: body });
+      }
+      if (d.ok) results.push({ status: 'created', label: label, ref: d.entry.ref,
         message: d.mode === 'reference' ? 'reference only' : (d.extracted ? d.extracted + ' attachment(s) added' : '') });
-      else if (d.status === 409) results.push({ status: 'duplicate', name: queue[q].name, message: d.error });
-      else results.push({ status: 'failed', name: queue[q].name, message: fieldError(d) });
+      else if (d.status === 409) results.push({ status: 'duplicate', label: label, message: d.error });
+      else results.push({ status: 'failed', label: label, message: fieldError(d) });
       S.importResults = results.slice();
     }
     S.importing = false;

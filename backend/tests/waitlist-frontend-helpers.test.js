@@ -162,3 +162,74 @@ describe('attachments', () => {
     expect(out).toEqual(['e1', 'c1', 'c2', 'p1', 'o1']);
   });
 });
+
+describe('browser-side header reading for reference import', () => {
+  const fs2 = require('fs');
+  const path2 = require('path');
+  const { wlEmlHeaderText, wlParseEmlHeaders, wlDecodeWords, wlReferencePayload, WL_HEADER_LIMIT } = require('../../frontend/current/waitlist.js');
+  const { emlHeaders } = require('../waitlist-routes');
+  const u8 = (s) => new Uint8Array(Buffer.from(s, 'latin1'));
+  const parse = (s) => wlParseEmlHeaders(wlEmlHeaderText(u8(s)));
+
+  test('reads From name/address, date and Message-ID; never subject or body', () => {
+    const eml = 'From: "Sample Referrer Q" <q@example.test>\r\nSubject: OT assessment for Sample Person Q\r\n'
+      + 'Date: Tue, 15 Dec 2026 10:00:00 +0000\r\nMessage-ID: <syn-1@example.test>\r\n\r\nBody about therapy.\r\n';
+    const p = parse(eml);
+    expect(p).toEqual({ fromName: 'Sample Referrer Q', fromEmail: 'q@example.test', date: '2026-12-15', messageId: '<syn-1@example.test>' });
+    expect(JSON.stringify(p)).not.toMatch(/Subject|assessment|therapy|Body/);
+  });
+
+  test('folded and RFC 2047 encoded names (B and Q, UTF-8 and Latin-1); LF-only line endings', () => {
+    expect(wlDecodeWords('=?utf-8?B?U2FtcGxlIFLDqWbDqXJyZXI=?=')).toBe('Sample Référrer');
+    expect(wlDecodeWords('=?ISO-8859-1?Q?Sample_R=E9f=E9rrer?=')).toBe('Sample Référrer');
+    const p = parse('From: =?utf-8?Q?Sample_Ref?=\n =?utf-8?Q?errer_Z?= <z@example.test>\nDate: Mon, 14 Dec 2026 09:00:00 +0000\n\nx');
+    expect(p).toMatchObject({ fromName: 'Sample Referrer Z', fromEmail: 'z@example.test', date: '2026-12-14' });
+  });
+
+  test('malformed or missing headers become null, not guesses', () => {
+    expect(parse('Subject: hello\r\n\r\nbody')).toEqual({ fromName: null, fromEmail: null, date: null, messageId: null });
+    expect(parse('From: not an address\r\nDate: someday soon\r\n\r\n')).toEqual({ fromName: null, fromEmail: null, date: null, messageId: null });
+    expect(parse('From: bare@example.test\r\n\r\n')).toMatchObject({ fromName: null, fromEmail: 'bare@example.test' });
+    expect(parse('')).toEqual({ fromName: null, fromEmail: null, date: null, messageId: null });
+    expect(parse('garbage with no colon or blank line')).toEqual({ fromName: null, fromEmail: null, date: null, messageId: null });
+  });
+
+  test('only the header block is read, capped at 64 KB', () => {
+    const big = 'From: a@example.test\r\n\r\n' + 'Message-ID: <in-body@example.test>\r\n';
+    expect(parse(big).messageId).toBeNull();
+    const noBlank = 'From: a@example.test\r\n' + 'X-Pad: ' + 'p'.repeat(WL_HEADER_LIMIT) + '\r\nMessage-ID: <late@example.test>\r\n';
+    expect(parse(noBlank).messageId).toBeNull();
+  });
+
+  test('matches the server parser on the fixtures and synthetic variants (same row, same dedup key)', () => {
+    const dir = path2.join(__dirname, 'fixtures/waitlist');
+    const samples = fs2.readdirSync(dir).filter((n) => n.endsWith('.eml')).map((n) => fs2.readFileSync(path2.join(dir, n), 'latin1'));
+    samples.push('From: =?utf-8?B?U2FtcGxlIFLDqWbDqXJyZXI=?= <r@example.test>\r\nDate: Wed, 16 Dec 2026 23:30:00 -0500\r\nMessage-ID:  <syn-2@example.test> \r\n\r\nx');
+    samples.push('From: a@example.test\nDate: nonsense\n\n');
+    for (const raw of samples) {
+      const b = parse(raw); const s = emlHeaders(Buffer.from(raw, 'latin1'));
+      expect({ fromName: b.fromName, fromEmail: b.fromEmail, date: b.date, messageId: b.messageId })
+        .toEqual({ fromName: s.from.name, fromEmail: s.from.email, date: s.date, messageId: s.messageId });
+    }
+  });
+
+  test('payload carries name, address, date and a digest of the Message-ID — never the raw id', async () => {
+    const { messageIdDigest } = require('../waitlist-routes');
+    const body = await wlReferencePayload({ fromName: 'N', fromEmail: 'n@example.test', date: '2026-12-01', messageId: '<raw-id-1@example.test>' }, 'Broome', 'MM5');
+    expect(Object.keys(body).sort()).toEqual(['area', 'headers', 'mmmZone']);
+    expect(Object.keys(body.headers).sort()).toEqual(['date', 'fromEmail', 'fromName', 'messageIdHash']);
+    expect(body.headers.messageIdHash).toBe(messageIdDigest('<raw-id-1@example.test>')); // same key the server uses
+    expect(JSON.stringify(body)).not.toMatch(/raw-id-1/);
+    const none = await wlReferencePayload({ fromName: null, fromEmail: null, date: null, messageId: null }, '', '');
+    expect(none).toEqual({ headers: { fromName: null, fromEmail: null, date: null, messageIdHash: null } });
+  });
+
+  test('digest is stable and non-ASCII safe', async () => {
+    const { wlDigestHex } = require('../../frontend/current/waitlist.js');
+    const { messageIdDigest } = require('../waitlist-routes');
+    for (const id of ['<a@b>', '<Ünïcode-ïd@example.test>', ' <spaced@example.test> '.trim()]) {
+      expect(await wlDigestHex(id)).toBe(messageIdDigest(id));
+      expect(await wlDigestHex(id)).toMatch(/^[0-9a-f]{64}$/);
+    }
+  });
+});

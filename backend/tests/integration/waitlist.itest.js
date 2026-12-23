@@ -786,3 +786,98 @@ describe('retention purge (off unless a period is set)', () => {
     expect(r.body.oldestRemovedAt).toBeTruthy();
   });
 });
+
+describe('reference import from browser-read headers', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const eml = fs.readFileSync(path.join(__dirname, '../fixtures/waitlist/fabricated-referral-with-attachments.eml'));
+  const { emlHeaders, messageIdDigest } = require('../../waitlist-routes');
+  const h = emlHeaders(eml);
+  const hdr = { fromName: h.from.name, fromEmail: h.from.email, date: h.date, messageIdHash: messageIdDigest(h.messageId) };
+
+  test('creates the same row as file import, stores no content, works with attachments off', async () => {
+    const { agent } = await agentFor('admin', org.id);
+    const r = await agent.post('/api/waitlist/import/reference').send({ headers: hdr, area: 'Broome', mmmZone: 'MM5' });
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ mode: 'reference', extracted: 0 });
+    expect(r.body.entry).toMatchObject({ contactName: 'Sample Referrer', contactEmail: 'referrer@example.test',
+      dateAdded: '2026-11-10', area: 'Broome', mmmZone: 5, evidenceCount: 1 });
+    const { rows } = await db.pool.query('SELECT * FROM waitlist_evidence');
+    expect(rows[0]).toMatchObject({ kind: 'reference', storage_backend: 'none', file_data: null, storage_key: null,
+      file_name: 'Referral email 2026-11-10.eml', message_id: 'sha256:' + messageIdDigest(h.messageId) });
+    expect(JSON.stringify(rows[0])).not.toContain(h.messageId); // the raw id never reached the server
+    const a = await db.pool.query("SELECT metadata FROM audit_logs WHERE action = 'waitlist.entry_imported'");
+    expect(a.rows[0].metadata).toMatchObject({ mode: 'reference', via: 'headers' });
+    expect(JSON.stringify(a.rows[0].metadata)).not.toMatch(/Sample Referrer|referrer@example/);
+  });
+
+  test('duplicates are refused across both import paths, and a retry after one is clean', async () => {
+    const { agent } = await agentFor('owner', org.id);
+    expect((await agent.post('/api/waitlist/import/reference').send({ headers: hdr })).status).toBe(201);
+    const again = await agent.post('/api/waitlist/import/reference').send({ headers: hdr });
+    expect(again.status).toBe(409);
+    expect(again.body.ref).toMatch(/^WL-/);
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    expect((await agent.post('/api/waitlist/import/email')
+      .send({ fileName: 'r.eml', fileData: eml.toString('base64'), mode: 'file' })).status).toBe(409);
+    // removing the row frees the Message-ID; the retry creates one new row
+    const id = (await db.pool.query('SELECT id FROM waitlist_entries')).rows[0].id;
+    expect((await agent.delete(`/api/waitlist/entries/${id}`)).status).toBe(200);
+    expect((await agent.post('/api/waitlist/import/reference').send({ headers: hdr })).status).toBe(201);
+    const n = await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_entries WHERE deleted_at IS NULL');
+    expect(n.rows[0].n).toBe(1);
+  });
+
+  test('missing or malformed headers make a placeholder row; therapy text in the name is not kept', async () => {
+    const { agent } = await agentFor('admin', org.id);
+    const r1 = await agent.post('/api/waitlist/import/reference').send({ headers: {} });
+    expect(r1.status).toBe(201);
+    expect(r1.body.entry).toMatchObject({ contactName: 'Imported contact', contactEmail: null, area: 'To be confirmed' });
+    const r2 = await agent.post('/api/waitlist/import/reference')
+      .send({ headers: { fromName: 'OT assessment team', fromEmail: 'intake@example.test', messageIdHash: messageIdDigest('<syn-n@example.test>') } });
+    expect(r2.status).toBe(201);
+    expect(r2.body.entry.contactName).toBe('intake');
+  });
+
+  test('anything beyond the header fields is refused before a row is made', async () => {
+    const { agent } = await agentFor('owner', org.id);
+    for (const body of [{ headers: hdr, fileData: eml.toString('base64') }, { headers: hdr, fileName: 'r.eml' },
+      { headers: { ...hdr, subject: 'OT referral' } }, { headers: { ...hdr, body: 'text' } }, { fileData: 'eA==' },
+      { headers: { ...hdr, messageId: h.messageId } }, { headers: { ...hdr, messageIdHash: h.messageId } }]) {
+      expect((await agent.post('/api/waitlist/import/reference').send(body)).status).toBe(400);
+    }
+    const n = await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_entries');
+    expect(n.rows[0].n).toBe(0);
+  });
+
+  test.each(['therapist', 'read_only'])('%s is refused', async (role) => {
+    const { agent } = await agentFor(role, org.id);
+    expect((await agent.post('/api/waitlist/import/reference').send({ headers: hdr })).status).toBe(403);
+  });
+
+  test('compatibility: rows imported earlier with a raw Message-ID still stop a digest import, and vice versa', async () => {
+    const { agent } = await agentFor('owner', org.id);
+    // existing style: reference import by file upload stores the raw id
+    const first = await agent.post('/api/waitlist/import/email').send({ fileName: 'r.eml', fileData: eml.toString('base64'), mode: 'reference' });
+    expect(first.status).toBe(201);
+    expect((await db.pool.query('SELECT message_id FROM waitlist_evidence')).rows[0].message_id).toBe(h.messageId);
+    const byDigest = await agent.post('/api/waitlist/import/reference').send({ headers: hdr });
+    expect(byDigest.status).toBe(409);
+    expect(byDigest.body.ref).toBe(first.body.entry.ref);
+    // other direction: a digest row stops a later file import of the same email
+    const other = Buffer.from(eml.toString('latin1').replace(h.messageId, '<syn-other@example.test>'), 'latin1');
+    const d2 = messageIdDigest('<syn-other@example.test>');
+    expect((await agent.post('/api/waitlist/import/reference').send({ headers: { ...hdr, messageIdHash: d2 } })).status).toBe(201);
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    expect((await agent.post('/api/waitlist/import/email').send({ fileName: 'o.eml', fileData: other.toString('base64'), mode: 'file' })).status).toBe(409);
+    expect((await agent.post('/api/waitlist/import/email').send({ fileName: 'o.eml', fileData: other.toString('base64'), mode: 'reference' })).status).toBe(409);
+    expect((await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_entries')).rows[0].n).toBe(2);
+  });
+
+  test('emails with no Message-ID cannot be de-duplicated: each import makes a row (known limit)', async () => {
+    const { agent } = await agentFor('owner', org.id);
+    const noId = { fromName: 'Sample Referrer', fromEmail: 'referrer@example.test', date: '2026-11-10', messageIdHash: null };
+    expect((await agent.post('/api/waitlist/import/reference').send({ headers: noId })).status).toBe(201);
+    expect((await agent.post('/api/waitlist/import/reference').send({ headers: noId })).status).toBe(201);
+  });
+});

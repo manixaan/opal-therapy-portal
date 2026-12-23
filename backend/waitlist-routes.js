@@ -925,6 +925,122 @@ router.post('/api/waitlist/entries/:id/evidence', safe(async (req, res) => {
 // for the batch: nothing is inferred. The same Message-ID is not imported twice.
 
 const IMPORT_AREA_PLACEHOLDER = 'To be confirmed';
+const REFERENCE_NOTE = 'Imported as a reference: the email stays in the mailbox';
+
+/**
+ * De-duplication key. A browser reference import sends only a SHA-256 digest
+ * of the Message-ID (hex, of its UTF-8 bytes) and the row stores
+ * "sha256:<digest>"; file imports store the raw Message-ID. Both forms are
+ * matched either way, so existing rows keep stopping re-imports.
+ */
+const MID_DIGEST_PREFIX = 'sha256:';
+function messageIdDigest(messageId) {
+  return require('crypto').createHash('sha256').update(String(messageId), 'utf8').digest('hex');
+}
+
+/** Row already imported from this email (any mode), or null. Give a raw id or a digest. */
+async function importedRefFor(req, { messageId = null, digest = null } = {}) {
+  const hex = digest || (messageId ? messageIdDigest(messageId) : null);
+  if (!hex) return null;
+  const dup = await pool.query(
+    `SELECT e.ref_number FROM waitlist_evidence v JOIN waitlist_entries e ON e.id = v.entry_id
+      WHERE v.message_id IS NOT NULL AND v.deleted_at IS NULL AND e.deleted_at IS NULL
+        AND e.organisation_id IS NOT DISTINCT FROM $2
+        AND (v.message_id = $1 OR v.message_id = $3
+             OR encode(sha256(convert_to(v.message_id, 'UTF8')), 'hex') = $4)
+      LIMIT 1`, [messageId || MID_DIGEST_PREFIX + hex, orgOf(req), MID_DIGEST_PREFIX + hex, hex]);
+  return dup.rows.length ? formatRef(dup.rows[0].ref_number) : null;
+}
+
+/**
+ * Insert the row an import creates from header fields { from:{name,email},
+ * date }. Returns { entryId } or { errors }. The sender name is kept only if
+ * it passes the therapy screen, else the address's local part.
+ */
+async function insertImportedEntry(req, h, b) {
+  let name = h.from.name && !findRestrictedContent(h.from.name) ? h.from.name : null;
+  if (!name && h.from.email) name = h.from.email.split('@')[0];
+  const { value, errors } = validateEntry({
+    contactName: name || 'Imported contact',
+    contactEmail: h.from.email || '',
+    area: b.area || IMPORT_AREA_PLACEHOLDER,
+    mmmZone: b.mmmZone === undefined ? '' : b.mmmZone,
+    status: 'waiting',
+    dateAdded: h.date || undefined,
+    adminNote: 'Imported from email: confirm contact details',
+  });
+  if (errors.contactName) { value.contact_name = 'Imported contact'; delete errors.contactName; }
+  if (errors.contactEmail) { value.contact_email = null; delete errors.contactEmail; }
+  if (Object.keys(errors).length) return { errors };
+  const cols = ['organisation_id', 'created_by', 'updated_by', ...Object.keys(value)];
+  const vals = [orgOf(req), req.user.id, req.user.id, ...Object.values(value)];
+  const ins = await pool.query(
+    `INSERT INTO waitlist_entries (${cols.join(',')}) VALUES (${vals.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, vals);
+  return { entryId: ins.rows[0].id };
+}
+
+/** Record the email as a reference on the row (no content), audit, respond 201. */
+async function finishReferenceImport(req, res, entryId, h, storedName, via) {
+  const ref = await pool.query(
+    `INSERT INTO waitlist_evidence
+       (entry_id, kind, file_name, email_date, ref_note, message_id, storage_backend, uploaded_by)
+     VALUES ($1,'reference',$2,$3,$4,$5,'none',$6) RETURNING id`,
+    [entryId, storedName, h.date, REFERENCE_NOTE,
+      h.messageIdDigest ? MID_DIGEST_PREFIX + h.messageIdDigest : (h.messageId || null), req.user.id]);
+  const entry = await loadEntry(req, entryId);
+  await audit(req, 'waitlist.entry_imported', entryId, {
+    ref: formatRef(entry.ref_number), evidenceId: ref.rows[0].id, mode: 'reference', via });
+  return res.status(201).json({ entry: shapeEntry(entry), mode: 'reference', extracted: 0, skipped: 0 });
+}
+
+/**
+ * Validate a browser-parsed header set. The body must carry NOTHING else:
+ * no file, file name, subject or body — an unexpected key is refused, so a
+ * client bug cannot quietly send content. Returns { h } or { error }.
+ */
+const REFERENCE_BODY_KEYS = ['headers', 'area', 'mmmZone'];
+const REFERENCE_HEADER_KEYS = ['fromName', 'fromEmail', 'date', 'messageIdHash'];
+const noControl = (v) => String(v).replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+function validateReferenceHeaders(body) {
+  const b = body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+  if (!b) return { error: 'Body must be an object' };
+  const extra = Object.keys(b).filter((k) => !REFERENCE_BODY_KEYS.includes(k));
+  if (extra.length) return { error: 'Only header fields may be sent', fields: extra };
+  const hd = b.headers;
+  if (!hd || typeof hd !== 'object' || Array.isArray(hd)) return { error: 'headers must be an object' };
+  const extraH = Object.keys(hd).filter((k) => !REFERENCE_HEADER_KEYS.includes(k));
+  if (extraH.length) return { error: 'Only sender name, sender address, date and a Message-ID digest may be sent', fields: extraH };
+  for (const k of REFERENCE_HEADER_KEYS) {
+    if (hd[k] !== undefined && hd[k] !== null && typeof hd[k] !== 'string') return { error: `${k} must be a string` };
+  }
+  const name = hd.fromName ? noControl(hd.fromName).slice(0, 200) : '';
+  const email = hd.fromEmail ? noControl(hd.fromEmail) : '';
+  const digest = hd.messageIdHash ? String(hd.messageIdHash).toLowerCase() : '';
+  if (digest && !/^[0-9a-f]{64}$/.test(digest)) return { error: 'messageIdHash must be a SHA-256 hex digest' };
+  return { h: {
+    from: { name: name || null, email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 200 ? email : null },
+    date: hd.date && isIsoDate(hd.date) ? hd.date : null,
+    messageId: null,
+    messageIdDigest: digest || null,
+  } };
+}
+
+// ── Import a referral as a REFERENCE from headers the browser read ───────────
+// The browser parses the .eml itself and sends only sender name, sender
+// address, date and a SHA-256 digest of the Message-ID (for de-duplication).
+// Subject, body, attachments, the file name and the raw Message-ID never
+// leave the user's computer. No file is stored, so this works with
+// attachments switched off. Same row, same de-duplication as file import.
+router.post('/api/waitlist/import/reference', safe(async (req, res) => {
+  const v = validateReferenceHeaders(req.body);
+  if (v.error) return res.status(400).json({ error: v.error, fields: v.fields });
+  const h = v.h;
+  const dupRef = await importedRefFor(req, { digest: h.messageIdDigest });
+  if (dupRef) return res.status(409).json({ error: 'duplicate', message: `Already imported as ${dupRef}`, ref: dupRef });
+  const made = await insertImportedEntry(req, h, req.body);
+  if (made.errors) return res.status(400).json({ error: 'Validation failed', fields: made.errors });
+  return finishReferenceImport(req, res, made.entryId, h, neutralEmailName('', h.date), 'headers');
+}));
 
 router.post('/api/waitlist/import/email', safe(async (req, res) => {
   const b = req.body || {};
@@ -942,49 +1058,13 @@ router.post('/api/waitlist/import/email', safe(async (req, res) => {
   if (t.format !== 'eml') return res.status(415).json({ error: 'Only .eml emails can be imported as new rows' });
 
   const h = emlHeaders(dec.bytes);
-  if (h.messageId) {
-    const dup = await pool.query(
-      `SELECT e.ref_number FROM waitlist_evidence v JOIN waitlist_entries e ON e.id = v.entry_id
-        WHERE v.message_id = $1 AND v.deleted_at IS NULL AND e.deleted_at IS NULL
-          AND e.organisation_id IS NOT DISTINCT FROM $2 LIMIT 1`, [h.messageId, orgOf(req)]);
-    if (dup.rows.length) {
-      return res.status(409).json({ error: 'duplicate', message: `Already imported as ${formatRef(dup.rows[0].ref_number)}`, ref: formatRef(dup.rows[0].ref_number) });
-    }
-  }
-
-  // Sender name: kept only if it passes the therapy screen; else the address's local part.
-  let name = h.from.name && !findRestrictedContent(h.from.name) ? h.from.name : null;
-  if (!name && h.from.email) name = h.from.email.split('@')[0];
-  const { value, errors } = validateEntry({
-    contactName: name || 'Imported contact',
-    contactEmail: h.from.email || '',
-    area: b.area || IMPORT_AREA_PLACEHOLDER,
-    mmmZone: b.mmmZone === undefined ? '' : b.mmmZone,
-    status: 'waiting',
-    dateAdded: h.date || undefined,
-    adminNote: 'Imported from email: confirm contact details',
-  });
-  if (errors.contactName) { value.contact_name = 'Imported contact'; delete errors.contactName; }
-  if (errors.contactEmail) { value.contact_email = null; delete errors.contactEmail; }
-  if (Object.keys(errors).length) return res.status(400).json({ error: 'Validation failed', fields: errors });
-
-  const cols = ['organisation_id', 'created_by', 'updated_by', ...Object.keys(value)];
-  const vals = [orgOf(req), req.user.id, req.user.id, ...Object.values(value)];
-  const ins = await pool.query(
-    `INSERT INTO waitlist_entries (${cols.join(',')}) VALUES (${vals.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, vals);
-  const entryId = ins.rows[0].id;
+  const dupRef = await importedRefFor(req, { messageId: h.messageId });
+  if (dupRef) return res.status(409).json({ error: 'duplicate', message: `Already imported as ${dupRef}`, ref: dupRef });
+  const made = await insertImportedEntry(req, h, b);
+  if (made.errors) return res.status(400).json({ error: 'Validation failed', fields: made.errors });
+  const entryId = made.entryId;
   const storedName = neutralEmailName(b.fileName, h.date);
-  if (mode === 'reference') {
-    const ref = await pool.query(
-      `INSERT INTO waitlist_evidence
-         (entry_id, kind, file_name, email_date, ref_note, message_id, storage_backend, uploaded_by)
-       VALUES ($1,'reference',$2,$3,$4,$5,'none',$6) RETURNING id`,
-      [entryId, storedName, h.date, 'Imported as a reference: the email stays in the mailbox', h.messageId || null, req.user.id]);
-    const entry = await loadEntry(req, entryId);
-    await audit(req, 'waitlist.entry_imported', entryId, {
-      ref: formatRef(entry.ref_number), evidenceId: ref.rows[0].id, mode: 'reference' });
-    return res.status(201).json({ entry: shapeEntry(entry), mode: 'reference', extracted: 0, skipped: 0 });
-  }
+  if (mode === 'reference') return finishReferenceImport(req, res, entryId, h, storedName, 'file-upload');
   let emlId;
   try {
     emlId = await storeEvidence(req, entryId, {
@@ -1390,3 +1470,5 @@ module.exports.findActiveContent = findActiveContent;
 module.exports.neutralEmailName = neutralEmailName;
 module.exports.purgeAfterDays = purgeAfterDays;
 module.exports.purgeRemoved = purgeRemoved;
+module.exports.validateReferenceHeaders = validateReferenceHeaders;
+module.exports.messageIdDigest = messageIdDigest;
