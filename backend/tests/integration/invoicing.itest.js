@@ -1976,6 +1976,80 @@ describe('Xero copy — same number, AUTHORISED, exactly once (migration 092)', 
     expect(X.voids).toEqual([]);
   });
 
+  // ── Copy to Xero on an invoice sent before the copy was on (23 Dec 2026) ──
+  async function sentWithoutCopy(pm) {
+    process.env.ENABLE_XERO_INVOICE_PUSH = 'false';
+    const d = await oneDraft(pm);
+    expect((await d.agent.post('/api/invoicing/invoices/send-batch').send({ ids: [d.inv.id] })).body).toMatchObject({ sent: 1 });
+    process.env.ENABLE_XERO_INVOICE_PUSH = 'true';
+    MAIL.sent.length = 0;
+    return { ...d, copy: () => d.agent.post(`/api/invoicing/invoices/${d.inv.id}/xero`) };
+  }
+  const sentFacts = async (id) => (await db.pool.query(
+    `SELECT invoice_number, status, sent_status, sent_at, sent_to, email_send_count, email_attempted_at, sms_status, issue_date, due_date, total FROM invoices WHERE id = $1`, [id])).rows[0];
+
+  test('Copy to Xero: one invoice in Xero however often it is pressed, and nothing is emailed', async () => {
+    const X = fakeXero();
+    const { agent, app, org, inv, copy } = await sentWithoutCopy();
+    const before = await sentFacts(inv.id);
+    const both = await Promise.all([copy(), copy()]);                       // two presses at once
+    expect(both.some((r) => r.status === 200)).toBe(true);
+    both.filter((r) => r.status !== 200).forEach((r) => expect(r.body.code).toBe('XERO_PENDING'));
+    expect((await copy()).body).toMatchObject({ state: 'PUSHED', already: true });
+    expect(X.posts).toHaveLength(1);
+    expect(X.posts[0]).toMatchObject({ InvoiceNumber: inv.invoice_number, Status: 'AUTHORISED' });
+    expect(MAIL.sent).toHaveLength(0);
+    expect(await sentFacts(inv.id)).toEqual(before);                        // number, dates, total and send record untouched
+    expect((await detail(agent, inv.id)).invoice.xero_state).toBe('PUSHED');
+
+    const { agent: therapist } = await login(app, 'therapist', org.id);
+    expect((await therapist.post(`/api/invoicing/invoices/${inv.id}/xero`)).status).toBe(403);
+    const other = await seedOrganisation();
+    const { agent: stranger } = await login(app, 'owner', other.id);
+    expect((await stranger.post(`/api/invoicing/invoices/${inv.id}/xero`).send({})).status).not.toBe(200);
+    expect(X.posts).toHaveLength(1);
+  });
+
+  test('Copy to Xero: a lost answer, then a retry, adopts the copy', async () => {
+    const X = fakeXero();
+    const a = await sentWithoutCopy();
+    X.loseResponse = true;
+    expect((await a.copy()).status).toBe(502);
+    expect((await a.copy()).body).toMatchObject({ state: 'PUSHED', adopted: true });
+    expect(X.invoices).toHaveLength(1);
+    expect(MAIL.sent).toHaveLength(0);
+  });
+
+  test('Copy to Xero: the number at another amount in Xero is refused; the same invoice typed in by hand is adopted', async () => {
+    const X = fakeXero();
+    const b = await sentWithoutCopy();
+    const byHand = { InvoiceID: 'hand', InvoiceNumber: b.inv.invoice_number, Type: 'ACCREC', Status: 'AUTHORISED', Contact: { ContactID: 'c-alpha' }, Total: '5.00' };
+    X.invoices.push(byHand);
+    expect((await b.copy()).body).toMatchObject({ code: 'XERO_NUMBER_CLASH', error: expect.stringMatching(/different contact or amount/) });
+    byHand.Total = (await sentFacts(b.inv.id)).total;
+    expect((await b.copy()).body).toMatchObject({ adopted: true, xeroInvoiceId: 'hand' });
+    expect(X.posts).toHaveLength(0);
+    expect(MAIL.sent).toHaveLength(0);
+  });
+
+  test('Copy to Xero: a missing contact or account code says what to do, sends nothing, and works once fixed', async () => {
+    const X = fakeXero();
+    const c = await sentWithoutCopy('Unknown PM');
+    let r = await c.copy();
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: 'XERO_CONTACT_MISSING', error: expect.stringMatching(/not a contact in Xero yet.*try again/) });
+    expect(r.body.error).not.toMatch(/send again/);                          // it has already gone to the client
+    X.contacts.push({ ContactID: 'c-unknown', Name: 'Unknown PM', ContactStatus: 'ACTIVE' });
+    expect((await c.agent.put('/api/invoicing/settings').send({ xeroSalesAccountCode: '', expected: { xeroSalesAccountCode: '200' } })).status).toBe(200);
+    r = await c.copy();
+    expect(r.body.code).toBe('XERO_NOT_SET_UP');
+    expect(X.posts).toHaveLength(0);
+    expect((await c.agent.put('/api/invoicing/settings').send({ xeroSalesAccountCode: '260', expected: { xeroSalesAccountCode: null } })).status).toBe(200);
+    expect((await c.copy()).status).toBe(200);
+    expect(X.posts[0].LineItems[0].AccountCode).toBe('260');
+    expect(MAIL.sent).toHaveLength(0);
+  });
+
   test('switched off: nothing goes to Xero and emailing works as before; the old Accounting draft door closes when on', async () => {
     const X = fakeXero();
     process.env.ENABLE_XERO_INVOICE_PUSH = 'false';
@@ -1984,5 +2058,62 @@ describe('Xero copy — same number, AUTHORISED, exactly once (migration 092)', 
     expect(r.body).toMatchObject({ sent: 1 });
     expect(X.posts).toHaveLength(0);
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/xero`)).body.code).toBe('XERO_PUSH_DISABLED');
+  });
+});
+
+describe('Billing settings: a form left open never puts back an old invoice number (23 Dec 2026)', () => {
+  const next = async (orgId) => Number((await db.pool.query(`SELECT next_invoice_number FROM billing_settings WHERE organisation_id = $1`, [orgId])).rows[0].next_invoice_number);
+  const Settings = require('../../billing/billing-settings');
+
+  test('the account code saves alone; a stale or unproven number is refused whole; a current one saves', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const put = (b) => agent.put('/api/invoicing/settings').send(b);
+    const loaded = (await agent.get('/api/invoicing/settings')).body.settings;
+    await db.pool.query(`UPDATE billing_settings SET next_invoice_number = next_invoice_number + 5 WHERE organisation_id = $1`, [org.id]);   // five finalised meanwhile
+    const now = loaded.nextInvoiceNumber + 5;
+
+    expect((await put({ xeroSalesAccountCode: '260', expected: { xeroSalesAccountCode: null } })).status).toBe(200);
+    expect(await next(org.id)).toBe(now);
+
+    // The old whole form (no loaded values), and an edit based on the old number: refused, nothing half-saved.
+    for (const body of [
+      { nextInvoiceNumber: loaded.nextInvoiceNumber, xeroSalesAccountCode: '999' },
+      { nextInvoiceNumber: 500, xeroSalesAccountCode: '999', expected: { nextInvoiceNumber: loaded.nextInvoiceNumber, xeroSalesAccountCode: '260' } },
+    ]) {
+      const r = await put(body);
+      expect(r.status).toBe(409);
+      expect(r.body).toMatchObject({ code: 'SETTINGS_CHANGED', error: expect.stringMatching(/Next invoice number.*Nothing was saved/) });
+    }
+    expect(await next(org.id)).toBe(now);
+    expect((await agent.get('/api/invoicing/settings')).body.settings.xeroSalesAccountCode).toBe('260');
+
+    // Another field changed by someone else is not overwritten either.
+    expect((await put({ xeroSalesAccountCode: '300', expected: { xeroSalesAccountCode: null } })).body.code).toBe('SETTINGS_CHANGED');
+    // On purpose, from the current number: saved.
+    expect((await put({ nextInvoiceNumber: 500, expected: { nextInvoiceNumber: now } })).status).toBe(200);
+    expect(await next(org.id)).toBe(500);
+    const { agent: therapist } = await login(app, 'therapist', org.id);
+    expect((await therapist.put('/api/invoicing/settings').send({ xeroSalesAccountCode: '1' })).status).toBe(403);
+  });
+
+  test('a number being taken at the same moment is waited for, then the stale save is refused', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const was = (await agent.get('/api/invoicing/settings')).body.settings.nextInvoiceNumber;
+    const tx = await db.pool.connect();
+    let r;
+    try {
+      await tx.query('BEGIN');
+      await Settings.allocateInvoiceNumber(tx, org.id);                      // finalising: has the row, not committed yet
+      const saving = agent.put('/api/invoicing/settings').send({ nextInvoiceNumber: 2, expected: { nextInvoiceNumber: was } }).then((x) => x);
+      await new Promise((ok) => setTimeout(ok, 300));
+      await tx.query('COMMIT');
+      r = await saving;
+    } finally { tx.release(); }
+    expect(r.body.code).toBe('SETTINGS_CHANGED');
+    expect(await next(org.id)).toBe(was + 1);
   });
 });

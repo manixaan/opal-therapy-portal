@@ -182,13 +182,13 @@ async function resolveContact(pool, orgId, tenantId, inv, userId) {
   let contactId = null, source = null;
   if (found.length === 1) { contactId = found[0].ContactID; source = 'EXACT_MATCH'; }
   else if (found.length > 1) {
-    throw err(409, `Xero has ${found.length} contacts named "${inv.payer_name}". Merge or rename them in Xero so one matches, then send again.`, 'XERO_CONTACT_AMBIGUOUS');
+    throw err(409, `Xero has ${found.length} contacts named "${inv.payer_name}". Merge or rename them in Xero so one matches, then try again.`, 'XERO_CONTACT_AMBIGUOUS');
   } else if (process.env.ENABLE_XERO_WRITE === 'true' && process.env.ENABLE_XERO_CONTACT_CREATE === 'true') {
     const c = await xc().createContact(orgId, { name: inv.payer_name, email: inv.payer_email });
     if (!c || !c.ContactID) throw err(502, 'Xero did not create the contact', 'XERO_CONTACT_FAILED');
     contactId = c.ContactID; source = 'CREATED';
   } else {
-    throw err(409, `"${inv.payer_name}" is not a contact in Xero yet. Add it in Xero (exact same name), then send again.`, 'XERO_CONTACT_MISSING');
+    throw err(409, `"${inv.payer_name}" is not a contact in Xero yet. Add it in Xero (exact same name), then try again.`, 'XERO_CONTACT_MISSING');
   }
   await pool.query(
     `INSERT INTO xero_payer_contacts (organisation_id, payer_key, xero_tenant_id, xero_contact_id, contact_name, source, set_by_user_id)
@@ -251,7 +251,7 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
       // A failed copy that never reached Xero has nothing to protect in the old
       // organisation: it moves to the connected one (audit D3). One that may be
       // in the old organisation stays refused — void it there first.
-      if (linkHeld(link)) throw err(409, 'This invoice may already be in a different Xero organisation (the one connected before). Void it there, then send again.', 'XERO_TENANT_CHANGED');
+      if (linkHeld(link)) throw err(409, 'This invoice may already be in a different Xero organisation (the one connected before). Void it there, then try again.', 'XERO_TENANT_CHANGED');
       await tx.query(`UPDATE xero_invoice_links SET xero_tenant_id = $2, xero_contact_id = NULL, updated_at = NOW() WHERE invoice_id = $1`, [invoiceId, tenantId]);
       await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.xero_link_retargeted', entityType: 'invoice', entityId: invoiceId, invoiceId,
         before: { xeroTenantId: link.xero_tenant_id }, after: { xeroTenantId: tenantId }, reason: 'The failed copy never reached Xero; Xero is now connected to another organisation' });
@@ -302,7 +302,7 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
     // void was refused): sending again cannot finish it — it must be voided first (audit D103).
     const own = claim.knownXeroId ? existing.find(x => x.InvoiceID === claim.knownXeroId) : null;
     if (own && M.toCents(own.Total) !== totalCents) {
-      throw err(409, `Xero holds this invoice's copy (${inv.invoice_number}) at ${own.Total}, but the invoice is ${inv.total}. Void it (Void here, or in Xero), then send again.`, 'XERO_TOTAL_MISMATCH');
+      throw err(409, `Xero holds this invoice's copy (${inv.invoice_number}) at ${own.Total}, but the invoice is ${inv.total}. Void it (Void here, or in Xero), then try again.`, 'XERO_TOTAL_MISMATCH');
     }
     // A held attempt made under an earlier number (renumbered since, audit D302): a copy there with this
     // contact is this invoice's — it must be voided before a copy is made under the new number.
@@ -311,7 +311,7 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
         && x.Contact && x.Contact.ContactID === contactId);
       if (old.length === 1) {
         await markLink(pool, invoiceId, { xero_invoice_id: old[0].InvoiceID, xero_contact_id: contactId, xero_status: old[0].Status, invoice_number: claim.heldNumber }, 'PENDING');
-        throw err(409, `Xero holds this invoice's earlier copy under its old number ${claim.heldNumber}. Void it (Void here, or in Xero), then send again.`, 'XERO_TOTAL_MISMATCH');
+        throw err(409, `Xero holds this invoice's earlier copy under its old number ${claim.heldNumber}. Void it (Void here, or in Xero), then try again.`, 'XERO_TOTAL_MISMATCH');
       }
       if (old.length > 1) throw err(409, `Xero has more than one invoice ${claim.heldNumber} for this contact; check Xero first.`, 'XERO_NUMBER_CLASH');
     }
@@ -324,7 +324,7 @@ async function pushInvoice({ pool, orgId, userId, invoiceId }) {
         ? existing.filter(x => x.Contact && x.Contact.ContactID === contactId) : [];
       if (ownOther.length === 1) {
         await markLink(pool, invoiceId, { xero_invoice_id: ownOther[0].InvoiceID, xero_contact_id: contactId, xero_status: ownOther[0].Status }, 'PENDING');
-        throw err(409, `Xero holds this invoice's copy (${inv.invoice_number}) at ${ownOther[0].Total}, but the invoice is ${inv.total}. Void it (Void here, or in Xero), then send again.`, 'XERO_TOTAL_MISMATCH');
+        throw err(409, `Xero holds this invoice's copy (${inv.invoice_number}) at ${ownOther[0].Total}, but the invoice is ${inv.total}. Void it (Void here, or in Xero), then try again.`, 'XERO_TOTAL_MISMATCH');
       }
       if (ownOther.length > 1) throw err(409, `Xero has more than one invoice ${inv.invoice_number} for this contact; check Xero first.`, 'XERO_NUMBER_CLASH');
       // A held copy (an earlier create may have reached Xero) whose number Xero

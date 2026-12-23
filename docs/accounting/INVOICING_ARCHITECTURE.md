@@ -306,7 +306,8 @@ It is written in the same transaction as the change. Actions include:
 
 ## Settings
 
-The Billing settings screen covers:
+The Billing settings screen (Invoicing › Billing settings) saves only the fields that were changed, and refuses
+(`409 SETTINGS_CHANGED`) a field that has moved since the form was opened, so it never puts back an old next number. It covers:
 - invoice prefix, next number and padding
 - default payment terms (per-client override on the profile)
 - business name, email, phone and address; blank values fall back to Settings › Organisation
@@ -317,6 +318,7 @@ The Billing settings screen covers:
 - timezone
 - session description
 - return-travel policy
+- Xero sales account code and tax types (blank code = nothing is copied to Xero, and sending is refused while the copy is on)
 - rate cards
 - MMM dataset status
 

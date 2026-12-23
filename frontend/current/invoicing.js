@@ -284,10 +284,10 @@
   });
 
   // ── Shell ────────────────────────────────────────────────────────────────
-  // Only Invoices and Needs attention are shown (29 Nov 2026). The Trips, Client
-  // billing, Payers, Runs and Billing settings renderers stay below, unlinked,
-  // so a tab can be brought back by adding it here.
-  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention'], ['finalised', 'Finalized hours'], ['voided', 'Voided']];
+  // The Trips, Client billing, Payers and Runs renderers stay below, unlinked
+  // (29 Nov 2026), so a tab can be brought back by adding it here. Billing
+  // settings is linked again (23 Dec 2026): the Xero account code lives there.
+  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention'], ['finalised', 'Finalized hours'], ['voided', 'Voided'], ['settings', 'Billing settings']];
 
   function renderShell() {
     var el = root();
@@ -1436,6 +1436,7 @@
       actions.push('<button class="btn inv-outline" data-inv="sms-open" data-id="' + esc(inv.id) + '"' + dis + '>' + SMS_ICON + '' + (wasSent ? 'Already sent' : 'Send SMS') + '</button>');
       if (wasSent) actions.push('<span class="inv-sent-note">' + esc(sentNote) + '</span>');
       else if (heldFinal) actions.push('<span class="inv-sent-note">Fix the items below first</span>');
+      if (canCopyToXero(inv)) actions.push('<button class="btn" data-inv="xero-copy" data-id="' + esc(inv.id) + '" data-number="' + esc(inv.invoice_number) + '" data-payer="' + esc(inv.payer_name || '') + '" data-total="' + esc(money(inv.total)) + '" title="Put a copy of this invoice in Xero. Nothing is emailed.">Copy to Xero</button>');
       if (inv.status === 'SENT' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="mark-paid" data-id="' + esc(inv.id) + '">Mark as paid</button>');
       if (inv.status === 'PAID' || inv.status === 'PART_PAID') actions.push('<button class="btn" data-inv="cancel-payment" data-id="' + esc(inv.id) + '">Cancel payment</button>');
       if (inv.payment_override) actions.push('<span class="inv-sent-note" title="' + esc(inv.payment_override_reason || '') + '">Manual: ' + (inv.payment_override === 'PAID' ? 'marked paid' : 'payment cancelled') + ' — Xero takes over when it reports a new payment</span>');
@@ -1560,15 +1561,27 @@
   /** Warm the cache when the pointer rests on an invoice link, before the click lands. */
   function prefetchDetail(id) { if (id && !detailCache[id] && !detailInflight[id]) fetchDetail(id).catch(function () {}); }
 
+  /**
+   * Copy to Xero (23 Dec 2026): for an invoice that went out without its Xero
+   * copy. Only a sent, unpaid one: an unsent invoice is copied as it is sent
+   * (with its send date), and one with payments recorded here is refused.
+   */
+  function canCopyToXero(inv) {
+    return inv.status === 'SENT' && inv.sent_status !== 'SENDING' && !(Number(inv.amount_paid) > 0)
+      && inv.xero_state !== 'PUSHED' && inv.xero_state !== 'VOIDED';
+  }
+
   /** One line above the invoice: has it been sent, and where is it in Xero. */
   function xeroStrip(inv) {
     var bits = [];
     if (inv.sent_status === 'SENT') bits.push('Sent ' + dt(inv.sent_at) + (inv.sent_to ? ' to ' + esc(inv.sent_to) : ''));
     else if (inv.sent_status === 'FAILED') bits.push('<span class="inv-save-bad">Not sent: ' + esc(inv.email_last_error || 'email failed') + '</span>');
     if (inv.xero_state === 'PUSHED') bits.push('In Xero as ' + esc(inv.invoice_number) + (inv.xero_status ? ' (' + esc(String(inv.xero_status).toLowerCase()) + ')' : '') + ' — paid status follows Xero' + (inv.xero_error ? ' · <span class="inv-save-bad">' + esc(inv.xero_error) + '</span>' : ''));
-    else if (inv.xero_state === 'FAILED' && inv.xero_held && inv.xero_copy_known) bits.push('<span class="inv-save-bad">Xero holds a copy that does not match: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; void that copy (Void here, or in Xero), then send again.</span>');
-    else if (inv.xero_state === 'FAILED' && inv.xero_held) bits.push('<span class="inv-save-bad">May already be in Xero: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; Email invoice again to finish the copy (Opal takes over the copy Xero holds), or Void it.</span>');
+    else if (inv.xero_state === 'FAILED' && inv.xero_held && inv.xero_copy_known) bits.push('<span class="inv-save-bad">Xero holds a copy that does not match: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; void that copy (Void here, or in Xero), then try again.</span>');
+    else if (inv.xero_state === 'FAILED' && inv.xero_held) bits.push('<span class="inv-save-bad">May already be in Xero: ' + esc(inv.xero_error || 'the copy did not finish') + '. The invoice is held as it is; ' + (canCopyToXero(inv) ? 'press Copy to Xero' : 'Email invoice again') + ' to finish the copy (Opal takes over the copy Xero holds), or Void it.</span>');
     else if (inv.xero_state === 'FAILED') bits.push('<span class="inv-save-bad">Not in Xero: ' + esc(inv.xero_error || 'copy failed') + '</span>');
+    else if (inv.xero_state === 'PENDING') bits.push('Being copied to Xero');
+    else if (inv.xero_state === 'VOIDED') bits.push('Voided in Xero');
     else if (['READY', 'SENT', 'PART_PAID', 'PAID'].indexOf(inv.status) >= 0) bits.push('Not in Xero yet');
     return bits.length ? '<div class="inv-xero-strip">' + bits.join(' · ') + '</div>' : '';
   }
@@ -2477,6 +2490,7 @@
   // ── Settings ─────────────────────────────────────────────────────────────
   async function renderSettings(el) {
     var r = await get('/settings');
+    if (state.section !== 'settings') return;   // left while it was loading
     state.settings = r;
     var s = r.settings, o = r.organisation || {};
     el.innerHTML =
@@ -2514,6 +2528,29 @@
       '<div class="inv-panel"><h3>Rate cards</h3><div class="inv-note">Prices live here, not in code. Each card has an effective period; a service is priced by the card in force on its date. A card that has priced a finalised invoice is locked — create a new version with a new effective date instead.</div>' +
       r.rateCards.map(rateCardHtml).join('') +
       '<div class="inv-field-row"><button class="btn" data-inv="new-rate-card">New rate card version</button></div></div>';
+    state.settingsLoaded = settingsFormValues();
+  }
+
+  /** The settings form as it stands now, by field name. */
+  function settingsFormValues() {
+    var f = document.getElementById('inv-settings-form'), out = {};
+    if (f) Array.prototype.forEach.call(f.elements, function (e) { if (e.name) out[e.name] = e.type === 'checkbox' ? e.checked : e.value; });
+    return out;
+  }
+  /**
+   * Only what was changed on the form, plus the value each of those had when it
+   * was loaded (23 Dec 2026). The next invoice number moves with every finalised
+   * invoice: a form left open must never write its old number back.
+   */
+  function settingsPatch() {
+    var now = settingsFormValues(), was = state.settingsLoaded || {}, raw = (state.settings && state.settings.settings) || {};
+    var out = { expected: {} };
+    Object.keys(now).forEach(function (k) {
+      if (now[k] === was[k]) return;
+      out[k] = now[k];
+      out.expected[k] = raw[k] === undefined ? null : raw[k];
+    });
+    return out;
   }
 
   /* The Splose watch's last look, in words (6 Dec 2026). */
@@ -3178,13 +3215,31 @@
           } finally { btn.disabled = false; }
           break;
         }
+        case 'xero-copy':
+          modal('Copy to Xero', '<p>Put a copy of <b>' + esc(btn.dataset.number) + '</b> ($' + esc(btn.dataset.total) + ', ' + esc(btn.dataset.payer) + ') in Xero as an approved invoice, awaiting payment?</p>' +
+            '<div class="inv-note"><b>Nothing is emailed</b> to the client or the payer. The invoice keeps its number, dates and amounts.</div>' +
+            '<div class="inv-warn">First check this work is not already in Xero under a different number: the portal only recognises <b>' + esc(btn.dataset.number) + '</b>. Once copied, the invoice can be voided but not reverted.</div>' +
+            '<div id="inv-xero-msg" aria-live="polite"></div>',
+            '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="xero-push" data-id="' + esc(id) + '">Copy to Xero</button>');
+          break;
         case 'xero-push': {
-          btn.disabled = true;
+          // Pressed once. The server holds the invoice's lock and looks the number up in Xero before
+          // creating anything, so a retry after a lost answer finds the copy instead of making another.
+          btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Copying…';
+          var xbox = document.getElementById('inv-xero-msg');
+          if (xbox) xbox.innerHTML = '';
           try {
-            var xr = await post('/invoices/' + id + '/xero', {});
+            var xr = await post('/invoices/' + id + '/xero', {}, 120000);
+            if (xbox && xbox.isConnected) closeModal();
             toast(xr.already ? 'Already in Xero' : 'Copied to Xero', xr.adopted ? 'Xero already had this invoice; it is now linked.' : '');
-            refreshDetail();
-          } finally { btn.disabled = false; }
+          } catch (xe) {
+            btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = 'Try again';
+            var xmsg = xe.status === 0 ? 'No answer yet, so the copy may still be finishing. Trying again is safe: it never makes a second invoice.' : (xe.message || 'The copy failed');
+            if (xbox && xbox.isConnected) xbox.innerHTML = '<div class="inv-error" role="alert">' + esc(String(xmsg).replace(/[.\s]+$/, '')) + '. Nothing was emailed.' +
+              (xe.code === 'XERO_NOT_SET_UP' ? ' <button class="btn btn-xs" data-inv="goto" data-sec="settings">Open Billing settings</button>' : '') + '</div>';
+            else fail('Not copied to Xero', xmsg);
+          }
+          refreshDetail();
           break;
         }
         case 'send-go': await sendSelected(btn); break;
@@ -3573,10 +3628,18 @@
           break;
         }
         case 'save-settings': {
-          var sf = document.getElementById('inv-settings-form'), sb = {};
-          Array.prototype.forEach.call(sf.elements, function (e) { if (!e.name) return; sb[e.name] = e.type === 'checkbox' ? e.checked : e.value; });
-          try { await put('/settings', sb); document.getElementById('inv-settings-msg').innerHTML = '<div class="inv-ok">Saved.</div>'; renderSettings(section()); }
-          catch (e) { document.getElementById('inv-settings-msg').innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+          var sb = settingsPatch(), smsg = document.getElementById('inv-settings-msg');
+          if (Object.keys(sb).length === 1) { smsg.innerHTML = '<div class="inv-note">Nothing has been changed.</div>'; break; }
+          btn.disabled = true;
+          try {
+            await put('/settings', sb);
+            await renderSettings(section());
+            smsg = document.getElementById('inv-settings-msg');
+            if (smsg) smsg.innerHTML = '<div class="inv-ok">Saved.</div>';
+          } catch (e) {
+            btn.disabled = false;
+            smsg.innerHTML = '<div class="inv-error" role="alert">' + esc(e.message) + (e.code === 'SETTINGS_CHANGED' ? ' <button class="btn btn-xs" data-inv="goto" data-sec="settings">Reload settings</button>' : '') + '</div>';
+          }
           break;
         }
         case 'new-rate-card': case 'copy-rate-card': case 'edit-rate-card': {

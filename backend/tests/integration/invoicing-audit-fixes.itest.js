@@ -697,7 +697,7 @@ describe('D1–D8 — Xero copies: frozen once Xero may hold one, honest voids, 
       const r = await agent.post(`/api/invoicing/invoices/${inv.id}/xero`);
       expect(r.status).toBe(409);
       expect(r.body.code).toBe('XERO_TOTAL_MISMATCH');
-      expect(r.body.error).toMatch(/Void it \(Void here, or in Xero\), then send again/);
+      expect(r.body.error).toMatch(/Void it \(Void here, or in Xero\), then try again/);
       expect(live(X)).toHaveLength(1);
       expect((await detail(agent, inv.id)).invoice).toMatchObject({ xero_held: true, xero_copy_known: true });
       X.refuseVoid = false;

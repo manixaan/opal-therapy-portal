@@ -1219,6 +1219,7 @@ router.put('/api/invoicing/settings', safe(async (req, res) => {
   const { errors, values } = Settings.validateSettingsPatch(req.body || {});
   if (errors.length) return res.status(400).json({ error: errors.join('; ') });
   const out = await Life.withTx(pool, async tx => {
+    await Settings.assertNotStale(tx, orgId(req), values, (req.body || {}).expected);
     const before = await Settings.ensureSettings(tx, orgId(req));
     const after = await Settings.updateSettings(tx, orgId(req), req.user.id, values);
     const diff = Object.keys(values).filter(k => String(before[k] ?? '') !== String(after[k] ?? ''));

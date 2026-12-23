@@ -175,6 +175,41 @@ function validateSettingsPatch(patch) {
   return { errors, values: out };
 }
 
+/** Field names as the Billing settings form words them (for a refusal the owner can read). */
+const FIELD_LABELS = {
+  invoicePrefix: 'Invoice prefix', nextInvoiceNumber: 'Next invoice number', invoiceNumberPadding: 'Number padding',
+  businessName: 'Business name', abn: 'ABN', businessEmail: 'Business email', businessPhone: 'Business phone',
+  businessAddress: 'Business address', paymentDetails: 'Payment details', invoiceFooter: 'Invoice footer',
+  sessionDescription: 'Session description', defaultTaxTreatment: 'Default tax treatment',
+  defaultTripAllocationMethod: 'Default trip allocation', completionRule: 'Completion rule', timezone: 'Timezone',
+  autoDraftsEnabled: 'Keep drafts up to date automatically', sploseInvoiceCheck: 'Check Splose invoicing',
+  xeroSalesAccountCode: 'Xero sales account code', xeroTaxTypeGstFree: 'Xero tax type — GST-free', xeroTaxTypeGst: 'Xero tax type — GST 10%',
+};
+
+/**
+ * Refuse a save made from a form that is out of date (23 Dec 2026). Must run in
+ * the saving transaction: it locks the row, which finalising also locks to take
+ * a number, so the next invoice number cannot move between this check and the save.
+ *
+ * `expected` holds, per field, the value the form was loaded with. A field that
+ * has changed since is refused. The next invoice number moves by itself with
+ * every finalised invoice, so it is never saved without its loaded value.
+ */
+async function assertNotStale(tx, orgId, values, expected) {
+  await ensureSettings(tx, orgId);
+  const { rows: [r] } = await tx.query(`SELECT * FROM billing_settings WHERE organisation_id = $1 FOR UPDATE`, [orgId]);
+  const current = rowToSettings(r);
+  const loaded = expected && typeof expected === 'object' ? expected : {};
+  const has = k => Object.prototype.hasOwnProperty.call(loaded, k);
+  const stale = Object.keys(values).filter(k => (has(k)
+    ? String(loaded[k] ?? '') !== String(current[k] ?? '')
+    : k === 'nextInvoiceNumber' && String(values[k]) !== String(current[k])));
+  if (stale.length) {
+    throw Object.assign(new Error(`Changed since this page was opened: ${stale.map(k => FIELD_LABELS[k] || k).join(', ')}. Nothing was saved. Reload the settings, then make your change again.`),
+      { status: 409, code: 'SETTINGS_CHANGED' });
+  }
+}
+
 async function updateSettings(q, orgId, userId, values) {
   await ensureSettings(q, orgId);
   const sets = [];
@@ -221,5 +256,5 @@ async function allocateInvoiceNumber(q, orgId) {
 
 module.exports = {
   SETTINGS_FIELDS, DEFAULT_PAYMENT_DETAILS, DEFAULT_ABN, ensureSettings, loadOrgProfile, businessProfile, validateSettingsPatch,
-  updateSettings, formatInvoiceNumber, allocateInvoiceNumber,
+  updateSettings, assertNotStale, formatInvoiceNumber, allocateInvoiceNumber,
 };
