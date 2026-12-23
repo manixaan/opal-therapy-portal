@@ -11958,7 +11958,8 @@ let dragState = {
        shows a ghost block that grows as you drag down; releasing opens
        the event creation popup.
    • Pointer released without meaningful movement (plain click) →
-       opens the quick-add modal pre-filled with the clicked time.
+       opens the booking panel pre-filled with the clicked time. With a
+       proposal already open it cancels that proposal instead (23 Dec 2026).
 
    This replaces the old onclick="handleCalendarSlotClick()" approach
    which had no way to distinguish a click from a drag.
@@ -11994,6 +11995,17 @@ function calMinutesToY(minutesOfDay) {
    and resizing appointments. Smart Booking's proposed start is exact. */
 function calSnapMin(minutes) {
   return Math.round(minutes / SLOT_SNAP_MIN) * SLOT_SNAP_MIN;
+}
+
+/* The last plain click the grid acted on. The second click of a double-click
+   lands in the same place moments later and must not undo what the first did:
+   close the panel it opened, or open a new proposal where it cancelled one. */
+let _calLastSlotClick = null; // { t, x, y }
+const CAL_DBLCLICK_MS = 500;
+function _calIsDoubleClickTail(e) {
+  const c = _calLastSlotClick;
+  return !!c && e.timeStamp - c.t < CAL_DBLCLICK_MS &&
+    Math.abs(e.clientX - c.x) <= DRAG_THRESHOLD && Math.abs(e.clientY - c.y) <= DRAG_THRESHOLD;
 }
 
 let _calDragPending = null; // { col, day, startY, startMinutes (click, 15-min floor), dragAnchorMinutes (drag, 5-min snap), pointerId }
@@ -12063,16 +12075,20 @@ function _calColPointerUp(e) {
     // Finish drag — open Smart Booking panel
     handleDragEnd(e);
   } else {
-    // Plain click — open Smart Booking panel with pre-filled time. With the
-    // panel already open it is a re-pick: keep the form (client, address,
-    // notes). Passed explicitly so the open hooks see it too (10 Oct 2026).
+    if (_calIsDoubleClickTail(e)) return;
+    _calLastSlotClick = { t: e.timeStamp, x: e.clientX, y: e.clientY };
+    // With a proposal open, a click outside it cancels it and nothing else.
+    // To change the time: drag the proposed block, drag a new range, or edit
+    // the panel.
+    if (_bspOpen) { closeBookingPanel(true); return; }
+    // Plain click — open Smart Booking panel with pre-filled time.
     const startH = Math.floor(pending.startMinutes / 60);
     const startM = pending.startMinutes % 60;
     // An hour by default, but never past the end of the day (same-day rule, C-08).
     const endMin = Math.min(pending.startMinutes + 60, 24 * 60 - 1);
     const date = (typeof DAY_DATES !== 'undefined' && DAY_DATES) ? DAY_DATES[pending.day] : null;
     if (typeof openBookingPanel === 'function') {
-      openBookingPanel({ day: pending.day, date, startH, startM, endH: Math.floor(endMin / 60), endM: endMin % 60, keepState: _bspOpen });
+      openBookingPanel({ day: pending.day, date, startH, startM, endH: Math.floor(endMin / 60), endM: endMin % 60 });
     }
   }
 }
@@ -12087,6 +12103,11 @@ function initCalColInteractions() {
     // browser's (22 Nov 2026). Tiles and travel legs have their own menus and
     // stop the event before it reaches here.
     col.addEventListener('contextmenu', _calColContextMenu);
+  });
+  // The hour gutter and the empty all-day row are calendar too: a click there
+  // cancels an open proposal. Their own contents keep their own clicks.
+  document.getElementById('cal-grid')?.addEventListener('click', e => {
+    if (_bspOpen && e.target.matches('.time-col, .time-col *, .allday-gutter, .allday-cell')) closeBookingPanel(true);
   });
 }
 
@@ -23915,8 +23936,8 @@ window.showQuickAdd = function(...args) {
 }
 #booking-panel-backdrop.open { opacity: 1; pointer-events: auto; transition: opacity var(--t-panel) var(--ease-out); }
 /* While the panel is open the week grid stays live above the backdrop, so a
-   click or drag on the calendar picks a new time instead of hitting the
-   backdrop (which closed the panel and wiped the preview — 30 Sep 2026). */
+   drag on the calendar picks a new time and the proposed block can be moved
+   (30 Sep 2026). A plain click outside the block cancels the proposal. */
 body.bsp-open #cal-grid { position: relative; z-index: 1091; }
 /* A tile dragged on that live grid can raise the "can't move" review; it must
    sit above the raised grid and the panel, or it opens hidden and the tile is
@@ -25078,7 +25099,7 @@ function _bspApplyTimingPrefill(opts) {
       // A grid pick draws its preview in the same frame the panel opens —
       // a timer here left the calendar with no proposed block for a frame.
       if (opts.fromDrag) _bspApplyTimingPrefill(opts);
-      else setTimeout(() => _bspApplyTimingPrefill(opts), 20);
+      else setTimeout(() => { if (_bspOpen) _bspApplyTimingPrefill(opts); }, 20); // closed meanwhile: draw nothing
     } else if (!(opts && opts.keepState)) {
       // No slot clicked — a fresh form: 9:00, an hour, no day picked. The
       // last booking's day and time are not remembered.

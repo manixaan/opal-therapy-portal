@@ -641,13 +641,15 @@ describe('calendar drag-selection coordinate fix', () => {
     // A click books the slot it is in (floor); drag ends still round (30 Sep 2026).
     expect(HTML).toContain("const startMinutes = calYToMinutes(col, e.clientY, 'floor');");
     // With the booking panel open the week grid stays live above the backdrop,
-    // and re-picking a time keeps the form (30 Sep 2026: a drag hit the backdrop,
+    // and dragging a new range keeps the form (30 Sep 2026: a drag hit the backdrop,
     // closed the panel and wiped the blue preview).
     expect(HTML).toContain('body.bsp-open #cal-grid { position: relative; z-index: 1091; }');
     // The grid callers say so themselves (10 Oct 2026): keepState injected on a
     // copy inside openBookingPanel was invisible to booking-route.js's open
     // hook, which then reset the chosen address to the client's first one.
-    expect(HTML).toContain('openBookingPanel({ day: pending.day, date, startH, startM, endH: Math.floor(endMin / 60), endM: endMin % 60, keepState: _bspOpen });');
+    expect(HTML).toContain('openBookingPanel({ day: pending.day, date, startH, startM, endH: Math.floor(endMin / 60), endM: endMin % 60 });');
+    // A plain click with a proposal open cancels it (23 Dec 2026).
+    expect(HTML).toContain('if (_bspOpen) { closeBookingPanel(true); return; }');
     expect(HTML).toContain('openBookingPanel({ day: dragState.day, date: _dragDate, startH: _dragStartH, startM: _dragStartM, endH: _dragEndH, endM: _dragEndM, keepState: _bspOpen, fromDrag: true });');
     expect(HTML).not.toMatch(/opts = Object\.assign\(\{\}, opts, \{ keepState: true \}\)/);
     expect(HTML).toContain("document.body.classList.remove('bsp-open');");
