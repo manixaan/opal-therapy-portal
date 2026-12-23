@@ -438,3 +438,31 @@ describe('purgeAfterDays — no default period', () => {
     expect(purgeAfterDays()).toBe(want);
   });
 });
+
+describe('validateReferenceHeaders — header fields only', () => {
+  const { validateReferenceHeaders: v } = require('../waitlist-routes');
+  const ok = { headers: { fromName: 'Sample Referrer', fromEmail: 'r@example.test', date: '2026-12-14', messageIdHash: 'a'.repeat(64) } };
+  test('accepts the four fields and batch choices', () => {
+    expect(v({ ...ok, area: 'Broome', mmmZone: 'MM5' }).h).toEqual({
+      from: { name: 'Sample Referrer', email: 'r@example.test' }, date: '2026-12-14', messageId: null, messageIdDigest: 'a'.repeat(64) });
+  });
+  test.each([['fileData'], ['fileName'], ['subject'], ['body'], ['mode']])('refuses a top-level %s', (k) => {
+    expect(v({ ...ok, [k]: 'x' }).error).toMatch(/Only header fields/);
+  });
+  test.each([['subject'], ['body'], ['to'], ['attachments'], ['messageId']])('refuses headers.%s (incl. a raw Message-ID)', (k) => {
+    expect(v({ headers: { ...ok.headers, [k]: 'x' } }).error).toMatch(/Only sender name/);
+  });
+  test('malformed values become null; wrong types and oversized ids are refused', () => {
+    expect(v({ headers: { fromEmail: 'not-an-address', date: '14/12/2026', fromName: '\u0007 ' } }).h)
+      .toEqual({ from: { name: null, email: null }, date: null, messageId: null, messageIdDigest: null });
+    expect(v({ headers: {} }).h).toEqual({ from: { name: null, email: null }, date: null, messageId: null, messageIdDigest: null });
+    expect(v({ headers: { fromName: 5 } }).error).toMatch(/string/);
+    for (const bad of ['<m@example.test>', 'z'.repeat(64), 'a'.repeat(63), 'a'.repeat(65)]) {
+      expect(v({ headers: { messageIdHash: bad } }).error).toMatch(/SHA-256/);
+    }
+    expect(v({ headers: { messageIdHash: 'A'.repeat(64) } }).h.messageIdDigest).toBe('a'.repeat(64));
+    expect(v({}).error).toMatch(/headers/);
+    expect(v(null).error).toBeTruthy();
+    expect(v([]).error).toBeTruthy();
+  });
+});
