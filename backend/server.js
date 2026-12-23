@@ -679,6 +679,7 @@ app.use('/', require('./finance-routes'));
 // Invoicing — calendar-driven NDIS invoices, travel + rural trip billing (manage_billing)
 // Calendar billing-status icons (read-only, manage_billing)
 app.use('/', require('./event-billing-status-routes'));
+app.use('/', require('./finalisation-routes'));
 app.use('/', require('./invoicing-routes'));
 
 console.log('✅ Routes registered');

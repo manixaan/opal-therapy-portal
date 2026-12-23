@@ -98,6 +98,9 @@ const ROLE_PERMISSIONS = {
     'view_own_hours',
     'view_own_kilometres',
     'write_to_outlook',
+    // Submit their own billable hours to the owner (finalisation-routes.js).
+    // Not the owner's: they invoice from the calendar directly (manage_billing).
+    'finalise_own_sessions',
   ],
 
   // An invited new starter, part-way through onboarding. They hold NO business

@@ -287,7 +287,7 @@
   // Only Invoices and Needs attention are shown (29 Nov 2026). The Trips, Client
   // billing, Payers, Runs and Billing settings renderers stay below, unlinked,
   // so a tab can be brought back by adding it here.
-  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention'], ['voided', 'Voided']];
+  var SECTIONS = [['invoices', 'Invoices'], ['attention', 'Needs attention'], ['finalised', 'Finalized hours'], ['voided', 'Voided']];
 
   function renderShell() {
     var el = root();
@@ -305,6 +305,20 @@
       }).join('') + '</nav>' +
       '<div id="inv-section"></div>';
     watchSkeletons(el);
+  }
+
+  /* The practitioner list comes with the overview, usually after the filter bar is
+     drawn: put it into the lists already on screen, keeping what is chosen. */
+  function pracOptions(chosen) {
+    return '<option value="">All practitioners</option>' + state.practitioners.map(function (p) { return opt(p.id, p.name, chosen); }).join('');
+  }
+  function setPractitioners(list) {
+    if (JSON.stringify(list) === JSON.stringify(state.practitioners)) return;   // unchanged: an open list is left alone
+    state.practitioners = list;
+    [['inv-f-prac', state.filters.practitionerId], ['inv-fin-prac', state.finPrac]].forEach(function (x) {
+      var sel = document.getElementById(x[0]);
+      if (sel) sel.innerHTML = pracOptions(x[1]);
+    });
   }
 
   /* One overview request at a time; a burst of calendar updates asks at most
@@ -328,7 +342,7 @@
       state.overview = o;
       // The open-item count moved while a card is open: it may be that card's item (audit B102).
       if (prevOpen != null && o.counts && o.counts.open_issues !== prevOpen && state.section === 'attention') refreshAttention();
-      state.practitioners = o.practitioners || [];
+      setPractitioners(o.practitioners || []);
       var c = o.counts || {};
       var cards = [
         ['Drafts', c.draft, 'DRAFT', aud(c.draft_value) + ' in drafts'],
@@ -510,7 +524,7 @@
     var el = section();
     if (!el) return;
     el.innerHTML = skel(6);
-    var fn = { invoices: renderInvoices, attention: renderAttention, voided: renderVoided, trips: renderTrips, clients: renderClients, payers: renderPayers, runs: renderRuns, settings: renderSettings }[sec];
+    var fn = { invoices: renderInvoices, attention: renderAttention, finalised: renderFinalised, voided: renderVoided, trips: renderTrips, clients: renderClients, payers: renderPayers, runs: renderRuns, settings: renderSettings }[sec];
     Promise.resolve(fn(el)).catch(function (e) { denied(el, e); });
   }
 
@@ -532,6 +546,48 @@
           '<td>' + esc(i.void_reason || '') + replaced + '</td>' +
           '<td class="acts">' + (i.trip_id ? '' : '<button type="button" class="btn btn-xs" data-inv="restore" data-id="' + esc(i.id) + '">Restore</button>') + '</td></tr>';
       }).join('') + '</tbody></table></div>';
+  }
+
+  // ── Finalized hours ──────────────────────────────────────────────────────
+  // What practitioners submitted from their calendars (Calendar → Finalize): billable
+  // hours by client. A record to invoice from; opening it makes and sends nothing.
+  var FIN_CHANGE = { NEW: 'New', CHANGED: 'Changed', REMOVED: 'Removed' }, FIN_KIND = { SESSION: 'Session', NF2F: 'Non-face-to-face', REPORT: 'Report' };
+  function finRange(f) { return dmy(f.from) + (f.to !== f.from ? ' – ' + dmy(f.to) : ''); }
+  function finHours(sec) { return (sec / 3600).toFixed(2); }
+  async function renderFinalised(el) {
+    el.innerHTML = '<p class="inv-dim">Billable hours practitioners have checked and submitted from their calendar. Each submission holds only new or changed work; travel is added by invoicing.</p>' +
+      '<div class="inv-filters"><select id="inv-fin-prac" aria-label="Practitioner">' + pracOptions(state.finPrac) + '</select></div><div id="inv-fin-list">' + skel(4) + '</div>';
+    await loadFinalised(0);
+  }
+  var finSeq = 0, finRows = [];
+  async function loadFinalised(offset) {
+    var mine = ++finSeq;
+    var r = await get('/finalisations?limit=50&offset=' + offset + (state.finPrac ? '&practitionerId=' + encodeURIComponent(state.finPrac) : ''));
+    var el = document.getElementById('inv-fin-list');
+    if (mine !== finSeq || !el) return;
+    finRows = offset ? finRows.concat(r.finalisations) : r.finalisations;
+    if (!finRows.length) { el.innerHTML = '<div class="inv-panel inv-empty">No hours have been finalized' + (state.finPrac ? ' by this practitioner' : '') + ' yet.</div>'; return; }
+    el.innerHTML = '<div class="inv-table-wrap"><table class="inv-table"><thead><tr><th>Submitted</th><th>Practitioner</th><th>Dates</th><th>Hours by client</th><th class="num">Billable hours</th></tr></thead><tbody>' +
+      finRows.map(function (f) {
+        return '<tr class="clickable" data-inv="fin-open" data-id="' + esc(f.id) + '"><td><button type="button" class="inv-link" data-inv="fin-open" data-id="' + esc(f.id) + '">' + dt(f.submittedAt) + '</button></td>' +
+          '<td>' + esc(f.practitionerName || '—') + '</td><td>' + finRange(f) + '</td><td>' + f.clients.map(function (c) { return esc(c.clientName || 'Client') + ' <span class="inv-dim">' + esc(c.hours) + '</span>'; }).join('<br>') + '</td>' +
+          '<td class="num">' + esc(f.total.hours) + (f.total.corrections ? '<div><span class="inv-pill NEEDS_ATTENTION">' + f.total.corrections + ' correction' + (f.total.corrections === 1 ? '' : 's') + '</span></div>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>' + (finRows.length < r.total ? '<button type="button" class="btn" data-inv="fin-more" style="margin-top:8px">Show more</button>' : '');
+  }
+  async function openFinalised(id) {
+    var f = await get('/finalisations/' + encodeURIComponent(id));
+    modal('Finalized hours · ' + (f.practitionerName || ''),
+      '<p class="inv-dim">' + finRange(f) + ' · submitted ' + dt(f.submittedAt) + '</p>' +
+      (f.total.corrections ? '<div class="inv-warn">' + f.total.corrections + ' item' + (f.total.corrections === 1 ? '' : 's') + ' changed after the invoice went out (' + (f.total.correctionSeconds > 0 ? '+' : '') + esc(f.total.correctionHours) + ' h, not in the hours below). That invoice has not been changed: revert it, or void and reissue it, to correct it.</div>' : '') +
+      '<table class="inv-table"><thead><tr><th>Client</th><th class="num">Billable hours</th></tr></thead><tbody>' + f.clients.map(function (c) { return '<tr><td>' + esc(c.clientName || 'Client') + '</td><td class="num">' + esc(c.hours) + '</td></tr>'; }).join('') +
+      '<tr><td><b>Total</b></td><td class="num"><b>' + esc(f.total.hours) + '</b></td></tr></tbody></table>' +
+      '<h4 style="margin:16px 0 6px">Work in this submission</h4><table class="inv-table"><thead><tr><th>Date</th><th>Client</th><th>Change</th><th class="num">Hours</th><th>Invoice now</th></tr></thead><tbody>' + f.items.map(function (i) {
+        var was = i.change === 'NEW' ? '' : 'was ' + finHours(i.previousSeconds) + (i.previousDate && i.previousDate !== i.date ? ', ' + dmy(i.previousDate) : '');
+        return '<tr><td>' + dmy(i.date) + '</td><td>' + esc(i.clientName || 'Client') + '<div class="inv-dim">' + esc(FIN_KIND[i.kind]) + '</div></td><td>' + esc(FIN_CHANGE[i.change]) +
+          (i.alreadyInvoiced ? '<div><span class="inv-pill NEEDS_ATTENTION">Was already invoiced</span></div>' : '') + '</td><td class="num">' + finHours(i.seconds) + (was ? '<div class="inv-dim">' + esc(was) + '</div>' : '') + '</td>' +
+          '<td>' + (i.invoice ? '<button type="button" class="inv-link" data-inv="open" data-id="' + esc(i.invoice.id) + '">' + esc(i.invoice.number) + '</button> ' + pill(i.invoice.status) : '<span class="inv-dim">Not on an invoice</span>') + '</td></tr>';
+      }).join('') + '</tbody></table>',
+      '<button class="btn" data-inv="close-modal">Close</button>' + (f.practitionerId ? '<button class="btn primary" data-inv="fin-show" data-prac="' + esc(f.practitionerId) + '" data-from="' + esc(f.from) + '" data-to="' + esc(f.to) + '">Show invoices for these dates</button>' : ''), { wide: true });
   }
 
   // ── Invoices list ────────────────────────────────────────────────────────
@@ -592,7 +648,7 @@
     return '<div class="inv-filters">' +
       '<input type="search" id="inv-f-q" placeholder="Search invoice #, client, NDIS number, plan manager" value="' + esc(f.q) + '" aria-label="Search invoices">' +
       dateFilterButton('session') + dateFilterButton('issue') +
-      '<select id="inv-f-prac" aria-label="Practitioner"><option value="">All practitioners</option>' + state.practitioners.map(function (p) { return opt(p.id, p.name, f.practitionerId); }).join('') + '</select>' +
+      '<select id="inv-f-prac" aria-label="Practitioner">' + pracOptions(f.practitionerId) + '</select>' +
       '<button type="button" class="btn btn-xs inv-more-btn' + (state.moreFilters ? ' on' : '') + '" data-inv="more-filters" aria-expanded="' + (state.moreFilters ? 'true' : 'false') + '">More filters' + (n ? ' <span class="inv-count">' + n + '</span>' : '') + '</button>' +
       (anyFilter() ? '<button type="button" class="inv-clear-link" data-inv="clear-filters">Clear filters</button>' : '') +
       '</div>' +
@@ -896,6 +952,7 @@
     var id = e.target.id || '';
     var f = state.filters;
     if (id === 'inv-run-from' || id === 'inv-run-to') { runWords(); return; }
+    if (id === 'inv-fin-prac') { state.finPrac = e.target.value; loadFinalised(0).catch(function (x) { denied(document.getElementById('inv-fin-list'), x); }); return; }
     if (id === 'inv-f-prac') f.practitionerId = e.target.value;
     else if (id === 'inv-f-mmm') f.mmm = e.target.value;
     else if (id === 'inv-f-payerType') f.payerType = e.target.value;
@@ -2932,7 +2989,7 @@
   function lineById(id) { return ((state.detail && state.detail.lines) || []).find(function (l) { return l.id === id; }); }
   /* "← Back to INV-2098" on the calendar after a source link, straight back to
      the invoice (or the list) it was opened from. Gone once the calendar is left. */
-  var SECTION_LABEL = { attention: 'Needs attention', invoices: 'Invoices' };
+  var SECTION_LABEL = { attention: 'Needs attention', invoices: 'Invoices', finalised: 'Finalized hours' };
   var returnTimer = null;
   function dropReturnChip() {
     var c = document.getElementById('inv-return-chip');
@@ -2984,6 +3041,9 @@
           setDateFilter(btn.dataset.key, a1, b1); break;
         }
         case 'dfilter-clear': setDateFilter(btn.dataset.key, '', ''); break;
+        case 'fin-open': await openFinalised(id); break;
+        case 'fin-more': btn.disabled = true; await loadFinalised(finRows.length); break;
+        case 'fin-show': closeModal(); state.filters = Object.assign(blankFilters(), { practitionerId: btn.dataset.prac, sessionFrom: btn.dataset.from, sessionTo: btn.dataset.to }); go('invoices'); break;
         case 'more-filters': state.moreFilters = !state.moreFilters; redrawFilterBar(); break;
         case 'clear-filters': { var st = state.filters.status, so = state.filters.sort, di = state.filters.dir; state.filters = Object.assign(blankFilters(), { status: st, sort: so, dir: di }); redrawFilterBar(); loadInvoiceList(); break; }
         case 'goto-all': openListWith({}); break;

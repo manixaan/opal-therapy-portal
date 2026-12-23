@@ -811,6 +811,8 @@ describe('changed assets are cache-busted', () => {
       ['block-review.js', 8], ['block-review.css', 5],
       // 1: calendar-bill-icon is new — billing-status icon on billable tiles.
       ['calendar-bill-icon.js', 2], ['calendar-bill-icon.css', 1],
+      // 1: Calendar → Finalize — a therapist submits billable hours by client to the owner (migration 128).
+      ['calendar-finalise.js', 1], ['calendar-finalise.css', 1],
       // 1: right-click › Categorise, Outlook-style, with categories joining the legend (7 Dec 2026).
       ['calendar-categorise.js', 1], ['calendar-categorise.css', 1],
       // 2: Opa chat streams — answers arrive over /api/opa/chat/stream as
@@ -825,8 +827,9 @@ describe('changed assets are cache-busted', () => {
       // 5 (js): Complete invoicing counts non-face-to-face shares.
       // 87 (js) / 36 (css): "Invoicing starts from" line, split-screen fit, single red warning (7 Dec 2026 add-ons).
       // 88 (js) / 37 (css): Prepare selected period + list date filters. 89 / 38: instant calendar → invoice re-price, Completed animation (7 Dec 2026).
+      // 93 (js): Finalized hours section; the Practitioner filter fills once its list arrives.
       // 91 (js): merge of bulk actions/fast Finalise (90) with split-screen travel → Open invoice (9 Dec 2026).
-      ['invoicing.js', 92], ['invoicing.css', 39], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      ['invoicing.js', 93], ['invoicing.css', 39], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

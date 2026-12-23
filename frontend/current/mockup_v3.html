@@ -146,6 +146,7 @@
 <link rel="stylesheet" href="/sync-settings.css?v=3" />
 <link rel="stylesheet" href="/block-review.css?v=5" />
 <link rel="stylesheet" href="/calendar-bill-icon.css?v=1" />
+<link rel="stylesheet" href="/calendar-finalise.css?v=1" />
 <link rel="stylesheet" href="/calendar-categorise.css?v=1" />
 <link rel="stylesheet" href="/booking-route.css?v=7" />
 <link rel="stylesheet" href="/recurrence.css?v=2" />
@@ -167,7 +168,7 @@
 <script src="/docpreview.js?v=6" defer></script>
 <script src="/opa.js?v=4" defer></script>
 <script src="/finance.js?v=1" defer></script>
-<script src="/invoicing.js?v=92" defer></script>
+<script src="/invoicing.js?v=93" defer></script>
 <script src="/travel-adjust.js?v=1" defer></script>
 <script src="/timesheets.js?v=6" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
@@ -242,6 +243,8 @@
 <script src="/block-review.js?v=8" defer></script>
 <!-- Billing-status icon on billable calendar tiles (grey / orange / green). -->
 <script src="/calendar-bill-icon.js?v=2" defer></script>
+<!-- Calendar → Finalize: a therapist submits their billable hours by client to the owner. -->
+<script src="/calendar-finalise.js?v=1" defer></script>
 <script src="/calendar-categorise.js?v=1" defer></script>
 <!-- My Profile: leave, CPD, professional-development documents, credentials,
      work schedule and notification preferences. Deferred, so it runs after
@@ -2445,6 +2448,7 @@ window.opIcon = function (name, size) {
     white-space: nowrap;
     transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
   }
+  .cal-legend-btn[hidden] { display: none; }   /* Finalize / Invoice now, for accounts without them */
   .cal-legend-btn:hover { background: var(--panel-sunk); border-color: var(--border); color: var(--ink); }
   .cal-legend-popover {
     position: absolute; right: 0; top: calc(100% + 8px);
@@ -5291,6 +5295,8 @@ window.opIcon = function (name, size) {
          View-tabs (Day / Work week / Week / Month) dispatch through
          setCalendarMode(). Today + arrows fire gotoPrev/Next/Today which are
          mode-aware (week-step in week-style modes, month-step in month). -->
+    <!-- Finished weeks not finalized yet (calendar-finalise.js). -->
+    <div class="cal-fin-warn" id="cal-finalise-warn" role="alert" hidden></div>
     <div class="cal-topbar">
       <button class="btn-cal-sidebar" id="btn-cal-sidebar" onclick="toggleCalSidebar()" aria-label="Toggle calendar sidebar" title="Calendars &amp; mini month">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
@@ -5318,6 +5324,12 @@ window.opIcon = function (name, size) {
       <span class="week-label" id="week-label" data-help="cal-week-label">11–17 May, 2026</span>
 
       <div class="spacer"></div>
+
+      <!-- Finalize — shown by calendar-finalise.js to accounts holding finalise_own_sessions. -->
+      <button type="button" class="cal-legend-btn" id="cal-finalise" data-fin="open" hidden title="Check your billable hours and submit them to the practice owner">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+        Finalize
+      </button>
 
       <!-- Invoice now — shortcut to the Invoicing tab; calendar-bill-icon.js
            shows it only when the Invoicing tab itself is allowed (manage_billing). -->
