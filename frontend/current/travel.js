@@ -848,7 +848,7 @@ function showTravelLegMenu(x, y, seg) {
   const r = menu.getBoundingClientRect ? menu.getBoundingClientRect() : null;
   if (r && r.right > window.innerWidth) menu.style.left = (x - r.width) + 'px';
   if (r && r.bottom > window.innerHeight) menu.style.top = (y - r.height) + 'px';
-  setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }), 0);
+  // The shell's calContextMenuDismiss closes this menu on an outside click.
 }
 
 /* Save where a desk block happens. mode: 'home' | 'here' | null (automatic). */

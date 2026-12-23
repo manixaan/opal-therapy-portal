@@ -755,7 +755,7 @@ describe('changed assets are cache-busted', () => {
       // 80: the no-time note shrinks to "!" where it would cover a short tile's words;
       // a gap filled by other events says "no free slot".
       // 83: a trip home that does not fit says "No time to go home · needs N min" and a click goes direct.
-      ['travel.js', 91],
+      ['travel.js', 92],
       // 1: traffic alerts — a re-priced drive running into a client session.
       ['travel-alerts.js', 1], ['travel-alerts.css', 2],
       // 1: booking-route.js/.css are new — client location selector, the
@@ -814,7 +814,8 @@ describe('changed assets are cache-busted', () => {
       // 1: Calendar → Finalize — a therapist submits billable hours by client to the owner (migration 128).
       ['calendar-finalise.js', 1], ['calendar-finalise.css', 1],
       // 1: right-click › Categorise, Outlook-style, with categories joining the legend (7 Dec 2026).
-      ['calendar-categorise.js', 1], ['calendar-categorise.css', 1],
+      // 2: the list stays attached to its menu, and an outside click only closes them (23 Dec 2026).
+      ['calendar-categorise.js', 2], ['calendar-categorise.css', 2],
       // 2: Opa chat streams — answers arrive over /api/opa/chat/stream as
       // SSE deltas rendered incrementally, with the JSON route kept as the
       // fallback. Stale JS here would post to the old route and lose the

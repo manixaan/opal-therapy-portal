@@ -1,6 +1,7 @@
 /* Right-click › Categorise (owner, 7 Dec 2026): the Outlook-style category list. */
 .ccat-item { position: relative; }
 .ccat-item .ccat-chev { margin-left: auto; padding-left: 16px; color: var(--muted); font-size: 15px; }
+.ccat-item[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-deep); }
 .ccat-item.ccat-off { opacity: .5; cursor: default; }
 .ccat-menu {
   position: fixed; z-index: 10000; width: 280px; max-width: calc(100vw - 16px); max-height: min(520px, calc(100vh - 16px));
