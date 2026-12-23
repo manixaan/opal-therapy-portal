@@ -8,6 +8,10 @@
  * category made here is kept in the user's settings (calendarCustomCategories)
  * and appears in the legend straight away, where its colour can be changed.
  *
+ * The list is a side submenu of the right-click menu: clicking Categorise
+ * keeps the menu there, and the shell closes the two together (outside click,
+ * Escape, calendar scroll: calContextMenuDismiss in mockup_v3.html).
+ *
  * Categories only colour the calendar: the booking type — and so billing —
  * never changes. Relies on the shell's legend helpers (legendEntries,
  * OUTLOOK_PRESET_COLOURS, recolourOutlookEvents, renderCalLegend).
@@ -55,12 +59,22 @@
   function menuItem(s, id) {
     if (!s) return '';
     var ok = !!s.dbId;
-    return '<div class="cal-ctx-menu-item ccat-item' + (ok ? '' : ' ccat-off') + '" data-ccat-open="' + esc(id) + '"' +
+    return '<div class="cal-ctx-menu-item ccat-item' + (ok ? '' : ' ccat-off') + '" data-ccat-open="' + esc(id) + '" aria-haspopup="menu" aria-expanded="false"' +
       (ok ? '' : ' aria-disabled="true" title="This event is not saved in the portal yet, so it cannot take a category"') + '>' +
       '<span class="ctx-icon">' + TAG_ICON + '</span> Categorise<span class="ccat-chev" aria-hidden="true">›</span></div>';
   }
 
-  function close() { var m = document.getElementById(MENU_ID); if (m) m.remove(); }
+  var leaving = null; // set while the pointer is passing over another item of the menu
+  function stay() { clearTimeout(leaving); leaving = null; }
+  function expanded(on) {
+    var o = document.querySelector('#cal-ctx-menu-active [data-ccat-open]');
+    if (o) o.setAttribute('aria-expanded', String(on));
+  }
+  function close() {
+    stay();
+    var m = document.getElementById(MENU_ID);
+    if (m) { m.remove(); expanded(false); }
+  }
 
   function render(menu, id) {
     var s = sessions()[id]; if (!s) return close();
@@ -105,11 +119,12 @@
     render(menu, id);
     var r = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { right: 200, top: 200, left: 200 };
     var w = menu.offsetWidth, h = menu.offsetHeight;
-    var left = r.right + 4, top = r.top - 8;
-    if (left + w > window.innerWidth - 8) left = Math.max(8, r.left - w - 4);
+    var left = r.right + 1, top = r.top - 8;   // against the menu's edge
+    if (left + w > window.innerWidth - 8) left = Math.max(8, r.left - w - 1);
     if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - h - 8);
     menu.style.left = left + 'px';
     menu.style.top = top + 'px';
+    expanded(true);
     var q = document.getElementById('ccat-q'); if (q) q.focus({ preventScroll: true });
   }
 
@@ -161,12 +176,11 @@
       var id = opener.getAttribute('data-ccat-open');
       var m0 = document.getElementById(MENU_ID);
       if (!(m0 && m0.__id === id)) open(id, opener);   // already open from hovering: keep it
-      if (typeof window.closeCalContextMenu === 'function') window.closeCalContextMenu();
-      return;
+      return;                                          // and the menu it hangs off stays too
     }
     var menu = document.getElementById(MENU_ID);
     if (!menu) return;
-    if (!menu.contains(t)) { close(); return; }
+    if (!menu.contains(t)) { if (!t.closest('#cal-ctx-menu-active')) close(); return; }   // the menu's own items close both
     e.stopPropagation();
     var id2 = menu.__id, s = sessions()[id2];
     var row = t.closest('[data-ccat-name]');
@@ -199,14 +213,18 @@
   document.addEventListener('mouseover', function (e) {
     var opener = e.target.closest && e.target.closest('[data-ccat-open]');
     if (!opener || opener.classList.contains('ccat-off')) return;
+    stay();
     var m = document.getElementById(MENU_ID);
     if (m && m.__id === opener.getAttribute('data-ccat-open')) return;
     open(opener.getAttribute('data-ccat-open'), opener);
   });
   document.addEventListener('mouseover', function (e) {
-    // Moving onto another item of the right-click menu closes the list.
-    var item = e.target.closest && e.target.closest('#cal-ctx-menu-active .cal-ctx-menu-item');
-    if (item && !item.hasAttribute('data-ccat-open')) close();
+    // Resting on another item of the right-click menu closes the list. Crossing
+    // one on the way into the list does not.
+    if (!document.getElementById(MENU_ID) || !e.target.closest) return;
+    if (e.target.closest('#' + MENU_ID)) { stay(); return; }
+    var item = e.target.closest('#cal-ctx-menu-active .cal-ctx-menu-item');
+    if (item && !item.hasAttribute('data-ccat-open') && !leaving) leaving = setTimeout(close, 300);
   });
 
   document.addEventListener('input', function (e) {

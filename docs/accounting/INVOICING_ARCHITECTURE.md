@@ -72,6 +72,24 @@ period become separate dated lines on one invoice. Different payers never
 share an invoice. A draft that was waiting for a payer takes the payer's key
 once the profile is fixed.
 
+## Finalized hours (`billing/finalisation.js`, migration 128)
+
+A therapist (`finalise_own_sessions`) checks their own calendar for a date range and submits
+the billable hours by client: Calendar → Finalize → Invoicing → **Finalized hours**. It is a
+record for the owner to invoice from; it never creates, changes, gates or sends an invoice.
+
+- **What is billable** is `previewPlan`'s answer, so it matches invoicing. Sessions held only by a
+  detail the owner fixes (zone, rate, payer) count; ones the therapist must fix are listed as not ready.
+- **A round holds only differences** from the newest submitted item per event + client + kind:
+  NEW, CHANGED (length or date) or REMOVED. `seconds − previous_seconds` summed over all rounds is
+  the current total. Items are append-only.
+- **Already invoiced:** work on an invoice that has gone out is left out when it matches, and
+  marked `already_invoiced` (a correction, outside the hours to invoice) when it does not.
+- **Submit** needs the review's token; a calendar changed since is refused and reviewed again.
+- **Warning:** finished Monday–Sunday weeks with work to finalise, no earlier than
+  `billing_settings.finalisation_warns_from` (the week the migration ran). It does not block anything.
+- Travel is not included.
+
 ## Session calculation
 
 `quantity = actual minutes ÷ 60` (4 dp, no invented rounding).

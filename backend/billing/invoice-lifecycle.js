@@ -152,7 +152,8 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
     }
     if (clauses.length) where.push(`(${clauses.join(' OR ')})`);
   }
-  if (f.practitionerId) add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.practitioner_user_id = ?::uuid)`, f.practitionerId);
+  if (f.practitionerId) add(`EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.practitioner_user_id = ?::uuid
+      AND (l.line_status = 'ACTIVE' OR i.status = 'VOID'))`, f.practitionerId);
   if (f.clientId) add('i.client_id = ?', f.clientId);
   // The invoice(s) carrying a calendar event (the split screen's calendar click, 4 Dec 2026).
   if (f.eventId) {

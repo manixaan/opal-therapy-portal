@@ -146,7 +146,8 @@
 <link rel="stylesheet" href="/sync-settings.css?v=3" />
 <link rel="stylesheet" href="/block-review.css?v=5" />
 <link rel="stylesheet" href="/calendar-bill-icon.css?v=1" />
-<link rel="stylesheet" href="/calendar-categorise.css?v=1" />
+<link rel="stylesheet" href="/calendar-finalise.css?v=1" />
+<link rel="stylesheet" href="/calendar-categorise.css?v=2" />
 <link rel="stylesheet" href="/booking-route.css?v=7" />
 <link rel="stylesheet" href="/recurrence.css?v=2" />
 <link rel="stylesheet" href="/nf2f.css?v=5" />
@@ -167,7 +168,7 @@
 <script src="/docpreview.js?v=6" defer></script>
 <script src="/opa.js?v=4" defer></script>
 <script src="/finance.js?v=1" defer></script>
-<script src="/invoicing.js?v=92" defer></script>
+<script src="/invoicing.js?v=93" defer></script>
 <script src="/travel-adjust.js?v=1" defer></script>
 <script src="/timesheets.js?v=6" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
@@ -214,7 +215,7 @@
      store and computeDayTravelSegments(), the calendar leg overlays and the
      travel details panel. Deferred and loaded ahead of profile.js and
      reports.js, both of which reach into it. -->
-<script src="/travel.js?v=91" defer></script>
+<script src="/travel.js?v=92" defer></script>
 <!-- Traffic alerts: a re-priced drive that now runs into a client session —
      point at it, offer Make room, Acknowledge or Ignore (today and tomorrow). -->
 <script src="/travel-alerts.js?v=1" defer></script>
@@ -242,7 +243,9 @@
 <script src="/block-review.js?v=8" defer></script>
 <!-- Billing-status icon on billable calendar tiles (grey / orange / green). -->
 <script src="/calendar-bill-icon.js?v=2" defer></script>
-<script src="/calendar-categorise.js?v=1" defer></script>
+<!-- Calendar → Finalize: a therapist submits their billable hours by client to the owner. -->
+<script src="/calendar-finalise.js?v=1" defer></script>
+<script src="/calendar-categorise.js?v=2" defer></script>
 <!-- My Profile: leave, CPD, professional-development documents, credentials,
      work schedule and notification preferences. Deferred, so it runs after
      the shell's inline scripts and keeps the same globals they expect. -->
@@ -2445,6 +2448,7 @@ window.opIcon = function (name, size) {
     white-space: nowrap;
     transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
   }
+  .cal-legend-btn[hidden] { display: none; }   /* Finalize / Invoice now, for accounts without them */
   .cal-legend-btn:hover { background: var(--panel-sunk); border-color: var(--border); color: var(--ink); }
   .cal-legend-popover {
     position: absolute; right: 0; top: calc(100% + 8px);
@@ -5291,6 +5295,8 @@ window.opIcon = function (name, size) {
          View-tabs (Day / Work week / Week / Month) dispatch through
          setCalendarMode(). Today + arrows fire gotoPrev/Next/Today which are
          mode-aware (week-step in week-style modes, month-step in month). -->
+    <!-- Finished weeks not finalized yet (calendar-finalise.js). -->
+    <div class="cal-fin-warn" id="cal-finalise-warn" role="alert" hidden></div>
     <div class="cal-topbar">
       <button class="btn-cal-sidebar" id="btn-cal-sidebar" onclick="toggleCalSidebar()" aria-label="Toggle calendar sidebar" title="Calendars &amp; mini month">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
@@ -5318,6 +5324,12 @@ window.opIcon = function (name, size) {
       <span class="week-label" id="week-label" data-help="cal-week-label">11–17 May, 2026</span>
 
       <div class="spacer"></div>
+
+      <!-- Finalize — shown by calendar-finalise.js to accounts holding finalise_own_sessions. -->
+      <button type="button" class="cal-legend-btn" id="cal-finalise" data-fin="open" hidden title="Check your billable hours and submit them to the practice owner">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+        Finalize
+      </button>
 
       <!-- Invoice now — shortcut to the Invoicing tab; calendar-bill-icon.js
            shows it only when the Invoicing tab itself is allowed (manage_billing). -->
@@ -5662,11 +5674,6 @@ window.opIcon = function (name, size) {
   .rh-tab[disabled]:hover { color: var(--muted); }
   .rh-panel { display: none; }
   .rh-panel.active { display: block; }
-  .rh-soon {
-    display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
-    text-transform: uppercase; background: #f2eee6; color: var(--ink-soft);
-    border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; margin-left: 8px;
-  }
   .rh-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; font-size: 12.5px; }
   .rh-step .step { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-weight: 500; }
   .rh-step .arrow { color: var(--muted); }
@@ -5714,9 +5721,8 @@ window.opIcon = function (name, size) {
 
   <div class="rh-tabs" role="tablist">
     <button class="rh-tab active" role="tab" data-rh="shared" onclick="rhSwitch('shared')">Hub</button>
-    <!-- Therapy Store PARKED as "Coming soon" (2026-08-09, Antony's decision):
-         UI-only parking — the panel markup and all store/purchase JS stay intact. -->
-    <button class="rh-tab" role="tab" data-rh="store" disabled aria-disabled="true" title="Therapy Store is coming soon">Therapy Store &amp; Purchase Requests<span class="rh-soon">Coming soon</span></button>
+    <!-- The Therapy Store has no tab for now (23 Dec 2026). Its panel below and
+         all store/purchase JS stay intact; rhSwitch still refuses 'store'. -->
   </div>
 
   <!-- ── Resource Hub R2 (rendered by /resourcehub.js into #rh2-root) ── -->
@@ -8777,8 +8783,8 @@ window.resTagsLoaded = false;
 function rhIsOwner() { return !!(window.APP_USER && window.APP_USER.role === 'owner'); }
 
 function rhSwitch(area) {
-  // Therapy Store parked as "Coming soon" (2026-08-09): quietly refuse to
-  // switch to the store panel even if called programmatically. UI parking
+  // Therapy Store parked (2026-08-09), its tab removed 23 Dec 2026: quietly
+  // refuse to switch to the store panel even if called programmatically. UI parking
   // only — the panel markup and store/purchase JS remain intact.
   if (area === 'store') return;
   document.querySelectorAll('.rh-tab').forEach(function (b) { b.classList.toggle('active', b.dataset.rh === area); });
@@ -11958,7 +11964,8 @@ let dragState = {
        shows a ghost block that grows as you drag down; releasing opens
        the event creation popup.
    • Pointer released without meaningful movement (plain click) →
-       opens the quick-add modal pre-filled with the clicked time.
+       opens the booking panel pre-filled with the clicked time. With a
+       proposal already open it cancels that proposal instead (23 Dec 2026).
 
    This replaces the old onclick="handleCalendarSlotClick()" approach
    which had no way to distinguish a click from a drag.
@@ -11994,6 +12001,17 @@ function calMinutesToY(minutesOfDay) {
    and resizing appointments. Smart Booking's proposed start is exact. */
 function calSnapMin(minutes) {
   return Math.round(minutes / SLOT_SNAP_MIN) * SLOT_SNAP_MIN;
+}
+
+/* The last plain click the grid acted on. The second click of a double-click
+   lands in the same place moments later and must not undo what the first did:
+   close the panel it opened, or open a new proposal where it cancelled one. */
+let _calLastSlotClick = null; // { t, x, y }
+const CAL_DBLCLICK_MS = 500;
+function _calIsDoubleClickTail(e) {
+  const c = _calLastSlotClick;
+  return !!c && e.timeStamp - c.t < CAL_DBLCLICK_MS &&
+    Math.abs(e.clientX - c.x) <= DRAG_THRESHOLD && Math.abs(e.clientY - c.y) <= DRAG_THRESHOLD;
 }
 
 let _calDragPending = null; // { col, day, startY, startMinutes (click, 15-min floor), dragAnchorMinutes (drag, 5-min snap), pointerId }
@@ -12063,16 +12081,20 @@ function _calColPointerUp(e) {
     // Finish drag — open Smart Booking panel
     handleDragEnd(e);
   } else {
-    // Plain click — open Smart Booking panel with pre-filled time. With the
-    // panel already open it is a re-pick: keep the form (client, address,
-    // notes). Passed explicitly so the open hooks see it too (10 Oct 2026).
+    if (_calIsDoubleClickTail(e)) return;
+    _calLastSlotClick = { t: e.timeStamp, x: e.clientX, y: e.clientY };
+    // With a proposal open, a click outside it cancels it and nothing else.
+    // To change the time: drag the proposed block, drag a new range, or edit
+    // the panel.
+    if (_bspOpen) { closeBookingPanel(true); return; }
+    // Plain click — open Smart Booking panel with pre-filled time.
     const startH = Math.floor(pending.startMinutes / 60);
     const startM = pending.startMinutes % 60;
     // An hour by default, but never past the end of the day (same-day rule, C-08).
     const endMin = Math.min(pending.startMinutes + 60, 24 * 60 - 1);
     const date = (typeof DAY_DATES !== 'undefined' && DAY_DATES) ? DAY_DATES[pending.day] : null;
     if (typeof openBookingPanel === 'function') {
-      openBookingPanel({ day: pending.day, date, startH, startM, endH: Math.floor(endMin / 60), endM: endMin % 60, keepState: _bspOpen });
+      openBookingPanel({ day: pending.day, date, startH, startM, endH: Math.floor(endMin / 60), endM: endMin % 60 });
     }
   }
 }
@@ -12087,6 +12109,11 @@ function initCalColInteractions() {
     // browser's (22 Nov 2026). Tiles and travel legs have their own menus and
     // stop the event before it reaches here.
     col.addEventListener('contextmenu', _calColContextMenu);
+  });
+  // The hour gutter and the empty all-day row are calendar too: a click there
+  // cancels an open proposal. Their own contents keep their own clicks.
+  document.getElementById('cal-grid')?.addEventListener('click', e => {
+    if (_bspOpen && e.target.matches('.time-col, .time-col *, .allday-gutter, .allday-cell')) closeBookingPanel(true);
   });
 }
 
@@ -12130,7 +12157,6 @@ function _calColContextMenu(e) {
   const r = menu.getBoundingClientRect();
   if (r.right  > window.innerWidth)  menu.style.left = (e.clientX - r.width)  + 'px';
   if (r.bottom > window.innerHeight) menu.style.top  = (e.clientY - r.height) + 'px';
-  setTimeout(() => document.addEventListener('click', closeCalContextMenu, { once: true }), 0);
 }
 
 // Also keep handleCalendarSlotClick as a no-op stub in case anything still calls it
@@ -15408,28 +15434,53 @@ function showCalContextMenu(x, y, id) {
   const r = menu.getBoundingClientRect();
   if (r.right  > window.innerWidth)  menu.style.left = (x - r.width)  + 'px';
   if (r.bottom > window.innerHeight) menu.style.top  = (y - r.height) + 'px';
-
-  // Dismiss on any outside click
-  setTimeout(() => document.addEventListener('click', closeCalContextMenu, { once: true }), 0);
 }
 
+/* Closes the menu and its Categorise list: they are one menu, and go together. */
 function closeCalContextMenu() {
+  if (window.CalCategorise) CalCategorise.close();
   const m = document.getElementById('cal-ctx-menu-active');
   if (m) m.remove();
 }
 /* The tile and travel-leg menus (both #cal-ctx-menu-active) close on
    Escape — which then does nothing else — and when the grid or the page
-   scrolls or resizes, so a menu never floats detached from its tile (IA-08). */
+   scrolls or resizes, so a menu never floats detached from its tile (IA-08).
+   A click outside closes the menu and does nothing else (23 Dec 2026): the
+   whole press, release and click is taken here, on window in the capture
+   phase, before any tile, travel leg or empty slot can act on it. */
 (function calContextMenuDismiss() {
   const open = () => document.getElementById('cal-ctx-menu-active');
+  const inside = (t) => !!(t && t.closest && t.closest('#cal-ctx-menu-active, #cal-cat-menu'));
+  let dismissing = false; // from the outside press until its click has been taken
+  const take = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  window.addEventListener('pointerdown', (e) => {
+    dismissing = false;
+    // A right-click is not a dismissal: its own menu replaces this one.
+    if (!open() || inside(e.target) || e.button !== 0) return;
+    closeCalContextMenu();
+    dismissing = true;
+    // On the empty grid, the second click of a double-click is still this gesture.
+    _calLastSlotClick = { t: e.timeStamp, x: e.clientX, y: e.clientY };
+    take(e);
+  }, true);
+  ['mousedown', 'pointerup', 'mouseup'].forEach(type =>
+    window.addEventListener(type, (e) => { if (dismissing) take(e); }, true));
+  window.addEventListener('pointercancel', () => { dismissing = false; }, true);
+  window.addEventListener('click', (e) => {
+    // detail 0 is a keyboard or scripted click, never the end of this press.
+    if (dismissing && e.detail) { dismissing = false; take(e); return; }
+    if (open() && !inside(e.target)) closeCalContextMenu();
+  }, true);
+  window.addEventListener('contextmenu', (e) => {
+    if (open() && !inside(e.target)) closeCalContextMenu();
+  }, true);
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !open()) return;
     e.preventDefault(); e.stopImmediatePropagation();
     closeCalContextMenu();
   }, true);
   document.addEventListener('scroll', (e) => {
-    const m = open();
-    if (m && !(e.target && e.target.nodeType === 1 && m.contains(e.target))) closeCalContextMenu();
+    if (open() && !inside(e.target)) closeCalContextMenu();
   }, { capture: true, passive: true });
   window.addEventListener('resize', () => { if (open()) closeCalContextMenu(); }, { passive: true });
 })();
@@ -23915,8 +23966,8 @@ window.showQuickAdd = function(...args) {
 }
 #booking-panel-backdrop.open { opacity: 1; pointer-events: auto; transition: opacity var(--t-panel) var(--ease-out); }
 /* While the panel is open the week grid stays live above the backdrop, so a
-   click or drag on the calendar picks a new time instead of hitting the
-   backdrop (which closed the panel and wiped the preview — 30 Sep 2026). */
+   drag on the calendar picks a new time and the proposed block can be moved
+   (30 Sep 2026). A plain click outside the block cancels the proposal. */
 body.bsp-open #cal-grid { position: relative; z-index: 1091; }
 /* A tile dragged on that live grid can raise the "can't move" review; it must
    sit above the raised grid and the panel, or it opens hidden and the tile is
@@ -25078,7 +25129,7 @@ function _bspApplyTimingPrefill(opts) {
       // A grid pick draws its preview in the same frame the panel opens —
       // a timer here left the calendar with no proposed block for a frame.
       if (opts.fromDrag) _bspApplyTimingPrefill(opts);
-      else setTimeout(() => _bspApplyTimingPrefill(opts), 20);
+      else setTimeout(() => { if (_bspOpen) _bspApplyTimingPrefill(opts); }, 20); // closed meanwhile: draw nothing
     } else if (!(opts && opts.keepState)) {
       // No slot clicked — a fresh form: 9:00, an hour, no day picked. The
       // last booking's day and time are not remembered.

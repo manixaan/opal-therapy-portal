@@ -187,13 +187,16 @@ router.delete('/api/invoicing/travel-day', safe(async (req, res) => {
     run: Gen.runInvoicing, tz: await tz(req) }));
 }));
 
+/** Everyone who treats here, plus anyone whose work is on an invoice or was finalised (they may have left since). */
 async function practitionersFor(org) {
   const { rows } = await pool.query(
     `SELECT u.id, COALESCE(tp.display_name, u.name, u.email) AS name
        FROM users u LEFT JOIN therapist_profiles tp ON tp.user_id = u.id
-      WHERE u.organisation_id = $1 AND COALESCE(u.is_active, TRUE)
-        AND (u.is_treating_therapist OR tp.id IS NOT NULL OR u.role IN ('owner','therapist'))
-      ORDER BY 2`, [org]);
+      WHERE u.organisation_id = $1
+        AND ((COALESCE(u.is_active, TRUE) AND (u.is_treating_therapist OR tp.id IS NOT NULL OR u.role IN ('owner','therapist')))
+          OR u.id IN (SELECT l.practitioner_user_id FROM invoice_lines l WHERE l.organisation_id = $1)
+          OR u.id IN (SELECT f.practitioner_user_id FROM billing_finalisations f WHERE f.organisation_id = $1))
+      ORDER BY 2, 1`, [org]);
   return rows;
 }
 
