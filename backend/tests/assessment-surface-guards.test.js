@@ -733,7 +733,8 @@ describe('changed assets are cache-busted', () => {
       ['profile.js', 13],
       // 1: reports.js is new — the Daily & Weekly Snapshot domain lifted out
       // of the shell. Same reason as profile.js: a first pin is still a pin.
-      ['reports.js', 16],
+      // 17: cancelled sessions off the day bar and Start, labelled on the timeline; Not billed squares.
+      ['reports.js', 17],
       // 3: the travel panel shows full addresses, edits the client's location
       // on the appointment, and takes a one-off start/finish address for the day.
       // 15: the superseded leg is hidden as soon as the panel opens; a placeholder

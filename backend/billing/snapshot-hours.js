@@ -46,8 +46,13 @@ const hours = e4 => M.qtyDisplay(e4);
 const blockMinutes = b => Math.max(0, Math.round((new Date(b.end_time) - new Date(b.start_time)) / 60000)) || 0;
 const r2 = n => Math.round(n * 100) / 100;
 
+// absentMin: the part of cancelledMin the calendar still shows as booked (did not attend,
+// or marked cancelled on the billing row only). chargedCancelledMin: the part of work /
+// booked / held that is a session cancelled on the calendar, so not in its booked time.
+// Both only square the snapshot's "Not billed"; nothing billed reads them.
+const offCalendar = ev => String(ev.status || '').toLowerCase() === 'cancelled';
 function emptyDay() {
-  return { workMin: 0, travelMin: 0, cancelledMin: 0, cancelledCount: 0, dnaCount: 0, issueCount: 0, heldShares: 0, heldMin: 0, bookedMin: 0, untimedBlocks: 0, unpricedLegs: 0 };
+  return { workMin: 0, travelMin: 0, cancelledMin: 0, absentMin: 0, chargedCancelledMin: 0, cancelledCount: 0, dnaCount: 0, issueCount: 0, heldShares: 0, heldMin: 0, bookedMin: 0, untimedBlocks: 0, unpricedLegs: 0 };
 }
 function bucket() { return { count: 0, minutes: 0, items: [] }; }
 function add(b, minutes, item) { b.count++; b.minutes = r2(b.minutes + (minutes || 0)); if (item && b.items.length < 50) b.items.push(item); }
@@ -76,6 +81,7 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
         if (s.res.telehealth) counts.telehealth++;
         if (s.res.cancellation) counts.chargedCancellations++;
         d.workMin = r2(d.workMin + mins(line.quantityE4));
+        if (offCalendar(s.ev)) d.chargedCancelledMin = r2(d.chargedCancelledMin + mins(line.quantityE4));
       } else if (line.component === 'TRAVEL_LABOUR') {
         e4.travel += line.quantityE4; counts.travelLines++;
         travelLineMinutes += Number(line.durationMinutes) || 0;
@@ -116,10 +122,10 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
     if (!mine(ev.user_id)) continue;
     const m = blockMinutes(ev);
     const item = { eventId: ev.id, date: ev.local_date, title: ev.title || null, clientName: ev.client_name || null, minutes: m };
-    if (reason === 'not_yet_delivered') { add(booked.sessions, m, item); const d = dayOf(ev.local_date); d.bookedMin = r2(d.bookedMin + m); }
+    if (reason === 'not_yet_delivered') { add(booked.sessions, m, item); const d = dayOf(ev.local_date); d.bookedMin = r2(d.bookedMin + m); if (offCalendar(ev)) d.chargedCancelledMin = r2(d.chargedCancelledMin + m); }
     else if (reason === 'awaiting_completion') add(notCounted.awaitingCompletion, m, item);
-    else if (reason === 'did_not_attend') { add(notCounted.didNotAttend, m, item); const d = dayOf(ev.local_date); d.cancelledMin += m; d.cancelledCount++; d.dnaCount++; }
-    else if (reason === 'cancelled') { add(notCounted.cancelled, m, item); const d = dayOf(ev.local_date); d.cancelledMin += m; d.cancelledCount++; }
+    else if (reason === 'did_not_attend') { add(notCounted.didNotAttend, m, item); const d = dayOf(ev.local_date); d.cancelledMin += m; d.cancelledCount++; d.dnaCount++; if (!offCalendar(ev)) d.absentMin += m; }
+    else if (reason === 'cancelled') { add(notCounted.cancelled, m, item); const d = dayOf(ev.local_date); d.cancelledMin += m; d.cancelledCount++; if (!offCalendar(ev)) d.absentMin += m; }
     else if (reason !== 'deleted') add(notCounted.notBillable, m, { ...item, reason });
   }
   for (const { block, group } of plan.notYet || []) {
@@ -150,6 +156,7 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
     add(notCounted.billingIssue, s.res.minutes || blockMinutes(s.ev), { eventId: s.ev.id, date: s.ev.local_date, clientName: s.ev.client_name || null,
       minutes: s.res.minutes || blockMinutes(s.ev), reasons: [...(issueTypesByEvent.get(s.ev.id) || [])] });
     const d = dayOf(s.ev.local_date); d.issueCount++; d.heldMin = r2(d.heldMin + (s.res.minutes || blockMinutes(s.ev)));
+    if (offCalendar(s.ev)) d.chargedCancelledMin = r2(d.chargedCancelledMin + (s.res.minutes || blockMinutes(s.ev)));
   }
   for (const n of plan.nf2f) {
     if (!mine(n.block.user_id) || !n.blocked) continue;

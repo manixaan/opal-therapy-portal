@@ -336,8 +336,11 @@ function _rptApplyHours(metrics, dateStr) {
   metrics.billableMin = metrics.workMin + metrics.clientTravelMin;
   // Booked calendar time (cancelled already left out) that is neither billed work,
   // still to come, nor held by a billing detail. Travel is not booked time, so it
-  // never comes off this figure.
-  metrics.nonBillableMin = h ? Math.max(0, Math.round(metrics.totalMin - metrics.workMin - metrics.bookedAheadMin - metrics.heldMin)) : 0;
+  // never comes off this figure. A charged cancellation is in work / to come / held
+  // but not in booked time, so it is added back; a did-not-attend is still booked on
+  // the calendar and already shown under Cancellations, so it comes off.
+  metrics.nonBillableMin = h ? Math.max(0, Math.round(metrics.totalMin - metrics.workMin - metrics.bookedAheadMin - metrics.heldMin
+    + (h.chargedCancelledMin || 0) - (h.absentMin || 0))) : 0;
   metrics.billingNotes = h ? { issues: h.issueCount || 0, shares: h.heldShares || 0, untimed: h.untimedBlocks || 0, unpriced: h.unpricedLegs || 0, dna: h.dnaCount || 0 } : null;
   return metrics;
 }
@@ -447,7 +450,8 @@ function _rptSessionsForDate(dateStr) {
       address:      e.address  || e.location || null,
       suburb:       null,
       categories:   cats,
-      cancelled:    e.status === 'cancelled',
+      cancelled:    String(e.status || '').toLowerCase() === 'cancelled',
+      cancelCharged: !!(e.custom_metadata && e.custom_metadata.cancellation && e.custom_metadata.cancellation.charge === true),
       source:       e.source || 'outlook',
       dbId:         e.id,
       booking:      (e.custom_metadata && e.custom_metadata.booking) || null,
@@ -1125,8 +1129,8 @@ function buildDailyReportHTML(date, role) {
 
   var html_prefix = _snapHTML; // Snapshot Day work section leads the report
   var clientSessions = sessions.filter(function(s) { return s.type !== 'travel' && s.type !== 'leave'; });
-  var first = clientSessions[0];
   var live  = clientSessions.filter(function(s) { return !s.cancelled; });
+  var first = live[0];
   var last  = live.reduce(function(a, s) {
     var e = (s.endH || s.startH) * 60 + (s.endM || 0);
     return !a || e > (a.endH || a.startH) * 60 + (a.endM || 0) ? s : a;
@@ -1167,8 +1171,9 @@ function buildDailyReportHTML(date, role) {
     var daySpan     = (gEndH - gStartH) * 60;
     html += '<div class="rpt-gantt-wrap">';
     html += '<div class="rpt-gantt-strip">';
-    // session blocks
+    // session blocks — a cancelled session takes no time on the bar
     sessions.forEach(function(s) {
+      if (s.cancelled) return;
       var sMin = s.startH * 60 + (s.startM || 0);
       var eMin = (s.endH || s.startH) * 60 + (s.endM || 0);
       if (eMin <= sMin) eMin = sMin + 60;
@@ -1239,13 +1244,13 @@ function buildDailyReportHTML(date, role) {
     timeline.forEach(function(item) {
       if (item.kind === 'session') {
         var s = item.s;
-        var isBillable = RPT_BILLABLE_TYPES.has(s.type);
+        var isBillable = !s.cancelled && RPT_BILLABLE_TYPES.has(s.type);
         var loc = s.location || s.suburb || s.address || '';
         var fixIdx = _rptFixIndex('day:' + dateStr, s);
         var typeLabel = ({therapy:'Client Session',initial:'Initial Session',assessment:'Assessment',mdt:'MDT Meeting',outlook:'Outlook Event',admin:'Admin',leave:'Leave'})[s.type] || s.type;
         var startT2 = _rptFmtTime(s.startH, s.startM);
         var endT2   = _rptFmtTime(s.endH || s.startH, s.endM || 0);
-        html += '<div class="rpt-timeline-row">';
+        html += '<div class="rpt-timeline-row' + (s.cancelled ? ' cancelled' : '') + '">';
         html += '<div class="rpt-tl-time">' + startT2 + '<br><span class="rpt-tl-end">' + endT2 + '</span></div>';
         html += '<div class="rpt-tl-dot ' + (isBillable ? 'billable' : 'nonbillable') + '"></div>';
         html += '<div class="rpt-tl-body"><div class="rpt-tl-title">' + (s.patient || s.title || typeLabel) + '</div>';
@@ -1253,6 +1258,7 @@ function buildDailyReportHTML(date, role) {
         if (loc) html += ' · ' + loc;
         if (fixIdx >= 0) html += ' <button type="button" class="rpt-warn-chip rpt-fix-chip" onclick="rptFixStart(\'day:' + dateStr + '\', ' + fixIdx + ')" title="Add the address">No address · fix</button>';
         if (isBillable) html += ' <span class="rpt-badge billable">Billable</span>';
+        if (s.cancelled) html += ' <span class="rpt-badge cancelled">' + (s.cancelCharged ? 'Cancelled · charged' : 'Cancelled') + '</span>';
         html += '</div></div></div>';
       } else if (item.kind === 'travel') {
         var seg = item.seg;
