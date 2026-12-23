@@ -708,7 +708,7 @@ describe('changed assets are cache-busted', () => {
       // pin is still a pin.
       // 2: any file type on a row (PDF, Word, images, emails), quick view
       // through DocPreview / an in-page viewer, and email import.
-      ['waitlist.js', 2], ['waitlist.css', 2],
+      ['waitlist.js', 3], ['waitlist.css', 3],
       // 9: the Owner surface consolidated to Packages / Start Onboarding /
       // Track Onboarding, with the old tabs folded in. The CSS stays at 8 —
       // the consolidation reuses the existing ob-* styles unchanged.

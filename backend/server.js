@@ -1288,6 +1288,19 @@ require('./assist/warmup').start();
   setInterval(run, 24 * 60 * 60 * 1000).unref();
 }
 
+// ── Waitlist retention: removed rows/files purged daily — OFF unless
+// WAITLIST_PURGE_REMOVED_AFTER_DAYS is set (the period is the owner's call).
+{
+  const { purgeRemoved, purgeAfterDays } = require('./waitlist-routes');
+  const run = () => {
+    if (!purgeAfterDays()) return;
+    purgeRemoved().then((r) => { if (r.files || r.entries || r.failed) console.log(`🧹 Waitlist: purged ${r.entries} removed row(s), ${r.files} file(s); ${r.failed} kept for retry`); })
+      .catch((err) => { if (!/relation .* does not exist/i.test(err.message)) console.warn('Waitlist purge failed:', err.message); });
+  };
+  setTimeout(run, 25000).unref();
+  setInterval(run, 24 * 60 * 60 * 1000).unref();
+}
+
 // ── Opa push notifications (leave-now + evening notes owing) ───────────────
 // Inert unless PUSH_NOTIFICATIONS_ENABLED=true and APNS_* are set.
 require('./push/push-jobs').start();

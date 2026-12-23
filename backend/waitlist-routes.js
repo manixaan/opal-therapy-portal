@@ -44,7 +44,13 @@
  * the user explicitly selects it (?emails=<ids>). CSV and PDF carry a count
  * only. No public link, no third-party sharing.
  *
- * Soft states only: remove sets deleted_at; nothing is hard-deleted.
+ * Remove sets deleted_at. Removed rows and files are destroyed only by the
+ * retention purge, which is OFF unless WAITLIST_PURGE_REMOVED_AFTER_DAYS is set
+ * (the period is the owner's decision): see purgeRemoved().
+ *
+ * Import can keep the email file, or record it as a reference only (headers:
+ * sender, date, Message-ID; no subject, body or attachments stored). Reference
+ * import stores no content, so it works with attachments switched off.
  */
 
 const express = require('express');
@@ -508,6 +514,89 @@ function evidenceEnabled() {
     || process.env.WAITLIST_EMAIL_EVIDENCE_ENABLED === 'true';
 }
 
+/**
+ * Refuse files that carry ACTIVE content with no place in a waitlist: Office
+ * macros and PDF launch actions. This is a baseline, not a malware scanner —
+ * it cannot see compressed or obfuscated content. Returns a reason or null.
+ */
+function findActiveContent(format, bytes) {
+  if (!bytes || !bytes.length) return null;
+  if (['docx', 'xlsx'].includes(format)) {
+    // OOXML is a zip; member names are stored uncompressed.
+    if (bytes.includes(Buffer.from('vbaProject.bin', 'latin1'))) return 'contains Office macros';
+  }
+  if (['doc', 'xls', 'msg'].includes(format)) {
+    // OLE compound file: macro storages are named in UTF-16LE (Word, Excel,
+    // and Office files attached inside an Outlook .msg).
+    if (bytes.includes(Buffer.from('_VBA_PROJECT', 'utf16le'))) return 'contains Office macros';
+  }
+  if (format === 'pdf') {
+    if (/\/Launch\b/.test(bytes.toString('latin1'))) return 'contains a PDF launch action';
+  }
+  return null;
+}
+
+/** A file name that may be shown and stored: an email's subject often becomes
+ *  its file name, so one that trips the therapy screen is replaced. */
+function neutralEmailName(fileName, date) {
+  const name = cleanFileName(fileName);
+  if (name && !findRestrictedContent(name)) return name;
+  return `Referral email${date ? ' ' + date : ''}.eml`;
+}
+
+// ── Retention purge ──────────────────────────────────────────────────────────
+// Removed rows and files are kept until purged. The period is a policy
+// decision, so there is NO default: unset, empty or invalid means "never".
+
+function purgeAfterDays() {
+  const raw = process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS;
+  if (raw === undefined || String(raw).trim() === '') return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 3650 ? n : null;
+}
+
+/**
+ * Destroy what was removed more than `days` ago: each file's stored bytes
+ * FIRST, then its row (so a storage failure leaves a row to retry tomorrow,
+ * never an unreferenced object), then removed rows left with no files.
+ * Live rows and files are never touched. Returns counts; records one audit
+ * event when anything was purged.
+ */
+async function purgeRemoved({ days = purgeAfterDays(), logger = log } = {}) {
+  if (!days) return { enabled: false, files: 0, entries: 0, failed: 0 };
+  const { getBackend } = require('./storage');
+  const cutoff = `NOW() - ($1::int * INTERVAL '1 day')`;
+  const { rows: files } = await pool.query(
+    `SELECT v.id, v.storage_backend, v.storage_key
+       FROM waitlist_evidence v JOIN waitlist_entries e ON e.id = v.entry_id
+      WHERE v.deleted_at < ${cutoff} OR e.deleted_at < ${cutoff}
+      ORDER BY (v.source_evidence_id IS NULL), v.id`, [days]);
+  let purgedFiles = 0; let failed = 0;
+  for (const f of files) {
+    try {
+      if (f.storage_key && !['db', 'none'].includes(f.storage_backend)) {
+        await getBackend(f.storage_backend).remove({ storageKey: f.storage_key });
+      }
+      await pool.query('UPDATE waitlist_evidence SET source_evidence_id = NULL WHERE source_evidence_id = $1', [f.id]);
+      await pool.query('DELETE FROM waitlist_evidence WHERE id = $1', [f.id]);
+      purgedFiles += 1;
+    } catch (err) {
+      failed += 1;
+      logger.warn('waitlist purge: file kept for retry', { evidenceId: f.id, error: err.message });
+    }
+  }
+  const ent = await pool.query(
+    `DELETE FROM waitlist_entries e
+      WHERE e.deleted_at < ${cutoff}
+        AND NOT EXISTS (SELECT 1 FROM waitlist_evidence v WHERE v.entry_id = e.id)
+      RETURNING e.id`, [days]);
+  const result = { enabled: true, days, files: purgedFiles, entries: ent.rowCount, failed };
+  if (purgedFiles || ent.rowCount || failed) {
+    await db.logAuditEvent({ action: 'waitlist.purged', targetType: 'waitlist_entry', metadata: result }).catch(() => {});
+  }
+  return result;
+}
+
 // ── Shared wrappers ──────────────────────────────────────────────────────────
 
 const safe = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) => {
@@ -743,7 +832,7 @@ async function storeEmlChildren(req, entryId, emlId, bytes, room) {
   for (const a of extractEmlAttachments(bytes)) {
     if (stored >= room) { skipped += 1; continue; }
     const t = detectFormat(a.fileName, a.bytes);
-    if (t.error || a.bytes.length > MAX_EVIDENCE_BYTES) { skipped += 1; continue; }
+    if (t.error || a.bytes.length > MAX_EVIDENCE_BYTES || findActiveContent(t.format, a.bytes)) { skipped += 1; continue; }
     // One attachment that cannot be stored (object store hiccup) is skipped,
     // not fatal: the email itself — which still contains it — is already saved.
     try {
@@ -804,12 +893,14 @@ router.post('/api/waitlist/entries/:id/evidence', safe(async (req, res) => {
   if (dec.bytes.length > MAX_EVIDENCE_BYTES) return res.status(413).json({ error: 'File exceeds 10 MB limit' });
   const t = detectFormat(fileName, dec.bytes);
   if (t.error) return res.status(415).json({ error: t.error });
+  const active = findActiveContent(t.format, dec.bytes);
+  if (active) return res.status(415).json({ error: `File refused: it ${active}` });
   const lab = validateLabel(req.body && req.body.label);
   if (lab.error) return res.status(400).json({ error: 'Validation failed', fields: { label: lab.error } });
   if (entry.evidence_count >= MAX_EVIDENCE_PER_ENTRY) {
     return res.status(400).json({ error: `An entry can carry at most ${MAX_EVIDENCE_PER_ENTRY} attachments` });
   }
-  const name = cleanFileName(fileName);
+  const name = t.format === 'eml' ? neutralEmailName(fileName, emlHeaders(dec.bytes).date) : cleanFileName(fileName);
   const fileId = await storeEvidence(req, entry.id, {
     fileName: name, bytes: dec.bytes, format: t.format, label: lab.label,
     messageId: t.format === 'eml' ? emlHeaders(dec.bytes).messageId : null,
@@ -836,10 +927,13 @@ router.post('/api/waitlist/entries/:id/evidence', safe(async (req, res) => {
 const IMPORT_AREA_PLACEHOLDER = 'To be confirmed';
 
 router.post('/api/waitlist/import/email', safe(async (req, res) => {
-  if (!evidenceEnabled()) {
+  const b = req.body || {};
+  // 'reference' stores no content at all; 'file' keeps the email (needs attachments on).
+  const mode = b.mode === undefined ? (evidenceEnabled() ? 'file' : 'reference') : b.mode;
+  if (!['file', 'reference'].includes(mode)) return res.status(400).json({ error: 'mode must be file or reference' });
+  if (mode === 'file' && !evidenceEnabled()) {
     return res.status(503).json({ error: 'evidence_disabled', message: 'File attachments are not enabled on this environment.' });
   }
-  const b = req.body || {};
   const dec = decodeUpload(b.fileData);
   if (dec.error) return res.status(dec.status || 415).json({ error: dec.error });
   if (dec.bytes.length > MAX_EVIDENCE_BYTES) return res.status(413).json({ error: 'File exceeds 10 MB limit' });
@@ -879,10 +973,22 @@ router.post('/api/waitlist/import/email', safe(async (req, res) => {
   const ins = await pool.query(
     `INSERT INTO waitlist_entries (${cols.join(',')}) VALUES (${vals.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, vals);
   const entryId = ins.rows[0].id;
+  const storedName = neutralEmailName(b.fileName, h.date);
+  if (mode === 'reference') {
+    const ref = await pool.query(
+      `INSERT INTO waitlist_evidence
+         (entry_id, kind, file_name, email_date, ref_note, message_id, storage_backend, uploaded_by)
+       VALUES ($1,'reference',$2,$3,$4,$5,'none',$6) RETURNING id`,
+      [entryId, storedName, h.date, 'Imported as a reference: the email stays in the mailbox', h.messageId || null, req.user.id]);
+    const entry = await loadEntry(req, entryId);
+    await audit(req, 'waitlist.entry_imported', entryId, {
+      ref: formatRef(entry.ref_number), evidenceId: ref.rows[0].id, mode: 'reference' });
+    return res.status(201).json({ entry: shapeEntry(entry), mode: 'reference', extracted: 0, skipped: 0 });
+  }
   let emlId;
   try {
     emlId = await storeEvidence(req, entryId, {
-      fileName: cleanFileName(b.fileName), bytes: dec.bytes, format: 'eml', label: 'Referral email', messageId: h.messageId });
+      fileName: storedName, bytes: dec.bytes, format: 'eml', label: 'Referral email', messageId: h.messageId });
   } catch (err) {
     // Without its email the row is a half-import: remove it rather than leave
     // a contact with no evidence (and no Message-ID to stop a clean retry).
@@ -892,8 +998,8 @@ router.post('/api/waitlist/import/email', safe(async (req, res) => {
   const children = await storeEmlChildren(req, entryId, emlId, dec.bytes, MAX_EVIDENCE_PER_ENTRY - 1);
   const entry = await loadEntry(req, entryId);
   await audit(req, 'waitlist.entry_imported', entryId, {
-    ref: formatRef(entry.ref_number), evidenceId: emlId, extractedAttachments: children.stored, skipped: children.skipped });
-  res.status(201).json({ entry: shapeEntry(entry), extracted: children.stored, skipped: children.skipped });
+    ref: formatRef(entry.ref_number), evidenceId: emlId, mode: 'file', extractedAttachments: children.stored, skipped: children.skipped });
+  res.status(201).json({ entry: shapeEntry(entry), mode: 'file', extracted: children.stored, skipped: children.skipped });
 }));
 
 async function loadEvidence(req, id) {
@@ -974,6 +1080,28 @@ router.delete('/api/waitlist/evidence/:id', safe(async (req, res) => {
   await pool.query('UPDATE waitlist_evidence SET deleted_at = NOW(), deleted_by = $2 WHERE id = $1', [f.id, req.user.id]);
   await audit(req, 'waitlist.evidence_removed', f.entry_id, { ref: formatRef(f.ref_number), evidenceId: f.id });
   res.json({ ok: true });
+}));
+
+// What the retention purge would destroy, and whether it is on. Owner only.
+router.get('/api/waitlist/retention', requireRole('owner'), safe(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT (SELECT COUNT(*)::int FROM waitlist_entries
+              WHERE organisation_id IS NOT DISTINCT FROM $1 AND deleted_at IS NOT NULL) AS removed_entries,
+            (SELECT COUNT(*)::int FROM waitlist_evidence v JOIN waitlist_entries e ON e.id = v.entry_id
+              WHERE e.organisation_id IS NOT DISTINCT FROM $1
+                AND (v.deleted_at IS NOT NULL OR e.deleted_at IS NOT NULL) AND v.kind = 'file') AS removed_files,
+            LEAST((SELECT MIN(deleted_at) FROM waitlist_entries
+                    WHERE organisation_id IS NOT DISTINCT FROM $1 AND deleted_at IS NOT NULL),
+                  (SELECT MIN(v.deleted_at) FROM waitlist_evidence v JOIN waitlist_entries e ON e.id = v.entry_id
+                    WHERE e.organisation_id IS NOT DISTINCT FROM $1 AND v.deleted_at IS NOT NULL)) AS oldest_removed_at`, [orgOf(req)]);
+  const r = rows[0];
+  res.json({
+    purgeEnabled: purgeAfterDays() !== null,
+    purgeRemovedAfterDays: purgeAfterDays(),
+    removedEntries: r.removed_entries,
+    removedFiles: r.removed_files,
+    oldestRemovedAt: r.oldest_removed_at,
+  });
 }));
 
 // ── Exports (CSV / PDF) ──────────────────────────────────────────────────────
@@ -1258,3 +1386,7 @@ module.exports.validateEmailReference = validateEmailReference;
 module.exports.parseEvidenceSelection = parseEvidenceSelection;
 module.exports.scriptJson = scriptJson;
 module.exports.bundleHtml = bundleHtml;
+module.exports.findActiveContent = findActiveContent;
+module.exports.neutralEmailName = neutralEmailName;
+module.exports.purgeAfterDays = purgeAfterDays;
+module.exports.purgeRemoved = purgeRemoved;

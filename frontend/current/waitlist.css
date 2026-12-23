@@ -126,6 +126,8 @@
 .wl-import { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; margin: 0 0 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); }
 .wl-import p { max-width: 110ch; }
 .wl-imp-ctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.wl-imp-mode { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.wl-imp-mode legend { font-weight: 600; padding: 0 4px; }
 .wl-imp-ctl input[name="area"], .wl-imp-ctl select { padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); }
 .wl-imp-sum { margin: 4px 0 0; font-weight: 600; font-size: 13px; }
 .wl-imp-list { margin: 0; padding-left: 18px; font-size: 12.5px; max-height: 180px; overflow: auto; }

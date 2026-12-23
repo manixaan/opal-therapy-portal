@@ -220,7 +220,7 @@
       + '<label class="wl-check"><input type="checkbox" data-wl="group"' + (S.group ? ' checked' : '') + '> Group by area</label>'
       + '<span class="wl-spacer"></span>'
       + '<button type="button" class="btn primary" data-wl="add"' + (S.adding ? ' disabled' : '') + '>+ Add row</button>'
-      + (S.evidenceEnabled ? '<button type="button" class="btn" data-wl="import-toggle" aria-expanded="' + S.importOpen + '">Import emails</button>' : '')
+      + '<button type="button" class="btn" data-wl="import-toggle" aria-expanded="' + S.importOpen + '">Import emails</button>'
       + '<a class="btn" data-wl="csv" href="' + esc(wlExportUrl('csv', S.zone, S.area)) + '" download>Download CSV</a>'
       + '<a class="btn" data-wl="pdf" href="' + esc(wlExportUrl('pdf', S.zone, S.area)) + '" download>Download PDF</a>'
       + '<a class="btn" data-wl="zip" href="' + esc(wlExportUrl('zip', S.zone, S.area, shareIds())) + '" download'
@@ -247,9 +247,14 @@
     var defZone = /^mm[1-7]$/.test(S.zone) ? Number(S.zone.slice(2)) : null;
     return '<form class="wl-import" data-wl-import>'
       + '<strong>Import emails as new rows</strong>'
-      + '<p class="wl-quiet">Choose .eml files, or a .zip of them. Each email becomes a row prefilled from its sender and date only — never its subject or body — '
-      + 'with the email and its attachments stored on the row. Area is set to “To be confirmed” unless you give one; the MMM zone is only what you choose below. '
-      + 'An email already imported is skipped.</p>'
+      + '<p class="wl-quiet">Choose .eml files, or a .zip of them. Each email becomes a row prefilled from its sender and date only — never its subject or body. '
+      + 'Area is set to “To be confirmed” unless you give one; the MMM zone is only what you choose below. An email already imported is skipped.</p>'
+      + '<fieldset class="wl-imp-mode"><legend>What to keep</legend>'
+      + '<label><input type="radio" name="mode" value="reference" checked> Reference only — nothing from the email is stored; it stays in the mailbox</label>'
+      + (S.evidenceEnabled
+        ? '<label><input type="radio" name="mode" value="file"> Store the email and its attachments on the row (may hold therapy detail)</label>'
+        : '')
+      + '</fieldset>'
       + '<div class="wl-imp-ctl">'
       + '<input type="file" name="files" multiple accept=".eml,.zip" aria-label="Emails or zip to import"' + (S.importing ? ' disabled' : '') + '>'
       + '<input name="area" list="wl-area-list" maxlength="120" placeholder="Area for all (optional)" aria-label="Area for all imported rows" value="' + esc(S.area) + '">'
@@ -549,6 +554,7 @@
     var picked = Array.prototype.slice.call(form.files.files || []);
     if (!picked.length) { announce('Choose .eml files or a .zip first.', true); return; }
     var area = form.area.value; var zone = form.mmmZone.value;
+    var modeEl = form.querySelector('input[name="mode"]:checked'); var mode = modeEl ? modeEl.value : 'reference';
     var queue = []; var results = [];
     for (var i = 0; i < picked.length; i++) {
       var f = picked[i];
@@ -569,11 +575,12 @@
     for (var q = 0; q < queue.length; q++) {
       announce('Importing ' + (q + 1) + ' of ' + queue.length + '…');
       var data = await queue[q].read().catch(function () { return ''; });
-      var body = { fileName: queue[q].name, fileData: data };
+      var body = { fileName: queue[q].name, fileData: data, mode: mode };
       if (area) body.area = area;
       if (zone) body.mmmZone = zone;
       var d = await api('/api/waitlist/import/email', { method: 'POST', body: body });
-      if (d.ok) results.push({ status: 'created', name: queue[q].name, ref: d.entry.ref, message: d.extracted ? d.extracted + ' attachment(s) added' : '' });
+      if (d.ok) results.push({ status: 'created', name: queue[q].name, ref: d.entry.ref,
+        message: d.mode === 'reference' ? 'reference only' : (d.extracted ? d.extracted + ' attachment(s) added' : '') });
       else if (d.status === 409) results.push({ status: 'duplicate', name: queue[q].name, message: d.error });
       else results.push({ status: 'failed', name: queue[q].name, message: fieldError(d) });
       S.importResults = results.slice();
