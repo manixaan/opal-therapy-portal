@@ -782,20 +782,23 @@ async function logAuditEvent({ actorUserId, action, targetType, targetId, metada
 }
 
 // Update user tokens (after OAuth) — tokens are encrypted at rest
-async function updateUserTokens(userId, accessToken, refreshToken, expiresIn) {
+//
+// opts.ifStillConnected: the save of a REFRESHED token. A refresh that finishes
+// after the person disconnected (or connected another mailbox) must not bring
+// the old connection back: nothing is written and `false` is returned.
+async function updateUserTokens(userId, accessToken, refreshToken, expiresIn, opts = {}) {
+  const sameMailbox = opts.ifStillConnected && opts.microsoftId !== undefined; // unknown to some callers
   const expiresAt = new Date(Date.now() + expiresIn * 1000);
   const query = `
     UPDATE users
     SET access_token = $1, refresh_token = $2, token_expires_at = $3, updated_at = CURRENT_TIMESTAMP
-    WHERE id = $4
+    WHERE id = $4 ${opts.ifStillConnected ? 'AND access_token IS NOT NULL' : ''} ${sameMailbox ? 'AND microsoft_id IS NOT DISTINCT FROM $5' : ''}
     RETURNING *;
   `;
-  const result = await pool.query(query, [
-    encrypt(accessToken),
-    encrypt(refreshToken),
-    expiresAt,
-    userId,
-  ]);
+  const params = [encrypt(accessToken), encrypt(refreshToken), expiresAt, userId];
+  if (sameMailbox) params.push(opts.microsoftId);
+  const result = await pool.query(query, params);
+  if (opts.ifStillConnected && !result.rows[0]) return false;
   // Decrypt the returned row so callers always work with plaintext
   const row = result.rows[0];
   if (row) {
@@ -1367,15 +1370,18 @@ async function updateEventOutlookId(eventId, outlookId) {
 }
 
 // Record a failed write-back attempt so the UI can surface an error state.
-async function updateEventWriteError(eventId, errorMessage) {
-  await pool.query(`
+// opts.onlyIfUnlinked: a create that failed late must not mark a row the push
+// sweep has linked meanwhile. Returns false when nothing was marked.
+async function updateEventWriteError(eventId, errorMessage, opts = {}) {
+  const r = await pool.query(`
     UPDATE events
     SET write_error           = $1,
         sync_status           = 'error',
         last_write_attempt_at = CURRENT_TIMESTAMP,
         updated_at            = CURRENT_TIMESTAMP
-    WHERE id = $2
+    WHERE id = $2 ${opts.onlyIfUnlinked ? 'AND outlook_id IS NULL' : ''}
   `, [errorMessage, eventId]);
+  return r.rowCount > 0;
 }
 
 // ===== THERAPIST PROFILE FUNCTIONS =====

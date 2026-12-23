@@ -313,6 +313,16 @@ function graphError(message, cause) {
 // ===== STEP 6: CREATE EVENT IN OUTLOOK =====
 // Create a new event in user's calendar
 
+// A Graph write that never answers must not hold up every later booking on the
+// same calendar (routes.js queueOutlookMirror). The push sweep settles it.
+const GRAPH_WRITE_TIMEOUT_MS = 30000;
+
+// The portal's own mark on every event it creates: a private, searchable
+// property holding the portal event id. It is saved by the same request that
+// creates the event, so a copy Outlook saved but the portal never recorded can
+// still be proven ours, wherever it has since been moved. Never change this id.
+const OPAL_EVENT_PROPERTY = 'String {9d0a4a52-6c1f-4e0b-8a53-2f7b1c6e4d90} Name OpalEventId';
+
 async function createOutlookEvent(accessToken, eventData) {
   const flags = require('./feature-flags');
   if (!flags.isOutlookWriteEnabled()) {
@@ -339,6 +349,7 @@ async function createOutlookEvent(accessToken, eventData) {
       // Graph de-duplicates a retried POST carrying the same transactionId,
       // so a create that reached Outlook but was never linked is not doubled.
       ...(eventData.transactionId ? { transactionId: String(eventData.transactionId) } : {}),
+      ...(eventData.appEventId ? { singleValueExtendedProperties: [{ id: OPAL_EVENT_PROPERTY, value: String(eventData.appEventId) }] } : {}),
       // Note: Graph open extensions cannot be embedded in the POST body —
       // they require a separate POST to /events/{id}/extensions after creation.
       // We track the link between our DB record and Outlook via outlook_id stored
@@ -349,6 +360,7 @@ async function createOutlookEvent(accessToken, eventData) {
       `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/calendar/events`,
       outlookEvent,
       {
+        timeout: GRAPH_WRITE_TIMEOUT_MS,
         headers: {
           'Authorization': `Bearer ${accessToken}`,
           'Content-Type': 'application/json'
@@ -364,6 +376,23 @@ async function createOutlookEvent(accessToken, eventData) {
   } catch (error) {
     console.error('Error creating Outlook event:', error.response?.data || error.message);
     throw graphError('Failed to create event in Outlook', error);
+  }
+}
+
+/**
+ * The Outlook events carrying one portal event's mark (a read). Errors keep
+ * their HTTP status. Returns [{ outlookId, transactionId, isCancelled }].
+ */
+async function findOutlookEventsByAppId(accessToken, appEventId) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(appEventId))) throw new Error('Not a portal event id');
+  const filter = `singleValueExtendedProperties/Any(ep: ep/id eq '${OPAL_EVENT_PROPERTY}' and ep/value eq '${appEventId}')`;
+  try {
+    const response = await axios.get(
+      `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/events?$filter=${encodeURIComponent(filter)}&$select=id,transactionId,isCancelled`,
+      { timeout: GRAPH_WRITE_TIMEOUT_MS, headers: { 'Authorization': `Bearer ${accessToken}` } });
+    return (response.data.value || []).map(e => ({ outlookId: e.id, transactionId: e.transactionId || null, isCancelled: !!e.isCancelled }));
+  } catch (error) {
+    throw graphError('Failed to look up a portal event in Outlook', error);
   }
 }
 
@@ -391,6 +420,7 @@ async function updateOutlookEvent(accessToken, outlookEventId, eventData) {
       `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/calendar/events/${outlookEventId}`,
       outlookEvent,
       {
+        timeout: GRAPH_WRITE_TIMEOUT_MS,
         headers: {
           'Authorization': `Bearer ${accessToken}`,
           'Content-Type': 'application/json'
@@ -419,6 +449,7 @@ async function deleteOutlookEvent(accessToken, outlookEventId) {
     await axios.delete(
       `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/calendar/events/${outlookEventId}`,
       {
+        timeout: GRAPH_WRITE_TIMEOUT_MS,
         headers: {
           'Authorization': `Bearer ${accessToken}`,
           'Content-Type': 'application/json'
@@ -429,7 +460,7 @@ async function deleteOutlookEvent(accessToken, outlookEventId) {
     return { deleted: true };
   } catch (error) {
     console.error('Error deleting Outlook event:', error.response?.data || error.message);
-    throw new Error('Failed to delete event from Outlook');
+    throw graphError('Failed to delete event from Outlook', error);
   }
 }
 
@@ -659,6 +690,7 @@ module.exports = {
   getOutlookEventById,
   mapDeltaItem,          // exported for unit tests (partial-payload contract)
   createOutlookEvent,
+  findOutlookEventsByAppId,
   updateOutlookEvent,
   deleteOutlookEvent,
   subscribeToCalendarChanges
