@@ -143,6 +143,41 @@ describe('cancelled sessions on the day bar and timeline', () => {
   });
 });
 
+describe('did-not-attend sessions on the day bar and timeline', () => {
+  const events = [session('A', '09:00', '10:00'), session('D', '10:00', '11:00', { attendance: 'DID_NOT_ATTEND' }), session('M', '11:00', '12:00', { attendance: 'CANCELLED' })];
+  test('labelled for what they are, never "Billable"', () => {
+    const v = show(events);
+    expect(v.row('A')).toContain('>Billable<');
+    for (const id of ['D', 'M']) {
+      expect(v.row(id)).not.toContain('>Billable<');
+      expect(v.row(id)).not.toContain('rpt-tl-dot billable');
+    }
+    expect(v.row('D')).toContain('>Did not attend<');
+    expect(v.row('M')).toContain('>Cancelled<');
+  });
+  test('they keep their place on the day bar, not in the billable colour', () => {
+    const v = show(events);
+    expect(v.barBlocks).toHaveLength(3);
+    expect(v.html.match(/rpt-gantt-block billable/g)).toHaveLength(1);
+    expect(v.html.match(/rpt-gantt-block nonbillable/g)).toHaveLength(2);
+  });
+  test('they were booked: Appointments and Booked still count them', () => {
+    const v = show(events);
+    expect(v.cards.Appointments).toBe('3');
+    expect(v.strip.Booked).toBe('3h');
+  });
+});
+
+describe('"Still to come"', () => {
+  test('leaves out a charged cancellation whose time has not passed; invoicing still has it as booked', () => {
+    const v = show([session('A', '09:00', '10:00'), session('L', '17:30', '18:00'), cancelled('X', '18:00', '19:00', true)]);
+    expect(v.strip).toMatchObject({ Booked: '1h 30m', Billable: '1h', 'Still to come': '0h 30m' });
+    expect(v.strip['Not billed']).toBeUndefined();
+    expect(v.hours.booked.sessions).toMatchObject({ count: 2, minutes: 90 });
+    expect(v.row('X')).toContain('>Cancelled · charged<');
+  });
+});
+
 describe('Start and Finish', () => {
   test('neither comes from a cancelled session', () => {
     const v = show([cancelled('C', '08:00', '08:30', false), session('A', '09:30', '10:30'), cancelled('X', '16:00', '17:00', true)]);
@@ -193,7 +228,7 @@ describe('text from the calendar is shown, never run as markup', () => {
 describe('display only', () => {
   test('hours without the new fields (an older server) still render', () => {
     const events = [session('A', '09:00', '10:00'), session('N', '13:00', '14:00', { attendance: 'NOT_BILLABLE' })];
-    const { absentMin, chargedCancelledMin, ...old } = hoursFor(events).days[DAY];
+    const { absentMin, chargedCancelledMin, marks, ...old } = hoursFor(events).days[DAY];
     expect(renderDay(events, old).strip).toMatchObject({ Booked: '2h', 'Not billed': '1h' });
   });
 });

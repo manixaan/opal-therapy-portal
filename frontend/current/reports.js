@@ -336,7 +336,7 @@ function _rptApplyHours(metrics, dateStr) {
   metrics.billableMin = metrics.workMin + metrics.clientTravelMin;
   // Booked calendar time (cancelled already left out) that is neither billed work,
   // still to come, nor held by a billing detail. Travel is not booked time, so it
-  // never comes off this figure. A charged cancellation is in work / to come / held
+  // never comes off this figure. A charged cancellation is in work / held
   // but not in booked time, so it is added back; a did-not-attend is still booked on
   // the calendar and already shown under Cancellations, so it comes off.
   metrics.nonBillableMin = h ? Math.max(0, Math.round(metrics.totalMin - metrics.workMin - metrics.bookedAheadMin - metrics.heldMin
@@ -478,6 +478,13 @@ function _rptSessionsForDate(dateStr) {
     ' (cache=' + (window.__outlookEventsCache ? window.__outlookEventsCache.length : 0) +
     ' total, dayKey=' + (dayKey || 'none') + ')');
   return events;
+}
+
+/* 'did_not_attend' | 'cancelled' for a session marked so on its billing row, which the
+   calendar event does not carry; null otherwise, or before the hours load. */
+function _rptMark(s, dateStr) {
+  var h = _rptHours[dateStr];
+  return (h && h.marks && s.dbId != null && h.marks[s.dbId]) || null;
 }
 
 function _rptMetrics(sessions) {
@@ -1180,7 +1187,7 @@ function buildDailyReportHTML(date, role) {
       var left  = Math.max(0, (sMin - dayStartMin) / daySpan * 100);
       var width = Math.min(100 - left, (eMin - sMin) / daySpan * 100);
       if (width <= 0) return;
-      var cls = s.type === 'travel' ? 'travel' : (RPT_BILLABLE_TYPES.has(s.type) ? 'billable' : 'nonbillable');
+      var cls = s.type === 'travel' ? 'travel' : (RPT_BILLABLE_TYPES.has(s.type) && !_rptMark(s, dateStr) ? 'billable' : 'nonbillable');
       var tip = (s.patient || s.title || s.type) + ' · ' + _rptFmtTime(s.startH, s.startM);
       html += '<div class="rpt-gantt-block ' + cls + '" style="left:' + left.toFixed(1) + '%;width:' + Math.max(1.5, width).toFixed(1) + '%" title="' + _rptEsc(tip) + '"></div>';
     });
@@ -1244,7 +1251,8 @@ function buildDailyReportHTML(date, role) {
     timeline.forEach(function(item) {
       if (item.kind === 'session') {
         var s = item.s;
-        var isBillable = !s.cancelled && RPT_BILLABLE_TYPES.has(s.type);
+        var mark = _rptMark(s, dateStr);
+        var isBillable = !s.cancelled && !mark && RPT_BILLABLE_TYPES.has(s.type);
         var loc = s.location || s.suburb || s.address || '';
         var fixIdx = _rptFixIndex('day:' + dateStr, s);
         var typeLabel = ({therapy:'Client Session',initial:'Initial Session',assessment:'Assessment',mdt:'MDT Meeting',outlook:'Outlook Event',admin:'Admin',leave:'Leave'})[s.type] || s.type;
@@ -1259,6 +1267,7 @@ function buildDailyReportHTML(date, role) {
         if (fixIdx >= 0) html += ' <button type="button" class="rpt-warn-chip rpt-fix-chip" onclick="rptFixStart(\'day:' + dateStr + '\', ' + fixIdx + ')" title="Add the address">No address · fix</button>';
         if (isBillable) html += ' <span class="rpt-badge billable">Billable</span>';
         if (s.cancelled) html += ' <span class="rpt-badge cancelled">' + (s.cancelCharged ? 'Cancelled · charged' : 'Cancelled') + '</span>';
+        else if (mark) html += ' <span class="rpt-badge cancelled">' + (mark === 'did_not_attend' ? 'Did not attend' : 'Cancelled') + '</span>';
         html += '</div></div></div>';
       } else if (item.kind === 'travel') {
         var seg = item.seg;
