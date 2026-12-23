@@ -176,6 +176,7 @@ function rowView(r) {
   return {
     id: r.id, eventId: r.event_id, action: r.action, status: r.status, error: r.error || null,
     byHand: require('./splose-activity-sync').isByHand(r),
+    held: require('./splose-activity-sync').isHeld(r, flags.isSploseCopySendEnabled()),
     attempts: r.attempts, createdAt: r.created_at, updatedAt: r.updated_at,
     sploseAppointmentId: r.splose_appointment_id || r.splose_id || null,
     title: r.event_title, start: p.start || r.start_time, end: p.end || r.end_time,

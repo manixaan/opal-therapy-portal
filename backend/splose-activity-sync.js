@@ -19,7 +19,9 @@
  *
  * Gates, all fail closed: ENABLE_SPLOSE_SUPPORT_ACTIVITIES (exact 'true'; the
  * name is historical — it switches these copies on) and ENABLE_SPLOSE_DRAFT_SYNC
- * to queue anything; ENABLE_SPLOSE_WRITE to send.
+ * to queue anything; ENABLE_SPLOSE_APPOINTMENT_COPIES and ENABLE_SPLOSE_WRITE to
+ * send. Until the former is 'true' the queued copies are HELD (isHeld): they
+ * stay in the review, untouched, and neither auto-sync nor a person can send one.
  *
  * Copies ride the session queue as their own rows (payload.target = 'activity',
  * one live row per client — index 120), so the Sync review, sync settings and
@@ -209,6 +211,11 @@ function isByHand(row) {
   return p.target === 'activity' && !!p.sploseActivityId && (row.action === 'update' || row.action === 'cancel');
 }
 
+/** PURE — is this queue row a copy that must wait (sending copies is switched off)? */
+function isHeld(row, sendEnabled) {
+  return !sendEnabled && !!row && !!row.payload && row.payload.target === 'activity' && !isByHand(row);
+}
+
 /**
  * Bring the queue in line with what Splose should hold for one event.
  * `want` = [{ patientId, start, end }] (end null/equal start = should not exist).
@@ -383,6 +390,6 @@ async function queueEventDeleted(db, eventId, actorId, deps = defaultDeps()) {
 module.exports = {
   REPORT_KINDS, NF2F_ACTIVITY_KINDS, SERVICE_HINT,
   COPY_AS, isAppointmentService, isEarlyInterventionService, earlyInterventionFor, isAppointmentCopy, copyAppointmentIds,
-  activityGroup, serviceForKind, nf2fParts, isByHand, byHandMessage, markDoneByHand,
+  activityGroup, serviceForKind, nf2fParts, isByHand, isHeld, byHandMessage, markDoneByHand,
   queueReport, queueNf2f, queueEventChanged, queueEventDeleted, queueEventRetyped,
 };

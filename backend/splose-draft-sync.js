@@ -349,6 +349,7 @@ function createPublisher(deps) {
       const e = new Error('Copying reports and non-face-to-face work to Splose is switched off in this environment — discard this change');
       e.code = 'ACTIVITIES_DISABLED'; throw e;
     }
+    if (A.isHeld(row, F.isSploseCopySendEnabled())) throw F.featureDisabledError('ENABLE_SPLOSE_APPOINTMENT_COPIES', 'Sending report and non-face-to-face copies to Splose');
     if (A.isByHand(row)) { const e = new Error(A.byHandMessage(row.action)); e.code = 'ACTIVITY_MANUAL'; throw e; }
     if (!p.patientId) { const e = new Error('No Splose client on this work'); e.code = 'PATIENT_MISSING'; throw e; }
     const { rows: [ev] } = await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [row.event_id]);
@@ -524,7 +525,12 @@ function createPublisher(deps) {
         params
       ));
     } catch (err) { running.delete(key); throw err; }
-    const plan = planPublish(rows);
+    // Copies of reports / non-face-to-face work are held, not failed, while
+    // sending them is switched off: untouched, they go out once it is on.
+    const copiesOn = require('./feature-flags').isSploseCopySendEnabled();
+    const { isHeld } = require('./splose-activity-sync');
+    const plan = planPublish(rows.filter(r => !isHeld(r, copiesOn)));
+    state.held = rows.length - plan.length;
     state.total = plan.length;
     emit(userId, { phase: 'start', ...state });
 
@@ -850,7 +856,9 @@ function createAutoSync(deps) {
         `SELECT id, action, status, attempts, payload FROM splose_sync_queue
           WHERE user_id = $1 AND status IN ('pending', 'failed')`, [key]
       );
-      const ready = autoPublishable(rows);
+      const copiesOn = require('./feature-flags').isSploseCopySendEnabled();
+      const { isHeld } = require('./splose-activity-sync');
+      const ready = autoPublishable(rows.filter(r => !isHeld(r, copiesOn)));
       if (!ready.length) return { skipped: true, reason: 'nothing_ready' };
       const batchId = require('crypto').randomUUID();
       if (db.logAuditEvent) {

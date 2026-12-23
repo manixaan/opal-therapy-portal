@@ -59,7 +59,7 @@ describe('flag resolution matrix', () => {
     const f = freshFlags({ NODE_ENV: 'staging', ENABLE_OUTLOOK_WRITE: 'true' });
     expect(f.featureFlagState()).toEqual({
       outlookWrite: true, sploseWrite: false, automaticRemoteDelete: false,
-      sploseCalendarSync: false, sploseDraftSync: false, sploseAutoSync: false, sploseActivities: false, whodasAssessment: false,
+      sploseCalendarSync: false, sploseDraftSync: false, sploseAutoSync: false, sploseActivities: false, sploseCopySend: false, whodasAssessment: false,
     });
   });
 
@@ -72,6 +72,18 @@ describe('flag resolution matrix', () => {
     expect(dev.isSploseAutoSyncEnabled()).toBe(true);
     const devOff = freshFlags({ NODE_ENV: 'development', ENABLE_SPLOSE_AUTO_SYNC: 'false' });
     expect(devOff.isSploseAutoSyncEnabled()).toBe(false);
+  });
+});
+
+describe('ENABLE_SPLOSE_APPOINTMENT_COPIES — sending the copies (off until the owner settles messages and fees)', () => {
+  const on = { ENABLE_SPLOSE_SUPPORT_ACTIVITIES: 'true', ENABLE_SPLOSE_DRAFT_SYNC: 'true', ENABLE_SPLOSE_WRITE: 'true', ENABLE_SPLOSE_AUTO_SYNC: 'true' };
+  test.each(['development', 'test', 'staging', 'production'])('unset is OFF in %s, whatever the other Splose flags say', (NODE_ENV) => {
+    expect(freshFlags({ NODE_ENV, ...on, ENABLE_SPLOSE_APPOINTMENT_COPIES: '' }).isSploseCopySendEnabled()).toBe(false);
+  });
+  test('only the exact "true" turns it on, and only with the copies themselves on', () => {
+    expect(freshFlags({ NODE_ENV: 'production', ...on, ENABLE_SPLOSE_APPOINTMENT_COPIES: 'yes' }).isSploseCopySendEnabled()).toBe(false);
+    expect(freshFlags({ NODE_ENV: 'production', ENABLE_SPLOSE_APPOINTMENT_COPIES: 'true' }).isSploseCopySendEnabled()).toBe(false);
+    expect(freshFlags({ NODE_ENV: 'production', ...on, ENABLE_SPLOSE_APPOINTMENT_COPIES: 'true' }).isSploseCopySendEnabled()).toBe(true);
   });
 });
 

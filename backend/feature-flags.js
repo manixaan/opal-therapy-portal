@@ -89,6 +89,18 @@ function isSploseActivitiesEnabled() {
 }
 
 /**
+ * SENDING those copies. Off until the owner has settled what Splose does with
+ * them: the services carry confirmation, reschedule, cancellation and reminder
+ * templates (SMS and email on), and the default cancellation reason "Other" is
+ * billable (checked in Splose 23 Dec 2026). Off = copies are still queued and
+ * shown, but HELD: never claimed, sent or failed, so nothing is lost and
+ * nobody is messaged or charged. Exact 'true' only, in EVERY environment.
+ */
+function isSploseCopySendEnabled() {
+  return process.env.ENABLE_SPLOSE_APPOINTMENT_COPIES === 'true' && isSploseActivitiesEnabled();
+}
+
+/**
  * WHODAS 2.0 digital assessment module.
  *
  * Fails closed in EVERY environment, development included — only the exact
@@ -112,6 +124,7 @@ function featureFlagState() {
     sploseDraftSync: isSploseDraftSyncEnabled(),
     sploseAutoSync: isSploseAutoSyncEnabled(),
     sploseActivities: isSploseActivitiesEnabled(),
+    sploseCopySend: isSploseCopySendEnabled(),
     whodasAssessment: isWhodasAssessmentEnabled(),
   };
 }
@@ -135,6 +148,7 @@ module.exports = {
   isSploseDraftSyncEnabled,
   isSploseAutoSyncEnabled,
   isSploseActivitiesEnabled,
+  isSploseCopySendEnabled,
   isWhodasAssessmentEnabled,
   featureFlagState,
   featureDisabledError,

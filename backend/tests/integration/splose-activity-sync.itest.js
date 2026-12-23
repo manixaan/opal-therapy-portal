@@ -77,8 +77,9 @@ beforeEach(async () => {
   process.env.ENABLE_OUTLOOK_WRITE = 'true';
   process.env.ENABLE_SPLOSE_AUTO_SYNC = 'false';
   process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES = 'true';
+  process.env.ENABLE_SPLOSE_APPOINTMENT_COPIES = 'true';
 });
-afterEach(() => { delete process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES; });
+afterEach(() => { delete process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES; delete process.env.ENABLE_SPLOSE_APPOINTMENT_COPIES; });
 afterAll(async () => { require('../../auth')._resetLoginRateLimit(); await closePool(); });
 
 function buildApp() {
@@ -388,14 +389,14 @@ describe('gates, idempotency, failure and retry', () => {
     expect(row.error).toMatch(/switched off/);
   });
 
-  test('activities switched off after queueing: the publisher refuses, nothing is sent', async () => {
+  test('activities switched off after queueing: the copy is held, nothing is sent', async () => {
     const { agent } = await agentFor(buildApp());
     const id = await book(agent, 'FCA — Casey L', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
     process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES = 'false';
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
     expect(mockSplose.createAppointment).not.toHaveBeenCalled();
-    expect((await queueFor(id))[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/switched off in this environment/) });
+    expect((await queueFor(id))[0]).toMatchObject({ status: 'pending', error: null });
   });
 
   test('a failed create retries; the retry adopts the appointment Splose already made instead of a duplicate', async () => {
@@ -450,5 +451,97 @@ describe('invoicing', () => {
     await mk('report', { 41: { id: '9903' } });
     const ids = await require('../../billing/invoice-generation').opalActivityIds(db.pool, org.id);
     expect([...ids].sort()).toEqual(['9901', '9902', '9903']);
+  });
+});
+
+describe('sending copies switched off (the default): held, never lost', () => {
+  const draftSync = require('../../splose-draft-sync');
+  const FULL = `SELECT id, action, status, attempts, payload, error, updated_at FROM splose_sync_queue WHERE user_id = $1 ORDER BY id`;
+  const rowsOf = async (userId) => (await db.pool.query(FULL, [userId])).rows;
+  const nothingWritten = () => {
+    for (const fn of ['createAppointment', 'updateAppointment', 'cancelAppointment', 'createSupportActivity']) expect(mockSplose[fn]).not.toHaveBeenCalled();
+  };
+  const autoRun = (userId) => draftSync.createAutoSync({ db, publisher: draftSync.createPublisher({ db, sploseApi: mockSplose, gapMs: 0 }),
+    minGapMs: 0 })._fire(String(userId));
+
+  // The state production could hold: a new copy, one that failed before with its
+  // service chosen, and copies already in Splose that were since moved / deleted.
+  async function backlog(agent, user) {
+    const fresh = await book(agent, 'FCA — new', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    const failed = await book(agent, 'FCA — failed before', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    await db.pool.query(`UPDATE splose_sync_queue SET status = 'failed', attempts = 1, error = 'old failure', payload = payload || '{"serviceId":4001}'::jsonb WHERE event_id = $1`, [failed]);
+    const moved = await book(agent, 'FCA — moved', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    const gone = await book(agent, 'FCA — deleted', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    for (const [id, appt] of [[moved, '7101'], [gone, '7102']]) {
+      await db.pool.query(`UPDATE events SET custom_metadata = custom_metadata || jsonb_build_object('sploseActivities',
+        jsonb_build_object('41', jsonb_build_object('id', $2::text, 'start', $3::text, 'end', $4::text, 'as', 'appointment'))) WHERE id = $1`, [id, appt, START, END]);
+      await db.pool.query(`UPDATE splose_sync_queue SET status = 'done' WHERE event_id = $1`, [id]);
+    }
+    const A = require('../../splose-activity-sync');
+    await db.pool.query(`UPDATE events SET start_time = start_time + interval '1 day', end_time = end_time + interval '1 day' WHERE id = $1`, [moved]);
+    await A.queueEventChanged(db, moved, user.id);
+    await A.queueEventDeleted(db, gone, user.id);
+    return { fresh, failed, moved, gone };
+  }
+
+  test('auto-sync, Send and send-everything all leave every copy exactly as it was; then switching on sends it', async () => {
+    delete process.env.ENABLE_SPLOSE_APPOINTMENT_COPIES;
+    process.env.ENABLE_SPLOSE_AUTO_SYNC = 'true';
+    const { agent, user } = await agentFor(buildApp());
+    const ev = await backlog(agent, user);
+    const before = await rowsOf(user.id);
+    const live = before.filter(r => ['pending', 'failed'].includes(r.status));
+    expect(live.map(r => r.action).sort()).toEqual(['cancel', 'create', 'create', 'update']);
+
+    await autoRun(user.id);
+    await agent.post('/api/splose-sync/publish').send({});
+    await waitForIdle(agent);
+    await agent.post('/api/splose-sync/publish').send({ queueIds: live.map(r => r.id), overrides: { [live[0].id]: { serviceId: 5001, reasonId: 57066 } } });
+    await waitForIdle(agent);
+    nothingWritten();
+    expect(await rowsOf(user.id)).toEqual(before);   // not claimed, not failed, no attempt used
+
+    const list = (await agent.get('/api/splose-sync/pending')).body.changes;
+    expect(list).toHaveLength(4);
+    expect(list.every(c => c.held === true)).toBe(true);
+
+    process.env.ENABLE_SPLOSE_APPOINTMENT_COPIES = 'true';
+    expect((await agent.get('/api/splose-sync/pending')).body.changes.every(c => c.held === false)).toBe(true);
+    await agent.post('/api/splose-sync/publish').send({});
+    await waitForIdle(agent);
+    expect(mockSplose.createAppointment).toHaveBeenCalledTimes(2);
+    expect(mockSplose.updateAppointment).toHaveBeenCalledWith('7101', expect.anything());
+    expect(mockSplose.cancelAppointment).toHaveBeenCalledWith('7102', 57066, expect.anything());
+    expect((await queueFor(ev.fresh))[0].status).toBe('done');
+  });
+
+  test('switched on, auto-sync still never creates the waiting backlog by itself', async () => {
+    const { agent, user } = await agentFor(buildApp());
+    await book(agent, 'FCA — new', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    await autoRun(user.id);
+    nothingWritten();
+  });
+
+  test('ordinary client sessions in the same queue still go, by hand and by auto-sync', async () => {
+    delete process.env.ENABLE_SPLOSE_APPOINTMENT_COPIES;
+    const { agent, user } = await agentFor(buildApp());
+    const copy = await book(agent, 'FCA — new', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    const { rows: [s] } = await db.pool.query(
+      `INSERT INTO events (user_id, title, start_time, end_time, client_id) VALUES ($1, 'Therapy session', $2, $3, '41') RETURNING id`, [user.id, START, END]);
+    await draftSync.enqueueChange(db, { userId: user.id, createdBy: user.id, eventId: s.id, action: 'create', payload: { patientId: 41, serviceId: 125320, start: START, end: END } });
+    await autoRun(user.id);
+    expect(mockSplose.createAppointment).toHaveBeenCalledTimes(1);
+    expect(mockSplose.createAppointment.mock.calls[0][0]).toMatchObject({ serviceId: 125320 });
+    expect((await queueFor(s.id))[0].status).toBe('done');
+    expect((await queueFor(copy))[0]).toMatchObject({ status: 'pending', error: null });
+  });
+
+  test('a held copy whose block is deleted is dropped: Splose never had it', async () => {
+    delete process.env.ENABLE_SPLOSE_APPOINTMENT_COPIES;
+    const { agent, user } = await agentFor(buildApp());
+    const id = await book(agent, 'FCA — new', { kind: 'fca', clientId: '41', clientName: 'Casey L' });
+    await require('../../splose-activity-sync').queueEventDeleted(db, id, user.id);
+    expect((await queueFor(id)).filter(r => ['pending', 'failed'].includes(r.status))).toEqual([]);
+    nothingWritten();
   });
 });

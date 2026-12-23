@@ -381,7 +381,7 @@
     if (p) p.hidden = true;
   }
 
-  var ACTION_LABEL = { byhand: 'Change in Splose by hand', create: 'New appointment', update: 'Moved', cancel: 'Cancelled' };
+  var ACTION_LABEL = { byhand: 'Change in Splose by hand', create: 'New appointment', update: 'Moved', cancel: 'Cancelled', held: 'Held — not sent to Splose' };
   var WRITE_OFF_REASON = 'Splose writing is switched off in this environment';
 
   // ── Match, link or ignore (080) ───────────────────────────────────────────
@@ -608,14 +608,15 @@
       return;
     }
 
-    var groups = { byhand: [], cancel: [], update: [], create: [] };
-    rows.forEach(function (r) { (r.byHand ? groups.byhand : (groups[r.action] || groups.create)).push(r); });
+    var groups = { byhand: [], held: [], cancel: [], update: [], create: [] };
+    rows.forEach(function (r) { (r.byHand ? groups.byhand : r.held ? groups.held : (groups[r.action] || groups.create)).push(r); });
     html += '<p class="ssp-intro">Tick what should go to Splose now. Cancellations are sent first so their slots are free, then moves, then new appointments.</p>';
-    ['byhand', 'cancel', 'update', 'create'].forEach(function (act) {
+    ['byhand', 'cancel', 'update', 'create', 'held'].forEach(function (act) {
       var list = groups[act];
       if (!list.length) return;
       html += '<h3 class="ssp-group">' + esc(ACTION_LABEL[act]) + ' <span class="n">' + list.length + '</span></h3>';
       if (act === 'byhand') html += '<p class="ssp-intro">These support activities are already in Splose, and Splose cannot move or remove one for us. Change each one in Splose yourself, then press Done in Splose. Nothing here is sent.</p>';
+      if (act === 'held') html += '<p class="ssp-intro">Reports and non-face-to-face work are kept here and not sent: sending them is switched off until the practice owner has settled the client messages and cancellation charges Splose would apply. Nothing is lost.</p>';
       if (act === 'create') html += renderCreateSummary(list);
       html += '<ul class="ssp-list">';
       list.forEach(function (c) {
@@ -635,9 +636,10 @@
           when = fmtPerth(cs) + ' · support activity → delete it';
         }
         var who = c.clientName ? esc(c.clientName) : (c.payload.patientId ? 'Client #' + esc(c.payload.patientId) : '');
-        var create = c.action === 'create';
+        var create = c.action === 'create' && !c.held;
+        if (c.held) when += ' · ' + (c.action === 'cancel' ? 'to cancel' : c.action === 'update' ? 'to move' : 'new');
         html += '<li class="ssp-row ' + (c.byHand ? 'byhand' : c.status === 'failed' ? 'failed' : '') + '" data-id="' + esc(c.id) + '">' +
-          (c.byHand ? '<span class="ssp-check"></span>'
+          (c.byHand || c.held ? '<span class="ssp-check"></span>'
             : '<label class="ssp-check"><input type="checkbox"' + (isPicked(c) ? ' checked' : '') + ' data-pick="' + esc(c.id) + '" aria-label="Select ' + esc(c.title || 'appointment') + '"></label>') +
           '<div class="ssp-main"><div class="ssp-title">' + esc(c.title || 'Appointment') + (who ? ' <span class="who">' + who + '</span>' : '') + '</div>' +
           '<div class="ssp-when">' + esc(when) + '</div>' +
@@ -690,7 +692,7 @@
     if (br) br.addEventListener('click', function () { loadMatches(); });
     wireIgnored(body);
     // Case chooser for creates that have none yet
-    rows.filter(function (c) { return c.action === 'create' && !c.payload.caseId && c.payload.patientId; }).forEach(function (c) {
+    rows.filter(function (c) { return c.action === 'create' && !c.held && !c.payload.caseId && c.payload.patientId; }).forEach(function (c) {
       casesFor(c.payload.patientId).then(function (list) {
         var sel = body.querySelector('select[data-case="' + c.id + '"]');
         if (!sel) return;
@@ -751,6 +753,7 @@
   }
 
   function renderRowControls(c) {
+    if (c.held) return '';   // not sendable yet, so nothing to choose
     if (c.action === 'create') {
       var svc = S.services || [];
       var chosen = defaultServiceId(c);
@@ -816,8 +819,8 @@
     body.querySelectorAll('input[data-pick]:checked').forEach(function (i) { ids.push(i.getAttribute('data-pick')); });
     if (opts.all) ids = S.pending.map(function (c) { return c.id; });
     if (opts.ids) ids = opts.ids.slice();
-    // A by-hand support-activity item is never sent (Splose's API cannot do it).
-    ids = ids.filter(function (id) { var c = S.pending.find(function (x) { return x.id === id; }); return !(c && c.byHand); });
+    // A by-hand support-activity item is never sent (Splose's API cannot do it), nor a held copy.
+    ids = ids.filter(function (id) { var c = S.pending.find(function (x) { return x.id === id; }); return !(c && (c.byHand || c.held)); });
     if (!ids.length) { toast('Nothing ticked'); return Promise.resolve(); }
     var overrides = collectOverrides(body, ids);
     // A new appointment cannot go without a service.
