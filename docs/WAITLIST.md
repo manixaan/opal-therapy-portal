@@ -4,9 +4,25 @@ An owner/admin operational list of people waiting for first contact, kept as an
 editable grid inside the portal (**Menu → Waitlist**, `#waitlist`). It is **not
 a clinical record** and must never hold therapy data.
 
-Status: built and tested against **fabricated data on local staging only**. Not
-deployed. Do not use it with real people or real correspondence until the
-decisions at the end of this page are made.
+Status (2026-12-23): **live in production** since `fc382bb` (migrations 126 and
+127 applied), with attachments, quick view and email import **switched off**
+(`WAITLIST_ATTACHMENTS_ENABLED` unset). Only the grid, MMM zones, references and
+the exports are usable there. No real referral has been imported into any
+deployed environment. Do not switch attachments on, or import real
+correspondence, until the decisions at the end of this page are made.
+
+## Where files are stored
+
+Through the shared storage abstraction (`backend/storage`), selected by
+`DOCUMENT_STORAGE_BACKEND` — production and staging use `blob`, in the same
+private container as employee documents (`AZURE_STORAGE_CONTAINER`, default
+`employee-documents`). Waitlist objects are keyed
+`waitlist/<organisationId>/<fileId>__<name>`, never under a person's user id,
+so they never sit beside anyone's HR documents and a lifecycle rule can target
+the `waitlist/` prefix. There are no public URLs: every read goes through the
+owner/admin-guarded download, preview or view route. Removing a file or a row
+is a soft delete — the object stays until a retention decision (below) says
+otherwise.
 
 ## What it does
 
@@ -64,8 +80,8 @@ Never seed it from real downloads or a real mailbox.
 ## Decisions needed before real data
 
 **Storage**
-1. Where attached files live in staging/production. Today: inline in Postgres (`DOCUMENT_STORAGE_BACKEND=db`) or the shared Blob abstraction. Decide on the container, encryption and backup scope.
-2. Retention: how long rows, removed rows (soft-deleted) and emails are kept, and who purges them. Nothing purges them today.
+1. Whether referral files may share the `employee-documents` container (separated by the `waitlist/` prefix) or need their own container, with its own access, encryption and backup scope. A separate container is an infrastructure change: a new container and a setting the waitlist reads.
+2. Retention: how long rows, removed rows (soft-deleted) and files are kept, and who purges them. Nothing purges them today; removed files stay in Blob storage.
 3. Whether `WAITLIST_ATTACHMENTS_ENABLED` is turned on at all in production, or whether only references are allowed.
 
 **Permitted fields**
@@ -77,7 +93,7 @@ Never seed it from real downloads or a real mailbox.
 7. Real referrals will almost always contain therapy, disability or NDIS detail. The field screen cannot see inside an `.eml`, a PDF or a Word file, and import deliberately ignores subject and body for this reason. Decide whether storing such emails in an operational list is acceptable (privacy notice, consent, NDIS Practice Standards), or whether only references are allowed.
 8. Whether quick view is acceptable for real files, or whether downloads only should be allowed.
 9. Malware scanning of uploaded files (and files pulled out of emails) before others open them. Content checks confirm the type, not that a file is safe.
-10. Importing a real batch of referrals (e.g. an exported ZIP of emails) waits on 1, 2, 3, 7 and 9. No real email has been opened or imported for this work.
+10. Importing a real batch of referrals (e.g. an exported ZIP of emails) waits on 1, 2, 3, 7 and 9, and is done by an owner/admin through **Import emails** with their own sign-in. Nothing in the repository imports real data. A trial import of 19 real referral emails was made once into a throwaway local database (never a deployed environment), which showed that the prefilled name and address are usually the referrer's, not the client's.
 
 **Sharing and third-party access**
 11. Who outside owner/admin may receive a shareable ZIP, and through what channel. Today there is no in-app send and no public link. A ZIP is personal information once downloaded, and the portal cannot revoke it.

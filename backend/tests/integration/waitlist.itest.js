@@ -537,3 +537,78 @@ describe('import an email as a new row', () => {
       .send({ fileName: 'x.pdf', fileData: pdf.toString('base64') })).status).toBe(415);
   });
 });
+
+describe('object storage (local backend, same key path as blob)', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const fx = (n) => fs.readFileSync(path.join(__dirname, '../fixtures/waitlist', n));
+  let root;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'wl-store-'));
+    process.env.DOCUMENT_STORAGE_BACKEND = 'local';
+    process.env.DOCUMENT_STORAGE_PATH = root;
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+  });
+  afterEach(() => {
+    delete process.env.DOCUMENT_STORAGE_BACKEND;
+    delete process.env.DOCUMENT_STORAGE_PATH;
+  });
+
+  test('files live under waitlist/<organisation>/, not under the uploader, and read back byte-exact', async () => {
+    const { agent, user } = await agentFor('admin', org.id);
+    const id = (await agent.post('/api/waitlist/entries').send(SAMPLE[0])).body.entry.id;
+    const pdf = fx('fabricated-intake-form.pdf');
+    const up = await agent.post(`/api/waitlist/entries/${id}/evidence`)
+      .send({ fileName: 'intake.pdf', fileData: pdf.toString('base64') });
+    expect(up.status).toBe(201);
+    const eml = await agent.post(`/api/waitlist/entries/${id}/evidence`)
+      .send({ fileName: 'referral.eml', fileData: fx('fabricated-referral-with-attachments.eml').toString('base64') });
+    expect(eml.body).toMatchObject({ extracted: 2 });
+
+    const { rows } = await db.pool.query(
+      'SELECT storage_backend, storage_key, file_data FROM waitlist_evidence WHERE entry_id = $1', [id]);
+    expect(rows).toHaveLength(4);
+    for (const r of rows) {
+      expect(r).toMatchObject({ storage_backend: 'local', file_data: null });
+      expect(r.storage_key.startsWith(`waitlist/${org.id}/`)).toBe(true);
+      expect(r.storage_key).not.toContain(user.id);
+      expect(fs.existsSync(path.join(root, r.storage_key))).toBe(true);
+    }
+    const dl = await agent.get(`/api/waitlist/evidence/${up.body.evidenceId}/download`).buffer(true).parse(binary);
+    expect(Buffer.compare(dl.body, pdf)).toBe(0);
+    const pv = await agent.get(`/api/waitlist/evidence/${up.body.evidenceId}/preview`).buffer(true).parse(binary);
+    expect(Buffer.compare(pv.body, pdf)).toBe(0);
+    expect((await agent.get(`/api/waitlist/evidence/${eml.body.evidenceId}/view`)).status).toBe(200);
+  });
+
+  test('a storage failure leaves no half-made row or orphan evidence', async () => {
+    const { agent } = await agentFor('owner', org.id);
+    const id = (await agent.post('/api/waitlist/entries').send(SAMPLE[0])).body.entry.id;
+    // A regular file where the storage directory should be: every write fails
+    // (as root too, unlike a chmod), reads of existing rows are unaffected.
+    const blocker = path.join(root, 'not-a-dir');
+    fs.writeFileSync(blocker, 'x');
+    process.env.DOCUMENT_STORAGE_PATH = blocker;
+
+    const imp = await agent.post('/api/waitlist/import/email')
+      .send({ fileName: 'referral.eml', fileData: fx('fabricated-referral-with-attachments.eml').toString('base64') });
+    expect(imp.status).toBe(500);
+    expect(JSON.stringify(imp.body)).not.toMatch(/not-a-dir|ENOTDIR|EEXIST/);
+    const up = await agent.post(`/api/waitlist/entries/${id}/evidence`)
+      .send({ fileName: 'intake.pdf', fileData: fx('fabricated-intake-form.pdf').toString('base64') });
+    expect(up.status).toBe(500);
+
+    const entries = await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_entries');
+    expect(entries.rows[0].n).toBe(1); // only the row created before the failure
+    const ev = await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_evidence');
+    expect(ev.rows[0].n).toBe(0);
+
+    // once storage is back, the same email imports cleanly (no stale Message-ID)
+    process.env.DOCUMENT_STORAGE_PATH = root;
+    const again = await agent.post('/api/waitlist/import/email')
+      .send({ fileName: 'referral.eml', fileData: fx('fabricated-referral-with-attachments.eml').toString('base64') });
+    expect(again.status).toBe(201);
+  });
+});
