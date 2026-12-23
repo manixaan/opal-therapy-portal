@@ -18,7 +18,7 @@ jest.mock('../../outlook-oauth', () => ({
   refreshAccessToken: jest.fn(), getOutlookCalendarEvents: jest.fn(async () => []),
   getOutlookCalendarDelta: jest.fn(async () => ({ changed: [], deleted: [], deltaToken: 't' })),
   createOutlookEvent: jest.fn(), updateOutlookEvent: jest.fn(async () => ({})), deleteOutlookEvent: jest.fn(),
-  subscribeToCalendarChanges: jest.fn(),
+  subscribeToCalendarChanges: jest.fn(), findOutlookEventsByAppId: jest.fn(async () => []), getOutlookEventById: jest.fn(async () => null),
 }));
 
 const path = require('path');

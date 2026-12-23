@@ -44,7 +44,7 @@ jest.mock('../../outlook-oauth', () => ({
   createOutlookEvent: jest.fn(async () => ({ outlookId: 'OL-' + Math.random().toString(36).slice(2, 8) })),
   updateOutlookEvent: jest.fn(async () => ({})),
   deleteOutlookEvent: jest.fn(async () => ({})),
-  subscribeToCalendarChanges: jest.fn(),
+  subscribeToCalendarChanges: jest.fn(), findOutlookEventsByAppId: jest.fn(async () => []), getOutlookEventById: jest.fn(async () => null),
 }));
 
 let mockDiary = [];

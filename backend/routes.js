@@ -3157,7 +3157,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
     // An already soft-deleted row is gone: a second DELETE (owner then admin,
     // or a double click) is a 404 with no second audit row (OWNERCAL-D1-2).
     const ev = await db.pool.query(
-      `SELECT outlook_id, title, start_time, end_time, splose_id, user_id FROM events
+      `SELECT outlook_id, title, start_time, end_time, splose_id, user_id, source FROM events
         WHERE id = $1 AND user_id = $2 AND (is_deleted IS NULL OR is_deleted = FALSE)`,
       [dbId, calUserId]
     );
@@ -3275,6 +3275,16 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
           }
         }
       }
+    }
+
+    // No Outlook id does not prove there is no copy: a create may have been
+    // cut off after Outlook saved it. The push sweep looks for it afterwards.
+    if (!outlookId && ev.rows[0].source === 'app' && flagsDraft().isOutlookWriteEnabled()
+        && require('./sync-preferences').allowsLinked(delPrefs, 'portal_to_outlook')) {
+      try {
+        const owner = await db.getUser(calUserId);
+        if (owner && owner.access_token) await require('./outlook-push-sweep').openOwed(db, dbId);
+      } catch (e) { console.warn('⚠️  Outlook copy check not recorded (non-fatal):', e.message); }
     }
 
     // Soft-delete locally — this is the authoritative action. Guarded so of

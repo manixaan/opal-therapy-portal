@@ -20,7 +20,7 @@ jest.mock('../../outlook-oauth', () => ({
   createOutlookEvent: jest.fn(),
   updateOutlookEvent: jest.fn(async () => ({})),
   deleteOutlookEvent: jest.fn(async () => ({})),
-  subscribeToCalendarChanges: jest.fn(),
+  subscribeToCalendarChanges: jest.fn(), findOutlookEventsByAppId: jest.fn(async () => []), getOutlookEventById: jest.fn(async () => null),
 }));
 
 const express = require('express');
@@ -86,8 +86,8 @@ test('a failed create is created once — run twice, and concurrently', async ()
   const r = await row(id);
   expect(r.outlook_id).toBe('OL-1');
   expect(r.sync_status).toBe('synced');
-  const log = await db.pool.query(`SELECT status FROM sync_log WHERE event_id = $1`, [id]);
-  expect(log.rows.map(x => x.status)).toEqual(['success']);
+  const log = await db.pool.query(`SELECT action, status FROM sync_log WHERE event_id = $1 ORDER BY action`, [id]);
+  expect(log.rows).toEqual([{ action: 'copy_owed', status: 'success' }, { action: 'created', status: 'success' }]);
 });
 
 test('the advisory lock holds off a second instance', async () => {
