@@ -457,21 +457,23 @@ describe('resource hub v1', () => {
   const view = () => HTML.slice(HTML.indexOf('<section class="view" id="view-resources">'),
                                 HTML.indexOf('<!-- ============ ACCOUNTING TAB'));
 
-  test('one live area; Therapy Store deliberately parked as Coming soon; AI Resource Studio removed', () => {
-    // PRODUCT DECISION 2026-08-09 (Antony): the Therapy Store is parked. The
-    // store sub-tab is disabled with a "Coming soon" chip and rhSwitch quietly
-    // refuses 'store'. This is UI parking only — the store panel markup, the
-    // store/purchase JS and the admin Purchasing queue all remain intact.
+  test('one live area; Therapy Store parked with no tab; AI Resource Studio removed', () => {
+    // The Therapy Store is parked (9 Aug 2026) and, since 23 Dec 2026, shows no
+    // "Coming soon" tab either. UI only: the store panel, the store/purchase JS
+    // and the admin Purchasing queue all remain intact.
     const v = view();
     expect(v).toContain('>Hub</button>'); // R2: the Library panel became the full Hub
     // AI Resource Studio removed (19 Oct 2026, Antony): no tab, panel or route.
     expect(v).not.toContain('AI Resource Studio');
     expect(v).not.toContain('data-rh="ai"');
-    expect(v).toContain('Therapy Store &amp; Purchase Requests<span class="rh-soon">Coming soon</span></button>');
-    // Store tab is non-interactive: disabled + aria-disabled, no onclick
-    expect(v).toMatch(/data-rh="store"[^>]*\bdisabled\b/);
-    expect(v).toMatch(/data-rh="store"[^>]*aria-disabled="true"/);
-    expect(v).not.toMatch(/data-rh="store"[^>]*onclick/);
+    expect(v).not.toContain('data-rh="store"');
+    expect(v).not.toMatch(/Coming soon/i);
+    expect(v.match(/class="rh-tab[ "]/g)).toHaveLength(1);
+    // Kept for when the store returns.
+    expect(v).toContain('id="rh-panel-store"');
+    expect(v).toContain('id="modal-purchase"');
+    expect(HTML).toContain('function rhLoadStore(');
+    expect(HTML).toContain('data-tab="purchases"');
     // The Hub tab remains enabled and clickable
     expect(v).toMatch(/data-rh="shared"[^>]*onclick="rhSwitch\('shared'\)"/);
     expect(v).not.toMatch(/data-rh="shared"[^>]*\bdisabled\b/);
@@ -2252,7 +2254,7 @@ describe('Resource Hub layout hierarchy', () => {
     // The shared header is: heading -> top-level tabs -> #rh2-root (which
     // renders the hub nav, then content). Anything mounted before #rh2-root
     // lands in the gap between the tabs and the nav.
-    const tabs = HTML.indexOf('data-rh="store"');         // last top-level tab (AI Studio removed 19 Oct 2026)
+    const tabs = HTML.indexOf('data-rh="shared"');        // last top-level tab (Therapy Store removed 23 Dec 2026)
     const root = HTML.indexOf('id="rh2-root"');
     expect(tabs).toBeGreaterThan(-1);
     expect(root).toBeGreaterThan(tabs);
