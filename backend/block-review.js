@@ -69,9 +69,14 @@ function hasWord(hay, word) {
   return (' ' + hay + ' ').includes(' ' + word + ' ');
 }
 
-/** PURE — direct-service leaf for a Splose service name (mirrors directLeafForService). */
+/** PURE — booking kind for a Splose service name (direct ones mirror directLeafForService). */
 function leafForServiceName(name) {
   const t = String(name || '').toLowerCase();
+  // Reports and non-face-to-face work are appointment services too (23 Dec 2026).
+  const n = norm(t);
+  const indirect = KIND_RULES.find(([re, k]) => ['report', 'nf2f'].includes(bookingGroup(k)) && re.test(n));
+  if (indirect) return indirect[1];
+  if (/\breport\b/.test(n)) return null;   // "Assessment Report": a report, but which kind is asked
   const ei = /early\s*intervention|under\s*9|\bu9\b/.test(t) ? '-ei' : '';
   if (/\bmd[tu]\b/.test(t)) return ei ? null : 'mdt';   // MDU retired 2 Dec 2026: an MDT
   if (/telehealth/.test(t)) return 'telehealth' + ei;

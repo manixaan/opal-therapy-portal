@@ -2258,6 +2258,10 @@ router.get('/api/splose/dormant-cases', requireAuth, requireSploseOwner, async (
     console.log(`[dormant] fetching appointments ${startDate} → ${endDate}...`);
     const allAppts  = await sploseApi.getAppointments(startDate, endDate);
     console.log(`[dormant] got ${allAppts.length} appointments`);
+    // Reports and non-face-to-face work are Splose appointments too (23 Dec 2026):
+    // they are not the client being seen.
+    const { workKind } = require('./billing/splose-billing-source');
+    const indirect = new Set((await sploseApi.getServices()).filter(s => workKind(s.code) !== 'direct').map(s => String(s.id)));
 
     // 3. Build a map: patientId → most-recent appointment startDate
     const lastApptMap = new Map(); // patientId → Date
@@ -2265,7 +2269,7 @@ router.get('/api/splose/dormant-cases', requireAuth, requireSploseOwner, async (
       // appointmentPatients is an array of { patientId, ... }
       const participants = appt.patients || appt.appointmentPatients || [];
       const apptDate = appt.start ? new Date(appt.start) : null;
-      if (!apptDate) continue;
+      if (!apptDate || indirect.has(String(appt.serviceId))) continue;
       for (const ap of participants) {
         const pid = ap.patientId || ap.id;
         if (!pid) continue;
@@ -2490,7 +2494,7 @@ async function createBookingCore(req, body) {
       console.warn('⚠️  Splose draft queue failed (non-fatal):', qErr.message);
     }
   }
-  // A requested report goes to Splose as a support activity (splose-activity-sync.js).
+  // A requested report is copied to Splose as an appointment (splose-activity-sync.js).
   // Non-face-to-face work waits for its timer; travel and case noting never go.
   if (localDbId && booking && booking.group === 'report') {
     try { await require('./splose-activity-sync').queueReport(db, localDbId, req.session.userId); }
@@ -3114,7 +3118,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
         }
       } catch (qErr) { console.warn('⚠️  Splose draft queue (cancel) failed (non-fatal):', qErr.message); }
     }
-    // A report or non-face-to-face block's Splose support activities go with it.
+    // A report or non-face-to-face block's Splose copies go with it.
     try { await require('./splose-activity-sync').queueEventDeleted(db, dbId, req.session.userId); }
     catch (qErr) { console.warn('⚠️  Splose activity queue (cancel) failed (non-fatal):', qErr.message); }
 

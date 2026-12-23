@@ -233,7 +233,7 @@
 <!-- Splose draft-and-publish sync: Sync Splose button, review panel, unsynced
      tiles, tab-leave prompt, and "changed inside Splose" alerts. Wraps
      switchTab and commitMove once the shell has defined them. -->
-<script src="/splose-sync.js?v=21" defer></script>
+<script src="/splose-sync.js?v=22" defer></script>
 <script src="/session-cancel.js?v=2" defer></script>
 <!-- Settings → Calendar sync: Off / Sync manually / Automatic for Outlook both
      ways, and the three-tab Sync now review (migration 081, 19 Nov 2026). -->
@@ -10233,11 +10233,10 @@ async function bootstrapSploseConfig() {
       // Map by title keywords to known types
       const map = { initial:null, therapy:null, assessment:null, mdt:null };
       services.filter(s => s.for === 'appointment' && !s.archived).forEach(s => {
-        const t = (s.title || '').toLowerCase();
-        if (t.includes('therapy') && !t.includes('initial') && !t.includes('assess')) map.therapy = s.id;
-        if (t.includes('initial')) map.initial = s.id;
-        if (t.includes('assess')) map.assessment = s.id;
-        if (t.includes('mdt') || t.includes('multi')) map.mdt = s.id;
+        // Exact leaves only: "Functional Capacity Assessment" and "Assessment Report"
+        // are appointment services too since 23 Dec 2026, and are not the assessment session.
+        const k = directLeafForService(s.title);
+        if (k in map) map[k] = s.id;
       });
       Object.entries(map).forEach(([k, v]) => { if (v) TYPE_SERVICE_ID[k] = v; });
       console.log('✅ Splose services loaded:', services.length, '| ID map:', map);
@@ -13084,6 +13083,8 @@ function sploseServiceType(title) {
    'therapy-ei'. Early Intervention is its own leaf, never the plain one. */
 function directLeafForService(title) {
   var t = String(title || '').toLowerCase();
+  // Reports and non-face-to-face work are Splose appointment services too, never a direct one.
+  if (/\breport\b|functional capacity|\bfca\b|support letter|case (noting|management)|resource/.test(t)) return null;
   var ei = /early\s*intervention|under\s*9|\bu9\b/.test(t) ? '-ei' : '';
   if (/\bmd[tu]\b/.test(t)) return ei ? null : 'mdt';
   if (/telehealth/.test(t)) return 'telehealth' + ei;

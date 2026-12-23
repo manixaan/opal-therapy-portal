@@ -1179,6 +1179,11 @@ describe('grouped booking-type picker', () => {
     expect(directLeafForService('MDT Meeting')).toBe('mdt');
     expect(directLeafForService('MDU Meeting')).toBe('mdt');
     expect(directLeafForService('Provider Travel')).toBeNull();
+    // Appointment services since 23 Dec 2026, never a direct session.
+    for (const n of ['Functional Capacity Assessment', 'Assessment Report', 'Case Management', 'Case Noting and Documentation', 'Resource Preparation', 'Support Letter']) {
+      expect(directLeafForService(n)).toBeNull();
+    }
+    expect(directLeafForService('Initial Assessment/Consultation')).toBe('initial');
   });
 
   test('a non-client booking is classified by its leaf and shows once', () => {
