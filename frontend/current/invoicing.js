@@ -232,6 +232,14 @@
     if (u.role === 'owner') return true;
     return Array.isArray(u.permissions) && u.permissions.indexOf('manage_billing') >= 0;
   }
+  /**
+   * Billing settings (bank details, numbering, rate cards, Xero codes) are shown
+   * to the owner only, as before they were linked again (23 Dec 2026): only the
+   * owner's menu lists Invoicing. Someone granted manage_billing alone never gets
+   * the screen here. Convenience only; the server's guard is unchanged.
+   */
+  function canSeeSettings() { return !!(window.APP_USER && window.APP_USER.role === 'owner'); }
+  function sections() { return SECTIONS.filter(function (s) { return s[0] !== 'settings' || canSeeSettings(); }); }
   function root() { return document.getElementById('inv-root'); }
   function section() { return document.getElementById('inv-section'); }
   function denied(el, e) {
@@ -300,7 +308,7 @@
       // "Invoicing starts from" (owner, 7 Dec 2026): on the header, where every visit sees it.
       '<div id="inv-start" class="inv-start inv-dim"></div>' +
       '<div id="inv-cards" class="inv-cards">' + skel(1) + '</div>' +
-      '<nav class="inv-subnav" id="inv-subnav" aria-label="Invoicing sections">' + SECTIONS.map(function (s) {
+      '<nav class="inv-subnav" id="inv-subnav" aria-label="Invoicing sections">' + sections().map(function (s) {
         return '<button type="button" data-sec="' + s[0] + '"' + (s[0] === state.section ? ' class="active"' : '') + '>' + esc(s[1]) + (s[0] === 'attention' ? ' <span class="cnt" id="inv-attn-cnt"></span>' : '') + '</button>';
       }).join('') + '</nav>' +
       '<div id="inv-section"></div>';
@@ -518,6 +526,7 @@
   }
 
   function go(sec, opts) {
+    if (sec === 'settings' && !canSeeSettings()) { toast('Billing settings', 'Only the practice owner can open these.'); sec = 'invoices'; }
     state.section = sec;
     if (!opts || !opts.keepIds) { state.invoiceId = null; state.tripId = null; }
     document.querySelectorAll('#inv-subnav button').forEach(function (b) { b.classList.toggle('active', b.dataset.sec === sec); });
@@ -3236,7 +3245,7 @@
             btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = 'Try again';
             var xmsg = xe.status === 0 ? 'No answer yet, so the copy may still be finishing. Trying again is safe: it never makes a second invoice.' : (xe.message || 'The copy failed');
             if (xbox && xbox.isConnected) xbox.innerHTML = '<div class="inv-error" role="alert">' + esc(String(xmsg).replace(/[.\s]+$/, '')) + '. Nothing was emailed.' +
-              (xe.code === 'XERO_NOT_SET_UP' ? ' <button class="btn btn-xs" data-inv="goto" data-sec="settings">Open Billing settings</button>' : '') + '</div>';
+              (xe.code !== 'XERO_NOT_SET_UP' ? '' : canSeeSettings() ? ' <button class="btn btn-xs" data-inv="goto" data-sec="settings">Open Billing settings</button>' : ' Ask the practice owner to set it.') + '</div>';
             else fail('Not copied to Xero', xmsg);
           }
           refreshDetail();

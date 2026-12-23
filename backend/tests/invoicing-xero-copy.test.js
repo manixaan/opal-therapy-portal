@@ -10,6 +10,8 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 const JS = fs.readFileSync(path.join(__dirname, '../../frontend/current/invoicing.js'), 'utf8');
 
+const opened = [];
+afterEach(() => { while (opened.length) opened.pop().close(); });   // stops the screen's timers
 const flush = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const ID = '11111111-1111-4111-8111-111111111111';
 const SETTINGS = { invoicePrefix: 'INV-', nextInvoiceNumber: 7, invoiceNumberPadding: 0, businessName: null, abn: '49 699 791 958',
@@ -17,10 +19,12 @@ const SETTINGS = { invoicePrefix: 'INV-', nextInvoiceNumber: 7, invoiceNumberPad
   completionRule: 'PAST_CONFIRMED', timezone: 'Australia/Perth', autoDraftsEnabled: true, sploseInvoiceCheck: true,
   xeroSalesAccountCode: null, xeroTaxTypeGstFree: 'EXEMPTOUTPUT', xeroTaxTypeGst: 'OUTPUT' };
 
-async function page(inv = {}) {
+async function page(inv = {}, user = { role: 'owner', permissions: [] }) {
   const dom = new JSDOM('<body><div class="tab" data-tab="invoicing"></div><section id="view-invoicing" class="view active"><div class="inv-page" id="inv-root"></div></section><div id="calendar-toolbar"></div></body>',
     { runScripts: 'outside-only', url: 'http://localhost/' });
   const w = dom.window;
+  w.APP_USER = user;
+  opened.push(w);
   const calls = [], held = [];
   const t = { w, calls, held, settings: { ...SETTINGS }, putReply: [{}, 200] };
   w.fetch = (url, opt) => new Promise((resolve, reject) => {
@@ -85,6 +89,17 @@ describe('Copy to Xero button', () => {
     expect(t.posts(/./).map((c) => c.url.replace(/^.*\/invoices/, ''))).toEqual([`/${ID}/xero`]);
   });
 
+  test('Cancel copies nothing, and the dialog is the only way to the copy request', async () => {
+    const t = await page(); await open(t);
+    expect(t.q('[data-inv="xero-push"]')).toBeNull();
+    await t.click(COPY);
+    await t.click('#inv-backdrop .btn[data-inv="close-modal"]');
+    expect(t.q('#inv-backdrop')).toBeNull();
+    expect(t.posts(/./)).toHaveLength(0);
+    expect(JS.match(/data-inv="xero-push"/g)).toHaveLength(1);
+    expect(JS.match(/\/xero'/g)).toHaveLength(1);
+  });
+
   test('no account code: says so in the pop-up and opens Billing settings', async () => {
     const t = await page(); await open(t);
     await t.click(COPY); await t.click(GO);
@@ -132,5 +147,40 @@ describe('Billing settings', () => {
     t.settings = { ...SETTINGS, nextInvoiceNumber: 9 };
     await t.click('#inv-settings-msg [data-inv="goto"]'); await flush(20);
     expect(t.q('[name="nextInvoiceNumber"]').value).toBe('9');
+  });
+});
+
+describe('Billing settings are the owner\'s screen', () => {
+  const settingsReads = (t) => t.calls.filter((c) => /\/settings$/.test(c.url));
+
+  test('the owner has the tab', async () => {
+    const t = await page();
+    expect(t.q('#inv-subnav [data-sec="settings"]')).toBeTruthy();
+  });
+
+  test.each([
+    ['an admin granted manage_billing', { role: 'admin', permissions: ['manage_billing'] }],
+    ['a therapist granted manage_billing', { role: 'therapist', permissions: ['manage_billing'] }],
+    ['nobody known yet', null],
+  ])('%s: no tab, no side door, nothing loaded', async (_n, user) => {
+    const t = await page({}, user);
+    expect(t.q('#inv-subnav [data-sec="settings"]')).toBeNull();
+    expect(t.q('#inv-subnav [data-sec="invoices"]')).toBeTruthy();
+    t.w.invoicingOpen('settings'); await flush(150);
+    expect(t.q('#inv-settings-form')).toBeNull();
+    const b = t.w.document.createElement('button');
+    b.id = 'side'; b.setAttribute('data-inv', 'goto'); b.setAttribute('data-sec', 'settings');
+    t.q('#inv-root').appendChild(b);
+    await t.click('#side'); await flush(20);
+    expect(t.q('#inv-settings-form')).toBeNull();
+    expect(settingsReads(t)).toHaveLength(0);
+  });
+
+  test('a missing account code sends a non-owner to the owner, not to the settings', async () => {
+    const t = await page({}, { role: 'admin', permissions: ['manage_billing'] }); await open(t);
+    await t.click(COPY); await t.click(GO);
+    t.held[0].reply({ error: 'Set the Xero sales account code in Billing settings first', code: 'XERO_NOT_SET_UP' }, 409); await flush(20);
+    expect(t.q('#inv-xero-msg').textContent).toMatch(/Nothing was emailed\. Ask the practice owner to set it\./);
+    expect(t.q('#inv-xero-msg button')).toBeNull();
   });
 });

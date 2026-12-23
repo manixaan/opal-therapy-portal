@@ -2117,3 +2117,28 @@ describe('Billing settings: a form left open never puts back an old invoice numb
     expect(await next(org.id)).toBe(was + 1);
   });
 });
+
+describe('Billing settings and rate cards: who the server lets in (23 Dec 2026)', () => {
+  test('only the owner by role; every other role and a signed-out caller are refused on every route, and nothing changes', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent: owner } = await login(app, 'owner', org.id);
+    const first = await owner.get('/api/invoicing/settings');
+    expect(first.status).toBe(200);
+    const card = first.body.rateCards[0];
+    const routes = [['get', '/settings'], ['put', '/settings', { paymentDetails: 'ZZ changed', xeroSalesAccountCode: '999' }],
+      ['get', '/rate-cards'], ['post', '/rate-cards', { ...card, name: 'ZZ' }], ['put', `/rate-cards/${card.id}`, { effectiveTo: day(1) }]];
+    const callers = [['signed out', request(app), 401]];
+    for (const role of ['admin', 'therapist', 'read_only', 'pre_employee']) callers.push([role, (await login(app, role, org.id)).agent, 403]);
+    for (const [who, agent, status] of callers) {
+      for (const [method, url, body] of routes) {
+        const r = await agent[method]('/api/invoicing' + url).send(body);
+        expect([who, method, url, r.status]).toEqual([who, method, url, status]);
+        expect(JSON.stringify(r.body)).not.toMatch(/paymentDetails|rateCards|xeroSalesAccountCode/);
+      }
+    }
+    const after = (await owner.get('/api/invoicing/settings')).body;
+    expect(after.settings).toEqual(first.body.settings);
+    expect(after.rateCards).toEqual(first.body.rateCards);
+  });
+});
