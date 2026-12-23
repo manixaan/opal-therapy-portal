@@ -551,14 +551,4 @@ describe('interim: what Splose has already invoiced (4 Dec 2026)', () => {
       '5|2026-11-26|report': 'INV-2075', '5|2026-11-27|nf2f': 'INV-2075',
     });
   });
-  test('an invoiced report or non-face-to-face appointment never reads as that day\'s session (23 Dec 2026)', () => {
-    const appt = (id, serviceId) => ({ id, serviceId, start: '2026-12-23T03:00:00Z', patients: [{ patientId: 5 }] });
-    const w = SB.invoicedWork({
-      invoices: [{ id: 1, invoiceNumber: 'INV-9', patientId: 5, status: 'Paid', invoiceItems: [
-        { type: 'appointment', typeId: 'R1', code: '15_617_0128_1_3_RR' }, { type: 'appointment', typeId: 'N1' }] }],
-      appointmentList: [appt('R1', 586421), appt('N1', 586424), appt('T1', 125320)],
-      services: new Map([['586424', { code: '15_617_0128_1_3_NF' }], ['125320', { code: '15_617_0128_1_3' }]]),
-    }, { tz });
-    expect(Object.fromEntries(w.byClientDay)).toEqual({ '5|2026-12-23|report': 'INV-9', '5|2026-12-23|nf2f': 'INV-9' });
-  });
 });

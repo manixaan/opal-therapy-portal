@@ -283,8 +283,6 @@ function createBackfill(deps) {
     if (!ids.length) return held;
     const { rows } = await db.pool.query(`SELECT DISTINCT splose_id FROM events WHERE splose_id = ANY($1::text[])`, [ids]);
     for (const r of rows) held.add(String(r.splose_id));
-    // The portal's own copies of reports and non-face-to-face work are known too.
-    for (const id of await require('./splose-activity-sync').copyAppointmentIds(db.pool, ids)) held.add(id);
     return held;
   }
   async function readOutlook(userId, win) {

@@ -74,15 +74,14 @@ function isSploseDraftSyncEnabled() { return resolveFlag('ENABLE_SPLOSE_DRAFT_SY
 function isSploseAutoSyncEnabled() { return isSploseDraftSyncEnabled() && resolveFlag('ENABLE_SPLOSE_AUTO_SYNC'); }
 
 /**
- * Splose copies of reports and non-face-to-face work — records only
- * (splose-activity-sync.js, owner 7 Dec 2026). Sent as APPOINTMENTS since
- * 23 Dec 2026, when the practice retired its support-activity services; the
- * flag keeps its old name so no environment setting has to change. The portal
+ * Splose SUPPORT ACTIVITIES — records only (splose-activity-sync.js, owner
+ * 7 Dec 2026). Reports and non-face-to-face work are copied to Splose as
+ * support activities so Splose's record of the work is complete; the portal
  * stays the sole invoicer (nothing is billed from Splose). Fails closed in
  * EVERY environment, development included — only the exact string 'true'
  * enables it — and it rides the draft queue, so it also needs
  * ENABLE_SPLOSE_DRAFT_SYNC; nothing reaches Splose without ENABLE_SPLOSE_WRITE
- * (enforced in splose-api.js createAppointment).
+ * (enforced in splose-api.js createSupportActivity).
  */
 function isSploseActivitiesEnabled() {
   return process.env.ENABLE_SPLOSE_SUPPORT_ACTIVITIES === 'true' && isSploseDraftSyncEnabled();

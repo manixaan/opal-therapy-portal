@@ -679,9 +679,6 @@ async function fetchAllCases(opts = {}) {
 
 // ─── Support activities ───────────────────────────────────────────────────────
 
-// Not called since 23 Dec 2026: Splose's API documents support activities as
-// read-only, so this work goes as appointments (splose-activity-sync.js). Kept,
-// behind its flags, for when Splose supports writing them.
 async function createSupportActivity(data) {
   const flags = require('./feature-flags');
   if (!flags.isSploseWriteEnabled()) {

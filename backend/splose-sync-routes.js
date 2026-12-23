@@ -156,7 +156,7 @@ function notifyQueued(userId) {
 
 router.use('/api/splose-sync', requireAuth, denyReadOnly, requireDraftSync, resolveSyncTarget);
 
-/** A report / non-face-to-face copy's client by name, from the event's booking (G4-4). */
+/** A support activity's client by name, from the event's booking (G4-4). */
 function activityClientName(r, p) {
   const b = (r.event_meta && r.event_meta.booking) || {};
   const pid = String(p.patientId);
@@ -169,8 +169,8 @@ function activityClientName(r, p) {
 function rowView(r) {
   const p = r.payload || {};
   const isActivity = p.target === 'activity';
-  // Where Splose has the published copy now (custom_metadata.sploseActivities),
-  // so a change to it can be read against Splose (G4-4).
+  // Where Splose has a published activity now (custom_metadata.sploseActivities),
+  // so a by-hand item can be found in Splose (G4-4).
   const held = isActivity && p.patientId != null && r.event_meta && r.event_meta.sploseActivities
     ? r.event_meta.sploseActivities[String(p.patientId)] || null : null;
   return {
@@ -185,7 +185,7 @@ function rowView(r) {
       patientId: p.patientId || null, serviceId: p.serviceId || null, locationId: p.locationId || null,
       caseId: p.caseId || null, practitionerId: p.practitionerId || null, reasonId: p.reasonId || null,
       note: p.note || '', sessionType: p.sessionType || null,
-      // A report / non-face-to-face copy (splose-activity-sync.js): its own times, kind and target.
+      // A support activity (splose-activity-sync.js): its own times, kind and target.
       ...(p.target === 'activity' ? { target: 'activity', group: p.group || null, bookingKind: p.bookingKind || null,
         start: p.start || null, end: p.end || null, sploseActivityId: p.sploseActivityId || null } : {}),
     },
@@ -195,17 +195,7 @@ function rowView(r) {
 router.get('/api/splose-sync/pending', safe(async (req, res) => {
   const userId = targetUserId(req);
   const rows = await draftSync.listPending(db, userId);
-  const changes = rows.map(rowView);
-  // The review picks the standard or the Early Intervention service by age, as
-  // the publisher does (null = no date of birth on file: the person chooses).
-  const A = require('./splose-activity-sync');
-  await Promise.all(rows.map(async (r, i) => {
-    if (!isActivityRow(r) || r.action !== 'create') return;
-    const p = r.payload;
-    changes[i].payload.earlyIntervention = await A.earlyInterventionFor(db,
-      { userId: r.user_id, patientId: p.patientId, start: p.start || r.start_time, meta: r.event_meta });
-  }));
-  res.json({ userId, count: rows.filter(r => r.status !== 'publishing').length, changes });
+  res.json({ userId, count: rows.filter(r => r.status !== 'publishing').length, changes: rows.map(rowView) });
 }));
 
 router.delete('/api/splose-sync/pending/:id', safe(async (req, res) => {
@@ -400,7 +390,7 @@ async function applyLink(row, sploseId, actorUserId) {
   try {
     await client.query('BEGIN');
     const held = await client.query(`SELECT id FROM events WHERE splose_id = $1 AND id <> $2 LIMIT 1`, [sploseId, row.event_id]);
-    if (held.rows.length || (await require('./splose-activity-sync').copyAppointmentIds(client, [sploseId])).size) { await client.query('ROLLBACK'); return refusal(409, 'already_linked_elsewhere', 'That Splose appointment is already linked to another portal booking'); }
+    if (held.rows.length) { await client.query('ROLLBACK'); return refusal(409, 'already_linked_elsewhere', 'That Splose appointment is already linked to another portal booking'); }
     const patient = (row.payload && row.payload.patientId) || row.client_id || null;
     const ev = await client.query(
       `UPDATE events SET splose_id = $2, client_id = COALESCE(client_id, $3), last_synced_to_splose = NOW(), updated_at = NOW()
@@ -449,7 +439,7 @@ function isActivityRow(r) { return !!(r && r.payload && r.payload.target === 'ac
 router.get('/api/splose-sync/matches', safe(async (req, res) => {
   const userId = targetUserId(req);
   if (!sploseConnected()) return res.status(503).json({ error: 'Splose is not connected', code: 'splose_not_connected' });
-  // A copy is its own record, never the event's appointment, so it has no match to link.
+  // A support activity is never an appointment, so it has no match to link.
   const rows = (await draftSync.listPending(db, userId)).filter(r => !isActivityRow(r));
   let result;
   try {
@@ -468,7 +458,7 @@ router.post('/api/splose-sync/pending/:id/link', safe(async (req, res) => {
   if (busy) return res.status(busy.status).json(busy);
   const row = await loadLiveCreate(req.params.id, userId);
   if (!row) return res.status(404).json({ error: 'No such pending change', code: 'not_found' });
-  if (isActivityRow(row)) return res.status(409).json({ error: 'A report or non-face-to-face record cannot be linked to a Splose appointment', code: 'activity_not_linkable' });
+  if (isActivityRow(row)) return res.status(409).json({ error: 'A support activity cannot be linked to a Splose appointment', code: 'activity_not_linkable' });
   if (!sploseConnected()) return res.status(503).json({ error: 'Splose is not connected', code: 'splose_not_connected' });
   let appt = null;
   try {
@@ -696,7 +686,6 @@ async function applyExternalChange(alert, userId) {
     // already knows the appointment; never insert a second copy.
     const exists = await db.pool.query(`SELECT id, is_deleted FROM events WHERE splose_id = $1 ORDER BY is_deleted NULLS FIRST, updated_at DESC LIMIT 1`, [alert.splose_appointment_id]);
     if (exists.rows.length) return { kind: 'created', changed: false, eventId: exists.rows[0].id, alreadyCancelled: exists.rows[0].is_deleted === true };
-    if ((await require('./splose-activity-sync').copyAppointmentIds(db.pool, [String(alert.splose_appointment_id)])).size) return { kind: 'created', changed: false };
     const r = await db.pool.query(
       `INSERT INTO events (user_id, title, start_time, end_time, event_type, splose_id, client_id, source, sync_status, last_modified_by, last_synced_to_splose)
        VALUES ($1, $2, $3, $4, 'therapy', $5, $6, 'splose', 'synced', 'splose', NOW()) RETURNING id`,

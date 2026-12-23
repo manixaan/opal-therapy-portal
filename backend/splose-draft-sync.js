@@ -210,7 +210,7 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload }
   const ign = await db.pool.query(
     `SELECT splose_sync_ignored_at FROM events WHERE id = $1`, [eventId]);
   if (ign && ign.rows && ign.rows[0] && ign.rows[0].splose_sync_ignored_at) return null;
-  // A report / non-face-to-face copy (splose-activity-sync.js) is its own row per client;
+  // A support activity (splose-activity-sync.js) is its own row per client;
   // an appointment change never merges into one, nor the other way round.
   const isActivity = !!(payload && payload.target === 'activity');
   const { rows } = isActivity
@@ -313,30 +313,17 @@ function createPublisher(deps) {
     return live.length === 1 ? live[0].id : null;
   }
 
-  let _services = null;
-  async function liveServices() {
-    if (_services === null) _services = await sploseApi.getServices();
-    return _services || [];
-  }
-
-  /** What Splose holds for one appointment now: { live } or { gone: true } (deleted or cancelled). */
-  async function readLive(sploseId) {
-    if (typeof sploseApi.getAppointment !== 'function') return { live: null };
-    try {
-      const live = await sploseApi.getAppointment(sploseId);
-      return live && isCancelledAppointment(live) ? { live, gone: true } : { live };
-    } catch (err) {
-      if (err.response && err.response.status === 404) return { live: null, gone: true };
-      throw err;
-    }
+  let _activityServices = null;
+  async function activityServiceFor(kind) {
+    if (_activityServices === null) _activityServices = await sploseApi.getServices();
+    return require('./splose-activity-sync').serviceForKind(kind, _activityServices);
   }
 
   /**
-   * A report's or non-face-to-face block's copy in Splose — an appointment, a
-   * RECORD, never billed from there (splose-activity-sync.js). Idempotent: a
-   * copy the event already holds for this client is adopted, and a retry first
-   * looks in Splose for the one an earlier, unanswered attempt may have made.
-   * Returns { sploseId, activity: true, as?, removed? } for the event's record.
+   * A support activity (report, non-face-to-face) — a RECORD in Splose, never
+   * billed from there. Splose can only create one. Idempotent: an activity the
+   * event already holds for this client is adopted, and a retry first looks in
+   * Splose for the one an earlier, unanswered attempt may have made.
    */
   async function publishActivity(row) {
     const A = require('./splose-activity-sync');
@@ -346,72 +333,36 @@ function createPublisher(deps) {
     // and no client stand-in can send one with Splose writes off.
     if (!F.isSploseWriteEnabled()) throw F.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose write-back');
     if (!F.isSploseActivitiesEnabled()) {
-      const e = new Error('Copying reports and non-face-to-face work to Splose is switched off in this environment — discard this change');
+      const e = new Error('Splose support activities are switched off in this environment — discard this change');
       e.code = 'ACTIVITIES_DISABLED'; throw e;
     }
-    if (A.isByHand(row)) { const e = new Error(A.byHandMessage(row.action)); e.code = 'ACTIVITY_MANUAL'; throw e; }
-    if (!p.patientId) { const e = new Error('No Splose client on this work'); e.code = 'PATIENT_MISSING'; throw e; }
+    if (row.action !== 'create' || A.isByHand(row)) {
+      const e = new Error(A.byHandMessage(row.action)); e.code = 'ACTIVITY_MANUAL'; throw e;
+    }
+    if (!p.patientId) { const e = new Error('No Splose client on this activity'); e.code = 'PATIENT_MISSING'; throw e; }
     const { rows: [ev] } = await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [row.event_id]);
-    const meta = (ev && ev.custom_metadata) || {};
-    const held = (meta.sploseActivities || {})[String(p.patientId)] || null;
-    const copyId = p.sploseAppointmentId || (A.isAppointmentCopy(held) ? String(held.id) : null);
-
-    if (row.action === 'cancel') {
-      if (!copyId || (await readLive(copyId)).gone) return { sploseId: copyId, activity: true, removed: true, alreadyGone: true };
-      try {
-        await sploseApi.cancelAppointment(copyId, p.reasonId || await defaultReasonId(), p.cancelNote || 'Cancelled from the Opal portal');
-      } catch (err) {
-        const st = err.response && err.response.status;
-        if (st !== 409 && st !== 404) throw err;   // already cancelled, or no longer there: done
-      }
-      return { sploseId: copyId, activity: true, removed: true };
-    }
-    if (row.action === 'update' && copyId) {
-      const { live, gone } = await readLive(copyId);
-      if (!gone) {
-        const same = live && live.start && live.end && minutesApart(live.start, p.start) < 1 && minutesApart(live.end, p.end) < 1;
-        if (!same) await sploseApi.updateAppointment(copyId, { start: p.start, end: p.end });
-        return { sploseId: copyId, activity: true, as: A.COPY_AS };
-      }
-      // Removed in Splose, but the portal's work stands: book it there again.
-    } else if (held && held.id) {
-      return { sploseId: String(held.id), activity: true, adopted: true, as: held.as };
-    }
-
-    const services = await liveServices();
-    // A service chosen before the practice retired it is not sent: look again.
-    const chosen = p.serviceId && services.some(s => String(s.id) === String(p.serviceId) && A.isAppointmentService(s)) ? p.serviceId : null;
-    const ei = chosen ? null : await A.earlyInterventionFor(db, { userId: row.user_id, patientId: p.patientId, start: p.start, meta });
-    const serviceId = chosen || A.serviceForKind(p.bookingKind, services, ei);
-    if (!serviceId) {
-      const e = new Error('Choose a Splose service for this work' + (ei === null ? ' (no date of birth on file to tell standard from early intervention)' : ''));
-      e.code = 'SERVICE_MISSING'; throw e;
-    }
+    const held = ev && ev.custom_metadata && ev.custom_metadata.sploseActivities
+      ? ev.custom_metadata.sploseActivities[String(p.patientId)] : null;
+    if (held && held.id) return { sploseId: String(held.id), activity: true, adopted: true };
+    const serviceId = p.serviceId || await activityServiceFor(p.bookingKind);
+    if (!serviceId) { const e = new Error('Choose a Splose support-activity service for this work'); e.code = 'SERVICE_MISSING'; throw e; }
     const practitionerId = p.practitionerId || await practitionerFor(row.user_id);
     if (!practitionerId) { const e = new Error('This therapist is not linked to a Splose practitioner'); e.code = 'PRACTITIONER_MISSING'; throw e; }
-    if (Number(row.attempts) > 0 && typeof sploseApi.getAppointments === 'function') {
-      const day = (ms) => new Date(new Date(p.start).getTime() + ms).toISOString().slice(0, 10);
-      const all = await sploseApi.getAppointments(day(-86400000), day(86400000), null, { fresh: true });
-      const same = (all || []).filter(a => a && !isCancelledAppointment(a) && String(a.serviceId) === String(serviceId)
-        && String(a.practitionerId) === String(practitionerId)
-        && (a.patients || []).some(x => String(x.patientId) === String(p.patientId))
+    if (Number(row.attempts) > 0 && typeof sploseApi.getSupportActivities === 'function') {
+      const all = await sploseApi.getSupportActivities();
+      const same = (all || []).filter(a => a && !a.archived && !a.deletedAt
+        && String(a.patientId) === String(p.patientId) && String(a.practitionerId) === String(practitionerId)
         && a.start && a.end && minutesApart(a.start, p.start) < 1 && minutesApart(a.end, p.end) < 1);
-      if (same.length === 1) {
-        const id = String(same[0].id);
-        const owned = await db.pool.query(`SELECT 1 FROM events WHERE splose_id = $1 LIMIT 1`, [id]);
-        if (!owned.rows.length && !(await A.copyAppointmentIds(db.pool, [id])).size) {
-          return { sploseId: id, activity: true, adopted: true, as: A.COPY_AS };
-        }
-      }
+      if (same.length === 1) return { sploseId: String(same[0].id), activity: true, adopted: true };
     }
     const locationId = p.locationId || await defaultLocationId();
-    if (!locationId) { const e = new Error('Choose a Splose location for this work'); e.code = 'LOCATION_MISSING'; throw e; }
+    if (!locationId) { const e = new Error('Choose a Splose location for this activity'); e.code = 'LOCATION_MISSING'; throw e; }
     const caseId = p.caseId || await activeCaseFor(p.patientId);
-    const a = await sploseApi.createAppointment({
+    const a = await sploseApi.createSupportActivity({
       start: p.start, end: p.end, serviceId, locationId, practitionerId, patientId: p.patientId, caseId,
       note: p.note || 'Record only — invoiced from the Opal portal',
     });
-    return { sploseId: String(a.id), activity: true, as: A.COPY_AS };
+    return { sploseId: String(a.id), activity: true };
   }
 
   async function activeCaseFor(patientId) {
@@ -551,27 +502,20 @@ function createPublisher(deps) {
         }
         const event = { start_time: row.start_time, end_time: row.end_time, splose_id: row.splose_id };
         try {
-          const { sploseId, activity, as, removed } = await publishRow(row, event);
+          const { sploseId, activity } = await publishRow(row, event);
           await db.pool.query(
             `UPDATE splose_sync_queue SET status = 'done', splose_appointment_id = $2, error = NULL, published_at = NOW(), updated_at = NOW() WHERE id = $1`,
             [row.id, sploseId]
           );
-          if (activity && removed) {
-            await db.pool.query(
-              `UPDATE events SET custom_metadata = jsonb_set(COALESCE(custom_metadata, '{}'::jsonb), '{sploseActivities}',
-                        COALESCE(custom_metadata->'sploseActivities', '{}'::jsonb) - $2::text, true),
-                      last_synced_to_splose = NOW(), updated_at = NOW()
-                WHERE id = $1`,
-              [row.event_id, String(row.payload.patientId)]);
-          } else if (activity) {
-            // A copy's id is never events.splose_id (that is the event's own appointment).
+          if (activity) {
+            // An activity id is never events.splose_id (that means an appointment).
             await db.pool.query(
               `UPDATE events SET custom_metadata = jsonb_set(COALESCE(custom_metadata, '{}'::jsonb), '{sploseActivities}',
                         COALESCE(custom_metadata->'sploseActivities', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb), true),
                       last_synced_to_splose = NOW(), updated_at = NOW()
                 WHERE id = $1`,
               [row.event_id, String(row.payload.patientId),
-               JSON.stringify({ id: sploseId, start: row.payload.start, end: row.payload.end, ...(as ? { as } : {}) })]
+               JSON.stringify({ id: sploseId, start: row.payload.start, end: row.payload.end })]
             );
           } else if (row.action === 'create') {
             await db.pool.query(
@@ -696,10 +640,7 @@ function createWatcher(deps) {
       // Splose ids with a live queue row are also "the portal's" — a cancel that
       // has not been written yet must not come back as a new booking.
       for (const r of pendingRows) if (r.splose_id) pendingEventIds.add('splose:' + String(r.splose_id));
-      // The portal's own copies of reports and non-face-to-face work are not bookings made in Splose.
-      const copies = await require('./splose-activity-sync').copyAppointmentIds(db.pool, (appts || []).map(a => String(a.id)));
-      const alerts = detectExternalChanges({ localEvents: local, sploseAppointments: (appts || []).filter(a => !copies.has(String(a.id))),
-        pendingEventIds, now: t0, recentHours });
+      const alerts = detectExternalChanges({ localEvents: local, sploseAppointments: appts, pendingEventIds, now: t0, recentHours });
       // Portal bookings that never reached Splose and have nothing queued.
       const { rows: unlinkedRows } = await db.pool.query(
         `SELECT e.id, e.user_id, e.title, e.start_time, e.end_time, e.client_id, e.created_by_source, e.is_deleted, e.splose_id, e.splose_sync_ignored_at,

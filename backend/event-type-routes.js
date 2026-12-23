@@ -240,14 +240,13 @@ router.post('/api/events/:dbId/swap-type', requireAuth, safe(async (req, res) =>
       prevKind: plan.before ? plan.before.kind || null : null };
   });
   if (out.status === 200) {
-    // What Splose holds for the old type no longer matches (G4-3): its copy is
-    // queued for cancelling; an old support activity becomes a "change it in
-    // Splose by hand" item. Nothing is sent or created here.
+    // A support activity Splose holds for the old type no longer matches (G4-3):
+    // it becomes a "change it in Splose by hand" item. Nothing is sent or created.
     try {
       out.body.sploseByHand = await require('./splose-activity-sync').queueEventRetyped(db, req.params.dbId, req.session.userId, out.prevKind);
     } catch (e) {
       console.error('Swap type: Splose activity check failed:', e.message);
-      out.body.sploseError = 'The type was changed, but its Splose copy could not be checked. Open Sync → Splose to review it.';
+      out.body.sploseError = 'The type was changed, but its Splose support activity could not be checked. Open Sync → Splose to review it.';
     }
   }
   res.status(out.status).json(out.body);

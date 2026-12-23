@@ -146,7 +146,6 @@ async function computeMatches({ db, sploseApi, userId, rows, fresh = false, with
     const { rows: held } = await db.pool.query(
       `SELECT DISTINCT splose_id FROM events WHERE splose_id = ANY($1::text[])`, [ids]);
     for (const h of held) linked.add(String(h.splose_id));
-    for (const id of await require('./splose-activity-sync').copyAppointmentIds(db.pool, ids)) linked.add(id);
   }
   const userPractitioner = await practitionerFor(db, userId);
   const names = withNames ? await nameMaps(sploseApi) : null;

@@ -137,17 +137,6 @@ describe('classifyBlock', () => {
   test('a Splose service name maps through the leaf rules, Early Intervention included', () => {
     expect(BR.leafForServiceName('Therapy Session (Early Intervention - Under 9) (Occupational Therapy)')).toBe('therapy-ei');
     expect(BR.leafForServiceName('MDT Meeting')).toBe('mdt');
-    expect(BR.leafForServiceName('Assessment Session')).toBe('assessment');
-    expect(BR.leafForServiceName('Initial Assessment/Consultation')).toBe('initial');
-  });
-
-  test('report and non-face-to-face appointment services are never a direct session (23 Dec 2026)', () => {
-    expect(BR.leafForServiceName('Functional Capacity Assessment (Early Intervention - Under 9)')).toBe('fca');
-    expect(BR.leafForServiceName('Assistive Technology Report')).toBe('at-report');
-    expect(BR.leafForServiceName('Case Noting and Documentation')).toBe('case-noting');
-    expect(BR.leafForServiceName('Case Management')).toBe('case-management');
-    expect(BR.leafForServiceName('Resource Preparation')).toBe('resource-prep');
-    expect(BR.leafForServiceName('Assessment Report')).toBeNull();
   });
 
   test('a client the caller cannot see is never named', () => {
