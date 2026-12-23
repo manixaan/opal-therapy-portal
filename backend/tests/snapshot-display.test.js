@@ -17,6 +17,8 @@ const SH = require('../billing/snapshot-hours');
 const { IssueCollector } = require('../billing/billing-issues');
 
 const REPORTS = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'current', 'reports.js'), 'utf8');
+const SHELL = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'current', 'mockup_v3.html'), 'utf8');
+const ESCAPE = SHELL.match(/function escapeHtml\(str\) \{[\s\S]*?\n\}/)[0];   // the shell's own, not a stand-in
 const U = 'u1';
 const DAY = '2026-11-18';
 const NOW = new Date('2026-11-18T09:00:00Z');   // 5 pm Perth
@@ -44,13 +46,13 @@ function hoursFor(events, { held = [] } = {}) {
 }
 
 /** Render Today from the calendar's cache (no attendance on it) and the hours. */
-function renderDay(events, hours) {
+function renderDay(events, hours, { legs = [], shellEscape = true } = {}) {
   const perth = d => new Date(d.getTime() + 8 * 3600e3);
   const sb = {
     console: { debug() {}, warn() {}, error() {}, log() {} }, setTimeout() {}, clearTimeout() {},
     localStorage: { getItem: () => null, setItem() {} }, fetch: () => new Promise(() => {}),
     document: { addEventListener() {}, getElementById: () => null, querySelector: () => null },
-    addEventListener() {}, escapeHtml: x => String(x == null ? '' : x),
+    addEventListener() {},
     __perthDateStr: d => perth(d).toISOString().slice(0, 10),
     __perthParts: d => ({ hour: String(perth(d).getUTCHours()), minute: String(perth(d).getUTCMinutes()) }),
     SESSIONS: {}, APP_SETTINGS: { timeFormat: '24' },
@@ -58,7 +60,9 @@ function renderDay(events, hours) {
   };
   sb.window = sb;
   vm.createContext(sb);
+  if (shellEscape) vm.runInContext(ESCAPE, sb);
   vm.runInContext(REPORTS, sb);
+  sb._rptTravel = () => ({ travelMin: legs.length, legs });
   sb.buildSnapshotWorkHTML = () => '';
   sb.__h = hours;
   vm.runInContext(`_rptHours['${DAY}'] = __h; _rptHoursAt[_rptWeekKeyFor('${DAY}')] = Date.now();`, sb);
@@ -148,6 +152,41 @@ describe('Start and Finish', () => {
     const v = show([cancelled('C', '08:00', '09:00', false)]);
     expect(v.strip).toMatchObject({ Start: '—', Finish: '—', Booked: '0h' });
     expect(v.strip['Not billed']).toBeUndefined();
+  });
+});
+
+describe('text from the calendar is shown, never run as markup', () => {
+  const MARK = '<b data-probe="1">Bold</b> & "Co" O\'Neil';           // harmless on purpose
+  const decode = t => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)).replace(/&amp;/g, '&');
+  const text = (html, re) => decode(html.match(re)[1]);
+  const noon = { startMin: 600, endMin: 605, travelMin: 30, fromLoc: { suburb: `From ${MARK}` }, toLoc: { suburb: `To ${MARK}` } };
+  const render = (ev, opts) => renderDay([ev], hoursFor([ev]).days[DAY], opts).html;
+
+  for (const shellEscape of [true, false]) {
+    describe(shellEscape ? 'with the shell escapeHtml' : 'with the fallback', () => {
+      test.each([
+        ['client name', { client_name: MARK }],
+        ['event title (no client)', { client_name: null, client_id: null, title: MARK }],
+        ['location', { location: MARK }],
+        ['event type', { categories: [], event_type: MARK }],
+        ['cancelled client name', { client_name: MARK, status: 'cancelled' }],
+      ])('%s', (_, extra) => {
+        const html = render(session('A', '09:00', '10:00', extra), { shellEscape });
+        expect(html).not.toContain('<b ');
+        expect(decode(html)).toContain(MARK);
+      });
+      test('travel place names: timeline, summary and Needs Attention', () => {
+        const html = render(session('A', '09:00', '10:00'), { shellEscape, legs: [noon] });
+        expect(html).not.toContain('<b ');
+        expect(decode(html).split(`From ${MARK}`)).toHaveLength(4);
+        expect(decode(html).split(`To ${MARK}`)).toHaveLength(4);
+      });
+    });
+  }
+  test('names read exactly as typed in the title and the tooltip', () => {
+    const html = render(session('A', '09:00', '10:00', { client_name: 'Ann & Bo O\'Neil "AJ"' }));
+    expect(text(html, /rpt-tl-title">([^<]*)</)).toBe('Ann & Bo O\'Neil "AJ"');
+    expect(text(html, /rpt-gantt-block billable"[^>]*title="([^"]*)"/)).toBe('Ann & Bo O\'Neil "AJ" · 09:00');
   });
 });
 

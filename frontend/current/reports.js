@@ -1182,7 +1182,7 @@ function buildDailyReportHTML(date, role) {
       if (width <= 0) return;
       var cls = s.type === 'travel' ? 'travel' : (RPT_BILLABLE_TYPES.has(s.type) ? 'billable' : 'nonbillable');
       var tip = (s.patient || s.title || s.type) + ' · ' + _rptFmtTime(s.startH, s.startM);
-      html += '<div class="rpt-gantt-block ' + cls + '" style="left:' + left.toFixed(1) + '%;width:' + Math.max(1.5, width).toFixed(1) + '%" title="' + tip.replace(/"/g, '&quot;') + '"></div>';
+      html += '<div class="rpt-gantt-block ' + cls + '" style="left:' + left.toFixed(1) + '%;width:' + Math.max(1.5, width).toFixed(1) + '%" title="' + _rptEsc(tip) + '"></div>';
     });
     // travel blocks (from travel.legs, avoiding double-counting — skip if already in sessions)
     travel.legs.forEach(function(seg) {
@@ -1253,9 +1253,9 @@ function buildDailyReportHTML(date, role) {
         html += '<div class="rpt-timeline-row' + (s.cancelled ? ' cancelled' : '') + '">';
         html += '<div class="rpt-tl-time">' + startT2 + '<br><span class="rpt-tl-end">' + endT2 + '</span></div>';
         html += '<div class="rpt-tl-dot ' + (isBillable ? 'billable' : 'nonbillable') + '"></div>';
-        html += '<div class="rpt-tl-body"><div class="rpt-tl-title">' + (s.patient || s.title || typeLabel) + '</div>';
-        html += '<div class="rpt-tl-meta">' + typeLabel;
-        if (loc) html += ' · ' + loc;
+        html += '<div class="rpt-tl-body"><div class="rpt-tl-title">' + _rptEsc(s.patient || s.title || typeLabel) + '</div>';
+        html += '<div class="rpt-tl-meta">' + _rptEsc(typeLabel);
+        if (loc) html += ' · ' + _rptEsc(loc);
         if (fixIdx >= 0) html += ' <button type="button" class="rpt-warn-chip rpt-fix-chip" onclick="rptFixStart(\'day:' + dateStr + '\', ' + fixIdx + ')" title="Add the address">No address · fix</button>';
         if (isBillable) html += ' <span class="rpt-badge billable">Billable</span>';
         if (s.cancelled) html += ' <span class="rpt-badge cancelled">' + (s.cancelCharged ? 'Cancelled · charged' : 'Cancelled') + '</span>';
@@ -1269,7 +1269,7 @@ function buildDailyReportHTML(date, role) {
         html += '<div class="rpt-tl-time">' + tT + '</div>';
         html += '<div class="rpt-tl-dot travel"></div>';
         html += '<div class="rpt-tl-body"><div class="rpt-tl-title">Travel · ' + (seg.travelMin || '?') + ' min</div>';
-        html += '<div class="rpt-tl-meta">' + from + ' → ' + to + '</div></div></div>';
+        html += '<div class="rpt-tl-meta">' + _rptEsc(from) + ' → ' + _rptEsc(to) + '</div></div></div>';
       }
     });
   }
@@ -1284,7 +1284,7 @@ function buildDailyReportHTML(date, role) {
       var allotted = seg.endMin - seg.startMin;
       var tight = allotted < seg.travelMin - 5;
       html += '<div class="rpt-travel-leg' + (tight ? ' tight' : '') + '">';
-      html += '<div class="rpt-travel-route">' + from + ' → ' + to + '</div>';
+      html += '<div class="rpt-travel-route">' + _rptEsc(from) + ' → ' + _rptEsc(to) + '</div>';
       html += '<div class="rpt-travel-detail">~' + seg.travelMin + ' min estimated' + (tight ? '<span class="rpt-warn-chip">May be too short</span>': '') + '</div>';
       if (typeof mapsLink === 'function') {
         html += '<a class="rpt-maps-link" href="' + mapsLink(from + ' WA', to + ' WA') + '" target="_blank" rel="noopener">Open in Google Maps →</a>';
@@ -1499,7 +1499,7 @@ function _rptDailyAttn(d) {
       if (allotted < seg.travelMin - 5) {
         var from = (seg.fromLoc && seg.fromLoc.suburb) || 'Base';
         var to   = (seg.toLoc   && seg.toLoc.suburb)   || 'Base';
-        items.push({ icon: '', msg: 'Travel from ' + from + ' to ' + to + ': estimated ' + seg.travelMin + ' min, but only ' + allotted + ' min is blocked.', action: 'Allow more travel time or adjust appointment times.'});
+        items.push({ icon: '', msg: 'Travel from ' + _rptEsc(from) + ' to ' + _rptEsc(to) + ': estimated ' + seg.travelMin + ' min, but only ' + allotted + ' min is blocked.', action: 'Allow more travel time or adjust appointment times.'});
       }
     });
   }
