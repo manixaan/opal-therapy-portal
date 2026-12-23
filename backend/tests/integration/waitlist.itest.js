@@ -495,11 +495,45 @@ describe('import an email as a new row', () => {
   const eml = fs.readFileSync(path.join(__dirname, '../fixtures/waitlist/fabricated-referral-with-attachments.eml'));
   const body = (extra) => ({ fileName: 'referral.eml', fileData: eml.toString('base64'), ...extra });
 
-  test('is refused while the flag is off', async () => {
+  test('keeping the file is refused while the flag is off', async () => {
     const { agent } = await agentFor('owner', org.id);
-    expect((await agent.post('/api/waitlist/import/email').send(body())).status).toBe(503);
+    expect((await agent.post('/api/waitlist/import/email').send(body({ mode: 'file' }))).status).toBe(503);
+    expect((await agent.post('/api/waitlist/import/email').send(body({ mode: 'bogus' }))).status).toBe(400);
     const { rows } = await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_entries');
     expect(rows[0].n).toBe(0);
+  });
+
+  test('reference-only import stores no email content, works with the flag off, and still stops duplicates', async () => {
+    const { agent } = await agentFor('admin', org.id);
+    const r = await agent.post('/api/waitlist/import/email').send(body());
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ mode: 'reference', extracted: 0 });
+    expect(r.body.entry).toMatchObject({ contactEmail: 'referrer@example.test', area: 'To be confirmed', evidenceCount: 1 });
+
+    const { rows } = await db.pool.query('SELECT * FROM waitlist_evidence');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: 'reference', storage_backend: 'none', file_data: null, storage_key: null, file_size_bytes: null });
+    expect(rows[0].message_id).toBeTruthy();
+    // nothing from the subject or body anywhere in the database row
+    expect(JSON.stringify(rows[0])).not.toMatch(/Subject|occupational|therapy|assessment/i);
+
+    const dup = await agent.post('/api/waitlist/import/email').send(body());
+    expect(dup.status).toBe(409);
+    // and once attachments are on, the same email still counts as imported
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    expect((await agent.post('/api/waitlist/import/email').send(body({ mode: 'file' }))).status).toBe(409);
+
+    const audit = await db.pool.query("SELECT metadata FROM audit_logs WHERE action = 'waitlist.entry_imported'");
+    expect(audit.rows[0].metadata).toMatchObject({ mode: 'reference' });
+  });
+
+  test('an email file name that carries therapy detail is replaced by a neutral one', async () => {
+    const { agent } = await agentFor('owner', org.id);
+    const r = await agent.post('/api/waitlist/import/email')
+      .send(body({ fileName: 'Referral - occupational therapy assessment.eml' }));
+    expect(r.status).toBe(201);
+    const { rows } = await db.pool.query('SELECT file_name FROM waitlist_evidence');
+    expect(rows[0].file_name).toBe('Referral email 2026-11-10.eml');
   });
 
   test('prefills from headers only; area to be confirmed; zone not inferred; duplicate refused', async () => {
@@ -507,6 +541,7 @@ describe('import an email as a new row', () => {
     const { agent } = await agentFor('admin', org.id);
     const r = await agent.post('/api/waitlist/import/email').send(body());
     expect(r.status).toBe(201);
+    expect(r.body.mode).toBe('file'); // default while attachments are on
     expect(r.body.entry).toMatchObject({
       contactName: 'Sample Referrer', contactEmail: 'referrer@example.test', dateAdded: '2026-11-10',
       area: 'To be confirmed', mmmZone: null, status: 'waiting',
@@ -610,5 +645,144 @@ describe('object storage (local backend, same key path as blob)', () => {
     const again = await agent.post('/api/waitlist/import/email')
       .send({ fileName: 'referral.eml', fileData: fx('fabricated-referral-with-attachments.eml').toString('base64') });
     expect(again.status).toBe(201);
+  });
+});
+
+describe('active content is refused (baseline, not a scanner)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const JSZip = require('jszip');
+  const fx = (n) => fs.readFileSync(path.join(__dirname, '../fixtures/waitlist', n));
+  beforeEach(() => { process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true'; });
+
+  test('a Word file with macros and a PDF with a launch action are refused; clean ones pass', async () => {
+    const { agent } = await agentFor('admin', org.id);
+    const id = (await agent.post('/api/waitlist/entries').send(SAMPLE[0])).body.entry.id;
+    const zip = await JSZip.loadAsync(fx('fabricated-supporting-letter.docx'));
+    zip.file('word/vbaProject.bin', Buffer.from('synthetic macro storage'));
+    const macroDocx = await zip.generateAsync({ type: 'nodebuffer' });
+    const launchPdf = Buffer.from(fx('fabricated-intake-form.pdf').toString('latin1')
+      .replace('%%EOF', '9 0 obj << /S /Launch /F (calc.exe) >> endobj\n%%EOF'), 'latin1');
+    const send = (fileName, buf) => agent.post(`/api/waitlist/entries/${id}/evidence`).send({ fileName, fileData: buf.toString('base64') });
+
+    const r1 = await send('letter.docx', macroDocx);
+    expect(r1.status).toBe(415);
+    expect(r1.body.error).toMatch(/macros/);
+    const r2 = await send('form.pdf', launchPdf);
+    expect(r2.status).toBe(415);
+    expect(r2.body.error).toMatch(/launch/);
+    expect((await send('letter.docx', fx('fabricated-supporting-letter.docx'))).status).toBe(201);
+    expect((await send('form.pdf', fx('fabricated-intake-form.pdf'))).status).toBe(201);
+  });
+});
+
+describe('retention purge (off unless a period is set)', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { purgeRemoved } = require('../../waitlist-routes');
+  const fx = (n) => fs.readFileSync(path.join(__dirname, '../fixtures/waitlist', n));
+  let root;
+  const quiet = { warn: () => {} };
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'wl-purge-'));
+    process.env.DOCUMENT_STORAGE_BACKEND = 'local';
+    process.env.DOCUMENT_STORAGE_PATH = root;
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    delete process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS;
+  });
+  afterEach(() => {
+    delete process.env.DOCUMENT_STORAGE_BACKEND;
+    delete process.env.DOCUMENT_STORAGE_PATH;
+    delete process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS;
+  });
+
+  async function setup() {
+    const { agent } = await agentFor('owner', org.id);
+    const keep = (await agent.post('/api/waitlist/entries').send(SAMPLE[0])).body.entry.id;
+    const gone = (await agent.post('/api/waitlist/entries').send(SAMPLE[1])).body.entry.id;
+    const send = (id, n, f) => agent.post(`/api/waitlist/entries/${id}/evidence`).send({ fileName: n, fileData: fx(f).toString('base64') });
+    const liveFile = (await send(keep, 'live.pdf', 'fabricated-intake-form.pdf')).body.evidenceId;
+    const removedFile = (await send(keep, 'removed.png', 'fabricated-image.png')).body.evidenceId;
+    const eml = (await send(gone, 'referral.eml', 'fabricated-referral-with-attachments.eml')).body.evidenceId;
+    expect((await agent.delete(`/api/waitlist/evidence/${removedFile}`)).status).toBe(200);
+    expect((await agent.delete(`/api/waitlist/entries/${gone}`)).status).toBe(200);
+    return { agent, keep, gone, liveFile, removedFile, eml };
+  }
+  const keyOf = async (id) => (await db.pool.query('SELECT storage_key FROM waitlist_evidence WHERE id = $1', [id])).rows[0]?.storage_key;
+  const backdate = (days) => Promise.all([
+    db.pool.query(`UPDATE waitlist_evidence SET deleted_at = NOW() - ($1::int * INTERVAL '1 day') WHERE deleted_at IS NOT NULL`, [days]),
+    db.pool.query(`UPDATE waitlist_entries SET deleted_at = NOW() - ($1::int * INTERVAL '1 day') WHERE deleted_at IS NOT NULL`, [days]),
+  ]);
+
+  test('unset or invalid period: nothing is destroyed', async () => {
+    const s = await setup();
+    await backdate(4000);
+    for (const v of [undefined, '', '0', 'abc', '30.5', '99999']) {
+      if (v === undefined) delete process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS;
+      else process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS = v;
+      expect(await purgeRemoved({ logger: quiet })).toMatchObject({ enabled: false });
+    }
+    const n = await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_evidence');
+    expect(n.rows[0].n).toBe(5);
+    expect(fs.existsSync(path.join(root, await keyOf(s.removedFile)))).toBe(true);
+  });
+
+  test('only items removed longer ago than the period go: bytes first, then rows; live data untouched', async () => {
+    const s = await setup();
+    process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS = '30';
+    const removedKey = await keyOf(s.removedFile);
+    const emlKey = await keyOf(s.eml);
+    const liveKey = await keyOf(s.liveFile);
+
+    await backdate(10); // inside the period
+    expect(await purgeRemoved({ logger: quiet })).toMatchObject({ enabled: true, files: 0, entries: 0 });
+
+    await backdate(31);
+    const r = await purgeRemoved({ logger: quiet });
+    expect(r).toMatchObject({ enabled: true, days: 30, files: 4, entries: 1, failed: 0 }); // removed png + eml + its 2 children
+    expect(fs.existsSync(path.join(root, removedKey))).toBe(false);
+    expect(fs.existsSync(path.join(root, emlKey))).toBe(false);
+    expect(fs.existsSync(path.join(root, liveKey))).toBe(true);
+    const left = await db.pool.query('SELECT id FROM waitlist_evidence');
+    expect(left.rows.map((x) => x.id)).toEqual([s.liveFile]);
+    const ents = await db.pool.query('SELECT id FROM waitlist_entries');
+    expect(ents.rows.map((x) => x.id)).toEqual([s.keep]);
+    const dl = await s.agent.get(`/api/waitlist/evidence/${s.liveFile}/download`).buffer(true).parse(binary);
+    expect(Buffer.compare(dl.body, fx('fabricated-intake-form.pdf'))).toBe(0);
+
+    const a = await db.pool.query("SELECT metadata FROM audit_logs WHERE action = 'waitlist.purged'");
+    expect(a.rows).toHaveLength(1);
+    expect(a.rows[0].metadata).toMatchObject({ files: 4, entries: 1 });
+  });
+
+  test('a storage failure keeps the row (to retry) and its entry, never an orphan', async () => {
+    const s = await setup();
+    process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS = '30';
+    await backdate(31);
+    const storage = require('../../storage');
+    const realGet = storage.getBackend;
+    storage.getBackend = (name) => ({ ...realGet(name), remove: async () => { throw new Error('synthetic outage'); } });
+    try {
+      const r = await purgeRemoved({ logger: quiet });
+      expect(r).toMatchObject({ files: 0, entries: 0, failed: 4 });
+    } finally { storage.getBackend = realGet; }
+    expect((await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_evidence')).rows[0].n).toBe(5);
+    expect((await db.pool.query('SELECT COUNT(*)::int AS n FROM waitlist_entries')).rows[0].n).toBe(2);
+    // next run, storage back: completes
+    expect(await purgeRemoved({ logger: quiet })).toMatchObject({ files: 4, entries: 1, failed: 0 });
+    void s;
+  });
+
+  test('retention status is owner-only and reports what is waiting', async () => {
+    await setup();
+    const { agent: admin } = await agentFor('admin', org.id);
+    expect((await admin.get('/api/waitlist/retention')).status).toBe(403);
+    const { agent: owner } = await agentFor('owner', org.id);
+    const r = await owner.get('/api/waitlist/retention');
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ purgeEnabled: false, purgeRemovedAfterDays: null, removedEntries: 1, removedFiles: 4 });
+    expect(r.body.oldestRemovedAt).toBeTruthy();
   });
 });

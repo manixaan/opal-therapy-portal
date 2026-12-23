@@ -396,3 +396,45 @@ describe('email import — headers and attachments', () => {
     expect(names.some((n) => /\.txt$|\.html?$/.test(n))).toBe(false);
   });
 });
+
+describe('findActiveContent (baseline refusal, not a scanner)', () => {
+  const { findActiveContent } = require('../waitlist-routes');
+  const OLE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  test('Office macros in OOXML and in OLE (Word, Excel, inside an Outlook .msg)', () => {
+    expect(findActiveContent('docx', Buffer.from('PK\x03\x04 word/vbaProject.bin'))).toMatch(/macros/);
+    expect(findActiveContent('xlsx', Buffer.from('PK\x03\x04 xl/vbaProject.bin'))).toMatch(/macros/);
+    for (const f of ['doc', 'xls', 'msg']) {
+      expect(findActiveContent(f, Buffer.concat([OLE, Buffer.from('_VBA_PROJECT_CUR', 'utf16le')]))).toMatch(/macros/);
+      expect(findActiveContent(f, Buffer.concat([OLE, Buffer.from('WordDocument', 'utf16le')]))).toBeNull();
+    }
+  });
+  test('PDF launch actions are refused; ordinary and form PDFs are not', () => {
+    expect(findActiveContent('pdf', Buffer.from('%PDF-1.7 << /S /Launch /F (x.exe) >>'))).toMatch(/launch/);
+    expect(findActiveContent('pdf', Buffer.from('%PDF-1.7 << /S /JavaScript /JS (AFNumber_Format) >>'))).toBeNull();
+    expect(findActiveContent('pdf', Buffer.from('%PDF-1.7 << /Type /Page >>'))).toBeNull();
+  });
+  test('other formats and empty input pass', () => {
+    expect(findActiveContent('png', Buffer.from('vbaProject.bin /Launch'))).toBeNull();
+    expect(findActiveContent('pdf', Buffer.alloc(0))).toBeNull();
+  });
+});
+
+describe('neutralEmailName', () => {
+  const { neutralEmailName } = require('../waitlist-routes');
+  test('keeps a neutral name; replaces one carrying therapy detail', () => {
+    expect(neutralEmailName('enquiry.eml', '2026-11-10')).toBe('enquiry.eml');
+    expect(neutralEmailName('OT assessment referral.eml', '2026-11-10')).toBe('Referral email 2026-11-10.eml');
+    expect(neutralEmailName('', null)).toBe('Referral email.eml');
+  });
+});
+
+describe('purgeAfterDays — no default period', () => {
+  const { purgeAfterDays } = require('../waitlist-routes');
+  afterEach(() => { delete process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS; });
+  test.each([[undefined, null], ['', null], ['0', null], ['-5', null], ['abc', null], ['30.5', null], ['3651', null],
+    ['1', 1], ['30', 30], [' 365 ', 365], ['3650', 3650]])('%p → %p', (v, want) => {
+    if (v === undefined) delete process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS;
+    else process.env.WAITLIST_PURGE_REMOVED_AFTER_DAYS = v;
+    expect(purgeAfterDays()).toBe(want);
+  });
+});
