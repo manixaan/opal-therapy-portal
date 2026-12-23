@@ -168,12 +168,17 @@ async function getValidAccessToken(user) {
   console.log(`🔁 Access token expired for ${user.email}; refreshing...`);
   const refreshed = await outlookApi.refreshAccessToken(user.refresh_token);
 
-  await db.updateUserTokens(
+  const saved = await db.updateUserTokens(
     user.id,
     refreshed.accessToken,
     refreshed.refreshToken,
-    refreshed.expiresIn
+    refreshed.expiresIn,
+    { ifStillConnected: true, microsoftId: user.microsoft_id }
   );
+  if (saved === false) {
+    // Disconnected (or another mailbox connected) while the refresh ran.
+    throw Object.assign(new Error('Outlook not connected'), { code: 'OUTLOOK_DISCONNECTED' });
+  }
   console.log(`✅ Refreshed access token for ${user.email} (expires in ${refreshed.expiresIn}s)`);
 
   // Mutate the in-memory user so the caller sees the new value too.
@@ -2514,8 +2519,10 @@ async function createBookingCore(req, body) {
     // Switched off, manual-only, or before the sync-from date: kept in the
     // portal; "Sync now" on the Sync settings page can still send it.
     outlookStatus = 'held';
-  } else if (targetUser && targetUser.access_token && !dbEventId) {
-    queueOutlookMirror(targetUser.id, () => mirrorNewBookingInBackground(targetUser, localDbId, mirrorFields));
+  } else if (targetUser && targetUser.access_token && !flagsDraft().isOutlookWriteEnabled()) {
+    outlookStatus = 'disabled';
+  } else if (targetUser && targetUser.access_token && !dbEventId && await owedCopyRecorded(localDbId)) {
+    queueOutlookMirror(targetUser.id, () => mirrorNewBookingInBackground(targetUser.id, localDbId, mirrorFields));
     outlookStatus = 'queued';
   } else if (targetUser && targetUser.access_token) {
     const m = await mirrorBookingToOutlook(targetUser, localDbId, mirrorFields);
@@ -2533,11 +2540,26 @@ async function createBookingCore(req, body) {
 }
 
 /**
+ * The durable half of a background copy: an open 'copy_owed' record, written
+ * BEFORE the booking is answered, that the push sweep settles after a restart.
+ * False (it could not be written) → the caller waits for Outlook instead, so
+ * no copy is ever owed only in memory.
+ */
+async function owedCopyRecorded(localDbId) {
+  try { await require('./outlook-push-sweep').openOwed(db, localDbId); return true; }
+  catch (e) { console.warn('⚠️  Outlook copy not recorded, writing it now instead:', e.message); return false; }
+}
+
+/**
  * Write one portal booking into its owner's Outlook. Returns
  * { outlookId, outlookStatus } and never throws: a failure is recorded on the
  * row and in sync_log, where the Outlook push sweep (100) retries it.
  */
 async function mirrorBookingToOutlook(targetUser, localDbId, fields) {
+  const linkedId = async () => {
+    const r = await db.pool.query('SELECT outlook_id FROM events WHERE id = $1', [localDbId]);
+    return (r.rows[0] && r.rows[0].outlook_id) || null;
+  };
   try {
     const accessToken = await getValidAccessToken(targetUser);
     const result = await outlookApi.createOutlookEvent(accessToken, {
@@ -2546,12 +2568,25 @@ async function mirrorBookingToOutlook(targetUser, localDbId, fields) {
       // Graph drops a repeat of this POST (a sweep retry after a lost answer).
       transactionId: `opal-${localDbId}`,
     });
+    const linked = await linkedId();
+    if (linked && linked !== result.outlookId) {
+      // The sweep got there first: keep its copy, not a second one.
+      await outlookApi.deleteOutlookEvent(accessToken, result.outlookId)
+        .catch((e) => console.warn('⚠️  Second Outlook copy not removed:', e.message));
+      return { outlookId: linked, outlookStatus: 'synced' };
+    }
     await db.updateEventOutlookId(localDbId, result.outlookId);
     return { outlookId: result.outlookId, outlookStatus: 'synced' };
   } catch (outlookErr) {
     if (outlookErr && outlookErr.code === 'FEATURE_DISABLED') return { outlookId: null, outlookStatus: 'disabled' };
+    if (outlookErr && outlookErr.code === 'OUTLOOK_DISCONNECTED') return { outlookId: null, outlookStatus: 'not_connected' };
     console.warn('⚠️  Outlook mirror failed (booking kept in the portal):', outlookErr.response?.data || outlookErr.message);
-    await db.updateEventWriteError(localDbId, outlookErr.message).catch(() => {});
+    const marked = await db.updateEventWriteError(localDbId, outlookErr.message, { onlyIfUnlinked: true }).catch(() => null);
+    if (marked === false) {
+      // Failed late: the sweep has linked it meanwhile, so nothing is wrong.
+      const linked = await linkedId().catch(() => null);
+      if (linked) return { outlookId: linked, outlookStatus: 'synced' };
+    }
     // Left for the Outlook push sweep (100), which retries with backoff.
     await db.pool.query(
       `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'created', 'app', 'outlook', 'failed', $2)`,
@@ -2590,43 +2625,54 @@ async function waitForOutlookMirrors() {
 }
 
 /**
- * The background copy of a fresh booking. Edits made while it waited win:
- * the row is read again first, an undone booking is skipped (or removed from
- * Outlook if the undo landed mid-write), and a booking moved or renamed
- * mid-write is marked pending so the push sweep sends the newer version.
+ * The background copy of a fresh booking. Everything is read again when its
+ * turn comes: the row (an edit wins, an undone booking is skipped), the
+ * person's connection and their sync settings. The owed record is closed only
+ * when Outlook matches the portal; every other ending leaves it open for the
+ * push sweep — moved mid-write (sent again), undone mid-write (removed).
  */
-async function mirrorNewBookingInBackground(targetUser, localDbId, fields) {
+async function mirrorNewBookingInBackground(userId, localDbId, fields) {
+  const sweep = require('./outlook-push-sweep');
   const readRow = async () => (await db.pool.query(
-    `SELECT title, start_time, end_time, location, outlook_id,
+    `SELECT id, title, start_time, end_time, location, outlook_id,
             COALESCE(is_deleted, FALSE) AS is_deleted, LOWER(COALESCE(status, '')) AS status
        FROM events WHERE id = $1`, [localDbId])).rows[0];
+  const gone = (r) => !r || r.is_deleted || r.status === 'cancelled';
   const before = await readRow();
-  if (!before || before.is_deleted || before.status === 'cancelled' || before.outlook_id) return;
+  if (gone(before) || before.outlook_id) return;
+  const user = await db.getUser(userId);
+  if (!user || !user.access_token) return;   // disconnected while it waited
+  const prefs = await require('./sync-preferences').effectiveOrNull(db, userId);
+  if (!require('./sync-preferences').allows(prefs, 'portal_to_outlook', { start: before.start_time })) return;
   const sent = {
     ...fields,
     title: before.title || fields.title,
-    startTime: new Date(before.start_time).toISOString(),
-    endTime: new Date(before.end_time).toISOString(),
+    startTime: sweep.perthIso(before.start_time),   // +08:00, as every other Outlook write
+    endTime: sweep.perthIso(before.end_time),
     location: before.location || '',
   };
-  const m = await mirrorBookingToOutlook(targetUser, localDbId, sent);
+  const m = await mirrorBookingToOutlook(user, localDbId, sent);
   if (m.outlookStatus !== 'synced') return;
   const after = await readRow();
-  if (!after || after.is_deleted || after.status === 'cancelled') {
-    try {
-      await outlookApi.deleteOutlookEvent(await getValidAccessToken(targetUser), m.outlookId);
-      await db.pool.query(`UPDATE events SET outlook_id = NULL WHERE id = $1 AND outlook_id = $2`, [localDbId, m.outlookId]).catch(() => {});
-    } catch (e) { console.warn('⚠️  Undone booking left in Outlook:', e.message); }
-    return;
-  }
+  if (gone(after)) { await removeUndoneCopy(userId, localDbId, m.outlookId); return; }
   const moved = (after.title || '') !== (sent.title || '')
-    || new Date(after.start_time).toISOString() !== sent.startTime
-    || new Date(after.end_time).toISOString() !== sent.endTime
+    || sweep.perthIso(after.start_time) !== sent.startTime
+    || sweep.perthIso(after.end_time) !== sent.endTime
     || (after.location || '') !== sent.location;
   if (moved) {
     await db.pool.query(
-      `UPDATE events SET sync_status = 'pending', last_modified_by = 'app' WHERE id = $1`, [localDbId]).catch(() => {});
+      `UPDATE events SET sync_status = 'pending', last_modified_by = 'app' WHERE id = $1`, [localDbId]);
+    return;
   }
+  await sweep.closeOwed(db, localDbId);
+}
+
+/** Take an undone booking out of Outlook now; on failure the sweep keeps trying. */
+async function removeUndoneCopy(userId, localDbId, outlookId) {
+  try {
+    const token = await getValidAccessToken(await db.getUser(userId));
+    await require('./outlook-push-sweep').removeCopy({ db, outlookApi }, token, { id: localDbId, outlook_id: outlookId });
+  } catch (e) { console.warn('⚠️  Undone booking still in Outlook (will be retried):', e.message); }
 }
 
 /**
@@ -3242,6 +3288,18 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
     `, [dbId, calUserId]);
     if (tomb && Array.isArray(tomb.rows) && tomb.rows.length === 0 && tomb.rowCount === 0) {
       return { status: 404, body: { error: 'Event not found' } };
+    }
+    // Its background Outlook copy may have landed after outlook_id was read
+    // above: that copy has to go too, now or by the push sweep.
+    if (!outlookId && flagsDraft().isOutlookWriteEnabled()) {
+      try {
+        const late = await db.pool.query('SELECT outlook_id FROM events WHERE id = $1 AND is_deleted = TRUE', [dbId]);
+        const lateId = late.rows[0] && late.rows[0].outlook_id;
+        if (lateId && require('./sync-preferences').allowsLinked(delPrefs, 'portal_to_outlook')) {
+          await require('./outlook-push-sweep').openOwed(db, dbId);
+          queueOutlookMirror(calUserId, () => removeUndoneCopy(calUserId, dbId, lateId));
+        }
+      } catch (e) { console.warn('⚠️  Late Outlook copy check failed (non-fatal):', e.message); }
     }
 
     // Soft-delete the cascaded travel blocks (user-scoped, same tombstone shape)

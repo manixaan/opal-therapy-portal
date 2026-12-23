@@ -45,6 +45,8 @@ function app() {
   a.use('/', require('../routes'));
   return a;
 }
+// The Outlook copy follows the answer (routes.js queueOutlookMirror).
+const outlookCopies = () => require('../routes').waitForOutlookMirrors();
 const SLOT = { startTime: '2026-10-05T10:00:00+08:00', endTime: '2026-10-05T11:00:00+08:00' };
 
 beforeEach(() => {
@@ -57,7 +59,19 @@ beforeEach(() => {
   db.upsertOutlookEvent.mockImplementation(async (u, e) => ({ id: 'row-' + e.outlookId }));
   // Local-first: the portal row is written before any Outlook mirror.
   let m = 0;
-  db.createEvent.mockImplementation(async () => ({ id: 'row-' + (++m) }));
+  // The background Outlook copy reads the saved row back, so the fake database
+  // must hold what createEvent was given.
+  const saved = {};
+  db.createEvent.mockImplementation(async (u, e) => {
+    const id = 'row-' + (++m);
+    saved[id] = { id, title: e.title, start_time: new Date(e.startTime), end_time: new Date(e.endTime),
+      location: e.location, outlook_id: null, is_deleted: false, status: '' };
+    return { id };
+  });
+  db.pool.query.mockImplementation(async (sql, params) => {
+    const row = /SELECT[\s\S]*outlook_id[\s\S]*FROM events WHERE id = \$1/.test(sql) && saved[params && params[0]];
+    return row ? { rows: [row], rowCount: 1 } : { rows: [], rowCount: 0 };
+  });
 });
 
 describe('validateBooking — Early Intervention Under 9 switch (2 Dec 2026)', () => {
@@ -239,6 +253,7 @@ describe('POST /api/outlook/events', () => {
     as('therapist');
     const r = await request(app()).post('/api/outlook/events').send({ title: 'Resource Preparation', ...SLOT, categories: ['Report Writing'], booking: { kind: 'resource-prep' } });
     expect(r.status).toBe(201);
+    await outlookCopies();
     expect(outlook.createOutlookEvent).toHaveBeenCalledTimes(1);
     const store = db.pool.query.mock.calls.find(([t]) => /jsonb_build_object\('booking'/.test(t));
     expect(JSON.parse(store[1][1])).toEqual({ kind: 'resource-prep', group: 'nf2f', clientId: null, clientName: null });
@@ -258,6 +273,7 @@ describe('POST /api/outlook/events', () => {
     as('therapist');
     const r = await request(app()).post('/api/outlook/events').send({ title: 'Telehealth', ...SLOT, booking: { kind: 'telehealth', clientId: '501' } });
     expect(r.status).toBe(201);
+    await outlookCopies();
     expect(outlook.createOutlookEvent.mock.calls[0][1].location).toBe('');
   });
 
@@ -274,6 +290,7 @@ describe('POST /api/outlook/events', () => {
     const a = app();
     const body = { title: 'Emails', ...SLOT, booking: { kind: 'emails' }, requestId: 'req-aaaaaaaa-0001' };
     const [r1, r2] = await Promise.all([request(a).post('/api/outlook/events').send(body), request(a).post('/api/outlook/events').send(body)]);
+    await outlookCopies();
     expect(outlook.createOutlookEvent).toHaveBeenCalledTimes(1);
     expect([r1.status, r2.status]).toEqual([201, 201]);
     expect(r1.body.dbId).toBe(r2.body.dbId);

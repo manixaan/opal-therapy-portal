@@ -15,6 +15,13 @@
  * portal_to_outlook is Off or "Sync manually" (unless that person pressed
  * Retry now), or anything while ENABLE_OUTLOOK_WRITE is off.
  *
+ * Copies owed (23 Dec 2026): Smart Booking answers before Outlook does, so it
+ * first writes an open sync_log row (action 'copy_owed', status 'pending').
+ * It is closed only when Outlook matches the portal, and until then the sweep
+ * settles that event whatever its type or date — a travel block, or one far
+ * ahead or in the past, lost to a restart is still copied, and the Outlook
+ * copy of a booking undone mid-write is still removed.
+ *
  * No duplicates:
  *   - one sweep at a time: an in-process flag AND a Postgres advisory lock,
  *     so several app instances never push the same row together;
@@ -82,12 +89,16 @@ function isThrottle(err) { return !!err && Number(err.status) === 429; }
 function isAuth(err) { return !!err && (Number(err.status) === 401 || Number(err.status) === 403); }
 
 // Shared WHERE for "this portal event still needs to reach Outlook".
+const OWED_SQL = `EXISTS (SELECT 1 FROM sync_log o WHERE o.event_id = e.id AND o.action = 'copy_owed' AND o.status = 'pending')`;
+const OWED_DUE_SQL = `EXISTS (SELECT 1 FROM sync_log o WHERE o.event_id = e.id AND o.action = 'copy_owed' AND o.status = 'pending'
+  AND o.created_at < NOW() - INTERVAL '${CREATE_GRACE_MIN} minutes')`;
 const ELIGIBLE_SQL = `
   e.source = 'app'
-  AND COALESCE(e.event_type, '') <> 'travel'
+  AND (COALESCE(e.event_type, '') <> 'travel' OR ${OWED_SQL})
   AND COALESCE(e.is_deleted, FALSE) = FALSE
   AND LOWER(COALESCE(e.status, '')) <> 'cancelled'
   AND (
+    ${OWED_SQL} OR
     (e.outlook_id IS NULL AND e.sync_status IN ('pending', 'error'))
     OR (e.outlook_id IS NOT NULL AND e.sync_status = 'pending' AND e.last_modified_by = 'app')
   )`;
@@ -99,13 +110,54 @@ async function dueRows(db, userId, win, { ignoreBackoff = false } = {}) {
             e.outlook_push_attempts, e.outlook_push_notified
        FROM events e
       WHERE e.user_id = $1 AND ${ELIGIBLE_SQL}
-        AND e.start_time >= $2 AND e.start_time <= $3
+        AND ((e.start_time >= $2 AND e.start_time <= $3) OR ${OWED_SQL})
         AND (e.outlook_id IS NOT NULL OR e.created_at < NOW() - ($4 || ' minutes')::interval)
+        AND (NOT ${OWED_SQL} OR ${OWED_DUE_SQL})
         AND ($5::boolean OR e.outlook_push_next_at IS NULL OR e.outlook_push_next_at <= NOW())
       ORDER BY e.start_time
       LIMIT ${BATCH}`,
     [userId, win.from, win.to, String(CREATE_GRACE_MIN), !!ignoreBackoff]);
   return r.rows;
+}
+
+/** Deleted or cancelled bookings whose Outlook copy still has to go (undone mid-write). */
+async function dueRemovals(db, userId, { ignoreBackoff = false } = {}) {
+  const r = await db.pool.query(
+    `SELECT e.id, e.title, e.outlook_id, e.outlook_push_attempts, e.outlook_push_notified
+       FROM events e
+      WHERE e.user_id = $1 AND e.source = 'app' AND e.outlook_id IS NOT NULL
+        AND (COALESCE(e.is_deleted, FALSE) OR LOWER(COALESCE(e.status, '')) = 'cancelled')
+        AND ${OWED_DUE_SQL}
+        AND ($2::boolean OR e.outlook_push_next_at IS NULL OR e.outlook_push_next_at <= NOW())
+      ORDER BY e.start_time
+      LIMIT ${BATCH}`, [userId, !!ignoreBackoff]);
+  return r.rows;
+}
+
+/** Open the durable "Outlook copy owed" record (once per event). Throws if it cannot be written. */
+async function openOwed(db, eventId) {
+  await db.pool.query(
+    `INSERT INTO sync_log (event_id, action, source, target, status)
+     SELECT $1::uuid, 'copy_owed', 'app', 'outlook', 'pending'
+      WHERE NOT EXISTS (SELECT 1 FROM sync_log WHERE event_id = $1::uuid AND action = 'copy_owed' AND status = 'pending')`, [eventId]);
+}
+/** Outlook matches the portal: nothing is owed any more. */
+async function closeOwed(db, eventId) {
+  await db.pool.query(
+    `UPDATE sync_log SET status = 'success' WHERE event_id = $1 AND action = 'copy_owed' AND status = 'pending'`, [eventId]);
+}
+
+/**
+ * Take an undone booking's copy out of Outlook. Already gone (404/410) counts
+ * as done. The owed record stays open: harmless while the row is deleted, and
+ * a restored booking is then copied again.
+ */
+async function removeCopy(deps, token, row) {
+  try { await deps.outlookApi.deleteOutlookEvent(token, row.outlook_id); } catch (err) {
+    if (![404, 410].includes(Number(err && err.status))) throw err;
+  }
+  await deps.db.pool.query(`UPDATE events SET outlook_id = NULL, outlook_push_attempts = 0, outlook_push_next_at = NULL WHERE id = $1 AND outlook_id = $2`,
+    [row.id, row.outlook_id]);
 }
 
 /** The window one person's sweep reads: their sync window, at most BACK_DAYS back. */
@@ -122,7 +174,7 @@ async function logOutcome(db, eventId, action, status, message) {
     [eventId, action, status, message || null]).catch(() => {});
 }
 
-async function markFailed(deps, userId, row, err, now) {
+async function markFailed(deps, userId, row, err, now, action) {
   const attempts = (Number(row.outlook_push_attempts) || 0) + 1;
   const wait = isThrottle(err) && err.retryAfterSec ? Math.max(err.retryAfterSec * 1000, backoffMs(attempts)) : backoffMs(attempts);
   const notify = attempts >= NOTIFY_AFTER && !row.outlook_push_notified;
@@ -132,12 +184,12 @@ async function markFailed(deps, userId, row, err, now) {
             write_error = $5, last_write_attempt_at = CURRENT_TIMESTAMP
       WHERE id = $1`,
     [row.id, attempts, new Date(now.getTime() + wait).toISOString(), notify, String(err && err.message || err).slice(0, 500)]).catch(() => {});
-  await logOutcome(deps.db, row.id, row.outlook_id ? 'updated' : 'created', 'failed', err && err.message);
+  await logOutcome(deps.db, row.id, action || (row.outlook_id ? 'updated' : 'created'), 'failed', err && err.message);
   if (notify) {
     await deps.storeNotification(userId, {
       type: 'outlook_writeback_failed',
-      title: 'Appointment not in Outlook yet',
-      message: `"${row.title || 'An appointment'}" is saved in the portal but has not reached Outlook after ${attempts} tries. It will keep retrying; check your Outlook connection or use Retry now in Calendar Sync.`,
+      title: action === 'deleted' ? 'Removed booking still in Outlook' : 'Appointment not in Outlook yet',
+      message: action === 'deleted' ? `"${row.title || 'A booking'}" was removed from the portal but is still in Outlook after ${attempts} tries. It will keep retrying; you can also delete it in Outlook.` : `"${row.title || 'An appointment'}" is saved in the portal but has not reached Outlook after ${attempts} tries. It will keep retrying; check your Outlook connection or use Retry now in Calendar Sync.`,
       severity: 'error',
       relatedEntity: 'integration',
       actionPayload: { action: 'reconnect_outlook' },
@@ -149,6 +201,7 @@ async function markDone(db, row) {
   await db.pool.query(
     `UPDATE events SET outlook_push_attempts = 0, outlook_push_next_at = NULL, outlook_push_notified = FALSE WHERE id = $1`,
     [row.id]).catch(() => {});
+  await closeOwed(db, row.id).catch(() => {});
 }
 
 /**
@@ -213,13 +266,14 @@ let running = false;
 
 /** One person's sweep. Returns counts. */
 async function sweepUser(deps, user, { now = new Date(), manual = false } = {}) {
-  const stats = { userId: user.id, created: 0, linked: 0, updated: 0, failed: 0, skipped: null };
+  const stats = { userId: user.id, created: 0, linked: 0, updated: 0, removed: 0, failed: 0, skipped: null };
   const prefs = await deps.syncPrefs.effectiveOrNull(deps.db, user.id);
   if (!deps.syncPrefs.allows(prefs, 'portal_to_outlook', { manual })) { stats.skipped = 'held'; return stats; }
   if (!manual && (userBackoff.get(user.id) || 0) > now.getTime()) { stats.skipped = 'backoff'; return stats; }
   const rows = (await dueRows(deps.db, user.id, sweepWindow(deps, prefs, now), { ignoreBackoff: manual }))
     .filter(r => r.outlook_id || deps.syncPrefs.allows(prefs, 'portal_to_outlook', { manual, start: r.start_time }));
-  if (!rows.length) return stats;
+  const removals = await dueRemovals(deps.db, user.id, { ignoreBackoff: manual });
+  if (!rows.length && !removals.length) return stats;
 
   let token;
   try {
@@ -231,15 +285,21 @@ async function sweepUser(deps, user, { now = new Date(), manual = false } = {}) 
     return stats;
   }
 
-  for (const row of rows) {
+  for (const row of [...removals.map(r => ({ ...r, remove: true })), ...rows]) {
     try {
+      if (row.remove) {
+        await removeCopy(deps, token, row);
+        stats.removed++;
+        await logOutcome(deps.db, row.id, 'deleted', 'success');
+        continue;
+      }
       const outcome = await pushRow(deps, token, user.id, row);
       stats[outcome]++;
       await markDone(deps.db, row);
     } catch (err) {
       if (err && err.code === 'FEATURE_DISABLED') { stats.skipped = 'disabled'; break; }
       stats.failed++;
-      await markFailed(deps, user.id, row, err, now);
+      await markFailed(deps, user.id, row, err, now, row.remove ? 'deleted' : undefined);
       if (isThrottle(err) || isAuth(err)) {
         const wait = isThrottle(err) && err.retryAfterSec ? err.retryAfterSec * 1000 : USER_BACKOFF_MS;
         userBackoff.set(user.id, now.getTime() + wait);
@@ -313,6 +373,7 @@ function startTimer(deps) {
 function _resetForTests() { userBackoff.clear(); running = false; }
 
 module.exports = {
+  openOwed, closeOwed, removeCopy, perthIso,
   runSweep, sweepUser, pendingFor, startTimer, backoffMs, dueRows,
   SWEEP_INTERVAL_MS, NOTIFY_AFTER, LOCK_KEY, _resetForTests, defaultDeps,
 };

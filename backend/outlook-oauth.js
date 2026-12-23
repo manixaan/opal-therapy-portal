@@ -313,6 +313,10 @@ function graphError(message, cause) {
 // ===== STEP 6: CREATE EVENT IN OUTLOOK =====
 // Create a new event in user's calendar
 
+// A Graph write that never answers must not hold up every later booking on the
+// same calendar (routes.js queueOutlookMirror). The push sweep settles it.
+const GRAPH_WRITE_TIMEOUT_MS = 30000;
+
 async function createOutlookEvent(accessToken, eventData) {
   const flags = require('./feature-flags');
   if (!flags.isOutlookWriteEnabled()) {
@@ -349,6 +353,7 @@ async function createOutlookEvent(accessToken, eventData) {
       `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/calendar/events`,
       outlookEvent,
       {
+        timeout: GRAPH_WRITE_TIMEOUT_MS,
         headers: {
           'Authorization': `Bearer ${accessToken}`,
           'Content-Type': 'application/json'
@@ -391,6 +396,7 @@ async function updateOutlookEvent(accessToken, outlookEventId, eventData) {
       `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/calendar/events/${outlookEventId}`,
       outlookEvent,
       {
+        timeout: GRAPH_WRITE_TIMEOUT_MS,
         headers: {
           'Authorization': `Bearer ${accessToken}`,
           'Content-Type': 'application/json'
@@ -419,6 +425,7 @@ async function deleteOutlookEvent(accessToken, outlookEventId) {
     await axios.delete(
       `${MICROSOFT_OAUTH_CONFIG.graphBaseUri}/me/calendar/events/${outlookEventId}`,
       {
+        timeout: GRAPH_WRITE_TIMEOUT_MS,
         headers: {
           'Authorization': `Bearer ${accessToken}`,
           'Content-Type': 'application/json'
@@ -429,7 +436,7 @@ async function deleteOutlookEvent(accessToken, outlookEventId) {
     return { deleted: true };
   } catch (error) {
     console.error('Error deleting Outlook event:', error.response?.data || error.message);
-    throw new Error('Failed to delete event from Outlook');
+    throw graphError('Failed to delete event from Outlook', error);
   }
 }
 
