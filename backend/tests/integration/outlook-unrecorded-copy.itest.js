@@ -283,3 +283,182 @@ test('the copy came back through sync and was taken up for a client: it stays', 
   for (let i = 0; i < 5; i++) await run();
   expect([copies().length, count('DELETE')]).toEqual([1, 0]);
 }, 60000);
+
+/**
+ * Cancelled is not undone (owner, 29 Nov 2026; timing pinned 23 Dec 2026): the
+ * session's Outlook copy stays at its time, named "Cancelled: …" and free,
+ * whenever the cancel falls. Only a deleted booking's copy goes.
+ */
+describe('cancelling a session keeps its Outlook copy, whatever the timing', () => {
+  const { cancelEvent, reinstateEvent } = require('../../event-cancel');
+  const cancel = async (id, ev) => {
+    const r = await cancelEvent({ ev: ev || await row(id), actorId: (ev || await row(id)).user_id, body: {} });
+    expect(r.status).toBe(200);
+    return r.body;
+  };
+  const reinstate = async (id) => { const ev = await row(id); expect((await reinstateEvent({ ev, actorId: ev.user_id })).status).toBe(200); };
+  /** Hold the next create before it reaches Outlook, or after Outlook saved it. */
+  function hold(where) {
+    const real = outlook.createOutlookEvent;
+    let open, reached;
+    const gate = new Promise((r) => { open = r; });
+    const started = new Promise((r) => { reached = r; });
+    const spy = jest.spyOn(outlook, 'createOutlookEvent').mockImplementationOnce(async (...a) => {
+      if (where === 'before') { reached(); await gate; return real(...a); }
+      const saved = await real(...a); reached(); await gate; return saved;
+    });
+    return { started, open: async () => { open(); await waitForOutlookMirrors(); spy.mockRestore(); } };
+  }
+  const booked = async (req) => (await createBookingCore(req, booking())).body.dbId;
+  async function expectCancelledCopy(id) {
+    await run();
+    expect(copies()).toHaveLength(1);
+    expect(copies()[0]).toMatchObject({ subject: 'Cancelled: Test block', showAs: 'free' });
+    expect(new Date(copies()[0].start.dateTime)).toEqual(new Date(day(3, 9)));
+    expect(await row(id)).toMatchObject({ outlook_id: copies()[0].id, status: 'cancelled', title: 'Test block', sync_status: 'synced', is_deleted: false });
+    expect([await owed(id), count('DELETE')]).toEqual([0, 0]);
+    const settled = calls.length;
+    await run(); await run();
+    expect(calls.length).toBe(settled);                 // finished: nothing is sent again
+  }
+
+  test('after the copy landed (how it has always worked)', async () => {
+    const id = await booked(await person());
+    await waitForOutlookMirrors();
+    expect((await cancel(id)).outlookStatus).toBe('saved');
+    await expectCancelledCopy(id);
+  });
+
+  test.each(['before', 'after'])('while Outlook is still answering, %s it saved the copy: renamed as soon as it lands', async (where) => {
+    const g = hold(where);
+    const id = await booked(await person());
+    await g.started;
+    await cancel(id);
+    await g.open();
+    expect(copies()[0]).toMatchObject({ subject: 'Cancelled: Test block', showAs: 'free' });   // no wait for the retry job
+    await expectCancelledCopy(id);
+  });
+
+  test('while its copy is still queued behind another booking', async () => {
+    const req = await person();
+    const g = hold('before');
+    const first = await booked(req);
+    await g.started;
+    const id = (await createBookingCore(req, booking({ title: 'Second', startTime: day(3, 12), endTime: day(3, 13) }))).body.dbId;
+    await cancel(id);
+    await g.open();
+    expect(copies().map((e) => [e.subject, e.showAs])).toEqual([['Test block', undefined], ['Cancelled: Second', 'free']]);
+    expect([await owed(first), await owed(id), count('PATCH'), count('DELETE')]).toEqual([0, 0, 0, 0]);
+  });
+
+  test('the copy landed between reading the session and cancelling it', async () => {
+    const g = hold('after');
+    const id = await booked(await person());
+    await g.started;
+    const stale = await row(id);
+    await g.open();
+    expect(await owed(id)).toBe(0);
+    expect((await cancel(id, stale)).outlookStatus).toBe('saved');
+    await expectCancelledCopy(id);
+  });
+
+  test.each([[true], [false]])('server killed mid-copy (Outlook had saved it: %s)', async (saved) => {
+    const id = await crashAfterSave(await person());
+    if (!saved) box = {};
+    await cancel(id);
+    await expectCancelledCopy(id);
+    expect(count('POST')).toBe(saved ? 1 : 2);
+  }, 60000);
+
+  test('killed mid-copy, and Outlook cannot search on the mark: still one, renamed', async () => {
+    const id = await crashAfterSave(await person());
+    noSearch = true;
+    await cancel(id);
+    await expectCancelledCopy(id);
+    expect(count('POST')).toBe(1);
+  }, 60000);
+
+  test('Outlook refuses the copy, then refuses the rename: retried to the same end', async () => {
+    fail = (m) => m === 'POST' && 503;
+    const id = await booked(await person());
+    await waitForOutlookMirrors();
+    await cancel(id);
+    fail = null;
+    const g = hold('after');
+    const sweeping = run();
+    await g.started; await g.open(); await sweeping;
+    await expectCancelledCopy(id);
+
+    const h = hold('after');
+    const second = await booked({ session: { userId: (await row(id)).user_id }, user: { id: (await row(id)).user_id, role: 'therapist' }, ip: '127.0.0.1' });
+    await h.started;
+    await cancel(second);
+    fail = (m) => m === 'PATCH' && 503;
+    await h.open();
+    expect(await owed(second)).toBe(1);
+    fail = null;
+    await run();
+    expect(copies().map((e) => [e.subject, e.showAs])).toEqual([['Cancelled: Test block', 'free'], ['Cancelled: Test block', 'free']]);
+    expect(await owed(second)).toBe(0);
+  });
+
+  test('cancelled, or deleted, while the retry job itself is writing the copy', async () => {
+    const req = await person();
+    const id = await crashAfterSave(req);
+    box = {};
+    let g = hold('after'), sweeping = run();
+    await g.started;
+    await cancel(id);
+    await g.open(); await sweeping;
+    expect(await owed(id)).toBe(1);                     // not called finished
+    await expectCancelledCopy(id);
+
+    box = {};
+    fail = (m) => m === 'POST' && 503;
+    const gone = await booked(req);
+    await waitForOutlookMirrors();
+    fail = null;
+    g = hold('after'); sweeping = run();
+    await g.started;
+    await deleteEventCore(req, gone);
+    await g.open(); await sweeping;
+    await run();
+    expect(copies()).toHaveLength(0);
+  }, 60000);
+
+  test('cancelled then reinstated around a crash: back to its name and busy', async () => {
+    const req = await person();
+    const id = await crashAfterSave(req);
+    await cancel(id);
+    await reinstate(id);
+    await run();
+    expect(copies()).toHaveLength(1);
+    expect(copies()[0]).toMatchObject({ subject: 'Test block', showAs: 'busy' });
+    await cancel(id);
+    expect(copies()[0]).toMatchObject({ subject: 'Cancelled: Test block', showAs: 'free' });
+    await reinstate(id);
+    expect(copies()[0]).toMatchObject({ subject: 'Test block', showAs: 'busy' });
+    expect(count('POST')).toBe(1);
+  }, 60000);
+
+  test('cancelled, then deleted as a mistake, around a crash: that is an undo, so the copy goes', async () => {
+    const req = await person();
+    const id = await crashAfterSave(req);
+    await cancel(id);
+    await deleteEventCore(req, id);
+    for (let i = 0; i < 6; i++) await run();
+    expect([copies().length, count('POST'), count('DELETE')]).toEqual([0, 1, 1]);
+  }, 60000);
+
+  test('disconnected before it could be renamed: untouched, finished on return', async () => {
+    const req = await person();
+    const id = await crashAfterSave(req);
+    await cancel(id);
+    await connect(req.user.id, null, null);
+    const before = calls.length;
+    await run();
+    expect([calls.length, copies()[0].subject]).toEqual([before, 'Test block']);
+    await connect(req.user.id, 'tok', 'ms-a');
+    await expectCancelledCopy(id);
+  }, 60000);
+});

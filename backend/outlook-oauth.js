@@ -344,6 +344,7 @@ async function createOutlookEvent(accessToken, eventData) {
       // unknown category name causes Graph to silently drop it or reject the call.
       // We pass an empty array by default — callers may pass known category names.
       categories: eventData.categories?.length ? eventData.categories : [],
+      ...(eventData.showAs ? { showAs: eventData.showAs } : {}),   // 'free' for a session cancelled before its copy landed
       isReminderOn: true,
       reminderMinutesBeforeStart: 15,
       // Graph de-duplicates a retried POST carrying the same transactionId,

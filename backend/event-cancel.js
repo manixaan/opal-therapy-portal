@@ -132,11 +132,15 @@ async function cancelEvent({ ev, actorId, body = {}, now = new Date(), ip = null
       WHERE id = $1
         AND LOWER(COALESCE(status, '')) <> 'cancelled'
         AND is_deleted IS NOT TRUE
-      RETURNING id`,
+      RETURNING id, outlook_id`,
     [ev.id, JSON.stringify(record)]);
   if (!claim || !claim.rows || !claim.rows.length) {
     return { status: 409, body: { error: refusalText('already_cancelled'), code: 'already_cancelled' } };
   }
+
+  // Its background Outlook copy may have landed since the event was read. One
+  // that lands after this claim is renamed by routes.js / the push sweep.
+  ev = { ...ev, outlook_id: ev.outlook_id || claim.rows[0].outlook_id || null };
 
   // Splose: queue a cancel exactly as Delete does (058 / 081).
   let sploseQueued = false;
@@ -212,12 +216,13 @@ async function reinstateEvent({ ev, actorId, ip = null }, d = deps()) {
     }
   }
 
-  await d.db.pool.query(
+  const back = await d.db.pool.query(
     `UPDATE events
         SET status = 'confirmed',
             custom_metadata = COALESCE(custom_metadata, '{}'::jsonb) - 'cancellation',
             last_modified_by = 'app', updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1`, [ev.id]);
+      WHERE id = $1 RETURNING outlook_id`, [ev.id]);
+  if (!ev.outlook_id && back && back.rows && back.rows[0]) ev = { ...ev, outlook_id: back.rows[0].outlook_id };
 
   const outlookStatus = await mirrorOutlook(d, ev, { title: ev.title, showAs: 'busy' }, prefs);
 

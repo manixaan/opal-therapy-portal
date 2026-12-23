@@ -2629,42 +2629,38 @@ async function waitForOutlookMirrors() {
  * turn comes: the row (an edit wins, an undone booking is skipped), the
  * person's connection and their sync settings. The owed record is closed only
  * when Outlook matches the portal; every other ending leaves it open for the
- * push sweep — moved mid-write (sent again), undone mid-write (removed).
+ * push sweep — moved mid-write (sent again), undone mid-write (removed). A
+ * session cancelled meanwhile keeps its copy, renamed and free, as any other
+ * cancelled session does (event-cancel.js).
  */
 async function mirrorNewBookingInBackground(userId, localDbId, fields) {
   const sweep = require('./outlook-push-sweep');
   const readRow = async () => (await db.pool.query(
     `SELECT id, title, start_time, end_time, location, outlook_id,
-            COALESCE(is_deleted, FALSE) AS is_deleted, LOWER(COALESCE(status, '')) AS status
+            COALESCE(is_deleted, FALSE) AS is_deleted, LOWER(COALESCE(status, '')) = 'cancelled' AS cancelled
        FROM events WHERE id = $1`, [localDbId])).rows[0];
-  const gone = (r) => !r || r.is_deleted || r.status === 'cancelled';
+  const gone = (r) => !r || r.is_deleted;
   const before = await readRow();
   if (gone(before) || before.outlook_id) return;
   const user = await db.getUser(userId);
   if (!user || !user.access_token) return;   // disconnected while it waited
   const prefs = await require('./sync-preferences').effectiveOrNull(db, userId);
   if (!require('./sync-preferences').allows(prefs, 'portal_to_outlook', { start: before.start_time })) return;
-  const sent = {
-    ...fields,
-    title: before.title || fields.title,
-    startTime: sweep.perthIso(before.start_time),   // +08:00, as every other Outlook write
-    endTime: sweep.perthIso(before.end_time),
-    location: before.location || '',
-  };
-  const m = await mirrorBookingToOutlook(user, localDbId, sent);
+  const sent = sweep.outlookDetails(before);   // +08:00, as every other Outlook write
+  const m = await mirrorBookingToOutlook(user, localDbId, { ...fields, ...sent });
   if (m.outlookStatus !== 'synced') return;
   const after = await readRow();
   if (gone(after)) { await removeUndoneCopy(userId, localDbId, m.outlookId); return; }
-  const moved = (after.title || '') !== (sent.title || '')
-    || sweep.perthIso(after.start_time) !== sent.startTime
-    || sweep.perthIso(after.end_time) !== sent.endTime
-    || (after.location || '') !== sent.location;
-  if (moved) {
+  if (JSON.stringify(sweep.outlookDetails(after)) !== JSON.stringify(sent)) {
     await db.pool.query(
       `UPDATE events SET sync_status = 'pending', last_modified_by = 'app' WHERE id = $1`, [localDbId]);
+    if (after.cancelled !== before.cancelled) {
+      try { await sweep.settleLinked({ db, outlookApi }, await getValidAccessToken(await db.getUser(userId)), user, localDbId); }
+      catch (e) { console.warn('⚠️  Outlook copy not yet marked cancelled (will be retried):', e.message); }
+    }
     return;
   }
-  await sweep.closeOwed(db, localDbId);
+  await sweep.closeOwed(db, localDbId, { cancelled: before.cancelled });
 }
 
 /** Take an undone booking out of Outlook now; on failure the sweep keeps trying. */

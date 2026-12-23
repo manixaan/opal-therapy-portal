@@ -22,6 +22,11 @@
  * ahead or in the past, lost to a restart is still copied, and the Outlook
  * copy of a booking undone mid-write is still removed.
  *
+ * Undone (deleted) and cancelled are different (owner, 29 Nov 2026): a deleted
+ * booking's copy goes; a cancelled session keeps its copy, named
+ * "Cancelled: …" and shown free (event-cancel.js), whether it was cancelled
+ * after its copy landed or while the copy was still owed.
+ *
  * No duplicates:
  *   - one sweep at a time: an in-process flag AND a Postgres advisory lock,
  *     so several app instances never push the same row together;
@@ -107,18 +112,32 @@ const ELIGIBLE_SQL = `
   e.source = 'app'
   AND (COALESCE(e.event_type, '') <> 'travel' OR ${OWED_SQL})
   AND COALESCE(e.is_deleted, FALSE) = FALSE
-  AND LOWER(COALESCE(e.status, '')) <> 'cancelled'
+  AND (LOWER(COALESCE(e.status, '')) <> 'cancelled' OR ${OWED_SQL})
   AND (
     ${OWED_SQL} OR
     (e.outlook_id IS NULL AND e.sync_status IN ('pending', 'error'))
     OR (e.outlook_id IS NOT NULL AND e.sync_status = 'pending' AND e.last_modified_by = 'app')
   )`;
 
+const CANCELLED_SQL = `(LOWER(COALESCE(e.status, '')) = 'cancelled')`;
+
+/**
+ * What a row's Outlook copy should say. `owed`: the copy may still carry the
+ * other state (cancelled, then reinstated), so a live row says busy too.
+ */
+function outlookDetails(row, { owed = false } = {}) {
+  return {
+    title: row.cancelled ? require('./event-cancel').outlookCancelledTitle(row.title) : row.title,
+    startTime: perthIso(row.start_time), endTime: perthIso(row.end_time), location: row.location || '',
+    ...(row.cancelled ? { showAs: 'free' } : owed ? { showAs: 'busy' } : {}),
+  };
+}
+
 /** Rows due for a push for one person (a pure read). */
 async function dueRows(db, userId, win, { ignoreBackoff = false } = {}) {
   const r = await db.pool.query(
     `SELECT e.id, e.title, e.start_time, e.end_time, e.location, e.outlook_id, e.sync_status,
-            e.outlook_push_attempts, e.outlook_push_notified
+            e.outlook_push_attempts, e.outlook_push_notified, ${CANCELLED_SQL} AS cancelled, ${OWED_SQL} AS owed
        FROM events e
       WHERE e.user_id = $1 AND ${ELIGIBLE_SQL}
         AND ((e.start_time >= $2 AND e.start_time <= $3) OR ${OWED_SQL})
@@ -136,7 +155,7 @@ const CLEAN_SQL = `(SELECT COUNT(*) FROM sync_log c WHERE c.event_id = e.id AND 
   AND c.created_at >= COALESCE(e.deleted_at, '-infinity'::timestamp))`;
 
 /**
- * Deleted or cancelled bookings whose Outlook copy still has to go: undone
+ * Deleted bookings whose Outlook copy still has to go: undone
  * mid-write (outlook_id known) or possibly copied without being recorded
  * (outlook_id unknown). Only in the mailbox the copy was owed to: after a
  * switch to another one they wait, rather than being called settled.
@@ -144,11 +163,11 @@ const CLEAN_SQL = `(SELECT COUNT(*) FROM sync_log c WHERE c.event_id = e.id AND 
 async function dueRemovals(db, userId, { ignoreBackoff = false } = {}) {
   const r = await db.pool.query(
     `SELECT e.id, e.title, e.start_time, e.end_time, e.outlook_id, e.outlook_push_attempts, e.outlook_push_notified,
-            ${CLEAN_SQL}::int AS clean_checks
+            ${CLEAN_SQL}::int AS clean_checks, ${CANCELLED_SQL} AS cancelled
        FROM events e JOIN users u ON u.id = e.user_id
       WHERE e.user_id = $1 AND e.source = 'app'
         AND (e.outlook_id IS NOT NULL OR ${CLEAN_SQL} < ${CLEAN_CHECKS})
-        AND (COALESCE(e.is_deleted, FALSE) OR LOWER(COALESCE(e.status, '')) = 'cancelled')
+        AND COALESCE(e.is_deleted, FALSE)
         AND ${OWED_DUE_SQL}
         AND NOT EXISTS (SELECT 1 FROM sync_log o WHERE o.event_id = e.id AND o.action = 'copy_owed' AND o.status = 'pending'
               AND o.error_message LIKE 'mailbox:%' AND o.error_message IS DISTINCT FROM 'mailbox:' || md5(u.microsoft_id))
@@ -171,10 +190,14 @@ async function openOwed(db, eventId, { dueNow = false } = {}) {
        FROM events e JOIN users u ON u.id = e.user_id
       WHERE e.id = $1::uuid AND NOT EXISTS (SELECT 1 FROM sync_log WHERE event_id = $1::uuid AND action = 'copy_owed' AND status = 'pending')`, [eventId]);
 }
-/** Outlook matches the portal: nothing is owed any more. */
-async function closeOwed(db, eventId) {
+/**
+ * Outlook matches the portal: nothing is owed any more. Stays open when the
+ * booking was undone, cancelled or reinstated since the state just written.
+ */
+async function closeOwed(db, eventId, { cancelled = false } = {}) {
   await db.pool.query(
-    `UPDATE sync_log SET status = 'success' WHERE event_id = $1 AND action = 'copy_owed' AND status = 'pending'`, [eventId]);
+    `UPDATE sync_log SET status = 'success' WHERE event_id = $1 AND action = 'copy_owed' AND status = 'pending'
+        AND EXISTS (SELECT 1 FROM events e WHERE e.id = $1 AND COALESCE(e.is_deleted, FALSE) = FALSE AND ${CANCELLED_SQL} = $2)`, [eventId, !!cancelled]);
 }
 
 /**
@@ -207,11 +230,11 @@ async function findMarked(deps, token, row) {
 async function assertCurrent(db, user, row) {
   const r = await db.pool.query(
     `SELECT (u.access_token IS NOT NULL AND u.microsoft_id IS NOT DISTINCT FROM $2) AS connected,
-            (COALESCE(e.is_deleted, FALSE) OR LOWER(COALESCE(e.status, '')) = 'cancelled') AS gone
+            COALESCE(e.is_deleted, FALSE) AS gone, ${CANCELLED_SQL} AS cancelled
        FROM users u JOIN events e ON e.id = $3 WHERE u.id = $1`, [user.id, user.microsoft_id || null, row.id]);
   const now = r.rows[0];
   if (!now || !now.connected) throw Object.assign(new Error('Outlook was disconnected'), { code: 'OUTLOOK_DISCONNECTED' });
-  if (now.gone !== !!row.remove) throw Object.assign(new Error('The booking changed meanwhile'), { code: 'ROW_CHANGED' });
+  if (now.gone !== !!row.remove || (!row.remove && now.cancelled !== !!row.cancelled)) throw Object.assign(new Error('The booking changed meanwhile'), { code: 'ROW_CHANGED' });
 }
 
 /**
@@ -311,7 +334,7 @@ async function markDone(db, row) {
   await db.pool.query(
     `UPDATE events SET outlook_push_attempts = 0, outlook_push_next_at = NULL, outlook_push_notified = FALSE WHERE id = $1`,
     [row.id]).catch(() => {});
-  await closeOwed(db, row.id).catch(() => {});
+  await closeOwed(db, row.id, { cancelled: row.cancelled }).catch(() => {});
 }
 
 /** Outlook events with this row's start, end and title that no portal-made row holds (ids). */
@@ -319,11 +342,11 @@ async function lookAlikes(deps, token, userId, row) {
   const from = new Date(new Date(row.start_time).getTime() - 60000).toISOString();
   const to = new Date(new Date(row.end_time).getTime() + 60000).toISOString();
   const list = await deps.outlookApi.getOutlookCalendarEvents(token, from, to);
-  const title = String(row.title || '').trim();
+  const titles = [row.title, ...(row.cancelled ? [outlookDetails(row).title] : [])].map(t => String(t || '').trim());
   const cands = (list || []).filter(o => o && !o.isCancelled && o.type !== 'seriesMaster'
     && minutesApart(o.startTime, row.start_time) < TOLERANCE_MIN
     && minutesApart(o.endTime, row.end_time) < TOLERANCE_MIN
-    && String(o.title || '').trim() === title);
+    && titles.includes(String(o.title || '').trim()));
   if (!cands.length) return [];
   const ids = cands.map(o => String(o.outlookId || o.id));
   // Held by a portal-made row (not a delta-imported twin) = someone else's copy.
@@ -341,9 +364,7 @@ async function findExisting(deps, token, userId, row) {
 
 async function pushRow(deps, token, user, row) {
   const userId = user.id;
-  const fields = {
-    title: row.title, startTime: perthIso(row.start_time), endTime: perthIso(row.end_time), location: row.location || '',
-  };
+  const fields = outlookDetails(row, { owed: !!row.owed && !!row.outlook_id });
   if (row.outlook_id) {
     await deps.outlookApi.updateOutlookEvent(token, row.outlook_id, fields);
     // Only settle it if no newer portal edit arrived meanwhile.
@@ -355,17 +376,20 @@ async function pushRow(deps, token, user, row) {
   }
   // Ours by its mark, whatever its details are now: link it, then send the
   // row's current details (pending first, so a failure here is retried).
+  // A look-alike of a cancelled session is settled the same way: it may still
+  // carry the name and busy time it was first copied with.
   const marked = await findMarked(deps, token, row);
-  if (marked.length) {
-    const mine = marked.find(o => o.transactionId === `opal-${row.id}`) || marked[0];
+  const existing = marked.length ? null : await findExisting(deps, token, userId, row);
+  const mineId = marked.length ? (marked.find(o => o.transactionId === `opal-${row.id}`) || marked[0]).outlookId
+    : (row.cancelled ? existing : null);
+  if (mineId) {
     await assertCurrent(deps.db, user, row);
-    await deps.db.updateEventOutlookId(row.id, mine.outlookId);
+    await deps.db.updateEventOutlookId(row.id, mineId);
     await deps.db.pool.query(`UPDATE events SET sync_status = 'pending', last_modified_by = 'app' WHERE id = $1`, [row.id]);
     await logOutcome(deps.db, row.id, 'created', 'success', 'linked to the copy Outlook already had');
-    await pushRow(deps, token, user, { ...row, outlook_id: mine.outlookId });
+    await pushRow(deps, token, user, { ...row, outlook_id: mineId, owed: true });
     return 'linked';
   }
-  const existing = await findExisting(deps, token, userId, row);
   if (existing) {
     await deps.db.updateEventOutlookId(row.id, existing);
     await logOutcome(deps.db, row.id, 'created', 'success', 'linked to existing Outlook event');
@@ -385,6 +409,20 @@ async function pushRow(deps, token, user, row) {
   }
   await logOutcome(deps.db, row.id, 'created', 'success');
   return 'created';
+}
+
+/**
+ * A copy that has just landed for a booking cancelled (or reinstated) while it
+ * was being written: bring it up to date now. Throws → the sweep does it.
+ */
+async function settleLinked(deps, token, user, eventId) {
+  const { rows: [row] } = await deps.db.pool.query(
+    `SELECT e.id, e.title, e.start_time, e.end_time, e.location, e.outlook_id, ${CANCELLED_SQL} AS cancelled, TRUE AS owed
+       FROM events e WHERE e.id = $1 AND e.outlook_id IS NOT NULL`, [eventId]);
+  if (!row) return;
+  await assertCurrent(deps.db, user, row);
+  await pushRow(deps, token, user, row);
+  await closeOwed(deps.db, eventId, { cancelled: row.cancelled });
 }
 
 const userBackoff = new Map();   // userId -> epoch ms; per instance
@@ -506,7 +544,7 @@ function startTimer(deps) {
 function _resetForTests() { userBackoff.clear(); running = false; }
 
 module.exports = {
-  openOwed, closeOwed, removeCopy, perthIso,
+  openOwed, closeOwed, removeCopy, settleLinked, outlookDetails, perthIso,
   runSweep, sweepUser, pendingFor, startTimer, backoffMs, dueRows,
   SWEEP_INTERVAL_MS, NOTIFY_AFTER, CLEAN_CHECKS, LOCK_KEY, _resetForTests, defaultDeps,
 };
