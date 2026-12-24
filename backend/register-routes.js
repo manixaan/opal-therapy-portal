@@ -86,6 +86,9 @@ function safeProfile(user, permissions) {
     hasOutlookConnected:  !!user.access_token,
     outlookConnectedEmail: user.access_token ? (user.outlook_connected_email || null) : null,
     profileCompleted:     !!user.profile_completed,
+    // Given at registration — the wizard must not ask for them again.
+    phone:                user.phone || null,
+    roleTitle:            user.role_title || null,
     onboardingStep:       user.onboarding_step || 'account',
     // Persisted wizard progress — the onboarding page reconciles its UI with
     // these on load (backend is the source of truth, not localStorage).

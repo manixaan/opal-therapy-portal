@@ -108,3 +108,19 @@ test('verifying never changes a suspended account', async () => {
   await request(app).get('/api/auth/verify-email').query({ token: 'tok-sus' });
   expect((await statusOf('sus@test.invalid')).account_status).toBe('suspended');
 });
+
+test('the phone given at registration reaches the setup wizard, and skipping the step keeps it', async () => {
+  const invite = await db.createInvite({ organisationId: org.id, email: 'phone@test.invalid', role: 'therapist', invitedByUserId: owner.id, isTreatingTherapist: true });
+  const reg = await request(app).post('/api/auth/register').send({
+    token: invite.invite_token, password: PASSWORD, confirmPassword: PASSWORD, profile: { name: 'Pat Phone', phone: '0400 000 000' },
+  });
+  expect(reg.status).toBe(201);
+  const agent = request.agent(app);
+  await agent.post('/api/auth/login').send({ email: 'phone@test.invalid', password: PASSWORD });
+  const wizard = await agent.get('/api/auth/onboarding');
+  expect(wizard.status).toBe(200);
+  expect(wizard.body.user.phone).toBe('0400 000 000');
+  const skip = await agent.post('/api/auth/complete-onboarding-step').send({ step: 'profile', skipped: true });
+  expect(skip.body.user.phone).toBe('0400 000 000');
+  expect((await request(app).get('/api/auth/onboarding')).status).toBe(401);
+});
