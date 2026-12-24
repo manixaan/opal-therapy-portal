@@ -81,6 +81,7 @@ describe('access boundary', () => {
       ['get', `/api/waitlist/evidence/${id}/download`], ['get', `/api/waitlist/evidence/${id}/view`],
       ['post', `/api/waitlist/entries/${id}/evidence-references`], ['delete', `/api/waitlist/evidence/${id}`],
       ['get', '/api/waitlist/export.csv'], ['get', '/api/waitlist/export.pdf'], ['get', '/api/waitlist/export.zip'],
+      ['get', '/api/waitlist/export.xlsx'],
       ['get', `/api/waitlist/evidence/${id}/preview`], ['post', '/api/waitlist/import/email'],
     ]) {
       const res = await agent[m](url).send(m === 'get' ? undefined : SAMPLE[0]);
@@ -879,5 +880,102 @@ describe('reference import from browser-read headers', () => {
     const noId = { fromName: 'Sample Referrer', fromEmail: 'referrer@example.test', date: '2026-11-10', messageIdHash: null };
     expect((await agent.post('/api/waitlist/import/reference').send({ headers: noId })).status).toBe(201);
     expect((await agent.post('/api/waitlist/import/reference').send({ headers: noId })).status).toBe(201);
+  });
+});
+
+describe('smart read: client, referrer and company from the email and its attached form', () => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+
+  /** Fabricated referral: role mailbox sender, signature, and a PDF referral form. */
+  async function referralEml({ messageId = '<smart-1@example.test>', withForm = true } = {}) {
+    let pdfB64 = '';
+    if (withForm) {
+      const pdf = await PDFDocument.create();
+      const page = pdf.addPage([595, 842]);
+      const font = await pdf.embedFont(StandardFonts.Helvetica);
+      const rows = [['Participant name:', 'Alex Example'], ['Participant phone:', '0412 000 111'],
+        ['Participant email:', 'alex.family@example.test'], ['Referring organisation:', 'Coastal Care Services'],
+        ['Reason for referral:', 'autism assessment and therapy']];
+      rows.forEach(([k, v], i) => { page.drawText(k, { x: 50, y: 700 - i * 20, size: 11, font }); page.drawText(v, { x: 210, y: 700 - i * 20, size: 11, font }); });
+      pdfB64 = Buffer.from(await pdf.save()).toString('base64').replace(/.{76}/g, '$&\r\n');
+    }
+    const parts = [
+      'From: Coastal Care Referrals <referrals@coastal-care.example.com.au>', 'To: intake@opal.example', 'Subject: New referral',
+      'Date: Tue, 10 Nov 2026 09:00:00 +0800', `Message-ID: ${messageId}`, 'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b1"', '', '--b1', 'Content-Type: text/plain; charset=utf-8', '',
+      'Hi team,', '', 'Please find the referral form attached.', '', 'Kind regards,', '', 'Kim Example', 'Intake Officer',
+      'Coastal Care Services', 'kim.example@coastal-care.example.com.au', '',
+    ];
+    if (withForm) parts.push('--b1', 'Content-Type: application/pdf; name="form.pdf"', 'Content-Disposition: attachment; filename="form.pdf"',
+      'Content-Transfer-Encoding: base64', '', pdfB64);
+    parts.push('--b1--', '');
+    return Buffer.from(parts.join('\r\n'));
+  }
+
+  test('stored import fills the client from the form and the referrer from the signature; no therapy text in the row', async () => {
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    const { agent } = await agentFor('admin', org.id);
+    const r = await agent.post('/api/waitlist/import/email').send({ fileName: 'r.eml', fileData: (await referralEml()).toString('base64'), mode: 'file' });
+    expect(r.status).toBe(201);
+    expect(r.body.entry).toMatchObject({
+      contactName: 'Alex Example', contactPhone: '0412 000 111', contactEmail: 'alex.family@example.test',
+      referrerName: 'Kim Example', referrerCompany: 'Coastal Care Services', referrerEmail: 'kim.example@coastal-care.example.com.au',
+      adminNote: 'Imported by smart read: check the details',
+    });
+    expect(r.body.found).toEqual(expect.arrayContaining(['client name', 'client phone', 'client email', 'referrer', 'company', 'referrer email']));
+    const { rows } = await db.pool.query('SELECT * FROM waitlist_entries');
+    expect(JSON.stringify(rows[0])).not.toMatch(/autism|assessment|therapy|Reason/i);
+    const a = await db.pool.query("SELECT metadata FROM audit_logs WHERE action = 'waitlist.entry_imported'");
+    expect(a.rows[0].metadata.smartRead).toEqual(expect.arrayContaining(['client name']));
+    expect(JSON.stringify(a.rows[0].metadata)).not.toMatch(/Alex|Kim|coastal/i);
+  }, 60000);
+
+  test('several emails in turn append rows; a repeat is a duplicate', async () => {
+    process.env.WAITLIST_ATTACHMENTS_ENABLED = 'true';
+    const { agent } = await agentFor('owner', org.id);
+    for (const id of ['<m1@example.test>', '<m2@example.test>', '<m3@example.test>']) {
+      const eml = await referralEml({ messageId: id, withForm: id !== '<m3@example.test>' });
+      expect((await agent.post('/api/waitlist/import/email').send({ fileName: 'x.eml', fileData: eml.toString('base64'), mode: 'file' })).status).toBe(201);
+    }
+    const again = await referralEml({ messageId: '<m1@example.test>' });
+    expect((await agent.post('/api/waitlist/import/email').send({ fileName: 'x.eml', fileData: again.toString('base64'), mode: 'file' })).status).toBe(409);
+    const list = (await agent.get('/api/waitlist/entries')).body.entries;
+    expect(list).toHaveLength(3);
+    // without a form there is no client name: the sender is kept as before, the referrer still read
+    const noForm = list.find((e) => e.contactName !== 'Alex Example');
+    expect(noForm).toMatchObject({ referrerName: 'Kim Example', referrerCompany: 'Coastal Care Services' });
+  }, 60000);
+
+  test('header-only import fills the referrer from the sender, and reads nothing else', async () => {
+    const { agent } = await agentFor('admin', org.id);
+    const r = await agent.post('/api/waitlist/import/reference').send({ headers: { fromName: 'Sam Sample', fromEmail: 'sam@brightpath-supports.com.au', date: '2026-11-10' } });
+    expect(r.status).toBe(201);
+    expect(r.body.entry).toMatchObject({ contactName: 'Sam Sample', referrerName: 'Sam Sample', referrerCompany: 'Brightpath Supports', referrerEmail: 'sam@brightpath-supports.com.au' });
+  });
+
+  test('referrer fields are editable and screened like every free-text field', async () => {
+    const { agent } = await agentFor('admin', org.id);
+    const e = (await agent.post('/api/waitlist/entries').send({ ...SAMPLE[0], referrerName: 'Sam Sample', referrerCompany: 'Coastal Care', referrerEmail: 'sam@x.example' })).body.entry;
+    expect(e).toMatchObject({ referrerName: 'Sam Sample', referrerCompany: 'Coastal Care', referrerEmail: 'sam@x.example' });
+    expect((await agent.patch(`/api/waitlist/entries/${e.id}`).send({ referrerCompany: 'Autism Therapy Clinic' })).status).toBe(400);
+    expect((await agent.patch(`/api/waitlist/entries/${e.id}`).send({ referrerEmail: 'nope' })).status).toBe(400);
+    expect((await agent.patch(`/api/waitlist/entries/${e.id}`).send({ referrerCompany: 'Brightpath' })).body.entry.referrerCompany).toBe('Brightpath');
+  });
+
+  test('Excel export: an Opal-styled workbook with the referrer columns, audited', async () => {
+    const { agent } = await agentFor('owner', org.id);
+    await agent.post('/api/waitlist/entries').send({ ...SAMPLE[0], referrerName: 'Sam Sample', referrerCompany: 'Coastal Care' });
+    const res = await agent.get('/api/waitlist/export.xlsx').buffer(true).parse((r, cb) => { const c = []; r.on('data', (d) => c.push(d)); r.on('end', () => cb(null, Buffer.concat(c))); });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/spreadsheetml/);
+    expect(res.headers['content-disposition']).toMatch(/waitlist-all-zones-\d{4}-\d{2}-\d{2}\.xlsx/);
+    const zip = await require('jszip').loadAsync(res.body);
+    const sheet = await zip.file('xl/worksheets/sheet1.xml').async('string');
+    expect(sheet).toContain('Referrer company');
+    expect(sheet).toContain('Coastal Care');
+    expect(await zip.file('xl/styles.xml').async('string')).toContain('FF0F7C6C');
+    expect((await agent.get('/api/waitlist/export.xlsx?zone=bogus')).status).toBe(400);
+    const a = await db.pool.query("SELECT metadata FROM audit_logs WHERE action = 'waitlist.exported'");
+    expect(a.rows[0].metadata).toMatchObject({ format: 'xlsx', rows: 1 });
   });
 });

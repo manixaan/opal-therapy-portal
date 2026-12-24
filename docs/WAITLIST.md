@@ -46,6 +46,34 @@ otherwise.
 * **In the portal (link):** everything above, including adding, editing and removing rows and viewing or downloading emails. The server checks this on every request, and only owner/admin in the same organisation get access.
 * **From the ZIP (offline, no sign-in, no network):** switch MMM zones, filter by area, search, sort columns, **view** each explicitly included email as plain text on the page, and **download** its original `.eml`. Attachments inside an email are counted in the preview and stay in the `.eml`. "Reference only" items are listed by name, date and note. The snapshot is **read-only**: edits there are not saved anywhere. Rows are limited to the zone and area that were exported.
 
+## Smart read, referrer columns and the Excel download
+
+- **Referrer columns** (migration `129_waitlist_referrer.sql`): Referrer, Referrer
+  company, Referrer email — beside the client's Name / Phone / Email. Nullable;
+  existing rows are untouched. Screened by the same no-therapy-data rule.
+- **Smart read** (`backend/waitlist-extract.js`, fixed rules, no AI): runs only on
+  *Smart read and store* imports, which need `WAITLIST_ATTACHMENTS_ENABLED` — so it
+  is **inactive in production until that is switched on**. It reads the body and
+  attached PDF / Word / text forms in memory and keeps contact fields only:
+  - client name: labelled form fields ("Participant name", "Client name",
+    First name + Surname…), then the subject ("Referral for …"), then a phrase
+    ("I would like to refer …"). Not found → the sender is used, as before;
+  - client phone / email: labelled participant/client fields only;
+  - referrer: labelled field, else the sender's display name, else the
+    signature after "Kind regards" etc.; role mailboxes (referrals@, intake@…)
+    take the signature's email;
+  - company: labelled field, else the signature line, else the sender's domain
+    (never for Gmail/Outlook/Bigpond…).
+  Every value passes the therapy screen; nothing else from the email is kept.
+- **Header-only import** also fills the referrer from the sender (name, address,
+  company from domain) — no new data leaves the browser.
+- **Multiple emails**: choose many `.eml` files, or a `.zip`, in one import; each
+  becomes a row, repeats are reported as already on the list.
+- **Download Excel** (`/api/waitlist/export.xlsx`, `backend/waitlist-xlsx.js`):
+  Opal teal header, banded rows, MM1–MM7 and status colours, frozen header,
+  filters, landscape print. Cells are text/numbers only (no formulas). The CSV
+  stays plain, because CSV cannot hold colours.
+
 ## Rules that are enforced server-side
 
 * `requireAuth` + `requireRole('owner', 'admin')` on every `/api/waitlist/*` route; therapist and read_only get 403, and other organisations get 404.

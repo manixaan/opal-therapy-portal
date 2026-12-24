@@ -121,7 +121,8 @@ describe('validateEntry', () => {
   test('unknown keys are ignored — there is no field to put therapy data in', () => {
     const r = validateEntry({ ...base, diagnosis: 'x', ndisNumber: '430000000', discipline: 'OT' });
     expect(Object.keys(r.value).sort()).toEqual(
-      ['area', 'contact_email', 'contact_name', 'contact_phone', 'admin_note', 'mmm_zone', 'next_follow_up', 'status'].sort());
+      ['area', 'contact_email', 'contact_name', 'contact_phone', 'admin_note', 'mmm_zone', 'next_follow_up', 'status',
+        'referrer_company', 'referrer_email', 'referrer_name'].sort());
   });
 });
 
@@ -161,9 +162,9 @@ describe('CSV export', () => {
     ]);
     expect(csv.charCodeAt(0)).toBe(0xFEFF);
     const lines = csv.slice(1).trim().split('\r\n');
-    expect(lines[0]).toBe('Ref,Name,Phone,Email,Area,MMM zone,Status,Date added,Next follow-up,Admin note,Email evidence (count)');
-    expect(lines[1]).toBe('WL-0001,Sample A,,,Kununurra,MM7,waiting,2026-12-01,,,2');
-    expect(lines[2]).toBe('WL-0002,Sample B,,,Perth,,contacted,2026-12-02,,,0');
+    expect(lines[0]).toBe('Ref,Name,Phone,Email,Referrer,Referrer company,Referrer email,Area,MMM zone,Status,Date added,Next follow-up,Admin note,Email evidence (count)');
+    expect(lines[1]).toBe('WL-0001,Sample A,,,,,,Kununurra,MM7,waiting,2026-12-01,,,2');
+    expect(lines[2]).toBe('WL-0002,Sample B,,,,,,Perth,,contacted,2026-12-02,,,0');
   });
 });
 

@@ -189,9 +189,17 @@ function validateEntry(input, { partial = false } = {}) {
   if (want('adminNote')) {
     value.admin_note = str(b.adminNote, 500);
   }
+  if (want('referrerName')) value.referrer_name = str(b.referrerName, 120);
+  if (want('referrerCompany')) value.referrer_company = str(b.referrerCompany, 160);
+  if (want('referrerEmail')) {
+    const v = str(b.referrerEmail, 200);
+    if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) errors.referrerEmail = 'Referrer email is not valid';
+    else value.referrer_email = v;
+  }
 
   // No-therapy-data screen over every free-text field.
-  for (const [field, col] of [['contactName', 'contact_name'], ['area', 'area'], ['adminNote', 'admin_note']]) {
+  for (const [field, col] of [['contactName', 'contact_name'], ['area', 'area'], ['adminNote', 'admin_note'],
+    ['referrerName', 'referrer_name'], ['referrerCompany', 'referrer_company']]) {
     if (errors[field] || !value[col]) continue;
     const hit = findRestrictedContent(value[col]);
     if (hit) errors[field] = `The waitlist must not contain therapy or clinical information ("${hit}")`;
@@ -213,6 +221,9 @@ const EXPORT_COLUMNS = [
   ['Name', (r) => r.contact_name],
   ['Phone', (r) => r.contact_phone],
   ['Email', (r) => r.contact_email],
+  ['Referrer', (r) => r.referrer_name],
+  ['Referrer company', (r) => r.referrer_company],
+  ['Referrer email', (r) => r.referrer_email],
   ['Area', (r) => r.area],
   ['MMM zone', (r) => (r.mmm_zone ? 'MM' + r.mmm_zone : '')],
   ['Status', (r) => r.status],
@@ -613,7 +624,8 @@ function audit(req, action, targetId, metadata) {
 }
 
 const ENTRY_SELECT = `
-  SELECT e.id, e.ref_number, e.contact_name, e.contact_phone, e.contact_email, e.area,
+  SELECT e.id, e.ref_number, e.contact_name, e.contact_phone, e.contact_email,
+         e.referrer_name, e.referrer_company, e.referrer_email, e.area,
          e.mmm_zone, e.status, e.date_added, e.next_follow_up, e.admin_note,
          e.created_at, e.updated_at,
          (SELECT COUNT(*)::int FROM waitlist_evidence v
@@ -627,6 +639,9 @@ function shapeEntry(r) {
     contactName: r.contact_name,
     contactPhone: r.contact_phone,
     contactEmail: r.contact_email,
+    referrerName: r.referrer_name || null,
+    referrerCompany: r.referrer_company || null,
+    referrerEmail: r.referrer_email || null,
     area: r.area,
     mmmZone: r.mmm_zone,
     status: r.status,
@@ -957,20 +972,34 @@ async function importedRefFor(req, { messageId = null, digest = null } = {}) {
  * date }. Returns { entryId } or { errors }. The sender name is kept only if
  * it passes the therapy screen, else the address's local part.
  */
-async function insertImportedEntry(req, h, b) {
+async function insertImportedEntry(req, h, b, smart = null) {
   let name = h.from.name && !findRestrictedContent(h.from.name) ? h.from.name : null;
   if (!name && h.from.email) name = h.from.email.split('@')[0];
+  // Header-only: the sender is both the prefilled contact (as before) and
+  // the referrer. Smart read: the client found in the email is the contact.
+  const ref = smart ? smart.referrer : {
+    name: name && h.from.name ? name : null, email: h.from.email || null,
+    company: require('./waitlist-extract').companyFromDomain(h.from.email),
+  };
+  const client = smart && smart.client.name ? smart.client : null;
   const { value, errors } = validateEntry({
-    contactName: name || 'Imported contact',
-    contactEmail: h.from.email || '',
+    contactName: client ? client.name : (name || 'Imported contact'),
+    contactEmail: client ? (client.email || '') : (h.from.email || ''),
+    contactPhone: client ? (client.phone || '') : '',
+    referrerName: ref.name || '',
+    referrerCompany: ref.company || '',
+    referrerEmail: ref.email || '',
     area: b.area || IMPORT_AREA_PLACEHOLDER,
     mmmZone: b.mmmZone === undefined ? '' : b.mmmZone,
     status: 'waiting',
     dateAdded: h.date || undefined,
-    adminNote: 'Imported from email: confirm contact details',
+    adminNote: client ? 'Imported by smart read: check the details' : 'Imported from email: confirm contact details',
   });
   if (errors.contactName) { value.contact_name = 'Imported contact'; delete errors.contactName; }
-  if (errors.contactEmail) { value.contact_email = null; delete errors.contactEmail; }
+  for (const [f, col] of [['contactEmail', 'contact_email'], ['contactPhone', 'contact_phone'], ['referrerName', 'referrer_name'],
+    ['referrerCompany', 'referrer_company'], ['referrerEmail', 'referrer_email']]) {
+    if (errors[f]) { value[col] = null; delete errors[f]; }
+  }
   if (Object.keys(errors).length) return { errors };
   const cols = ['organisation_id', 'created_by', 'updated_by', ...Object.keys(value)];
   const vals = [orgOf(req), req.user.id, req.user.id, ...Object.values(value)];
@@ -1042,6 +1071,22 @@ router.post('/api/waitlist/import/reference', safe(async (req, res) => {
   return finishReferenceImport(req, res, made.entryId, h, neutralEmailName('', h.date), 'headers');
 }));
 
+/** Contact fields from a whole email (body + attached forms). Never throws. */
+async function smartRead(bytes, h) {
+  const { extractReferral, attachmentTexts } = require('./waitlist-extract');
+  try {
+    const t = emlToText(bytes);
+    const atts = extractEmlAttachments(bytes).filter((a) => a.bytes.length <= MAX_EVIDENCE_BYTES);
+    const texts = await attachmentTexts(atts, detectFormat);
+    return extractReferral({
+      fromName: h.from.name, fromEmail: h.from.email, subject: t.subject || '', body: t.body || '',
+      attachments: texts, screen: findRestrictedContent,
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
 router.post('/api/waitlist/import/email', safe(async (req, res) => {
   const b = req.body || {};
   // 'reference' stores no content at all; 'file' keeps the email (needs attachments on).
@@ -1060,7 +1105,10 @@ router.post('/api/waitlist/import/email', safe(async (req, res) => {
   const h = emlHeaders(dec.bytes);
   const dupRef = await importedRefFor(req, { messageId: h.messageId });
   if (dupRef) return res.status(409).json({ error: 'duplicate', message: `Already imported as ${dupRef}`, ref: dupRef });
-  const made = await insertImportedEntry(req, h, b);
+  // Smart read (stored emails only): fixed rules read the body and any
+  // attached referral form in memory and keep contact fields, nothing else.
+  const smart = mode === 'file' ? await smartRead(dec.bytes, h) : null;
+  const made = await insertImportedEntry(req, h, b, smart);
   if (made.errors) return res.status(400).json({ error: 'Validation failed', fields: made.errors });
   const entryId = made.entryId;
   const storedName = neutralEmailName(b.fileName, h.date);
@@ -1078,8 +1126,10 @@ router.post('/api/waitlist/import/email', safe(async (req, res) => {
   const children = await storeEmlChildren(req, entryId, emlId, dec.bytes, MAX_EVIDENCE_PER_ENTRY - 1);
   const entry = await loadEntry(req, entryId);
   await audit(req, 'waitlist.entry_imported', entryId, {
-    ref: formatRef(entry.ref_number), evidenceId: emlId, mode: 'file', extractedAttachments: children.stored, skipped: children.skipped });
-  res.status(201).json({ entry: shapeEntry(entry), mode: 'file', extracted: children.stored, skipped: children.skipped });
+    ref: formatRef(entry.ref_number), evidenceId: emlId, mode: 'file', extractedAttachments: children.stored, skipped: children.skipped,
+    smartRead: smart ? smart.found : [] });
+  res.status(201).json({ entry: shapeEntry(entry), mode: 'file', extracted: children.stored, skipped: children.skipped,
+    found: smart ? smart.found : [] });
 }));
 
 async function loadEvidence(req, id) {
@@ -1210,6 +1260,18 @@ router.get('/api/waitlist/export.csv', safe(async (req, res) => {
   res.send(toCsv(out.rows));
 }));
 
+router.get('/api/waitlist/export.xlsx', safe(async (req, res) => {
+  const out = await exportRows(req, res);
+  if (!out) return;
+  const { buildWaitlistXlsx } = require('./waitlist-xlsx');
+  const buf = await buildWaitlistXlsx(out.rows, EXPORT_COLUMNS, { zone: out.zone, area: out.area });
+  await audit(req, 'waitlist.exported', null, { format: 'xlsx', zone: String(out.zone), areaFiltered: !!out.area, rows: out.rows.length });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${exportFilename(out.zone, 'xlsx')}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(buf);
+}));
+
 /** Standard PDF fonts are WinAnsi-only: strip anything they cannot encode. */
 function pdfText(v) {
   return String(v === null || v === undefined ? '' : v)
@@ -1227,10 +1289,11 @@ async function renderPdf(rows, { zone, area }) {
   const W = 842; const H = 595; const M = 32; // A4 landscape
   const cols = [
     ['Ref', 48, (r) => formatRef(r.ref_number)],
-    ['Name', 120, (r) => r.contact_name],
-    ['Phone', 86, (r) => r.contact_phone],
-    ['Email', 140, (r) => r.contact_email],
-    ['Area', 92, (r) => r.area],
+    ['Name', 100, (r) => r.contact_name],
+    ['Phone', 70, (r) => r.contact_phone],
+    ['Email', 118, (r) => r.contact_email],
+    ['Referrer', 106, (r) => [r.referrer_name, r.referrer_company].filter(Boolean).join(', ')],
+    ['Area', 80, (r) => r.area],
     ['MMM', 36, (r) => (r.mmm_zone ? 'MM' + r.mmm_zone : '-')],
     ['Status', 58, (r) => r.status],
     ['Added', 60, (r) => dateOnly(r.date_added)],
@@ -1346,7 +1409,7 @@ function label(z){return z==='all'?'All':z==='unzoned'?'No zone':z.toUpperCase()
 document.getElementById('meta').textContent=D.entries.length+' entries · generated '+D.generatedAt+' · no therapy or clinical information';
 var areas={};D.entries.forEach(function(r){areas[r.area]=(areas[r.area]||0)+1;});
 var sel=document.getElementById('area');Object.keys(areas).sort().forEach(function(a){var o=t('option',a+' ('+areas[a]+')');o.value=a;sel.appendChild(o);});
-var COLS=[['ref','Ref'],['contactName','Name'],['contactPhone','Phone'],['contactEmail','Email'],['area','Area'],['mmmZone','MMM'],['status','Status'],['dateAdded','Added'],['nextFollowUp','Follow-up'],['adminNote','Admin note'],['emails','Emails']];
+var COLS=[['ref','Ref'],['contactName','Name'],['contactPhone','Phone'],['contactEmail','Email'],['referrerName','Referrer'],['referrerCompany','Company'],['referrerEmail','Referrer email'],['area','Area'],['mmmZone','MMM'],['status','Status'],['dateAdded','Added'],['nextFollowUp','Follow-up'],['adminNote','Admin note'],['emails','Emails']];
 var head=document.getElementById('head');COLS.forEach(function(c){var th=t('th',c[1]);th.onclick=function(){dir=sortKey===c[0]?-dir:1;sortKey=c[0];draw();};head.appendChild(th);});
 function zones(){var box=document.getElementById('zones');box.textContent='';Z.forEach(function(z){var n=z==='all'?D.entries.length:D.entries.filter(function(r){return zoneOf(r)===z;}).length;
 var b=t('button',label(z));b.setAttribute('role','tab');b.setAttribute('aria-selected',z===zone);if(z===zone)b.className='on';b.appendChild(t('span',String(n)));b.onclick=function(){zone=z;draw();};box.appendChild(b);});}
@@ -1467,6 +1530,7 @@ module.exports.parseEvidenceSelection = parseEvidenceSelection;
 module.exports.scriptJson = scriptJson;
 module.exports.bundleHtml = bundleHtml;
 module.exports.findActiveContent = findActiveContent;
+module.exports.EXPORT_COLUMNS = EXPORT_COLUMNS;
 module.exports.neutralEmailName = neutralEmailName;
 module.exports.purgeAfterDays = purgeAfterDays;
 module.exports.purgeRemoved = purgeRemoved;

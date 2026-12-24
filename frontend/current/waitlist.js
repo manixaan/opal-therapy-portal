@@ -46,7 +46,7 @@
   /** Same-origin export URL — zone, area filter and (zip only) the ids of
    *  evidence the user explicitly selected. Never entry content. */
   function wlExportUrl(fmt, zone, area, emailIds) {
-    var ext = (fmt === 'pdf' || fmt === 'zip') ? fmt : 'csv';
+    var ext = (fmt === 'pdf' || fmt === 'zip' || fmt === 'xlsx') ? fmt : 'csv';
     var url = '/api/waitlist/export.' + ext + '?zone=' + encodeURIComponent(wlNormZone(zone));
     if (area) url += '&area=' + encodeURIComponent(area);
     if (ext === 'zip' && emailIds && emailIds.length) url += '&emails=' + emailIds.map(encodeURIComponent).join(',');
@@ -313,6 +313,7 @@
       + '<button type="button" class="btn primary" data-wl="add"' + (S.adding ? ' disabled' : '') + '>+ Add row</button>'
       + '<button type="button" class="btn" data-wl="import-toggle" aria-expanded="' + S.importOpen + '">Import emails</button>'
       + '<a class="btn" data-wl="csv" href="' + esc(wlExportUrl('csv', S.zone, S.area)) + '" download>Download CSV</a>'
+      + '<a class="btn" data-wl="xlsx" href="' + esc(wlExportUrl('xlsx', S.zone, S.area)) + '" download title="Excel workbook in Opal colours">Download Excel</a>'
       + '<a class="btn" data-wl="pdf" href="' + esc(wlExportUrl('pdf', S.zone, S.area)) + '" download>Download PDF</a>'
       + '<a class="btn" data-wl="zip" href="' + esc(wlExportUrl('zip', S.zone, S.area, shareIds())) + '" download'
       + ' title="Interactive offline copy (HTML) + CSV + PDF. Attachments are included only if ticked under 📎.">Shareable copy (.zip)'
@@ -344,7 +345,7 @@
       + '<fieldset class="wl-imp-mode"><legend>What to keep</legend>'
       + '<label><input type="radio" name="mode" value="reference" checked> Reference only — your browser reads the sender and date; nothing else leaves this computer</label>'
       + (S.evidenceEnabled
-        ? '<label><input type="radio" name="mode" value="file"> Store the email and its attachments on the row (may hold therapy detail)</label>'
+        ? '<label><input type="radio" name="mode" value="file"> Smart read and store — the portal reads the email and attached forms for the client, referrer, company and email, and keeps the email on the row (may hold therapy detail)</label>'
         : '')
       + '</fieldset>'
       + '<div class="wl-imp-ctl">'
@@ -376,6 +377,7 @@
   }
 
   var HEAD = '<tr><th scope="col">Ref</th><th scope="col">Name</th><th scope="col">Phone</th><th scope="col">Email</th>'
+    + '<th scope="col">Referrer</th><th scope="col">Company</th><th scope="col">Referrer email</th>'
     + '<th scope="col">Area</th><th scope="col">MMM</th><th scope="col">Status</th><th scope="col">Added</th>'
     + '<th scope="col">Follow-up</th><th scope="col">Admin note</th><th scope="col">Files</th><th scope="col"><span class="wl-sr">Actions</span></th></tr>';
 
@@ -388,6 +390,9 @@
       + '<td>' + cellInput(e, 'contactName', 'text', ' maxlength="120" aria-label="Name" required') + '</td>'
       + '<td>' + cellInput(e, 'contactPhone', 'tel', ' maxlength="40" aria-label="Phone"') + '</td>'
       + '<td>' + cellInput(e, 'contactEmail', 'email', ' maxlength="200" aria-label="Email"') + '</td>'
+      + '<td>' + cellInput(e, 'referrerName', 'text', ' maxlength="120" aria-label="Referrer"') + '</td>'
+      + '<td>' + cellInput(e, 'referrerCompany', 'text', ' maxlength="160" aria-label="Referrer company"') + '</td>'
+      + '<td>' + cellInput(e, 'referrerEmail', 'email', ' maxlength="200" aria-label="Referrer email"') + '</td>'
       + '<td>' + cellInput(e, 'area', 'text', ' maxlength="120" list="wl-area-list" aria-label="Area" required') + '</td>'
       + '<td>' + zoneSelect(e.mmmZone, 'class="wl-cell" data-wl-field="mmmZone" data-wl-id="' + id + '"') + '</td>'
       + '<td>' + statusSelect(e.status, 'class="wl-cell" data-wl-field="status" data-wl-id="' + id + '"') + '</td>'
@@ -401,7 +406,7 @@
           + '<button type="button" class="btn" data-wl="remove-cancel">Keep</button>'
         : '<button type="button" class="wl-icon-btn" data-wl="remove" data-wl-id="' + id + '" aria-label="Remove ' + esc(e.ref) + '" title="Remove row">✕</button>')
       + '</td></tr>';
-    if (evOpen) html += '<tr class="wl-ev-row"><td colspan="12">' + evidencePanel(e) + '</td></tr>';
+    if (evOpen) html += '<tr class="wl-ev-row"><td colspan="15">' + evidencePanel(e) + '</td></tr>';
     return html;
   }
 
@@ -464,6 +469,9 @@
       + '<td><input class="wl-cell" data-wl-new="contactName" maxlength="120" aria-label="Name" required></td>'
       + '<td><input class="wl-cell" type="tel" data-wl-new="contactPhone" maxlength="40" aria-label="Phone"></td>'
       + '<td><input class="wl-cell" type="email" data-wl-new="contactEmail" maxlength="200" aria-label="Email"></td>'
+      + '<td><input class="wl-cell" data-wl-new="referrerName" maxlength="120" aria-label="Referrer"></td>'
+      + '<td><input class="wl-cell" data-wl-new="referrerCompany" maxlength="160" aria-label="Referrer company"></td>'
+      + '<td><input class="wl-cell" type="email" data-wl-new="referrerEmail" maxlength="200" aria-label="Referrer email"></td>'
       + '<td><input class="wl-cell" data-wl-new="area" maxlength="120" list="wl-area-list" aria-label="Area" required value="' + esc(S.area) + '"></td>'
       + '<td>' + zoneSelect(defZone, 'class="wl-cell" data-wl-new="mmmZone"') + '</td>'
       + '<td>' + statusSelect('waiting', 'class="wl-cell" data-wl-new="status"') + '</td>'
@@ -474,7 +482,7 @@
       + '<td class="wl-actions"><button type="button" class="btn primary" data-wl="add-save">Save</button>'
       + '<button type="button" class="btn" data-wl="add-cancel">Cancel</button></td></tr>'
       + (S.evidenceEnabled
-        ? '<tr class="wl-new wl-new-files"><td></td><td colspan="11"><div class="wl-new-files-inner">'
+        ? '<tr class="wl-new wl-new-files"><td></td><td colspan="14"><div class="wl-new-files-inner">'
           + '<label class="btn wl-upload">Attach emails or files<input type="file" data-wl="new-files" multiple accept="' + wlAcceptAttr() + '" hidden></label>'
           + '<input data-wl="new-label" list="wl-label-list" maxlength="80" placeholder="Label (optional)" aria-label="Label for these files" value="' + esc(S.newLabel || '') + '">'
           + (S.newFiles.length
@@ -495,7 +503,7 @@
     }
     if (S.group) {
       wlGroupByArea(S.entries).forEach(function (g) {
-        body += '<tr class="wl-group"><th colspan="12" scope="rowgroup">' + esc(g.area) + ' <span class="wl-count">' + g.entries.length + '</span></th></tr>';
+        body += '<tr class="wl-group"><th colspan="15" scope="rowgroup">' + esc(g.area) + ' <span class="wl-count">' + g.entries.length + '</span></th></tr>';
         g.entries.forEach(function (e) { body += rowHtml(e); });
       });
     } else {
@@ -686,7 +694,9 @@
         d = await api('/api/waitlist/import/email', { method: 'POST', body: body });
       }
       if (d.ok) results.push({ status: 'created', label: label, ref: d.entry.ref,
-        message: d.mode === 'reference' ? 'reference only' : (d.extracted ? d.extracted + ' attachment(s) added' : '') });
+        message: d.mode === 'reference' ? 'reference only'
+          : [d.found && d.found.length ? 'found ' + d.found.join(', ') : 'no client name found: check the row',
+            d.extracted ? d.extracted + ' attachment(s) added' : ''].filter(Boolean).join(' · ') });
       else if (d.status === 409) results.push({ status: 'duplicate', label: label, message: d.error });
       else results.push({ status: 'failed', label: label, message: fieldError(d) });
       S.importResults = results.slice();
