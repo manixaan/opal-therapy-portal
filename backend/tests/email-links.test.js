@@ -168,3 +168,27 @@ describe('invoice emails: company name + reply-to', () => {
     expect(captured.replyTo).toBeUndefined();
   });
 });
+
+describe('account emails wear the portal theme (Dec 2026)', () => {
+  const to = 'x@y.test';
+  const SENDS = {
+    invite: (e) => e.sendInviteEmail({ toEmail: to, inviteToken: 't', role: 'therapist', displayName: '<img src=x>', invitedBy: '<b>A</b>' }),
+    onboarding: (e) => e.sendOnboardingInviteEmail({ toEmail: to, inviteToken: 't', displayName: '<img src=x>', roleTitle: '<b>OT</b>' }),
+    welcome: (e) => e.sendWelcomeEmail({ toEmail: to, name: '<img src=x>', role: 'therapist' }),
+    verify: (e) => e.sendVerificationEmail({ toEmail: to, token: 't', name: '<img src=x>' }),
+    reset: (e) => e.sendPasswordResetEmail({ toEmail: to, token: 't', name: '<img src=x>' }),
+    approved: (e) => e.sendAccountApprovedEmail({ toEmail: to, name: '<img src=x>', role: 'therapist' }),
+    login: (e) => e.sendEmployeeLoginInviteEmail({ toEmail: to, displayName: '<img src=x>', roleTitle: '<b>OT</b>', temporaryPassword: 'a<b>c' }),
+  };
+  test.each(Object.keys(SENDS))('%s: portal teal, inline logo, user text escaped', async (key) => {
+    const email = fresh({ APP_BASE_URL: 'https://portal.example.test' });
+    let sent = null;
+    email._setTransporterForTests({ sendMail: async (o) => { sent = o; return { messageId: 'm' }; } });
+    await SENDS[key](email);
+    expect(sent.html).toContain('#0f7c6c');
+    expect(sent.html).not.toMatch(/#5b6af0|🌿|&#127807;/);
+    expect(sent.html).not.toMatch(/<img src=x>|<b>|undefined|null/);
+    expect(sent.attachments).toHaveLength(1);
+    expect(sent.html).toContain(`src="cid:${sent.attachments[0].cid}"`);
+  });
+});
