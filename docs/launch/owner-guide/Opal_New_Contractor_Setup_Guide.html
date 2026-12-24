@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Adding a new contractor to the Opal Portal</title>
+<title>Adding someone to the Opal Portal</title>
 <style>
   :root {
     --teal: #0f7c6c; --teal-deep: #0a5d51; --teal-mist: #f1f8f6;
@@ -44,7 +44,8 @@
   code { background: #fff; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: 14px; }
   footer { margin-top: 40px; color: var(--ink-soft); font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; }
   @media print {
-    body { background: #fff; font-size: 12px; }
+    body { background: #fff; font-size: 14px; }
+    ol.steps > li small, .box, code { font-size: 12.5px; }
     header { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     ol.steps > li, ul.check li, .box { break-inside: avoid; }
     ul.check li::before, ol.steps > li::before, .box { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -55,24 +56,34 @@
 <div class="wrap">
 
 <header>
-  <h1>Adding a new contractor to the Opal Portal</h1>
-  <p>For the Owner. Set up a test account first. Once it checks out, do Hui Hui's account the same way.</p>
-  <div class="route"><span>1 · Test account</span><span>2 · Assign clients in Splose</span><span>3 · Test it</span><span>4 · Hui Hui</span></div>
+  <h1>Adding someone to the Opal Portal</h1>
+  <p>For the Owner. Try it on yourself first with a test account. Once it checks out, invite the real person the same way.</p>
+  <div class="route"><span>1 · Test account</span><span>2 · Assign clients in Splose</span><span>3 · Test it</span><span>4 · The real person</span></div>
 </header>
 
 <div class="kicker">Before you start</div>
 <h2>Four things to have ready</h2>
 <ul class="check">
   <li>You're <b>signed in as Owner</b> on the live portal.</li>
-  <li>The <b>Opal Therapy admin mailbox</b>. This is the test account's email, and you'll open its invite there.</li>
+  <li>A <b>second email address you can open</b> that has never had a portal login. This is the test account's email.</li>
   <li>The <b>spare Splose practitioner</b> to link to the test account.</li>
   <li>A <b>dummy client in Splose</b> (e.g. <i>Test Client</i>) with an open case. Don't test with a real client.</li>
 </ul>
 
 <div class="box warn">
+  <b>You can't use your own sign-in email for the test</b>
+  Each email can have only one portal account, so inviting the address you sign in with is refused. Don't use the real person's email either: once an address has an account, it can't be invited again, even after you deactivate it.<br>
+  <b>Easy fix with Gmail:</b> add <code>+test</code> before the @, e.g. <code>yourname+test@gmail.com</code>. The portal treats it as a new address, and the email still lands in your normal inbox.
+</div>
+
+<div class="box note">
+  <b>Is the new person an employee with a contract, TFN and bank details to collect?</b>
+  Use <b>Onboarding</b> for them instead of this invite. This guide is for people who only need a portal login, such as contractors.
+</div>
+
+<div class="box warn">
   <b>Invite the test account as Therapist, not Admin.</b>
-  Admins see <i>every</i> client and get no Timesheets tab, so an Admin account can't show you what Hui Hui will see.
-  It's still the practice's admin mailbox. Only the portal role is Therapist.
+  Admins see <i>every</i> client and get no Timesheets tab, so an Admin account can't show you what a therapist will see.
 </div>
 
 <!-- PART 1 -->
@@ -83,22 +94,25 @@
 <ol class="steps">
   <li>Go to <span class="path">Settings → Users &amp; Roles → Invite team member</span>.</li>
   <li>Fill in the form:
-    <small>Email: the Opal Therapy admin mailbox · Name: e.g. <i>Test Contractor</i> · Role: <b>Therapist</b> · tick <b>Treating therapist</b> · Expiry: <b>7 days</b></small>
+    <small>Email: your second address · Name: e.g. <i>Test Contractor</i> · Role: <b>Therapist</b> · tick <b>Treating therapist</b> · Expiry: <b>7 days</b></small>
   </li>
   <li>Press <b>Send invite</b>. You should see <b>"✓ Invite email sent"</b>.
     <small>If it says <i>"email NOT sent"</i>, press <b>Copy link</b> and send the link yourself.<br>
-    If it says <i>an account already exists</i>, that mailbox already has a portal login. Use another practice address instead.<br>
+    If it says <i>an account already exists</i>, that address already has a portal login. Use a different one.<br>
     If it says <i>an onboarding is in progress</i>, finish or cancel that onboarding first.</small>
   </li>
   <li><b>As the new person</b> (incognito window): open the invite email and click the link.
-    <small>The email is already filled in. Enter a name and a password: 8+ characters, with an uppercase letter, a lowercase letter and a number.</small>
+    <small>The email is already filled in. Enter a name and a password: 8+ characters, with an uppercase letter, a lowercase letter and a number.<br>
+    Right-click the link and choose <b>Open in incognito/private window</b>, so it doesn't open in the window where you're signed in as Owner.</small>
   </li>
-  <li>Sign in and work through the short <b>profile wizard</b> to the end.</li>
+  <li>Sign in and work through the short <b>profile wizard</b> to the end.
+    <small>For the test, press <b>Skip</b> on each step and finish at the review. <b>Don't connect Outlook</b>: that would bring your real calendar into the test account. The real person should fill it in properly.</small>
+  </li>
   <li><b>Back as Owner:</b> <span class="path">Users &amp; Roles</span> → click the person → <b>Splose practitioner</b> → pick the <b>spare practitioner</b> → <b>Link</b>.
     <small>Without this link they see no clients at all. The portal shows "not linked to a Splose practitioner".</small>
   </li>
   <li>In the same panel, under <b>Employment</b>, choose <b>Contractor</b>.
-    <small>This gives them the <b>Timesheets</b> tab.</small>
+    <small>This gives them the <b>Timesheets</b> tab. Not a contractor? Leave it on <b>Full time</b> and skip the timesheet checks in Part 3.</small>
   </li>
 </ol>
 
@@ -112,7 +126,7 @@
   <li>In <b>Splose</b>, open the client. <b>For the test, use only the dummy client.</b></li>
   <li>Go to the client's <b>Cases</b>. Open their current case, or create a new one.</li>
   <li>Set <b>Practitioner</b> to the new therapist (the spare practitioner, for the test) and save.</li>
-  <li>For Hui Hui, repeat for each client on her caseload.</li>
+  <li>For the real person, repeat for each client on their caseload.</li>
 </ol>
 
 <div class="box warn">
@@ -152,26 +166,39 @@
   <li><b>Case notes</b> show no real clients.</li>
   <li>A <b>Timesheets</b> tab is there. Add a small entry and press <b>Submit for approval</b>.</li>
   <li><b>As Owner:</b> open that timesheet and <b>Approve</b> it.</li>
-  <li>Anything wrong or missing? Note it before moving on to Hui Hui.</li>
+  <li>Anything wrong or missing? Sort it out before inviting the real person.</li>
 </ul>
 
 <!-- PART 4 -->
 <div class="kicker">Part 4</div>
-<h2>Set up Hui Hui</h2>
+<h2>Invite the real person</h2>
 <ol class="steps">
-  <li>Repeat <b>Part 1, steps 1–7</b> with <b>Hui Hui's email</b>. She does steps 4–5 herself from the invite email. In step 6, pick <b>her own</b> Splose practitioner.</li>
-  <li>Check her clients' Splose cases name <b>her</b> as practitioner (<b>Part 2</b>).</li>
-  <li>When you no longer need the test account: <span class="path">Users &amp; Roles</span> → test account → <b>Deactivate</b>.</li>
+  <li>Check their clients' Splose cases name <b>them</b> as practitioner (<b>Part 2</b>).</li>
+  <li>Repeat <b>Part 1</b> with <b>their email</b>. They do steps 4–5 themselves from the invite email. You do the rest. In step 6, pick <b>their own</b> Splose practitioner.</li>
+  <li>Send them the message below, so they know the invite is genuine.</li>
+  <li>When you no longer need the test account: <span class="path">Users &amp; Roles</span> → test account → <b>Deactivate</b>. Put the dummy client's case back if you changed it.</li>
 </ol>
 
-<div class="box note">
-  <b>Tell Hui Hui: timesheets and Finalize are separate</b>
-  <b>Timesheets</b> are her own weekly hours, for you to approve. <b>Calendar → Finalize</b> is where therapists send you their clients' billable hours for invoicing.
+<div class="box tip">
+  <b>Message to copy and send</b>
+  Hi [name], I've sent you an invite to the Opal Therapy portal. Look for an email from Opal Therapy (check junk too) and click the link within 7 days. Choose a password, sign in, and follow the short setup. You can skip anything you don't have handy and finish it later in My Profile. The link is just for you, so please don't forward it. Tell me once you're in and I'll finish connecting your clients.
 </div>
 
 <div class="box note">
-  <b>Later, when Hui Hui goes full time</b>
-  Switch her to <b>Full time</b> in the same panel. She keeps the Timesheets tab until any timesheet still waiting on you is dealt with.
+  <b>If they get stuck</b>
+  No email, or the link has expired: <span class="path">Users &amp; Roles</span> → their name → <b>Resend</b> or <b>Copy link</b>. If the link had expired, press <b>Resend</b> first to renew it.<br>
+  Wrong email address: <b>Revoke</b> the invite and send a new one.<br>
+  Forgot their password: they use <b>Forgot password</b> on the sign-in page.
+</div>
+
+<div class="box note">
+  <b>Tell contractors: timesheets and Finalize are separate</b>
+  <b>Timesheets</b> are their own weekly hours, for you to approve. <b>Calendar → Finalize</b> is where therapists send you their clients' billable hours for invoicing.
+</div>
+
+<div class="box note">
+  <b>Later, if a contractor goes full time</b>
+  Switch them to <b>Full time</b> in the same panel. They keep the Timesheets tab until any timesheet still waiting on you is dealt with.
 </div>
 
 <footer>Opal Therapy · Owner guide · December 2026. Full detail: <code>docs/launch/ACCOUNTS_AND_SIGN_IN_MANUAL.md</code>.</footer>
