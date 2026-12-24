@@ -3,7 +3,7 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **tab-unproven**
-- Addressed since the last audit (2026-12-22): no
+- Addressed since the last audit (2026-12-23): no
 - Created (any code exists): yes
 
 ## Located files
@@ -18,18 +18,17 @@
 ## Guard
 
 `router.use('/api/rh2/library', requireAuth, ...)` (line 71) plus `requireRole('owner','admin')`
-(`requireManager`, line 50) on both the upload and replace routes.
+(`requireManager`, line 50) on both the upload and replace routes. Re-checked tonight — unchanged.
 
-## Tests and results
+## Tests and results (re-run fresh tonight, 2026-12-24)
 
 `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
 tests/integration/resource-library-sharepoint.itest.js --runInBand -t "privacy refusal" --forceExit`
-→ 6 passed, 0 failed (name-filtered to this feature's block).
+→ 6 passed, 0 failed, 30 skipped by the name filter (name-filtered to this feature's block).
 
-Running the whole file unfiltered shows 18 failed/18 passed out of 36 — those failures are in
-unrelated SharePoint-live-sync describe blocks (e.g. folder-create against a real SharePoint
-connection, which doesn't exist in this sandbox). Isolating by name confirms the privacy-override
-tests themselves all pass; don't be alarmed by a whole-file run showing failures here.
+Running the whole file unfiltered still shows failures in unrelated SharePoint-live-sync describe
+blocks (no real SharePoint connection in this sandbox) — not run again tonight since isolating by
+name already confirms the privacy-override tests themselves pass cleanly.
 
 ## Open tasks from the tracker
 
@@ -37,10 +36,9 @@ None recorded.
 
 ## Commits in the window
 
-*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
-
-None. No commit since 2026-12-09 touches `resource-library-routes.js`, `resource-file-intake.js`, or
-this test file.
+Window is since the real last audit, 2026-12-23. **Zero** commits touch `backend/` or
+`frontend/current/` since 2026-12-17 — the same commit every audit since then has read. No commit in
+that span touches `resource-library-routes.js` or `resource-file-intake.js`.
 
 ## Disagreement
 

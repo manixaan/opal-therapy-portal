@@ -3,7 +3,7 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **tab-unproven**
-- Addressed since the last audit (2026-12-22): no
+- Addressed since the last audit (2026-12-23): no
 - Created (any code exists): yes
 
 ## Located files
@@ -18,12 +18,15 @@
 No AI-gateway or model calls found in `whodas-routes.js` or `backend/whodas/` — this is not an
 AI-governance case.
 
-## Tests and results
+## Tests and results (re-run fresh tonight, 2026-12-24)
 
 - `npx jest tests/whodas-external-completion.test.js tests/whodas-frontend-guards.test.js
   tests/whodas-scoring.test.js tests/whodas-templates.test.js` → pass (4 suites, 355 tests)
-- `tests/integration/whodas.itest.js` exists but was not run this pass (left for a dedicated,
-  isolated run given the shared-database contention noted elsewhere in this audit).
+- `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
+  tests/integration/whodas.itest.js --runInBand` → **pass (53/53)**. Previous nights left this file
+  unrun because of shared-database contention concerns; run alone tonight it is clean. This is new
+  evidence, not a change in label — tab-unproven still stands because nothing proves the panel itself
+  renders for a user.
 
 ## Open tasks from the tracker
 
@@ -33,11 +36,12 @@ against the WHODAS code itself.
 
 ## Commits in the window
 
-*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
-
-None. No commit since 2026-12-09 touches `backend/whodas*` or its frontend overlay.
+Window is since the real last audit, 2026-12-23. **Zero** commits touch `backend/whodas*` or its
+frontend overlay since 2026-12-17 (the whole `backend/`/`frontend/current/` tree is unchanged since
+then).
 
 ## Disagreement
 
-No — matches the tracker's own prior read. No `docs/qa/BROWSER_QA_RESULTS.md` entry proves a WHODAS
-assessment renders or completes for a client in a browser.
+No — matches the tracker's own prior read. No `docs/qa/BROWSER_QA_RESULTS.md` entry (still dated
+2026-08-01, predates this feature) proves a WHODAS assessment renders or completes for a client in a
+browser.

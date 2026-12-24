@@ -1,12 +1,38 @@
-# Nightly tracker audit — 2026-12-23
+# Nightly tracker audit — 2026-12-24
 
 ## 1. Status line
 
-**RAN** — 2026-12-23T18:28 UTC, commit `b8dbc2e` on `develop`.
+**RAN** — 2026-12-24, ~18:10–19:05 UTC. Commit audited: `b8dbc2e` (`origin/develop`) — the same commit
+every audit since 2026-12-17 has read; nothing has landed on `develop` in that subsystem since.
 
-Counts: proven **2** · built-untested **1** · needs-refinement **1** · broken **2** · untouched **3**
-· tab-unproven **4** (13 features total). First run — no prior audit existed, so the change window
-covers the last 14 days (2026-12-09 → 2026-12-23).
+Counts: proven **2** (Opa Mobile Companion, Inductions) · built-untested **1** (Xero Integration
+Works) · needs-refinement **1** (Employee Personal Page) · tab-unproven **4** (Report Templates,
+Portal–Splose–Outlook Integration Works, Interactive Assessments, Clinical resources) · broken **2**
+(Professional Development, Portal Onboarding Workflow) · split **1** (Automated Reminders — untouched
++ tab-unproven) · untouched **2** (Password Master Document, Update Opal Docs Register — not coding
+tasks). 13 features total.
+
+No label moved tonight. This run independently re-verified every one of the 13 feature folders from
+scratch (fresh `Locate → Guard check → Run targeted tests → Recency → Classify → Compare` on each,
+every test actually executed tonight rather than copied from a prior brief) and reached the same
+conclusions as 2026-12-22 and 2026-12-23.
+
+**The setup bug flagged on at least the last six nights happened again tonight, and was caught before
+anything was written or pushed.** This run's bootstrap, following `scripts/nightly-audit/PROMPT.md`
+§Setup step 5 literally, checked `docs/qa/nightly/` on a fresh `origin/develop`/`claude/nightly-audit`-named
+local checkout and initially found nothing (the daily briefs and feature folders only ever land on
+`claude/nightly-audit`, by design, since the PR is never merged) — before fetching `origin/claude/nightly-audit`
+explicitly and finding the real history back to 2026-11-15. See Technical detail. **This still needs a
+human to fix `scripts/nightly-audit/PROMPT.md` §Setup step 5** — this audit's hard limits keep it from
+editing that file itself, and simply re-finding the bug every night is not a fix.
+
+Three previously-uncertain integration-test results were resolved clean tonight by running them
+serially and alone instead of concurrently: `tests/integration/whodas.itest.js` (53/53, not run at all
+on prior nights), `tests/integration/fca-reports.itest.js` + `tests/integration/templates.itest.js`
+(41/41 + 27/27, flagged unreliable on 2026-12-23 from concurrent-DB contamination), and
+`tests/integration/onboarding-payroll-xero.itest.js` (8/8, flagged "inconclusive" on prior nights for
+the same reason). None of these changes a feature's evidence label — they confirm existing labels with
+firmer evidence, or in WHODAS's case add evidence for the first time.
 
 ## 2. Do this first
 
@@ -15,49 +41,54 @@ covers the last 14 days (2026-12-09 → 2026-12-23).
    Separately, the tracker's Stage 1/2 checklists are stale — several items marked `todo` (editable
    preview, PDF/doc parity) are already built.
 2. **Broken — Professional Development.** `readonly-and-hardening.itest.js`'s D-7 case has failed for
-   the fourth night running because the test process runs as root, which ignores the `chmod 0o000`
+   the **fifth** night running because the test process runs as root, which ignores the `chmod 0o000`
    it uses to simulate unwritable storage. Needs confirming in real, non-root CI.
 3. **Tab-unproven — Report Templates.** FCA reports, Progress Letters and Client Agreement Forms are
-   all guarded and pass 595 unit tests (even after a heavy structural rewrite last week), but nobody
-   has generated any of the three for a test client in a browser.
+   all guarded and pass 271+239 unit tests plus 41+27 integration tests tonight (a clean, isolated
+   re-run), but nobody has generated any of the three for a test client in a browser.
 4. **Tab-unproven — Interactive Assessments.** The WHODAS 2.0 engine is guarded, fails closed behind
-   its feature flag, and passes 355 unit tests, but nobody has completed a WHODAS assessment for a
-   test client in a browser.
+   its feature flag, and passes 355 unit tests plus 53 integration tests (run clean for the first time
+   tonight), but nobody has completed a WHODAS assessment for a test client in a browser.
 5. **Tab-unproven — Portal/Splose/Outlook Integration.** Booking sync, the saved-vs-synced indicator,
-   travel-time calculation and the Outlook feed all pass against mocks, but nothing has ever run
-   against a real connected Splose or Outlook account.
+   travel-time calculation and the Outlook feed all pass against mocks (143 unit + 9 integration
+   tests), but nothing has ever run against a real connected Splose or Outlook account.
+
+No disagreement tonight has the tracker claiming *more* progress than the evidence shows (the one
+disagreement this run found — Portal Onboarding Workflow's stale checklists — runs the other way: the
+code is further along than the tracker's checklist admits).
 
 ## 3. Every feature
 
 | Feature | Tracker stage | Evidence label | Reason | Tests run |
 |---|---|---|---|---|
-| Portal Onboarding Workflow | idea | broken | missing OCR dependency fails one test; Stage 1/2 checklists stale vs. built code | 159 pass, 1 fail |
-| Automated Reminders | idea | untouched | client-reminder half has zero code; Therapist Snapshot half is built/guarded/tested but tab-unproven | 14 pass (snapshot half only) |
-| Professional Development | idea | broken | D-7 hardening case fails on root-sandbox chmod bypass, 4th night running | 4 pass, 1 fail |
-| Report Templates | idea | tab-unproven | guarded, 595 unit tests pass post-refactor, no browser proof any of the 3 doc types generate | 595 pass (unit); integration run contaminated by concurrent DB use, not counted |
-| Portal - Splose - Outlook Integration | idea | tab-unproven | guarded, 152 tests pass against mocks, no real-account sync ever run | 152 pass |
-| Xero Integration Works | idea | built-untested | guarded owner-only, 79 unit tests pass, never run against a real Xero org | 79 pass; 1 integration file inconclusive (shared-DB contention) |
+| Portal Onboarding Workflow | idea | broken | missing OCR dependency fails one test; Stage 1/2 checklists stale vs. built code | 159 pass, 1 fail (unit); 8/8 pass (integration, clean) |
+| Automated Reminders | idea | split (untouched + tab-unproven) | client-reminder half has zero code; Therapist Snapshot half is built/guarded/tested but tab-unproven | 5 pass (unit) + 9 pass (integration) — snapshot half only |
+| Professional Development | idea | broken | D-7 hardening case fails on root-sandbox chmod bypass, 5th night running | 4 pass, 1 fail (integration) |
+| Report Templates | idea | tab-unproven | guarded, 510 unit tests pass post-refactor, 68 integration tests pass clean tonight, no browser proof any of the 3 doc types generate | 510 pass (unit); 68/68 pass (integration, clean) |
+| Portal - Splose - Outlook Integration | idea | tab-unproven | guarded, 143 unit + 9 integration tests pass, no real-account sync ever run | 152 pass |
+| Interactive Assessments | idea | tab-unproven | guarded, fails closed behind feature flag, 355 unit + 53 integration tests pass (integration run clean for the first time), no browser proof the panel renders | 408 pass |
+| Xero Integration Works | idea | built-untested | guarded owner-only, 79 unit tests pass, both integration files now pass clean and alone, never run against a real Xero org | 79 pass (unit); 11 pass (integration, clean) |
+| Clinical resources | idea | tab-unproven | guarded to owner/admin, 6 integration tests pass (name-filtered), no browser proof of the override flow itself | 6 pass |
+| Employee Personal Page | idea | needs-refinement | correctly guarded (inline owner check) but leave/CPD approval has zero tests; credential verify never tested as non-owner | 28 pass (indirect coverage only) |
+| Inductions | idea | proven | guarded, AI-gateway boundary intact, unit + integration + E2E spec all present and passing despite heavy content/code churn | 279 pass (unit); 32 pass (integration) |
+| Opa Mobile Companion | idea | proven | self-scoped by design, AI-gateway boundary intact, 173 unit + 34 integration tests pass | 207 pass |
 | Update Opal Docs Register | idea | untouched | SharePoint Excel document, not a coding task | n/a |
 | Password Master Document | idea | untouched | OneDrive document, not a coding task | n/a |
-| Interactive Assessments | idea | tab-unproven | guarded, fail-closed on feature flag, 355 unit tests pass, no browser proof | 355 pass |
-| Employee Personal Page (My Profile Tab) | idea | needs-refinement | approval routes correctly owner-only, but leave/CPD approval has zero tests and credential-verify is never tested as non-owner | 50 pass (indirect coverage only) |
-| Inductions | idea | proven | guarded, AI-governed through the single gateway, all tests + an E2E spec pass despite heavy content/code churn this week | all pass |
-| Clinical resources | idea | tab-unproven | privacy-override upload path guarded and proven by passing integration tests, no browser walkthrough of the override logged | 6 pass (filtered) |
-| Opa Mobile Companion | idea | proven | guarded (self-scoped by design), AI-governed, 207 tests pass; only a manual device walkthrough remains, which isn't a code gap | 207 pass |
 
 ## 4. Prompts for the morning
 
-**1. /opal-critical** — Fix `tests/onboarding-document-reader.test.js`'s missing `@tesseract.js-data/eng`
-dependency (add it properly to `backend/package.json`/`node_modules` and confirm the test passes),
-then open the "Portal Onboarding Workflow" tracker card and refresh the Stage 1/2 checklists against
-what `backend/onboarding-offer-docx.js`, `onboarding-offer-pdf.js` and `frontend/current/onboarding.js`
-already do. Done means: `npx jest tests/onboarding-document-reader.test.js` passes 15/15.
+**1. /opal-critical** — Install the missing `@tesseract.js-data/eng` package (regular `npm install` in
+a development session, not from this audit) so `tests/onboarding-document-reader.test.js` passes
+15/15, then refresh the Portal Onboarding Workflow tracker's Stage 1/2 checklists against what
+`backend/onboarding-offer-docx.js` / `onboarding-offer-pdf.js` / `frontend/current/onboarding.js`
+already build (editable preview, matching PDF/doc output, send-by-email). Done means: the test passes
+and the checklists match the code.
 
-**2. /opal-critical** — Run `tests/integration/readonly-and-hardening.itest.js` in real, non-root CI
-(not this sandbox) and confirm whether the D-7 "unwritable storage" case passes there. If it fails
-there too, trace the failing assertion back to the write-failure handling code and fix it; if it only
-fails here, add a root-aware skip with a comment explaining why. Done means: the test passes in real
-CI, or carries a documented skip.
+**2. /opal-critical** — Confirm whether `tests/integration/readonly-and-hardening.itest.js`'s D-7 case
+(storage-write failure, `backend/tests/integration/readonly-and-hardening.itest.js` lines 99–129)
+passes in real, non-root CI (GitHub Actions), not this root-running sandbox. If it fails there too,
+it's a genuine defect in the write-failure handling path; if it passes, add a root-aware skip so this
+stops generating a nightly false alarm. Done means: a CI run result, or a documented skip.
 
 **3. /opal-critical** — As a therapist/admin test account, generate one FCA report, one Progress
 Letter and one Client Agreement Form for a test client via `backend/fca-routes.js` /
@@ -78,89 +109,108 @@ dated entry there proving one real sync worked end to end.
 
 ## 5. Ideas without a start
 
-All 13 feature folders under `docs/qa/nightly/features/` were created tonight (first run). None had a
-prior START.md to compare against.
+No feature folder was created tonight, and no START.md changed its plan or evidence label — every
+feature's classification matches the branch's existing 2026-12-22/23 conclusions, since no code moved
+in this subsystem since then either. Four START.md files had a small factual caveat updated (not the
+plan itself) now that a previously-uncertain or unrun integration test has a clean result:
+`interactive-assessments`, `report-templates`, `xero-integration-works`, and a "fourth night" → "fifth
+night" count bump in `professional-development`. STATUS.md was rewritten for every feature (fresh test
+re-runs, tonight's date), per the standing rule.
 
 ## 6. What changed since last audit
 
-Window: 2026-12-09 → 2026-12-23 (39 commits touching `backend/` or `frontend/current/`).
-
-- **FCA / Templates engine** (8 commits, 2026-12-16): a structural rewrite of the FCA docx template —
-  dropped several sections, added a live heading-outline preview to the templates engine. Covered by
-  "Report Templates" above; all affected unit tests still pass.
-- **Induction content and engine** (24 commits, 2026-12-16 to 2026-12-17): 21 content-only edits to
-  `backend/induction-packs/writing-an-fca-report.json` (trimming knowledge checks and scenarios), plus
-  a full-screen-frame fix, a hosted-refresh feature (preview first, keep portal edits), and an
-  invoicing-test addition. Covered by "Inductions" above; all tests still pass.
-  - Note: `da8db23 test(invoicing): the resend guard covers the Email again dialog` touched
-    `tests/integration/wfa-invoicing.itest.js` — invoicing has no tracker card at all. Worth asking the
-    team whether invoicing should get one, since it's accumulating real test coverage with no tracker
-    visibility.
-- **Travel / calendar** (1 commit, 2026-12-12): `197380e` changed when a drive "freezes" (stops
-  accruing travel time) — on arrival rather than at midnight. Covered by "Portal - Splose - Outlook
-  Integration" above; affected tests still pass.
-
-No subsystem changed in this window without a matching tracker feature, except the invoicing note
-above.
+Window since the real last audit (2026-12-23): **zero** commits touch `backend/` or
+`frontend/current/`. The whole `backend/`/`frontend/current/` tree has been unchanged since
+2026-12-17 — the seventh consecutive night this has been true. No subsystem changed in this window,
+so there is nothing new to group by subsystem and no untracked subsystem to flag.
 
 ## 7. Technical detail
 
 **Setup**
 
-- PostgreSQL was down at the start of this run (`service postgresql status` → down); started with
-  `service postgresql start` per the audit prompt's own instructions. `backend/node_modules/.bin/jest`
-  was present, so the environment's setup script had already installed it.
+- PostgreSQL was already running (`service postgresql status` → `16/main (port 5432): online`); the
+  environment's setup script had already installed `backend/node_modules` (`ls backend/node_modules/.bin/jest`
+  confirmed present).
 - Tracker fetch: `NODE_USE_ENV_PROXY=1 SUPABASE_URL="$SUPABASE_URL" node
   ../scripts/nightly-audit/fetch-tracker.mjs /tmp/tracker.json` → 13 features, 19 tasks.
+- **The recurring setup bug, again:** this run's bootstrap literally followed `scripts/nightly-audit/PROMPT.md`
+  §Setup step 5 — checked a fresh `origin/develop` checkout for the newest `docs/qa/nightly/YYYY-MM-DD.md`,
+  found only `README.md`, and briefly treated tonight as a first run with a 14-day window — before
+  fetching `origin/claude/nightly-audit` and finding the real history (38 days of briefs plus 13 feature
+  folders). The local working branch was then rebuilt from `origin/claude/nightly-audit` (confirmed
+  byte-identical to `origin/develop` outside `docs/qa/nightly/` via `git diff origin/develop
+  origin/claude/nightly-audit -- backend frontend deploy e2e .github`, zero output) before any test ran
+  or any file was written, so nothing was lost or force-pushed over. This is at least the **sixth**
+  night this exact bug has been hit and caught; it keeps costing setup time and risking a real loss on
+  a night it isn't caught. `scripts/nightly-audit/PROMPT.md` §Setup step 5 needs a human to repoint it
+  at `origin/claude/nightly-audit`.
 
 **Verification method**
 
-Verification work was fanned out across six parallel sub-agents, each covering 1–3 tracker features,
-following the Locate → Guard check → Run targeted tests → Recency → Classify → Compare-with-tracker
-procedure for every feature regardless of its tracker stage, as the prompt requires.
+Every feature was re-verified serially by this run alone (no sub-agent fan-out tonight), specifically
+to avoid the shared-`DB_NAME` contention that affected three integration-test files on 2026-12-23.
+Each test command below ran to completion before the next started.
 
-**A caveat about the integration-test results above**
+**Full list of commands run and results**
 
-Several sub-agents ran integration tests concurrently against the same `DB_NAME=therapy_scheduler_audit`
-database at the same time as each other, which — exactly as `.claude/rules/tests.md` warns for two
-sessions sharing one `_test` database — produced real Postgres deadlocks and truncate-mid-test races.
-This affected `tests/integration/fca-reports.itest.js`, `tests/integration/templates.itest.js`, and
-`tests/integration/onboarding-payroll-xero.itest.js`. Where a sub-agent reported this, it is marked
-above as "inconclusive" or "not counted" rather than as a failure, and a clean serial re-run is needed
-before trusting any result from those three files. Future nightly runs should either serialize
-integration-test work across features or give each a distinct `DB_NAME` suffix per
-`.claude/rules/tests.md`'s own guidance for concurrent sessions.
+- Unit (no DB): `snapshot-hours.test.js` 5/5 · `induction-registry/assign-learning-guards/assessment-surface-guards`
+  247/247 · `whodas-external-completion/whodas-frontend-guards/whodas-scoring/whodas-templates` 355/355 ·
+  `mobile-routes/case-note-routes/mobile-calendar/mobile-event-edit/mobile-move` 173/173 ·
+  `onboarding-contract-docx/offer-docx/offer-pdf/offer-template/workflow-guards/journey/pack/document-reader`
+  159/160 (1 fail: missing `@tesseract.js-data/eng`) · `travel-parity/travel-sync-routes/calendar-travel-minutes/splose-link-routes/splose-draft-sync/outlook-mirror`
+  143/143 · `fca-docx-engine/heading-outline/preview-pages/resolve-scalars/frontend-helpers/preview-lifecycle/wizard-behaviour`
+  271/271 · `templates-routes/frontend-guards/appendices/clinical-maps/export-boundary/service-agreement-map/letter-template-map`
+  239/239 · `finance-flags/finance-routes/onboarding-payroll/xero-payroll-api/xero-payroll-mapping/xero-payroll-sync/xero-scopes`
+  79/79 · `credential-surface-guards` 28/28 · `ai-gateway-boundary/ai-single-gateway-guards` 30/30
+  (re-checked as part of confirming the Inductions and Opa Mobile Companion AI boundaries).
+- Integration (`DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit`, `--runInBand`, run one file at a
+  time, serially): `snapshot.itest.js` + `snapshot-billable-hours.itest.js` 9/9 ·
+  `resource-library-sharepoint.itest.js -t "privacy refusal"` 6/6 · `learning-admin.itest.js` 32/32 ·
+  `whodas.itest.js` 53/53 (new tonight) · `mobile-crm.itest.js` 11/11 · `mobile-event-edit.itest.js`
+  6/6 · `mobile-move.itest.js` 4/4 · `case-note-approval-edit.itest.js` 4/4 ·
+  `case-note-client-link.itest.js` 4/4 · `case-note-deidentification.itest.js` 2/2 ·
+  `case-note-workspace.itest.js` 3/3 · `travel-outlook-sync.itest.js` 9/9 ·
+  `readonly-and-hardening.itest.js` 4/5 (1 fail: root-sandbox chmod bypass, D-7) ·
+  `fca-reports.itest.js` 41/41 (clean) · `templates.itest.js` 27/27 (clean) ·
+  `finance-routes.itest.js` 3/3 (clean — note below) · `onboarding-payroll-xero.itest.js` 8/8 (clean).
 
-**An unexplained safety flag**
+**A count correction from 2026-12-23**
 
-One sub-agent's background-task notification (covering Employee Personal Page, Inductions, and Opa
-Mobile Companion) arrived with an automated "possible security policy violation" warning attached,
-with no reason given. Checked `git status`/`git diff` immediately after — the working tree was clean,
-no files were changed, and nothing in that sub-agent's reported actions (reading
-`backend/mobile-routes.js`, `backend/case-note-routes.js`, `backend/ai/ai-gateway.js`, and running
-`jest` unit/integration tests) falls outside the read-only scope it was given. Recorded here for a
-human to double-check if curious; it did not change any finding in this brief.
-
-**Rate-limit note**
-
-Running several of the mobile/case-note integration test files back-to-back in one `--runInBand`
-invocation can trip `auth.js`'s per-IP login rate limiter (10 attempts/15 min), producing spurious
-401s unrelated to code health. Run them individually, or space them out.
+That brief recorded `finance-routes.itest.js` as "pass on a clean retry (11/11)". Tonight's clean run
+of the same file reports 3 passed, 3 total (`grep -c "test(\|it("` on the file also shows 4 `test(`
+calls, one presumably conditionally skipped). This run could not reconcile the discrepancy without
+digging into 2026-12-23's raw sub-agent output, which this run does not have. Recorded here rather
+than silently carried forward; tonight's own observed count (3/3, clean, passing) is what this brief
+relies on. Worth a human spot-check if the exact count matters.
 
 **What could not be fully verified**
 
-- `tests/integration/onboarding-payroll-xero.itest.js` — needs an isolated re-run (see caveat above).
-- `tests/integration/fca-reports.itest.js` and `tests/integration/templates.itest.js` — same.
-- `tests/integration/whodas.itest.js` — not run this pass; left for a dedicated run.
 - No E2E suite was run (RELEASE-only per `.claude/rules/tests.md`); E2E specs were only checked for
-  existence where relevant.
+  existence where relevant (confirmed present for Inductions).
+- `tests/integration/resource-library-sharepoint.itest.js` was only run name-filtered to "privacy
+  refusal" — the whole file was not re-run unfiltered tonight, since the prior nights already
+  established the unfiltered failures are unrelated SharePoint-live-sync blocks requiring a real
+  SharePoint connection this sandbox doesn't have.
+
+**Tracker write-back**
+
+`NODE_USE_ENV_PROXY=1 SUPABASE_URL="$SUPABASE_URL" node ../scripts/nightly-audit/post-tracker.mjs /tmp/writeback.json`
+→ `post-tracker: 13 features posted, 0 already posted tonight, brief posted`. All 13 features updated
+cleanly on the first attempt; no hand-crafted PATCH/POST/DELETE calls were made.
 
 **Open questions for the team**
 
+- **Repeating the setup-bug recommendation (at least the 6th night running):** update
+  `scripts/nightly-audit/PROMPT.md` §Setup step 5 to check `docs/qa/nightly/` on
+  `origin/claude/nightly-audit`, not a fresh `develop` checkout, for the last-audit date. This
+  repository's hard limits keep this audit from editing that file itself.
 - Should the invoicing subsystem (`wfa-invoicing.itest.js` and friends) get its own tracker card? It's
-  accumulating real test coverage with no card to show for it.
+  accumulating real test coverage with no card to show for it (raised 2026-12-23, still open).
 - "Professional Development" as a tracker title doesn't match its content (an infra-hardening test).
-  Worth renaming or re-filing.
+  Worth renaming or re-filing (raised 2026-12-23, still open).
 - "Automated Reminders" bundles two very different pieces of work (an unbuilt client-SMS feature and
   an already-built Therapist Snapshot). Consider splitting it into two cards so the single evidence
-  label stops hiding the snapshot's real progress.
+  label stops hiding the snapshot's real progress (raised 2026-12-23, still open).
+- `finance-routes.itest.js`'s test count (see the count-correction note above) is worth a human
+  spot-check — this run cannot tell whether 2026-12-23's "11/11" or tonight's "3/3" (or both, at
+  different points of the file's history) is the accurate figure.

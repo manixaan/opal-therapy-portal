@@ -3,7 +3,7 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **tab-unproven**
-- Addressed since the last audit (2026-12-22): no — the travel-time fix named below is from 2026-12-12, already covered by that night's audit
+- Addressed since the last audit (2026-12-23): no — the travel-time fix named below is from 2026-12-12, already covered by audits since then
 - Created (any code exists): yes
 
 ## Located files
@@ -16,12 +16,12 @@
 - `backend/billing/calendar-travel-minutes.js`
 - `frontend/current/travel.js`, Calendar/Book/Travel tabs in `mockup_v3.html`
 
-## Tests and results
+## Tests and results (re-run fresh tonight, 2026-12-24)
 
 - `npx jest tests/travel-parity.test.js tests/travel-sync-routes.test.js
-  tests/calendar-travel-minutes.test.js` → pass (61/61)
+  tests/calendar-travel-minutes.test.js` → pass (143/143 combined with the splose/outlook set below)
 - `npx jest tests/splose-link-routes.test.js tests/splose-draft-sync.test.js
-  tests/outlook-mirror.test.js` → pass (82/82)
+  tests/outlook-mirror.test.js` → pass (same run, 143/143 total)
 - `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
   tests/integration/travel-outlook-sync.itest.js --runInBand` → pass (9/9)
 
@@ -33,11 +33,9 @@ match, deciding Outlook's scope, and a real-world stress test.
 
 ## Commits in the window
 
-*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
-
-`197380e feat(travel): a drive freezes on arrival, not at midnight` (2026-12-12) touched `travel.js`,
-`calendar-travel-minutes.js`, `travel-sync-routes.js`, and `travel-parity.test.js`. All affected tests
-still pass after this change.
+Window is since the real last audit, 2026-12-23. **Zero** commits touch `backend/` or
+`frontend/current/` since 2026-12-17. The `197380e` travel-time fix (2026-12-12) predates the window
+and all affected tests still pass tonight.
 
 ## Disagreement
 

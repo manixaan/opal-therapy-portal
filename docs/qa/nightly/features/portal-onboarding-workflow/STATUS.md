@@ -3,7 +3,7 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **broken**
-- Addressed since the last audit (2026-12-22): no
+- Addressed since the last audit (2026-12-23): no
 - Created (any code exists): yes
 
 ## Located files
@@ -18,11 +18,13 @@
 
 Note: `backend/letter-routes.js` is a *different* feature (Progress Letters, `/api/letters/*`, guarded by `requireClinicalRead/Write`) — it belongs to the "Report Templates" tracker card, not this one.
 
-## Tests and results
+## Tests and results (re-run fresh tonight, 2026-12-24)
 
-- `npx jest tests/onboarding-document-reader.test.js` → 14 pass, **1 fail**
-  - Failure: `Cannot find module '@tesseract.js-data/eng/package.json'`. The package is declared but absent from `node_modules` in this sandbox — an environment/dependency gap, not a logic defect.
+- `npx jest tests/onboarding-document-reader.test.js` → 14 pass, **1 fail** (same failure as the prior
+  four nights)
+  - Failure: `Cannot find module '@tesseract.js-data/eng/package.json'`. The package is declared but absent from `node_modules` in this sandbox — an environment/dependency gap, not a logic defect. This audit does not run `npm install` to fix it (hard limit).
 - `npx jest tests/onboarding-contract-docx.test.js tests/onboarding-offer-docx.test.js tests/onboarding-offer-pdf.test.js tests/onboarding-offer-template.test.js tests/onboarding-workflow-guards.test.js tests/onboarding-journey.test.js tests/onboarding-pack.test.js` → **145/145 pass**
+- `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js tests/integration/onboarding-payroll-xero.itest.js --runInBand` → **8/8 pass**, run clean and alone tonight (previously flagged "inconclusive" on nights it ran concurrently with other integration work).
 
 ## Open tasks from the tracker
 
@@ -32,10 +34,8 @@ Note: `backend/letter-routes.js` is a *different* feature (Progress Letters, `/a
 
 ## Commits in the window
 
-*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
-
-None. No commit since 2026-12-09 touches any onboarding/letter-of-offer/contract/invite/register file.
+Window is since the real last audit, 2026-12-23. **Zero** commits touch any onboarding/letter-of-offer/contract/invite/register file since 2026-12-17.
 
 ## Disagreement
 
-Yes — the tracker's stage is `idea` with Stage 1/2 checklists mostly unchecked, but the code already implements most of what those checklists ask for (editable preview, identical PDF/doc output, send-by-email, package documents). The evidence is **ahead of** the tracker here, the opposite direction from a false "complete" claim, but still worth a human's attention since the checklists will mislead anyone reading the tracker card at face value.
+Yes — the tracker's stage is `idea` with Stage 1/2 checklists mostly unchecked, but the code already implements most of what those checklists ask for (editable preview, identical PDF/doc output, send-by-email, package documents). The evidence is **ahead of** the tracker here, the opposite direction from a false "complete" claim, but still worth a human's attention since the checklists will mislead anyone reading the tracker card at face value. Unchanged from the prior four nights.

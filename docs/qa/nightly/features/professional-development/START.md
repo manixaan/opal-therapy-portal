@@ -36,7 +36,7 @@ Professional Development
 ## Start here
 
 1. This is a sandbox artifact, not a product bug: the D-7 case simulates an unwritable storage
-   directory with `fs.chmodSync(dir, 0o000)`, which root silently ignores — four nights running it has
+   directory with `fs.chmodSync(dir, 0o000)`, which root silently ignores — five nights running it has
    failed here for that one reason.
 2. Run `tests/integration/readonly-and-hardening.itest.js` in **real, non-root CI** (the GitHub Actions
    runner, not this sandbox) and confirm D-7 passes there.

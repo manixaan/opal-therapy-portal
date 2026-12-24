@@ -3,7 +3,7 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **tab-unproven**
-- Addressed since the last audit (2026-12-22): no — the FCA/templates refactor named below is from 2026-12-16, already covered by that night's audit
+- Addressed since the last audit (2026-12-23): no — the FCA/templates refactor named below is from 2026-12-16, already covered by audits since then
 - Created (any code exists): yes
 
 ## Located files
@@ -19,7 +19,7 @@
 - `frontend/current/fca.js`, `frontend/current/templates.js` — mounted as overlays inside the Case
   Notes panel, not standalone `mockup_v3.html` tabs (no `============ TAB` banner for FCA/Templates).
 
-## Tests and results
+## Tests and results (re-run fresh tonight, 2026-12-24)
 
 - `npx jest tests/fca-docx-engine.test.js tests/fca-heading-outline.test.js tests/fca-preview-pages.test.js
   tests/fca-resolve-scalars.test.js tests/fca-frontend-helpers.test.js tests/fca-preview-lifecycle.test.js
@@ -27,13 +27,13 @@
 - `npx jest tests/templates-routes.test.js tests/templates-frontend-guards.test.js
   tests/templates-appendices.test.js tests/templates-clinical-maps.test.js
   tests/templates-export-boundary.test.js tests/templates-service-agreement-map.test.js
-  tests/letter-template-map.test.js tests/assessment-surface-guards.test.js` → **pass** (8 suites, 324
-  tests; cache-bust `?v=` pins current)
-- Integration: `tests/integration/fca-reports.itest.js tests/integration/templates.itest.js` showed
-  31/68 failures, but this run is **unreliable** — the failure signature (500s on login cascading into
-  mismatched status codes) matches another audit process sharing the same `DB_NAME=therapy_scheduler_audit`
-  database concurrently, a documented hazard in `.claude/rules/tests.md`. Not counted as evidence
-  either way; needs a clean, isolated re-run.
+  tests/letter-template-map.test.js` → **pass** (239/239; `assessment-surface-guards.test.js`,
+  the cache-bust `?v=` pin guard, verified separately tonight under Inductions, also current)
+- Integration, run **serially and alone** tonight (the prior two nights' concurrent-DB contamination
+  flagged this file as unreliable): `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest
+  --config jest.integration.config.js tests/integration/fca-reports.itest.js --runInBand` → **41/41
+  pass**; `tests/integration/templates.itest.js --runInBand` → **27/27 pass**. Clean this time —
+  confirms the prior nights' failures were purely DB contention, not a real defect.
 
 ## Open tasks from the tracker
 
@@ -42,11 +42,9 @@ checklist items, so there's nothing `in_progress` to flag separately.
 
 ## Commits in the window
 
-*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
-
-Eight commits on 2026-12-16 rewrote the FCA document structure and added a live-preview heading
-outline to the templates engine: `8fa0121`, `c18af6a`, `f6ab894`, `2f161e7`, `1aa3b81`, `5b5541d`,
-`94c92aa`, `b047a9c`. All affected unit tests still pass after the refactor.
+Window is since the real last audit, 2026-12-23. **Zero** commits touch `backend/` or
+`frontend/current/` since 2026-12-17. The eight-commit FCA/templates refactor (2026-12-16) predates
+the window and all affected unit and integration tests still pass tonight.
 
 ## Disagreement
 

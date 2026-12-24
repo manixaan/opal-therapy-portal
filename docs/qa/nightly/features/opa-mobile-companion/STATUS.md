@@ -3,7 +3,7 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **proven**
-- Addressed since the last audit (2026-12-22): no
+- Addressed since the last audit (2026-12-23): no
 - Created (any code exists): yes
 
 ## Located files
@@ -18,11 +18,12 @@
 ## AI boundary
 
 `mobile-routes.js` explicitly states it never calls any AI provider directly. Case-noting AI goes
-through `backend/clinical-note-provider.js` → `backend/ai/ai-gateway.js` only (confirmed, no direct
-SDK import). `clinical_note_generation` is a registered `ai-policy.js` feature (classification
+through `backend/clinical-note-provider.js` → `backend/ai/ai-gateway.js` only — re-confirmed tonight
+(`tests/ai-gateway-boundary.test.js` + `tests/ai-single-gateway-guards.test.js`, 30/30 pass), no
+direct SDK import. `clinical_note_generation` is a registered `ai-policy.js` feature (classification
 CLINICAL, de-identification required). Audit metadata is ids-only — no transcript content is logged.
 
-## Tests and results
+## Tests and results (re-run fresh tonight, 2026-12-24)
 
 - Unit: `tests/mobile-routes.test.js`, `case-note-routes.test.js`, `mobile-calendar.test.js`,
   `mobile-event-edit.test.js`, `mobile-move.test.js` → **173/173 pass**.
@@ -39,16 +40,14 @@ sign-off), all `todo` but not coding work. "Calendar View" — empty placeholder
 
 ## Commits in the window
 
-*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
-
-None. No commit since 2026-12-09 touches `mobile-routes.js`, `case-note-routes.js`, or
-`clinical-note-provider.js`.
+Window is since the real last audit, 2026-12-23. **Zero** commits touch `mobile-routes.js`,
+`case-note-routes.js`, or `clinical-note-provider.js` since 2026-12-17.
 
 ## Disagreement
 
-No — confirms the tracker's prior "proven" claim. This is a separate mobile app, not a portal tab, so
-the "browser/E2E covers the tab" clause of the `proven` definition doesn't apply the same way; the
-only remaining step is the tracker's own manual device walkthrough.
+No — confirms the tracker's prior "proven" claim again. This is a separate mobile app, not a portal
+tab, so the "browser/E2E covers the tab" clause of the `proven` definition doesn't apply the same way;
+the only remaining step is the tracker's own manual device walkthrough.
 
 ## Note for whoever runs the integration suite
 

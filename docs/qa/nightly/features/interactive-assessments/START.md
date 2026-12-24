@@ -39,9 +39,9 @@ panel. Guarded, fail-closed behind `ENABLE_WHODAS_ASSESSMENT`, and fully unit-te
    design).
 2. As a therapist test account, open a test client's Case Notes and complete a full WHODAS 2.0
    assessment end to end.
-3. Run `tests/integration/whodas.itest.js` by itself (not alongside another integration-test run — a
-   shared test database elsewhere in this audit produced spurious contention failures) to confirm it's
-   clean before relying on it.
+3. `tests/integration/whodas.itest.js` ran clean tonight (53/53) in isolation — if you run it alongside
+   other integration tests sharing the same `DB_NAME`, expect spurious contention failures; run it
+   alone.
 4. Log the browser result in `docs/qa/BROWSER_QA_RESULTS.md`.
 
 ## Done means

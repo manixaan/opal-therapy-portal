@@ -1,6 +1,6 @@
 # Nightly audit — feature folders index
 
-One line per feature: stage · evidence label · addressed since the last audit (2026-12-22) · link.
+One line per feature: stage · evidence label · addressed since the last audit (2026-12-23) · link.
 
 | Feature | Tracker stage | Evidence label | Addressed since last audit | START.md |
 |---|---|---|---|---|

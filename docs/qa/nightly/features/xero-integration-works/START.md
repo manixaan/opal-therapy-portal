@@ -40,9 +40,9 @@ the delegated `onboarding.payroll` permission). Both guarded, both unit-tested g
    figures (income, expenses, outstanding/late invoices, tax) rather than placeholder data.
 2. Separately, run one real payroll push to the same sandbox org end to end and confirm the figures
    land correctly inside Xero.
-3. Before relying on `tests/integration/onboarding-payroll-xero.itest.js`, re-run it alone — a
-   concurrent nightly-audit process produced a deadlock/truncate race against it, not a real failure,
-   but it has not had a clean isolated run yet.
+3. `tests/integration/onboarding-payroll-xero.itest.js` ran clean alone tonight (8/8) — earlier nights'
+   deadlock/truncate races came from a concurrent nightly-audit process sharing the same `DB_NAME`, not
+   a real failure. Keep running it alone.
 4. Log both walkthroughs in `docs/qa/BROWSER_QA_RESULTS.md`.
 
 ## Done means

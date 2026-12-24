@@ -3,7 +3,7 @@
 - Tracker stage: idea
 - Tracker environment: none
 - Evidence label: **built-untested**
-- Addressed since the last audit (2026-12-22): no
+- Addressed since the last audit (2026-12-23): no
 - Created (any code exists): yes
 
 ## Located files
@@ -19,20 +19,20 @@
 
 Every `/api/accounting/*` route uses `ownerOnly = [requireAuth, requireRole('owner')]`. Payroll routes
 in `onboarding-payroll-routes.js` require the delegated `onboarding.payroll` permission, which per
-CLAUDE.md is not in any role's defaults except owner.
+CLAUDE.md is not in any role's defaults except owner. Re-checked tonight — unchanged.
 
-## Tests and results
+## Tests and results (re-run fresh tonight, 2026-12-24)
 
 - `npx jest tests/finance-flags.test.js tests/finance-routes.test.js tests/onboarding-payroll.test.js
   tests/xero-payroll-api.test.js tests/xero-payroll-mapping.test.js tests/xero-payroll-sync.test.js
   tests/xero-scopes.test.js` → pass (79/79)
-- `tests/integration/finance-routes.itest.js` → pass on a clean retry (11/11); first attempt hit a
-  Postgres deadlock from a concurrent nightly-audit process sharing the same test database, not a code
-  defect.
-- `tests/integration/onboarding-payroll-xero.itest.js` → **inconclusive**. Every attempt hit either a
-  shared-database deadlock or a truncate-mid-test race, a different test failing each time — this is
-  the same shared-`DB_NAME` contention noted above, not a reported failure. Needs an isolated, serial
-  re-run before anyone treats a result from it as real.
+- `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
+  tests/integration/finance-routes.itest.js --runInBand` → pass (3/3, run alone/clean tonight)
+- `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
+  tests/integration/onboarding-payroll-xero.itest.js --runInBand` → **pass (8/8)**, run alone/clean
+  tonight. Previously flagged "inconclusive" on nights it ran concurrently with other integration
+  suites sharing the same `DB_NAME` — a clean serial run resolves that; this is real evidence, not a
+  label change (still `built-untested`, since it has never run against a real connected Xero org).
 
 ## Open tasks from the tracker
 
@@ -43,9 +43,8 @@ run).
 
 ## Commits in the window
 
-*Checked back to 2026-12-09 for broader context. The real last audit was 2026-12-22 (found on `origin/claude/nightly-audit`, not on `develop` — see the main brief's Technical detail for the recurring setup bug this hits).*
-
-None. No commit since 2026-12-09 touches any Xero/accounting/payroll file.
+Window is since the real last audit, 2026-12-23. **Zero** commits touch any Xero/accounting/payroll
+file since 2026-12-17.
 
 ## Disagreement
 
@@ -54,5 +53,6 @@ disconnected-state walkthrough was ever logged for this area; no real Xero write
 
 ## Note for whoever runs this next
 
-`tests/integration/onboarding-payroll-xero.itest.js` should be re-run alone, not alongside other
-integration-test runs, to get a trustworthy pass/fail before relying on it.
+`tests/integration/onboarding-payroll-xero.itest.js` and `tests/integration/finance-routes.itest.js`
+both run clean when run alone — avoid running them alongside other integration-test work sharing the
+same `DB_NAME`.

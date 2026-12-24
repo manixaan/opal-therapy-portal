@@ -45,10 +45,9 @@ Notes. All guarded, all unit-tested green after last week's FCA refactor.
 3. If anything breaks, the eight FCA/templates commits from 2026-12-16 (`8fa0121` through `b047a9c`)
    are the most likely place to look — they rewrote the FCA document structure and added the live
    heading-outline preview.
-4. Before trusting the integration test suite for this area, re-run `tests/integration/fca-reports.itest.js`
-   and `tests/integration/templates.itest.js` alone (not alongside another test run) — a concurrent
-   nightly-audit process produced spurious failures here from shared-database contention, not a code
-   defect.
+4. `tests/integration/fca-reports.itest.js` (41/41) and `tests/integration/templates.itest.js` (27/27)
+   both ran clean tonight once run alone — earlier nights' failures here were shared-database
+   contention from a concurrent nightly-audit process, not a code defect. Keep running them alone.
 
 ## Done means
 
