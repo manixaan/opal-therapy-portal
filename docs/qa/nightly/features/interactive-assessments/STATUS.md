@@ -1,47 +1,28 @@
 # Interactive Assessments
 
-- Tracker stage: idea
-- Tracker environment: none
-- Evidence label: **tab-unproven**
-- Addressed since the last audit (2026-12-23): no
-- Created (any code exists): yes
+Tracker stage: idea · Tracker environment: none
+Evidence label: **tab-unproven**
+Addressed since the last real audit (2026-12-24): no — zero commits touch `backend/whodas*` or its frontend overlay since 2026-12-17
+Created (any located code at all): yes
 
 ## Located files
+- `backend/whodas-routes.js` — WHODAS 2.0 (36-item) full CRUD/scoring/document pipeline, mounted at `/api/whodas`; gated by `ENABLE_WHODAS_ASSESSMENT` (`backend/feature-flags.js:101`, default `false`). A boot-time integrity check in `backend/server.js:700-718` force-disables the flag if template/field-map verification fails.
+- `backend/assessments-routes.js` — instrument-agnostic framework (catalogue, per-client history, share prep), mounted at `/api/assessments`, not feature-gated.
+- `backend/assessments/availability.js` — per-instrument availability logic.
+- `frontend/current/assessment.js/.css` (framework surface, `#assessment-root`, `mockup_v3.html:29046`) and `whodas.js/.css` (instrument module), reached via the Resource Hub's "Assessments" nav item.
 
-- `backend/whodas-routes.js` — `router.use('/api/whodas', requireAuth)` + `requireClinicalRead/Write`
-  per route. File header states every route 404s unless `ENABLE_WHODAS_ASSESSMENT === 'true'` (fails
-  closed when unset).
-- `backend/whodas/` (`instrument.js`, `scoring.js`, `template-registry.js`, field maps, templates)
-- `frontend` WHODAS overlay (`whodas-root`) mounted inside the Case Notes assessment panel — not a
-  standalone tab.
+## Guard check
+Pass. `/api/whodas` — `requireAuth` then `requireClinicalRead`/`requireClinicalWrite` per route. `/api/assessments` — `requireAuth` then `requireCatalogue`/`requireClinicalRead`/`requireClinicalWrite`.
 
-No AI-gateway or model calls found in `whodas-routes.js` or `backend/whodas/` — this is not an
-AI-governance case.
+## Tests and results
+- `npx jest tests/assessment-catalogue.test.js tests/assessment-surface-guards.test.js tests/whodas-external-completion.test.js tests/whodas-frontend-guards.test.js tests/whodas-scoring.test.js tests/whodas-templates.test.js` → **6 suites, 484 passed**
+- `npx jest --config jest.integration.config.js tests/integration/assessments.itest.js tests/integration/whodas.itest.js --runInBand` (isolated DB) → **2 suites, 81 passed**
 
-## Tests and results (re-run fresh tonight, 2026-12-24)
-
-- `npx jest tests/whodas-external-completion.test.js tests/whodas-frontend-guards.test.js
-  tests/whodas-scoring.test.js tests/whodas-templates.test.js` → pass (4 suites, 355 tests)
-- `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
-  tests/integration/whodas.itest.js --runInBand` → **pass (53/53)**. Previous nights left this file
-  unrun because of shared-database contention concerns; run alone tonight it is clean. This is new
-  evidence, not a change in label — tab-unproven still stands because nothing proves the panel itself
-  renders for a user.
-
-## Open tasks from the tracker
-
-"Assessment Review" — a manual, non-coding review task (deciding which of the other assessments in the
-Assessment tab to keep/remove and sourcing originals). All checklist items `todo`; not evidence
-against the WHODAS code itself.
+## Open tracker tasks
+- Assessment Review — todo (a review/curation task: sort the many placeholder assessments into keep/remove and source originals; WHODAS is the only one actually implemented today)
 
 ## Commits in the window
+None since the real last audit (2026-12-24); none since 2026-12-17.
 
-Window is since the real last audit, 2026-12-23. **Zero** commits touch `backend/whodas*` or its
-frontend overlay since 2026-12-17 (the whole `backend/`/`frontend/current/` tree is unchanged since
-then).
-
-## Disagreement
-
-No — matches the tracker's own prior read. No `docs/qa/BROWSER_QA_RESULTS.md` entry (still dated
-2026-08-01, predates this feature) proves a WHODAS assessment renders or completes for a client in a
-browser.
+## Disagreement with tracker
+None formally. Note: WHODAS specifically is far more built than "idea" suggests. The remaining blocker is operational — confirm `ENABLE_WHODAS_ASSESSMENT` is actually on in the running environment (could not be checked from this read-only audit), then run one assessment in a browser for a test client and log it. Every other catalogue entry besides WHODAS is a placeholder, consistent with the tracker's own task description.

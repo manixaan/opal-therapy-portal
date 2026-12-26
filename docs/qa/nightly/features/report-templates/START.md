@@ -1,57 +1,43 @@
-/opal-critical
+/opal-feature
 
 ## Idea
-
 Report Templates
 
 ## Why
-
 (not yet written in the tracker)
 
 ## Who uses it
-
 (not yet written in the tracker)
 
 ## What they see
-
 (not yet written in the tracker)
 
 ## What should happen
-
 (not yet written in the tracker)
 
 ## Outcome
-
 (not yet written in the tracker)
 
 ## Decisions
-
 (none recorded)
 
 ## Where it lives today
-
-`backend/fca-routes.js` + `backend/fca/` (FCA report), `backend/letter-routes.js` (Progress Letter),
-`backend/templates-routes.js` + `backend/templates/` including `service-agreement-map.js` (Client
-Agreement Form). `frontend/current/fca.js` and `frontend/current/templates.js` as overlays inside Case
-Notes. All guarded, all unit-tested green after last week's FCA refactor.
+`backend/fca-routes.js`, `backend/letter-routes.js`, `backend/templates-routes.js`
+and the `fca/` and `templates/` composition engines. Guarded, 644 unit tests
+and 68 integration tests pass clean. This was the most actively developed
+subsystem in the last two weeks (FCA report content rewritten several times).
 
 ## Start here
-
-1. As a logged-in therapist/admin test account, open a test client's Case Notes, generate one FCA
-   report, one Progress Letter and one Client Agreement Form, and confirm each one actually produces
-   a correct document (not just a 200 response).
-2. Log the result — pass or fail, with what you saw — in `docs/qa/BROWSER_QA_RESULTS.md` (it currently
-   has no entry for this feature at all; the file predates the FCA refactor).
-3. If anything breaks, the eight FCA/templates commits from 2026-12-16 (`8fa0121` through `b047a9c`)
-   are the most likely place to look — they rewrote the FCA document structure and added the live
-   heading-outline preview.
-4. `tests/integration/fca-reports.itest.js` (41/41) and `tests/integration/templates.itest.js` (27/27)
-   both ran clean tonight once run alone — earlier nights' failures here were shared-database
-   contention from a concurrent nightly-audit process, not a code defect. Keep running them alone.
+Don't touch the composition code — it's solid and heavily tested. As a
+therapist or owner, generate an FCA report, a Progress Letter and a Client
+Agreement Form for a test client in a browser, open each resulting document,
+and log the result in `docs/qa/BROWSER_QA_RESULTS.md` — exactly what the
+tracker's next_action asks for.
 
 ## Done means
-
-A `docs/qa/BROWSER_QA_RESULTS.md` entry proving all three document types generate correctly for a test
-client. Evidence label moves to `proven`.
+A logged browser-generated FCA report, Progress Letter and Client Agreement
+Form for a test client, with `tests/fca-docx-engine.test.js` and
+`tests/integration/fca-reports.itest.js` still green. Evidence label moves
+from `tab-unproven` to `proven`.
 
 Tracker: 91ae30e7-9cda-4198-956f-8b9cdf043003

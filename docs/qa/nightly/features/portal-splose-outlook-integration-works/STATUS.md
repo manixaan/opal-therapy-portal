@@ -1,44 +1,28 @@
 # Portal - Splose - Outlook | Integration Works
 
-- Tracker stage: idea
-- Tracker environment: none
-- Evidence label: **tab-unproven**
-- Addressed since the last audit (2026-12-23): no — the travel-time fix named below is from 2026-12-12, already covered by audits since then
-- Created (any code exists): yes
+Tracker stage: idea · Tracker environment: none
+Evidence label: **tab-unproven**
+Addressed since the last real audit (2026-12-24): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
+Created (any located code at all): yes
 
 ## Located files
+- Routes: `backend/calendar-routes.js`, `backend/travel-sync-routes.js`, `backend/splose-sync-routes.js`, `backend/sync-settings-routes.js`, `backend/splose-link-routes.js`, `backend/scheduler-routes.js`, `backend/mobile-calendar.js`. All mounted in `backend/server.js` (~lines 337-1156, which also runs the Outlook delta poller, Outlook push sweep, Splose cancellation poller and Splose change watcher as background jobs).
+- Service layer: `backend/outlook-oauth.js`, `backend/splose-api.js`, `backend/splose-draft-sync.js`, `backend/splose-poller.js`, `backend/splose-match.js`, `backend/splose-credentials.js`, `backend/travel-outlook-sync.js`, `backend/outlook-push-sweep.js`.
+- `backend/routes-outlook-integration.js` exists but is **never mounted in `server.js`** — dead code, not part of the live surface.
 
-- `backend/travel-sync-routes.js` (requires `manage_own_schedule`/`manage_all_schedules`)
-- `backend/splose-link-routes.js` (requires owner role on admin/connection routes)
-- `backend/splose-sync-routes.js` (requireAuth + `denyReadOnly` + `requireDraftSync`)
-- `backend/splose-api.js`, `backend/splose-poller.js`, `backend/splose-draft-sync.js`
-- `backend/outlook-oauth.js`
-- `backend/billing/calendar-travel-minutes.js`
-- `frontend/current/travel.js`, Calendar/Book/Travel tabs in `mockup_v3.html`
+## Guard check
+Pass. Every route sits behind `requireAuth` plus `requireRole`/`requireAnyPermission`/a router-level `denyReadOnly` gate. `node --check` clean on all files reviewed.
 
-## Tests and results (re-run fresh tonight, 2026-12-24)
+## Tests and results
+- `npx jest tests/travel-sync-routes.test.js tests/splose-poller.test.js tests/splose-draft-sync.test.js tests/sync-safety.test.js tests/sync.test.js` → **5 suites, 93 passed**
+- `npx jest tests/calendar-travel-minutes.test.js tests/outlook-mirror.test.js tests/outlook-delta-preserve.test.js tests/scheduler-geo.test.js tests/splose-link-routes.test.js tests/sync-preferences.test.js tests/sync-review-tab.test.js tests/sync-refresh-now.test.js tests/sync-status-route.test.js` → **9 suites, 122 passed**
+- `npx jest --config jest.integration.config.js tests/integration/splose-draft-sync.itest.js tests/integration/travel-outlook-sync.itest.js tests/integration/sync-settings.itest.js tests/integration/outlook-delta-preserve.itest.js tests/integration/event-travel-plan.itest.js tests/integration/scheduler-availability.itest.js --runInBand` (isolated DB) → **6 suites, 74 passed**. (A first attempt sharing a DB name with a concurrent audit agent produced non-deterministic failures — Postgres deadlocks/FK violations, resolved cleanly on an isolated database; see the night's Technical detail.)
 
-- `npx jest tests/travel-parity.test.js tests/travel-sync-routes.test.js
-  tests/calendar-travel-minutes.test.js` → pass (143/143 combined with the splose/outlook set below)
-- `npx jest tests/splose-link-routes.test.js tests/splose-draft-sync.test.js
-  tests/outlook-mirror.test.js` → pass (same run, 143/143 total)
-- `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
-  tests/integration/travel-outlook-sync.itest.js --runInBand` → pass (9/9)
-
-## Open tasks from the tracker
-
-"Multi Calendar Rules" — all 6 checklist items still `todo`: confirming each workflow rule is in
-operation, the "saved but not synced" indicator, travel-time calculation, the two-way Portal/Splose
-match, deciding Outlook's scope, and a real-world stress test.
+## Open tracker tasks
+- Multi Calendar Rules — todo
 
 ## Commits in the window
+None since the real last audit (2026-12-24); none since 2026-12-17.
 
-Window is since the real last audit, 2026-12-23. **Zero** commits touch `backend/` or
-`frontend/current/` since 2026-12-17. The `197380e` travel-time fix (2026-12-12) predates the window
-and all affected tests still pass tonight.
-
-## Disagreement
-
-No — matches the tracker's own prior read. `docs/qa/BROWSER_QA_RESULTS.md` rows covering Splose and
-Outlook only show walkthroughs in the disconnected/pending state — no real two-way sync against a live
-Splose or Outlook account has ever been exercised.
+## Disagreement with tracker
+None formally. The tracker's own `claude_update` ("needs refinement... a live two-way sync run against real Splose/Outlook accounts hasn't been logged recently") matches what was found independently. The gap is a proof-of-workflow gap (drag-to-reschedule, auto travel-time calc, one-click Splose sync, against real or faked external systems), not a missing-code gap — this is a much larger, more mature subsystem (background pollers, webhook renewal, fail-closed feature flags) than the "idea" label suggests.

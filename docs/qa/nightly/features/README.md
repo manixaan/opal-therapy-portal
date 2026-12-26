@@ -1,19 +1,27 @@
-# Nightly audit — feature folders index
+# Nightly audit — feature folder index
 
-One line per feature: stage · evidence label · addressed since the last audit (2026-12-23) · link.
+One folder per tracker idea, rewritten nightly. `STATUS.md` is the evidence;
+`START.md` is the starter prompt (replaced with a two-line confirmation once
+a feature reaches `proven`).
 
-| Feature | Tracker stage | Evidence label | Addressed since last audit | START.md |
+| Folder | Tracker stage | Evidence label | Addressed since 2026-12-24 | START.md |
 |---|---|---|---|---|
-| Portal Onboarding Workflow | idea | broken | no | [portal-onboarding-workflow/START.md](portal-onboarding-workflow/START.md) |
-| Automated Reminders | idea | split — untouched (client reminder) + tab-unproven (Therapist Snapshot) | no | [automated-reminders/START.md](automated-reminders/START.md) |
-| Professional Development | idea | broken | no | [professional-development/START.md](professional-development/START.md) |
-| Report Templates | idea | tab-unproven | no | [report-templates/START.md](report-templates/START.md) |
-| Portal - Splose - Outlook \| Integration Works | idea | tab-unproven | no | [portal-splose-outlook-integration-works/START.md](portal-splose-outlook-integration-works/START.md) |
-| Xero Integration Works | idea | built-untested | no | [xero-integration-works/START.md](xero-integration-works/START.md) |
-| Update Opal Docs Register | idea | untouched | no | [update-opal-docs-register/START.md](update-opal-docs-register/START.md) |
-| Password Master Document | idea | untouched | no | [password-master-document/START.md](password-master-document/START.md) |
-| Interactive Assessments | idea | tab-unproven | no | [interactive-assessments/START.md](interactive-assessments/START.md) |
-| Employee Personal Page (My Profile Tab) | idea | needs-refinement | no | [employee-personal-page-my-profile-tab/START.md](employee-personal-page-my-profile-tab/START.md) |
-| Inductions | idea | proven | no | [inductions/START.md](inductions/START.md) |
-| Clinical resources | idea | tab-unproven | no | [clinical-resources/START.md](clinical-resources/START.md) |
-| Opa Mobile Companion | idea | proven | no | [opa-mobile-companion/START.md](opa-mobile-companion/START.md) |
+| [opa-mobile-companion](opa-mobile-companion/STATUS.md) | idea | **proven** | no | [start](opa-mobile-companion/START.md) |
+| [clinical-resources](clinical-resources/STATUS.md) | idea | tab-unproven | no | [start](clinical-resources/START.md) |
+| [inductions](inductions/STATUS.md) | idea | **proven** | no | [start](inductions/START.md) |
+| [employee-personal-page-my-profile-tab](employee-personal-page-my-profile-tab/STATUS.md) | idea | **broken** | no | [start](employee-personal-page-my-profile-tab/START.md) |
+| [interactive-assessments](interactive-assessments/STATUS.md) | idea | tab-unproven | no | [start](interactive-assessments/START.md) |
+| [password-master-document](password-master-document/STATUS.md) | idea | untouched | no | [start](password-master-document/START.md) |
+| [update-opal-docs-register](update-opal-docs-register/STATUS.md) | idea | untouched | no | [start](update-opal-docs-register/START.md) |
+| [xero-integration-works](xero-integration-works/STATUS.md) | idea | built-untested | no | [start](xero-integration-works/START.md) |
+| [portal-splose-outlook-integration-works](portal-splose-outlook-integration-works/STATUS.md) | idea | tab-unproven | no | [start](portal-splose-outlook-integration-works/START.md) |
+| [report-templates](report-templates/STATUS.md) | idea | tab-unproven | no | [start](report-templates/START.md) |
+| [professional-development](professional-development/STATUS.md) | idea | tab-unproven | no | [start](professional-development/START.md) |
+| [automated-reminders](automated-reminders/STATUS.md) | idea | needs-refinement (bundled card, split by task) | no | [start](automated-reminders/START.md) |
+| [portal-onboarding-workflow](portal-onboarding-workflow/STATUS.md) | idea | **broken** | no | [start](portal-onboarding-workflow/START.md) |
+
+No label moved tonight (2026-12-26) from the last real audit (2026-12-24) —
+the whole `backend/`/`frontend/current/` tree has been unchanged since
+2026-12-17, the ninth consecutive audit to confirm this.
+
+Last rewritten: 2026-12-26.

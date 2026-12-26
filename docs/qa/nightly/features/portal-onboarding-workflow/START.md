@@ -1,60 +1,45 @@
 /opal-critical
 
 ## Idea
-
 Portal Onboarding Workflow
 
 ## Why
-
 (not yet written in the tracker)
 
 ## Who uses it
-
 (not yet written in the tracker)
 
 ## What they see
-
 (not yet written in the tracker)
 
 ## What should happen
-
 (not yet written in the tracker)
 
 ## Outcome
-
 (not yet written in the tracker)
 
 ## Decisions
-
 (none recorded)
 
 ## Where it lives today
-
-`backend/onboarding-routes.js`, `backend/onboarding-offer-docx.js`, `backend/onboarding-offer-pdf.js`,
-`backend/onboarding-offer-template.js`, `backend/onboarding-contract-docx.js`,
-`backend/onboarding-workflow-routes.js`, `backend/onboarding-journey-routes.js`,
-`backend/onboarding-journey.js`, `backend/onboarding-pack.js`, `backend/onboarding-document-reader.js`,
-`backend/onboarding-ocr.js`, `frontend/current/onboarding.js`. All guarded with `requireAuth` plus a
-permission/role check.
+`backend/onboarding-workflow-routes.js` and ten sibling route files, plus
+`backend/onboarding-offer-*.js` (Letter of Offer) and `backend/onboarding-contract-docx.js`
+(Stage 2 dynamic contract — already built). 724 of 725 unit tests and all 225
+integration tests pass; the one failure is a missing npm dependency, not a
+code defect.
 
 ## Start here
-
-1. `npx jest tests/onboarding-document-reader.test.js` fails with `Cannot find module
-   '@tesseract.js-data/eng/package.json'`. Check `backend/package.json` for the declared dependency and
-   whether it's meant to be a full or an optional/lazy-loaded data package; add it to `backend/node_modules`
-   (normal `npm install` in a dev session, not from this audit) and re-run the test.
-2. Separately, the Stage 1 checklist item "Add an editable preview on the portal" and Stage 2's "Check
-   the flow from Stage 1 into Stage 2" are marked `todo` in the tracker, but `onboarding-offer-docx.js` /
-   `onboarding-offer-pdf.js` / `frontend/current/onboarding.js` already implement an editable preview and
-   PDF/doc generation. Open the tracker card and refresh those two checklists against what the code
-   actually does before planning new work on top of them.
-3. Copy the guard pattern already used in `onboarding-routes.js` (`requireAuth` + `requirePermission`)
-   for anything new you add here.
+This touches employment/employee data, so it is CRITICAL. First, install the
+missing `@tesseract.js-data/eng` package (this audit was not permitted to run
+npm install) and re-run `npx jest tests/onboarding-document-reader.test.js`
+to confirm it goes green. Then re-check the tracker's Stage 1/2/3 checklists
+against what's already built — Stage 2's "dynamic contract from the Letter of
+Offer" idea is already implemented in `onboarding-contract-docx.js` and should
+likely be marked done, not left as a future design discussion.
 
 ## Done means
-
-`npx jest tests/onboarding-document-reader.test.js` passes 15/15 (no missing-module failure), and the
-Stage 1/2 tracker checklists match what the code does. Evidence label should move to `proven` once a
-browser or E2E check also proves the Send-by-email path.
+`tests/onboarding-document-reader.test.js` fully green (725/725), and the
+Stage 1/2/3 tracker checklists updated to match what the code already does.
+Evidence label moves from `broken` toward `proven`.
 
 Tracker: 32b768b1-8bf3-40a6-9669-a8908922aa21

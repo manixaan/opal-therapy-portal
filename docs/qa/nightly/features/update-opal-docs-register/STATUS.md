@@ -1,26 +1,24 @@
 # Update Opal Docs Register
 
-- Tracker stage: idea
-- Tracker environment: none
-- Evidence label: **untouched**
-- Addressed since the last audit (2026-12-23): no
-- Created (any code exists): no
+Tracker stage: idea · Tracker environment: none
+Evidence label: **untouched**
+Addressed since the last real audit (2026-12-24): no — not a coding task
+Created (any located code at all): no
 
 ## Located files
+None. Grepped `backend/`, `frontend/current/` and `docs/` for "docs register" / "document register" case-insensitive — no hits.
 
-None. This is a SharePoint Excel document register that exists outside the codebase — re-checked
-tonight: a `grep -rli` across `backend/`, `frontend/current/` and `docs/` for "docs register" /
-"document register" finds nothing, which is expected.
+## Guard check
+N/A — no code exists.
 
-## Open tasks from the tracker
+## Tests and results
+N/A — no code exists to test.
 
-"Update Excel Sheet to include all documentation required" — every checklist item `todo`, but this is
-an organising job for a person in SharePoint, not a coding task.
+## Open tracker tasks
+- Update Excel Sheet to include all documentation required — todo
 
 ## Commits in the window
+None — not a coding task.
 
-Window is since the real last audit, 2026-12-23. None relevant — this is not a coding task.
-
-## Disagreement
-
-No.
+## Disagreement with tracker
+None. This idea has no code counterpart — it is a SharePoint/Excel documentation job for a human. Matches the tracker's own existing `claude_update` verbatim.

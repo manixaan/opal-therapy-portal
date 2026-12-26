@@ -1,47 +1,36 @@
 # Inductions
 
-- Tracker stage: idea
-- Tracker environment: none
-- Evidence label: **proven**
-- Addressed since the last audit (2026-12-23): no — the heavy content/code churn named below is from 2026-12-16–17, already covered by audits since then
-- Created (any code exists): yes
+Tracker stage: idea · Tracker environment: none
+Evidence label: **proven**
+Addressed since the last real audit (2026-12-24): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17 (the heavy churn below all landed on or before 2026-12-17 and was already covered by prior audits)
+Created (any located code at all): yes
 
 ## Located files
+- `backend/learning-routes.js` — module catalogue, assignment engine (`requireAuth`; admin writes `requireRole('owner')`)
+- `backend/induction-assistant-routes.js` — AI co-author (`requireAuth, requireRole('owner')`)
+- `backend/tutorial-routes.js` — per-user walkthrough progress (self-scoped by design, documented)
+- `backend/walkthrough-routes.js`, `backend/walkthrough-content.js`, `backend/walkthrough-catalogue.js`
+- `backend/induction-packs/*.json` + `backend/scripts/import-induction-packs.js` (hosted content refresh on deploy)
+- `frontend/current/induction.js/.css`, `induction-modules.js`, `induction-assistant.js/.css` — asset pins verified clean (`node scripts/check-asset-pins.js`)
+- E2E: `e2e/tests/tutorials.spec.js` exists and genuinely covers the player (dashboard rendering, full walkthrough lifecycle, quiz completion, restart, missing-anchor degrade, deep-link).
 
-`backend/learning-routes.js`, `backend/learning-content.js`, `backend/induction-packs/*.json`,
-`backend/scripts/import-induction-packs.js`, `frontend/current/induction.js`,
-`frontend/current/induction.css`. Mounted and guarded (`requireAuth` + role/permission) in
-`backend/server.js`.
+## Guard check
+Pass. Admin/owner-only induction authoring and the AI assistant are `requireAuth` + `requireRole('owner')`. Per-user tutorial progress is self-scoped by design.
 
-## AI boundary
+## Tests and results (re-run fresh tonight)
+- `npx jest tests/induction-registry.test.js tests/assign-learning-guards.test.js tests/learning-admin-routes.test.js tests/learning-content.test.js tests/learning-routes.test.js tests/walkthrough-content.test.js` → **6 suites, 251 passed**
+- `npx jest --config jest.integration.config.js tests/integration/learning-admin.itest.js --runInBand` → **32/32 passed**
+- `npx jest --config jest.integration.config.js tests/integration/tutorial-progress.itest.js --runInBand` → **19/19 passed**
+- AI-gateway boundary re-confirmed (`ai-gateway-boundary.test.js`/`ai-single-gateway-guards.test.js`): no direct vendor-SDK import.
+- `e2e/tests/tutorials.spec.js` confirmed present again; **still not executed** tonight (E2E is RELEASE-only per policy; it is also not wired into `.github/workflows/ci.yml`).
 
-`induction_assistant` is a registered feature key in `backend/ai/ai-policy.js` (classification
-INTERNAL). Induction content generation goes through `backend/ai/ai-gateway.js` only — re-confirmed
-tonight: `npx jest tests/ai-gateway-boundary.test.js tests/ai-single-gateway-guards.test.js` →
-30/30 pass, no direct vendor-SDK import found in any induction file. The boundary holds.
-
-## Tests and results (re-run fresh tonight, 2026-12-24)
-
-`npx jest tests/induction-registry.test.js tests/assign-learning-guards.test.js
-tests/assessment-surface-guards.test.js` → pass (247/247, combined with the cache-bust pin guard).
-`DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js
-tests/integration/learning-admin.itest.js --runInBand` → pass (32/32). `e2e/tests/` still contains
-an induction/walkthrough spec (confirmed present, not run — E2E is RELEASE-only).
-
-## Open tasks from the tracker
-
-"Induction Playground" — richer step types (photos/directions/quiz/hold-points) plus AI authoring
-help. This is an explicit future-enhancement wishlist, not evidence of a current defect; all checklist
-items `todo`. "Portal Inductions" / "Splose Inductions" — empty placeholder tasks.
+## Open tracker tasks
+- Induction Playground — todo (an explicit future-enhancement wishlist: richer step types, AI authoring help — not evidence of a current defect)
+- Portal Inductions — todo (empty placeholder)
+- Splose Inductions — todo (empty placeholder)
 
 ## Commits in the window
+None since the real last audit (2026-12-24); none since 2026-12-17.
 
-Window is since the real last audit, 2026-12-23. **Zero** commits touch `backend/` or
-`frontend/current/` since 2026-12-17. The heavy churn (`b8dbc2e`, `1ac4693`, `8423345`, `f3583e8`,
-plus 18 content-only `induction-packs` commits on 2026-12-16) all landed before 2026-12-17 and was
-already covered by audits on and after that date. All affected tests still pass tonight.
-
-## Disagreement
-
-No — the tracker's prior "proven" claim is confirmed correct again after fresh re-verification,
-including re-checking the AI-gateway boundary wasn't bypassed during last week's refactor.
+## Disagreement with tracker
+None. This confirms the established "proven" classification again. Open methodological note, carried forward unchanged from prior nights: the "proven" call rests on the E2E spec's existence and detailed real coverage, not on it actually having been executed — it has never run in CI and needs real credentials. Nothing has regressed; still worth eventually wiring a credentialed E2E job into CI.

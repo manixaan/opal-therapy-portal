@@ -1,56 +1,33 @@
 # Opa Mobile Companion
 
-- Tracker stage: idea
-- Tracker environment: none
-- Evidence label: **proven**
-- Addressed since the last audit (2026-12-23): no
-- Created (any code exists): yes
+Tracker stage: idea · Tracker environment: none
+Evidence label: **proven**
+Addressed since the last real audit (2026-12-24): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
+Created (any located code at all): yes
 
 ## Located files
+- `backend/mobile-routes.js` — thin, user-scoped mobile API (today view, calendar, appointments, voice-note CRUD, push devices). Header documents the self-scoped model; `requireAuth` at the router level.
+- `backend/mobile-calendar.js`, `backend/mobile-event-edit.js`, `backend/mobile-notes-owing.js` — Calendar View support.
+- `backend/case-note-routes.js` — AI case-noting: dictation → `backend/clinical-note-provider.js` → `backend/ai/ai-gateway.js` (confirmed sole caller, re-checked tonight). `requireAuth, requireRole('owner')` on the admin case-note-review routes.
+- No frontend tab in `mockup_v3.html` — this is a separate native mobile app, not a portal tab, so the "browser/E2E covers the tab" clause of `proven` doesn't apply the same way here (established convention, carried forward from prior nights).
 
-- `backend/mobile-routes.js` — mounted `/api/mobile`, self-scoped by design per its own header
-  comment (every endpoint scoped to the caller's own `user_id`/`therapist_profile_id`), with
-  `router.use('/api/mobile', requireAuth)` at the router level.
-- `backend/case-note-routes.js` — `/api/mobile/case-note-drafts`, `/api/mobile/ai/case-note`; adds
-  `requireAuth` + `requireRole('owner')` on the admin case-note-review routes.
-- `backend/clinical-note-provider.js` — the AI case-noting path.
+## Guard check
+Pass. Self-scoped by design (headers document every query filtered to the caller's own `user_id`/owned event); admin case-note-review additionally `requireRole('owner')`.
 
-## AI boundary
+## Tests and results (re-run fresh tonight)
+- `npx jest tests/mobile-routes.test.js tests/mobile-calendar.test.js tests/mobile-event-edit.test.js tests/mobile-move.test.js tests/case-note-routes.test.js` → **5 suites, 173 passed**
+- `npx jest --config jest.integration.config.js tests/integration/mobile-crm.itest.js tests/integration/mobile-event-edit.itest.js tests/integration/mobile-move.itest.js tests/integration/case-note-approval-edit.itest.js tests/integration/case-note-client-link.itest.js tests/integration/case-note-deidentification.itest.js tests/integration/case-note-workspace.itest.js --runInBand` → **7 suites, 34 passed**
+- AI-gateway boundary re-confirmed: no direct vendor-SDK import found in any located file.
 
-`mobile-routes.js` explicitly states it never calls any AI provider directly. Case-noting AI goes
-through `backend/clinical-note-provider.js` → `backend/ai/ai-gateway.js` only — re-confirmed tonight
-(`tests/ai-gateway-boundary.test.js` + `tests/ai-single-gateway-guards.test.js`, 30/30 pass), no
-direct SDK import. `clinical_note_generation` is a registered `ai-policy.js` feature (classification
-CLINICAL, de-identification required). Audit metadata is ids-only — no transcript content is logged.
-
-## Tests and results (re-run fresh tonight, 2026-12-24)
-
-- Unit: `tests/mobile-routes.test.js`, `case-note-routes.test.js`, `mobile-calendar.test.js`,
-  `mobile-event-edit.test.js`, `mobile-move.test.js` → **173/173 pass**.
-- Integration (run individually — running 3+ together trips a per-IP login rate limiter, a
-  test-harness artifact, not a defect): `mobile-crm.itest.js` (11), `mobile-event-edit.itest.js` (6),
-  `mobile-move.itest.js` (4), `case-note-approval-edit.itest.js` (4), `case-note-client-link.itest.js`
-  (4), `case-note-deidentification.itest.js` (2), `case-note-workspace.itest.js` (3) — **all pass**
-  (34/34).
-
-## Open tasks from the tracker
-
-"Case Noting" — a manual device-pilot test checklist (dictation accuracy, AI summary quality,
-sign-off), all `todo` but not coding work. "Calendar View" — empty placeholder task.
+## Open tracker tasks
+- Case Noting — todo (a manual device-pilot checklist, not coding work)
+- Calendar View — todo (empty placeholder)
 
 ## Commits in the window
+None since the real last audit (2026-12-24); none since 2026-12-17.
 
-Window is since the real last audit, 2026-12-23. **Zero** commits touch `mobile-routes.js`,
-`case-note-routes.js`, or `clinical-note-provider.js` since 2026-12-17.
-
-## Disagreement
-
-No — confirms the tracker's prior "proven" claim again. This is a separate mobile app, not a portal
-tab, so the "browser/E2E covers the tab" clause of the `proven` definition doesn't apply the same way;
-the only remaining step is the tracker's own manual device walkthrough.
+## Disagreement with tracker
+None. This confirms the established "proven" classification again — the remaining step is the tracker's own manual walkthrough on the physical Opa Mobile test device, not a code gap.
 
 ## Note for whoever runs the integration suite
-
-The mobile/case-note integration test files share a process-wide per-IP login rate limiter
-(`auth.js`, 10 attempts/15 min). Running several of them back-to-back in one `--runInBand` invocation
-can produce spurious 401s — not a real regression.
+The mobile/case-note integration test files share a process-wide per-IP login rate limiter (10 attempts/15 min in `auth.js`). Running several back-to-back in one `--runInBand` invocation can produce spurious 401s — not a real regression.

@@ -1,55 +1,47 @@
 /opal-critical
 
 ## Idea
-
 Employee Personal Page (My Profile Tab)
 
 ## Why
-
 (not yet written in the tracker)
 
 ## Who uses it
-
 (not yet written in the tracker)
 
 ## What they see
-
 (not yet written in the tracker)
 
 ## What should happen
-
 (not yet written in the tracker)
 
 ## Outcome
-
 (not yet written in the tracker)
 
 ## Decisions
-
 (none recorded)
 
 ## Where it lives today
-
-`backend/profile-routes.js` (leave, CPD, documents, credentials), Profile tab at
-`frontend/current/mockup_v3.html:4701`. Guard logic is correct but inline rather than going through
-`permissions.js`.
+`backend/profile-routes.js` (leave, CPD, PD documents, credentials, work-schedule),
+reached from the My Profile tab in `frontend/current/mockup_v3.html:4701-4977`.
+Every route is `requireAuth`; leave/CPD approval uses an inline `canApprove`
+helper instead of the house `requirePermission` pattern.
 
 ## Start here
-
-1. Open `backend/profile-routes.js` and find the leave approve/reject, CPD approve/reject, and
-   `credentials/:id/verify` routes.
-2. Write a test (follow the `supertest`-against-mounted-router pattern used in
-   `tests/credential-surface-guards.test.js`) that asserts a non-owner gets 403 and an owner gets 200
-   on each of those routes — per `.claude/rules/tests.md`, "an endpoint test that never checks the 403
-   path is half a test," and right now none of these routes have that check at all.
-3. While there, consider moving the inline `canApprove(user)` check onto `permissions.js`'s
-   `requirePermission` pattern, matching the rest of the backend's convention — optional, but it's the
-   house style.
+Two independent gaps, both CRITICAL (employment/credential data):
+1. Add a test in `backend/tests/` (or a new integration test alongside
+   `backend/tests/integration/documents.itest.js`) that calls
+   `/api/profile/leave/:id/approve` and `/api/profile/cpd/:id/approve` as a
+   non-owner (expect 403) and as owner (expect success) — exactly what the
+   tracker's own next_action asks for.
+2. Confirm whether `backend/tests/integration/readonly-and-hardening.itest.js`'s
+   `D-6/D-7` failure (storage-write-failure returns 201 instead of ≥500) is a
+   real defect or a root-sandbox artifact, by running it in real CI (non-root).
+   Do not "fix" it by changing the test's expectation without that confirmation.
 
 ## Done means
-
-A new or extended test file proves non-owner is refused and owner is let through on leave/CPD/credential
-approval routes, and it passes. Evidence label moves to `proven` once combined with the tracker's own
-browser walkthrough task.
+A new passing test proving the leave/CPD/credential approval boundary (owner
+through, non-owner refused), and a confirmed verdict on the `D-6/D-7` failure
+from a non-root environment. Evidence label moves from `broken` toward `proven`.
 
 Tracker: 83bb9988-52ba-4f8c-85ba-7b65aca189b2

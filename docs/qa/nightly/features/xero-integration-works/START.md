@@ -1,53 +1,45 @@
 /opal-critical
 
 ## Idea
-
 Xero Integration Works
 
 ## Why
-
 (not yet written in the tracker)
 
 ## Who uses it
-
 (not yet written in the tracker)
 
 ## What they see
-
 (not yet written in the tracker)
 
 ## What should happen
-
 (not yet written in the tracker)
 
 ## Outcome
-
 (not yet written in the tracker)
 
 ## Decisions
-
 (none recorded)
 
 ## Where it lives today
-
-`backend/accounting-routes.js` + `backend/accounting-db.js` (Financial Dashboard, owner-only),
-`backend/xero-payroll-*.js` + `backend/onboarding-payroll-routes.js` (Payroll Automation, gated behind
-the delegated `onboarding.payroll` permission). Both guarded, both unit-tested green.
+`backend/accounting-routes.js` + `backend/finance-routes.js` + the `xero-*.js`
+service layer. Full OAuth connect/refresh/disconnect, reconciliation, contact
+mapping, payroll mapping/sync, all owner-gated, all unit/integration tested
+against mocked Xero calls. Zero evidence of a live Xero connection ever
+exercised in a browser.
 
 ## Start here
-
-1. Connect a Xero **sandbox** organisation as the owner role and confirm the Finance tab renders real
-   figures (income, expenses, outstanding/late invoices, tax) rather than placeholder data.
-2. Separately, run one real payroll push to the same sandbox org end to end and confirm the figures
-   land correctly inside Xero.
-3. `tests/integration/onboarding-payroll-xero.itest.js` ran clean alone tonight (8/8) — earlier nights'
-   deadlock/truncate races came from a concurrent nightly-audit process sharing the same `DB_NAME`, not
-   a real failure. Keep running it alone.
-4. Log both walkthroughs in `docs/qa/BROWSER_QA_RESULTS.md`.
+This is CRITICAL (accounting/Xero, real money). The code is complete and
+tested against mocks — do not add more mocked coverage. The actual next step
+is exactly what the tracker's next_action says: connect a real Xero sandbox
+org as owner, confirm the Finance tab renders real figures, and test one real
+payroll push, then log the result in `docs/qa/BROWSER_QA_RESULTS.md`. Do not
+attempt to connect Xero yourself without the user's explicit sign-off — this
+is an external-system action, not a normal code change.
 
 ## Done means
-
-A `docs/qa/BROWSER_QA_RESULTS.md` entry proving a real Xero connection renders correct dashboard
-figures and a real payroll push succeeds. Evidence label moves to `proven`.
+A logged real Xero sandbox connection and one logged payroll push, with
+`tests/xero-payroll-sync.test.js` and `tests/integration/accounting-routes.itest.js`
+still green. Evidence label moves from `built-untested` to `proven`.
 
 Tracker: 3d5da727-ee76-4195-8954-2a6486844d77
