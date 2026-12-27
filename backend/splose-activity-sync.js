@@ -118,7 +118,8 @@ async function earlyInterventionFor(db, { userId, patientId, start, meta }) {
 function isAppointmentCopy(rec) { return !!(rec && rec.id && rec.as === COPY_AS); }
 
 /**
- * Which of these Splose appointment ids are the portal's own copies. Old
+ * Which of these Splose appointment ids are the portal's own copies, or the
+ * extra one of a booking sent twice: neither is ever a new booking here. Old
  * support-activity ids never count: they are a different number series.
  */
 async function copyAppointmentIds(q, ids) {
@@ -130,7 +131,9 @@ async function copyAppointmentIds(q, ids) {
        CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(e.custom_metadata->'sploseActivities') = 'object'
                                           THEN e.custom_metadata->'sploseActivities' ELSE '{}'::jsonb END) a
       WHERE e.custom_metadata ? 'sploseActivities'
-        AND a.value->>'as' = 'appointment' AND a.value->>'id' = ANY($1::text[])`, [ids.map(String)]);
+        AND a.value->>'as' = 'appointment' AND a.value->>'id' = ANY($1::text[])
+     UNION SELECT splose_appointment_id FROM splose_change_alerts
+      WHERE kind = 'created' AND fingerprint = 'duplicate' AND splose_appointment_id = ANY($1::text[])`, [ids.map(String)]);
   return new Set(((r && r.rows) || []).map(x => x.copy_id).filter(Boolean).map(String));
 }
 

@@ -58,6 +58,7 @@ function createFakeSplose() {
       if (key === 'GET /appointments') return list(state.appointments);
       if (key === 'GET /cases') return list([{ id: 300, patientId: 41, status: 'Active' }]);
       if (key === 'GET /locations') return list([{ id: 9456, title: 'Synthetic Clinic' }]);
+      if (key === 'GET /services') return list([{ id: 5, title: 'Therapy Session', for: 'appointment' }, { id: 5001, title: 'Functional Capacity Assessment', for: 'appointment' }]);
       if (key === 'GET /cancellation-reasons') return list([{ id: 66, reason: 'Other' }]);
       return out ? send(200, out) : send(404, { message: 'not found' });
     });

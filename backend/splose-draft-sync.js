@@ -60,6 +60,11 @@ function withoutBookkeeping(payload) {
   return rest;
 }
 
+/** Was this create sent with no clear answer, so Splose may hold it already? */
+function maybeInSplose(row) {
+  return !!row && row.action === 'create' && (((row.payload || {})._sends) || []).length > 0;
+}
+
 /** What a row becomes once the change made while it was being sent is folded in. */
 function foldLater(row) {
   const { _later, ...payload } = row.payload || {};
@@ -266,6 +271,15 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload: 
       [existing.id, JSON.stringify(later), JSON.stringify(was)]);
     return r.rows[0] || enqueueChange(db, { userId, createdBy, eventId, action, payload });
   }
+  if (!existing && action === 'create') {
+    // The last one for this booking was dropped by a person after an unclear
+    // answer: Splose may still hold it, so this one looks there before sending.
+    const { rows: [last] } = await db.pool.query(
+      `SELECT status, payload FROM splose_sync_queue
+        WHERE event_id = $1 AND COALESCE(payload->>'target', '') = $2 AND ($2 <> 'activity' OR payload->>'patientId' = $3)
+        ORDER BY created_at DESC, updated_at DESC LIMIT 1`, [eventId, isActivity ? 'activity' : '', String(payload.patientId)]);
+    if (last && last.status === 'discarded' && ((last.payload || {})._sends || []).length) payload._sends = last.payload._sends;
+  }
   const merged = coalesceChange(existing, { action, payload });
   if (merged === 'discard') {
     if (existing) {
@@ -414,6 +428,27 @@ function createPublisher(deps) {
     }
   }
 
+  function unsure(msg) { const e = new Error(msg); e.code = 'SPLOSE_UNSURE'; throw e; }
+
+  /** The copy an earlier, unanswered send left in Splose, or null. Two alike, or a partial read → a person decides. */
+  async function findCopy(row, practitionerId, sends) {
+    if (typeof sploseApi.getAppointments !== 'function') return null;
+    const ms = sends.map(x => new Date(x.start).getTime());
+    const day = (t) => new Date(t).toISOString().slice(0, 10);
+    const all = await sploseApi.getAppointments(day(Math.min(...ms) - 86400000), day(Math.max(...ms) + 86400000), null, { fresh: true });
+    if (!all || all._fetchComplete === false) unsure('Splose could not be read in full, so nothing was sent. Try again');
+    const like = all.filter(a => a && !isCancelledAppointment(a) && String(a.practitionerId) === String(practitionerId)
+      && (a.patients || []).some(x => String(x.patientId) === String(row.payload.patientId))
+      && sends.some(x => String(x.serviceId) === String(a.serviceId) && a.start && a.end && minutesApart(a.start, x.start) < 1 && minutesApart(a.end, x.end) < 1));
+    if (!like.length) return null;
+    const ids = like.map(a => String(a.id));
+    const { rows } = await db.pool.query(`SELECT splose_id FROM events WHERE splose_id = ANY($1::text[])`, [ids]);
+    const known = new Set([...rows.map(r => String(r.splose_id)), ...await require('./splose-activity-sync').copyAppointmentIds(db.pool, ids)]);
+    const free = like.filter(a => !known.has(String(a.id)));
+    if (free.length > 1) unsure('Splose may already have this work, so nothing was sent. Check Splose, then discard this change');
+    return free[0] || null;
+  }
+
   /**
    * A report's or non-face-to-face block's copy in Splose — an appointment, a
    * RECORD, never billed from there (splose-activity-sync.js). Idempotent: a
@@ -438,8 +473,12 @@ function createPublisher(deps) {
     const { rows: [ev] } = await db.pool.query(`SELECT custom_metadata FROM events WHERE id = $1`, [row.event_id]);
     const meta = (ev && ev.custom_metadata) || {};
     const held = (meta.sploseActivities || {})[String(p.patientId)] || null;
-    const copyId = p.sploseAppointmentId || (A.isAppointmentCopy(held) ? String(held.id) : null);
+    let copyId = p.sploseAppointmentId || (A.isAppointmentCopy(held) ? String(held.id) : null);
 
+    const practitionerId = p.practitionerId || await practitionerFor(row.user_id);
+    if (row.action === 'cancel' && !copyId && (p._sends || []).length) {
+      copyId = ((await findCopy(row, practitionerId, p._sends)) || {}).id || null;   // sent once, never confirmed
+    }
     if (row.action === 'cancel') {
       if (!copyId || (await readLive(copyId)).gone) return { sploseId: copyId, activity: true, removed: true, alreadyGone: true };
       try {
@@ -471,27 +510,17 @@ function createPublisher(deps) {
       const e = new Error('Choose a Splose service for this work' + (ei === null ? ' (no date of birth on file to tell standard from early intervention)' : ''));
       e.code = 'SERVICE_MISSING'; throw e;
     }
-    const practitionerId = p.practitionerId || await practitionerFor(row.user_id);
     if (!practitionerId) { const e = new Error('This therapist is not linked to a Splose practitioner'); e.code = 'PRACTITIONER_MISSING'; throw e; }
-    if (row._triedBefore && typeof sploseApi.getAppointments === 'function') {
-      const day = (ms) => new Date(new Date(p.start).getTime() + ms).toISOString().slice(0, 10);
-      const all = await sploseApi.getAppointments(day(-86400000), day(86400000), null, { fresh: true });
-      const same = (all || []).filter(a => a && !isCancelledAppointment(a) && String(a.serviceId) === String(serviceId)
-        && String(a.practitionerId) === String(practitionerId)
-        && (a.patients || []).some(x => String(x.patientId) === String(p.patientId))
-        && a.start && a.end && minutesApart(a.start, p.start) < 1 && minutesApart(a.end, p.end) < 1);
-      if (same.length === 1) {
-        const id = String(same[0].id);
-        const owned = await db.pool.query(`SELECT 1 FROM events WHERE splose_id = $1 LIMIT 1`, [id]);
-        if (!owned.rows.length && !(await A.copyAppointmentIds(db.pool, [id])).size) {
-          return { sploseId: id, activity: true, adopted: true, as: A.COPY_AS };
-        }
-      }
+    const sends = (p._sends || []).length ? p._sends : row._triedBefore ? [{ start: p.start, end: p.end, serviceId }] : [];
+    const sent = sends.length ? await findCopy(row, practitionerId, sends) : null;
+    if (sent) {
+      if (minutesApart(sent.start, p.start) >= 1 || minutesApart(sent.end, p.end) >= 1) await sploseApi.updateAppointment(String(sent.id), { start: p.start, end: p.end });
+      return { sploseId: String(sent.id), activity: true, adopted: true, as: A.COPY_AS };
     }
     const locationId = p.locationId || await defaultLocationId();
     if (!locationId) { const e = new Error('Choose a Splose location for this work'); e.code = 'LOCATION_MISSING'; throw e; }
     const caseId = p.caseId || await activeCaseFor(p.patientId);
-    const a = await sploseApi.createAppointment({
+    const a = await sendCreate(row, {
       start: p.start, end: p.end, serviceId, locationId, practitionerId, patientId: p.patientId, caseId,
       note: p.note || 'Record only — invoiced from the Opal portal',
     });
@@ -518,7 +547,6 @@ function createPublisher(deps) {
     const sends = (p._sends || []).length ? p._sends
       : row._triedBefore && row.action === 'create' ? [{ start: p.start, end: p.end, serviceId: p.serviceId, at: null }] : [];
     if (!sends.length || typeof sploseApi.getAppointments !== 'function') return null;
-    const unsure = (msg) => { const e = new Error(msg); e.code = 'SPLOSE_UNSURE'; throw e; };
     const ms = sends.map(x => new Date(x.start).getTime());
     const day = (t) => new Date(t).toISOString().slice(0, 10);
     const all = await sploseApi.getAppointments(day(Math.min(...ms) - 86400000), day(Math.max(...ms) + 86400000), null, { fresh: true });
@@ -656,12 +684,29 @@ function createPublisher(deps) {
     throw new Error('Gave up after retries');
   }
 
-  function linkCreated(q, row, sploseId) {
-    return q.query(
+  /**
+   * Give the booking its Splose number. If another send got there first the
+   * client is in Splose twice (it takes no key that would refuse the second):
+   * say so, naming the extra one. It is not cancelled from here — Splose may
+   * message the client — and an open alert keeps it from being imported as a
+   * second session (copyAppointmentIds).
+   */
+  async function linkCreated(q, row, sploseId) {
+    const r = await q.query(
       `UPDATE events SET splose_id = $2, client_id = COALESCE(client_id, $3), last_synced_to_splose = NOW(), updated_at = NOW()
         WHERE id = $1 AND (splose_id IS NULL OR splose_id = $2)`,
       [row.event_id, sploseId, row.payload.patientId ? String(row.payload.patientId) : null]
     );
+    if (!r || r.rowCount !== 0) return;
+    await q.query(
+      `INSERT INTO splose_change_alerts (user_id, event_id, splose_appointment_id, kind, fingerprint, details)
+       SELECT $2, e.id, $3, 'created', 'duplicate', jsonb_build_object('duplicateOf', e.splose_id, 'title', e.title,
+              'start', $4::text, 'end', $5::text, 'patientId', $6::text)
+         FROM events e WHERE e.id = $1 AND e.splose_id IS NOT NULL
+       ON CONFLICT (splose_appointment_id, kind, fingerprint) DO NOTHING`,
+      [row.event_id, row.user_id, sploseId, row.payload.start || null, row.payload.end || null, row.payload.patientId ? String(row.payload.patientId) : null]);
+    try { if (io) io.to(`user:${row.user_id}`).emit('sploseExternalChange', { count: 1 }); } catch (_) { /* best effort */ }
+    log(`Splose publish: row ${row.id} is in Splose twice — reported`);
   }
 
   /**
@@ -1106,7 +1151,7 @@ function createAutoSync(deps) {
 }
 
 module.exports = {
-  coalesceChange,
+  coalesceChange, maybeInSplose,
   autoPublishable,
   createAutoSync,
   AUTO_SYNC_DELAY_MS,

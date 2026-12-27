@@ -513,6 +513,15 @@ function createBackfill(deps) {
       [userId, iso(appt.start)]);
     const [item] = planFromSplose({ appointments: [appt], locals, heldIds: new Set() });
     if (!item || item.action === 'review') return { outcome: 'ask' };
+    if (item.action !== 'link') {
+      // This client is already booked here at this very time under another Splose
+      // number: more likely booked twice than two sessions. A person decides, or it would be billed twice.
+      const { rows } = await db.pool.query(
+        `SELECT 1 FROM events WHERE user_id = $1 AND client_id = ANY($2::text[]) AND splose_id IS NOT NULL AND is_deleted IS NOT TRUE
+            AND LOWER(COALESCE(status, '')) <> 'cancelled' AND start_time = ($3::timestamptz AT TIME ZONE 'UTC') LIMIT 1`,
+        [userId, (appt.patients || []).map(p => String(p.patientId)), iso(appt.start)]);
+      if (rows.length) return { outcome: 'ask' };
+    }
     if (item.action === 'link') {
       const r = await db.pool.query(
         `UPDATE events SET splose_id = $2, last_synced_to_splose = NOW(), updated_at = NOW()

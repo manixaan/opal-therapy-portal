@@ -176,6 +176,7 @@ function rowView(r) {
     ? r.event_meta.sploseActivities[String(p.patientId)] || null : null;
   return {
     id: r.id, eventId: r.event_id, action: r.action, status: r.status, error: r.error || null,
+    maybeInSplose: draftSync.maybeInSplose(r),   // sent once, answer lost
     byHand: require('./splose-activity-sync').isByHand(r),
     held: require('./splose-activity-sync').isHeld(r, flags.isSploseCopySendEnabled()),
     attempts: r.attempts, createdAt: r.created_at, updatedAt: r.updated_at,
@@ -210,15 +211,17 @@ router.get('/api/splose-sync/pending', safe(async (req, res) => {
   res.json({ userId, count: rows.filter(r => r.status !== 'publishing').length, changes });
 }));
 
+const MAYBE_IN_SPLOSE = 'This may already be in Splose: it was sent once and the answer was lost. Check Splose, and remove it there if it should not stand.';
+
 router.delete('/api/splose-sync/pending/:id', safe(async (req, res) => {
   const userId = targetUserId(req);
   const r = await db.pool.query(
     `UPDATE splose_sync_queue SET status = 'discarded', updated_at = NOW()
-      WHERE id = $1 AND user_id = $2 AND status IN ('pending', 'failed') RETURNING id`,
+      WHERE id = $1 AND user_id = $2 AND status IN ('pending', 'failed') RETURNING id, action, payload`,
     [req.params.id, userId]
   );
   if (!r.rows.length) return res.status(404).json({ error: 'No such pending change' });
-  res.json({ ok: true, discarded: r.rows[0].id });
+  res.json({ ok: true, discarded: r.rows[0].id, warning: draftSync.maybeInSplose(r.rows[0]) ? MAYBE_IN_SPLOSE : undefined });
 }));
 
 // A published support activity was moved or removed in the portal; Splose's
@@ -325,6 +328,9 @@ router.post('/api/splose-sync/alerts/:id/ack', safe(async (req, res) => {
   );
   const alert = found.rows[0];
   if (!alert) return res.status(404).json({ error: 'No such open alert' });
+  if (alert.details && alert.details.duplicateOf && verdict === 'valid') {
+    return res.status(409).json({ error: 'This is a second copy of a booking already in the portal. Cancel it in Splose instead.', code: 'duplicate' });
+  }
   // Splose → portal switched off for this calendar: a "booked in Splose"
   // alert can no longer bring the appointment in.
   if (alert.kind === 'created' && verdict === 'valid' && alert.user_id) {
@@ -561,7 +567,7 @@ router.post('/api/splose-sync/pending/:id/ignore', safe(async (req, res) => {
   const row = await loadLiveCreate(req.params.id, userId);
   const no = ignoreRefusal(row) || await ignoreRow(req, row);
   if (no) return res.status(no.status).json(no);
-  res.json({ ok: true, queueId: row.id, eventId: row.event_id });
+  res.json({ ok: true, queueId: row.id, eventId: row.event_id, warning: draftSync.maybeInSplose(row) ? MAYBE_IN_SPLOSE : undefined });
 }));
 
 router.post('/api/splose-sync/ignore', safe(async (req, res) => {
