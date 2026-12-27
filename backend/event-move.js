@@ -72,7 +72,7 @@ async function queueSplose(deps, { dbId, actorId, prefs, title }) {
   try {
     const link = await deps.db.pool.query(
       `SELECT e.splose_id, e.start_time, e.end_time, e.user_id,
-              (SELECT COUNT(*) FROM splose_sync_queue q WHERE q.event_id = e.id AND q.status IN ('pending','failed')
+              (SELECT COUNT(*) FROM splose_sync_queue q WHERE q.event_id = e.id AND q.status IN ('pending','publishing','failed')
                 AND COALESCE(q.payload->>'target', '') <> 'activity') AS live
          FROM events e WHERE e.id = $1`, [dbId]);
     const l = link.rows[0];

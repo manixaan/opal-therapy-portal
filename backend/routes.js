@@ -3217,7 +3217,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
         && require('./sync-preferences').allowsLinked(delPrefs, 'portal_to_splose', { manual: true })) {
       try {
         const live = await db.pool.query(
-          `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','failed')
+          `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','publishing','failed')
              AND COALESCE(payload->>'target', '') <> 'activity' LIMIT 1`, [dbId]);
         if (sploseLinkedId || live.rows.length) {
           const qrow = await draftSync.enqueueChange(db, {

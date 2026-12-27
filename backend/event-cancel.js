@@ -147,7 +147,7 @@ async function cancelEvent({ ev, actorId, body = {}, now = new Date(), ip = null
   if (d.flags.isSploseDraftSyncEnabled() && d.prefs.allowsLinked(prefs, 'portal_to_splose', { manual: true })) {
     try {
       const live = await d.db.pool.query(
-        `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','failed') LIMIT 1`, [ev.id]);
+        `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','publishing','failed') LIMIT 1`, [ev.id]);
       if (ev.splose_id || live.rows.length) {
         const qrow = await d.draftSync.enqueueChange(d.db, {
           userId: ev.user_id, createdBy: actorId, eventId: ev.id, action: 'cancel',
@@ -156,7 +156,8 @@ async function cancelEvent({ ev, actorId, body = {}, now = new Date(), ip = null
                      start: new Date(ev.start_time).toISOString(), end: new Date(ev.end_time).toISOString() },
         });
         // A create that never reached Splose is discarded, not queued: nothing to cancel there.
-        sploseQueued = !!(qrow && ev.splose_id);
+        // One that may have reached it (still being sent, or its answer lost) is queued.
+        sploseQueued = !!qrow;
         if (qrow) d.notifyQueued(ev.user_id);
       }
     } catch (qErr) { console.warn('⚠️  Splose queue (session cancel) failed (non-fatal):', qErr.message); }
@@ -197,7 +198,12 @@ async function reinstateEvent({ ev, actorId, ip = null }, d = deps()) {
     return { status: 409, body: { error: 'The cancellation is being sent to Splose right now. Try again in a moment.', code: 'publishing' } };
   }
   if (live[0] && live[0].action === 'cancel') {
-    await d.db.pool.query(`DELETE FROM splose_sync_queue WHERE id = $1 AND status IN ('pending','failed')`, [live[0].id]);
+    // A booking whose own create was never confirmed goes back to being that
+    // create: sending it looks in Splose first.
+    const back = ev.splose_id ? { rowCount: 0 } : await d.db.pool.query(
+      `UPDATE splose_sync_queue SET action = 'create', updated_at = NOW()
+        WHERE id = $1 AND status IN ('pending','failed') AND jsonb_array_length(COALESCE(payload->'_sends', '[]'::jsonb)) > 0`, [live[0].id]);
+    if (!back.rowCount) await d.db.pool.query(`DELETE FROM splose_sync_queue WHERE id = $1 AND status IN ('pending','failed')`, [live[0].id]);
     splose = 'cancel_dropped';
   } else if (was.sploseQueued && ev.splose_id && !live[0]) {
     // The Splose appointment is cancelled there for good: queue a new one.

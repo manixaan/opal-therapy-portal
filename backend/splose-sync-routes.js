@@ -112,6 +112,7 @@ function publisher() {
         if (token) await outlookApi.deleteOutlookEvent(token, outlookId);
       },
       gapMs: process.env.NODE_ENV === 'test' ? 0 : draftSync.DEFAULT_GAP_MS,
+      onRequeued: (userId) => notifyQueued(userId),
       log: (m) => console.log('📤 ' + m),
     });
   }
