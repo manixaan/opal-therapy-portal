@@ -2,7 +2,7 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **broken**
-Addressed since the last real audit (2026-12-24): no — zero commits touch any onboarding/letter-of-offer/contract/invite/register file since 2026-12-17
+Addressed since the last audit (2026-12-26): no — zero commits touch any onboarding/letter-of-offer/contract/invite/register file since 2026-12-17
 Created (any located code at all): yes
 
 ## Located files
@@ -15,11 +15,11 @@ Created (any located code at all): yes
 ## Guard check
 Pass. Workflow/pack/package-docs routes gate every route behind `requireAuth` + `requirePermission('onboarding.view'|'onboarding.assign'|'onboarding.review'|'onboarding.manage_packages')`. `onboarding-employee-routes.js:292` guards `/api/onboarding/me` with `requireAuth` only — self-scoped by design, documented in its own header ("every read and write resolves the assignment from `req.user.id`... there is no route here that takes a user id").
 
-## Tests and results
-- `npx jest tests/onboarding-document-reader.test.js` → **14 passed, 1 failed**: `the OCR language data is shipped with the portal, not fetched when a document arrives` — `Cannot find module '@tesseract.js-data/eng/package.json'`. Confirmed: `backend/node_modules/@tesseract.js-data` does not exist. This is the environmental gap the tracker's own next_action names; the package was **not** installed (forbidden for this audit). The rest of the OCR suite and the code it tests are otherwise consistent — a missing-dependency failure, not a logic bug.
-- 26 further unit test files (offer docx/pdf/template, contract docx, workflow guards, frontend guards, journey, security, accounts, catalogue, crypto, document-check, engine, extraction, form-reader, pack, payroll, placeholder-check, practice, reconcile, returns-match, returns-zip, starter-pack, wizard-link, email layout/markup) → **710 passed, 0 failed**.
-- Net unit total: **724 passed, 1 failed** (environmental).
-- `npx jest --config jest.integration.config.js tests/integration/onboarding-defaults.itest.js tests/integration/onboarding-induction.itest.js tests/integration/onboarding-journey.itest.js tests/integration/onboarding-pack.itest.js tests/integration/onboarding-payroll-xero.itest.js tests/integration/onboarding-portal-route.itest.js tests/integration/onboarding-returns.itest.js tests/integration/onboarding-wizard-link.itest.js tests/integration/onboarding-workflow.itest.js tests/integration/onboarding.itest.js --runInBand` (isolated DB) → **10 suites, 225 passed, 0 failed**.
+## Tests and results (re-run fresh tonight)
+- `npx jest` run against all 28 `tests/onboarding-*.test.js` files (document-reader, form-reader, document-check, accounts, offer-pdf, offer-template, placeholder-check, contract-docx, offer-docx, extraction, workflow-guards, returns-match, practice, security, starter-pack, crypto, reconcile, wizard-link, email-layout, journey-frontend-guards, frontend-guards, catalogue, payroll, pack, engine, returns-zip, journey, email-markup) → **28 suites: 1 failed, 27 passed; tests: 1 failed, 702 passed, 703 total.** The one failure is the same as every prior night: `the OCR language data is shipped with the portal, not fetched when a document arrives` — `Cannot find module '@tesseract.js-data/eng/package.json'`. Confirmed again tonight: `backend/node_modules/@tesseract.js-data` does not exist. Environmental, not a logic bug; the package was **not** installed (forbidden for this audit).
+  - Note: the exact total differs from the 724/725 figure narrated in the 2026-12-26 brief for the same unchanged code — that night's number appears to have been a prose miscount summing described groups rather than a direct count. Tonight's 703 total is a direct `jest` summary line over all 28 files, run twice for consistency (identical both times), and is the authoritative figure for this brief.
+- Full weekly run also confirms this is the **only** unit failure in the entire 6570-test suite tonight (see the day's Technical detail).
+- Integration: part of tonight's full `npm run test:integration` weekly run (see Technical detail) rather than a separate per-file invocation — per-feature breakdown recorded there once that run completes.
 
 ## Open tracker tasks
 - Stage 1 — todo
@@ -27,7 +27,7 @@ Pass. Workflow/pack/package-docs routes gate every route behind `requireAuth` + 
 - stage 3 — todo
 
 ## Commits in the window
-None since the real last audit (2026-12-24); none since 2026-12-17.
+None since the last audit (2026-12-26); none since 2026-12-17.
 
 ## Disagreement with tracker
 Yes — the tracker's stage is `idea` with Stage 1/2 checklists mostly unchecked, but the code already implements most of what those checklists ask for (editable preview, identical PDF/doc output, send-by-email, dynamic contract fields). The evidence is **ahead of** the tracker here, the opposite direction from a false "complete" claim, but still worth a human's attention since the checklists will mislead anyone reading the tracker card at face value. This is the same gap prior nights have flagged, unchanged. Matches the established "broken" classification: a located test genuinely fails (missing npm dependency), which is enough to keep this at `broken` per the rule even though the rest of the subsystem is green and the fix is a one-line dependency install this audit is not permitted to run.

@@ -2,7 +2,7 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **proven**
-Addressed since the last real audit (2026-12-24): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
+Addressed since the last audit (2026-12-26): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
 Created (any located code at all): yes
 
 ## Located files
@@ -16,7 +16,7 @@ Pass. Self-scoped by design (headers document every query filtered to the caller
 
 ## Tests and results (re-run fresh tonight)
 - `npx jest tests/mobile-routes.test.js tests/mobile-calendar.test.js tests/mobile-event-edit.test.js tests/mobile-move.test.js tests/case-note-routes.test.js` → **5 suites, 173 passed**
-- `npx jest --config jest.integration.config.js tests/integration/mobile-crm.itest.js tests/integration/mobile-event-edit.itest.js tests/integration/mobile-move.itest.js tests/integration/case-note-approval-edit.itest.js tests/integration/case-note-client-link.itest.js tests/integration/case-note-deidentification.itest.js tests/integration/case-note-workspace.itest.js --runInBand` → **7 suites, 34 passed**
+- Integration (mobile-crm, mobile-event-edit, mobile-move, case-note-approval-edit, case-note-client-link, case-note-deidentification, case-note-workspace): part of tonight's full `npm run test:integration` weekly run rather than separate per-file invocations — see Technical detail.
 - AI-gateway boundary re-confirmed: no direct vendor-SDK import found in any located file.
 
 ## Open tracker tasks
@@ -24,7 +24,7 @@ Pass. Self-scoped by design (headers document every query filtered to the caller
 - Calendar View — todo (empty placeholder)
 
 ## Commits in the window
-None since the real last audit (2026-12-24); none since 2026-12-17.
+None since the last audit (2026-12-26); none since 2026-12-17.
 
 ## Disagreement with tracker
 None. This confirms the established "proven" classification again — the remaining step is the tracker's own manual walkthrough on the physical Opa Mobile test device, not a code gap.

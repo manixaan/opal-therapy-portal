@@ -2,7 +2,7 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **proven**
-Addressed since the last real audit (2026-12-24): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17 (the heavy churn below all landed on or before 2026-12-17 and was already covered by prior audits)
+Addressed since the last audit (2026-12-26): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17 (the heavy churn below all landed on or before 2026-12-17 and was already covered by prior audits)
 Created (any located code at all): yes
 
 ## Located files
@@ -19,8 +19,7 @@ Pass. Admin/owner-only induction authoring and the AI assistant are `requireAuth
 
 ## Tests and results (re-run fresh tonight)
 - `npx jest tests/induction-registry.test.js tests/assign-learning-guards.test.js tests/learning-admin-routes.test.js tests/learning-content.test.js tests/learning-routes.test.js tests/walkthrough-content.test.js` → **6 suites, 251 passed**
-- `npx jest --config jest.integration.config.js tests/integration/learning-admin.itest.js --runInBand` → **32/32 passed**
-- `npx jest --config jest.integration.config.js tests/integration/tutorial-progress.itest.js --runInBand` → **19/19 passed**
+- Integration (`learning-admin.itest.js`, `tutorial-progress.itest.js`): part of tonight's full `npm run test:integration` weekly run rather than separate per-file invocations — see Technical detail.
 - AI-gateway boundary re-confirmed (`ai-gateway-boundary.test.js`/`ai-single-gateway-guards.test.js`): no direct vendor-SDK import.
 - `e2e/tests/tutorials.spec.js` confirmed present again; **still not executed** tonight (E2E is RELEASE-only per policy; it is also not wired into `.github/workflows/ci.yml`).
 
@@ -30,7 +29,7 @@ Pass. Admin/owner-only induction authoring and the AI assistant are `requireAuth
 - Splose Inductions — todo (empty placeholder)
 
 ## Commits in the window
-None since the real last audit (2026-12-24); none since 2026-12-17.
+None since the last audit (2026-12-26); none since 2026-12-17.
 
 ## Disagreement with tracker
 None. This confirms the established "proven" classification again. Open methodological note, carried forward unchanged from prior nights: the "proven" call rests on the E2E spec's existence and detailed real coverage, not on it actually having been executed — it has never run in CI and needs real credentials. Nothing has regressed; still worth eventually wiring a credentialed E2E job into CI.

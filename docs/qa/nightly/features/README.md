@@ -4,7 +4,7 @@ One folder per tracker idea, rewritten nightly. `STATUS.md` is the evidence;
 `START.md` is the starter prompt (replaced with a two-line confirmation once
 a feature reaches `proven`).
 
-| Folder | Tracker stage | Evidence label | Addressed since 2026-12-24 | START.md |
+| Folder | Tracker stage | Evidence label | Addressed since 2026-12-26 | START.md |
 |---|---|---|---|---|
 | [opa-mobile-companion](opa-mobile-companion/STATUS.md) | idea | **proven** | no | [start](opa-mobile-companion/START.md) |
 | [clinical-resources](clinical-resources/STATUS.md) | idea | tab-unproven | no | [start](clinical-resources/START.md) |
@@ -20,8 +20,10 @@ a feature reaches `proven`).
 | [automated-reminders](automated-reminders/STATUS.md) | idea | needs-refinement (bundled card, split by task) | no | [start](automated-reminders/START.md) |
 | [portal-onboarding-workflow](portal-onboarding-workflow/STATUS.md) | idea | **broken** | no | [start](portal-onboarding-workflow/START.md) |
 
-No label moved tonight (2026-12-26) from the last real audit (2026-12-24) —
-the whole `backend/`/`frontend/current/` tree has been unchanged since
-2026-12-17, the ninth consecutive audit to confirm this.
+No label moved tonight (2026-12-27) from the last audit (2026-12-26) — the
+whole `backend/`/`frontend/current/` tree has been unchanged since
+2026-12-17, the tenth consecutive audit to confirm this. Tonight was also
+the Sunday weekly deep run (full unit + integration suites) — see
+`../2026-12-27.md` §7 for the numbers.
 
-Last rewritten: 2026-12-26.
+Last rewritten: 2026-12-27.
