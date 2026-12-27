@@ -256,7 +256,7 @@
   <div class="info-box"  id="info-box"  role="status"></div>
   <div class="error-box" id="error-box" role="alert"></div>
 
-  <form id="login-form" novalidate>
+  <form id="login-form" method="post" novalidate>
     <div class="field">
       <label for="email">Email address</label>
       <input
@@ -281,7 +281,7 @@
       <a href="/forgot-password" class="forgot-link">Forgot password?</a>
     </div>
 
-    <button type="submit" class="btn-primary" id="login-btn">
+    <button type="submit" class="btn-primary" id="login-btn" disabled>
       <span class="btn-label">Sign in</span>
       <span class="spinner"></span>
     </button>
@@ -327,13 +327,28 @@
     }
   })();
 
+  // ── Where to go after sign-in ───────────────────────────────────────────────
+  // ?next= is attacker-controllable. Only an http(s) URL on this origin is
+  // accepted; anything else goes to '/'. The protocol check is not redundant:
+  // blob: URLs report the origin that is embedded in them. Return the full
+  // resolved href, never just the path: '/.//host' resolves to this origin with
+  // the path '//host', which would leave the site if navigated to on its own.
+  function safeNext() {
+    try {
+      const next = new URLSearchParams(window.location.search).get('next');
+      const url  = new URL(next || '/', window.location.origin);
+      const http = url.protocol === 'https:' || url.protocol === 'http:';
+      if (http && url.origin === window.location.origin) return url.href;
+    } catch (_) { /* unparseable — fall through */ }
+    return '/';
+  }
+
   // ── If already authenticated, skip the login screen ────────────────────────
   (async function checkExistingSession() {
     try {
       const r = await fetch('/api/auth/me', { credentials: 'include' });
       if (r.ok) {
-        const redirect = new URLSearchParams(window.location.search).get('next') || '/';
-        window.location.replace(redirect);
+        window.location.replace(safeNext());
       }
     } catch (_) {}
   })();
@@ -374,8 +389,7 @@
           return;
         }
         // Successful login — redirect to main app
-        const redirect = new URLSearchParams(window.location.search).get('next') || '/';
-        window.location.replace(redirect);
+        window.location.replace(safeNext());
         return;
       }
 
@@ -412,6 +426,9 @@
       btn.disabled = false;
     }
   });
+  // The button ships disabled (and the form as method="post") so that a submit
+  // made before this script has run cannot put a password in the URL.
+  document.getElementById('login-btn').disabled = false;
 
   function showError(msg) {
     const box = document.getElementById('error-box');
