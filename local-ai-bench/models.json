@@ -1,8 +1,10 @@
 {
-  "_readme": "Nothing here is approved or downloaded. After approving a model, pull it by hand, copy the full 64-character digest from GET /api/tags, and set approved to true. The bench refuses to run otherwise.",
+  "_readme": "Nothing here is approved or downloaded. After approving a model, pull it by hand, copy the full 64-character digest from GET /api/tags, and set approved to true. The bench and the offline helper refuse to run otherwise.",
   "candidates": [
-    { "tag": "gemma4:12b-it-q4_K_M", "role": "case notes and documents", "approved": false, "digest": null },
-    { "tag": "gemma4:e4b-it-qat", "role": "rephrasing; fallback when 12B is too heavy", "approved": false, "digest": null },
-    { "tag": "qwen3.5:9b-q4_K_M", "role": "challenger for case notes", "approved": false, "digest": null }
+    { "tag": "gemma4:e4b-it-qat", "role": "first choice for offline Opa", "approved": false, "digest": null },
+    { "tag": "qwen3.5:4b-q4_K_M", "role": "lighter fallback if the first choice slows the Mac", "approved": false, "digest": null },
+    { "tag": "granite4.1:8b", "role": "challenger", "approved": false, "digest": null },
+    { "tag": "gemma4:12b-it-q4_K_M", "role": "quality ceiling, for comparison only; too heavy for everyday use", "approved": false, "digest": null },
+    { "tag": "qwen3.5:9b-q4_K_M", "role": "comparison only", "approved": false, "digest": null }
   ]
 }

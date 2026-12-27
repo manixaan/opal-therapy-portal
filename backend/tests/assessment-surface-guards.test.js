@@ -693,7 +693,9 @@ describe('changed assets are cache-busted', () => {
       // SSE deltas rendered incrementally, with the JSON route kept as the
       // fallback. Stale JS here would post to the old route and lose the
       // streamed UX the new backend exists for.
-      ['opa.js', 2],
+      // js 3 / css 2: when the portal gives no answer, Opa offers the
+      // offline helper on this Mac. A stale copy would offer nothing.
+      ['opa.js', 3], ['opa.css', 2],
       // js 5: two-step editor panel, contents-mirroring outline with
       // drag-to-reorder, multi-article A4 pagination fix. css 5: the
       // stepper and outline styles.

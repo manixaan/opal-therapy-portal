@@ -3,8 +3,8 @@
 Runs three jobs (rephrasing, case notes, a short progress report) against a model on this
 computer, using invented text only. Reports and case notes are also saved as Word and PDF.
 
-It is separate from the portal. Opa and the Bedrock gateway do not know it exists, it is not in the
-deployment package, and it cannot switch to a cloud model. Why, and which models:
+It is separate from the portal, is not in the deployment package, and cannot switch to a cloud model.
+[Opa offline](../offline-assist/README.md) uses the same model connection and safety checks. Why, and which models:
 [`docs/LOCAL_AI_FEASIBILITY.md`](../docs/LOCAL_AI_FEASIBILITY.md).
 
 **Do not use real client information.** The bench has no option for entering your own text.
@@ -52,7 +52,7 @@ Do not sign in to an Ollama account. Do not set `OLLAMA_HOST`, `OLLAMA_ORIGINS` 
 ### 3. Download one approved model
 
 ```bash
-ollama pull gemma4:12b-it-q4_K_M
+ollama pull gemma4:e4b-it-qat
 ```
 
 ```bash
@@ -65,11 +65,11 @@ weights ever change, the bench refuses to run.
 ### 4. Check the setup, then run
 
 ```bash
-node bench.js check --runtime ollama --model gemma4:12b-it-q4_K_M
+node bench.js check --runtime ollama --model gemma4:e4b-it-qat
 ```
 
 ```bash
-node bench.js run --runtime ollama --model gemma4:12b-it-q4_K_M --repeat 5
+node bench.js run --runtime ollama --model gemma4:e4b-it-qat --repeat 5
 ```
 
 Run it twice: once with everything else closed, and once with Word, a browser and the portal open.

@@ -6,7 +6,7 @@
 
 'use strict';
 
-const { opaClampRect, opaDefaultRect } = require('../../frontend/current/opa.js');
+const { opaClampRect, opaDefaultRect, opaOfflineUrl } = require('../../frontend/current/opa.js');
 
 const VP = { w: 1440, h: 900 };
 
@@ -105,5 +105,21 @@ describe('opa send wiring', () => {
 
   test('the send button handler is a wrapper that passes no arguments', () => {
     expect(SRC).toMatch(/#opa-send'\)\.addEventListener\('click',\s*function \(\) \{ sendMessage\(\); \}\)/);
+  });
+});
+
+describe('the offline link', () => {
+  test('only a Mac, only when switched on, only 127.0.0.1', () => {
+    expect(opaOfflineUrl({ enabled: true, port: 4317 }, 'MacIntel')).toBe('http://127.0.0.1:4317/');
+    for (const [offline, platform] of [
+      [undefined, 'MacIntel'],
+      [{ enabled: false, port: 4317 }, 'MacIntel'],
+      [{ enabled: 'true', port: 4317 }, 'MacIntel'],
+      [{ enabled: true, port: 4317 }, 'Win32'],
+      [{ enabled: true, port: 4317 }, 'iPhone'],
+      [{ enabled: true, port: null }, 'MacIntel'],
+      [{ enabled: true, port: 80 }, 'MacIntel'],
+      [{ enabled: true, port: '4317@evil.example' }, 'MacIntel'],
+    ]) expect(opaOfflineUrl(offline, platform)).toBeNull();
   });
 });

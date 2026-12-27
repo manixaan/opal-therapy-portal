@@ -44,11 +44,12 @@ class LocalRuntime {
   }
 
   /** Streams NDJSON lines to onLine; resolves when the response ends. */
-  request(method, route, body, { onLine, timeoutMs = 10000 } = {}) {
+  request(method, route, body, { onLine, timeoutMs = 10000, signal } = {}) {
     if (!ALLOWED.has(`${method} ${route}`)) return Promise.reject(new BenchError(`route_not_allowed:${route}`));
     return new Promise((resolve, reject) => {
       const payload = body ? Buffer.from(JSON.stringify(body)) : null;
       const fail = (reason) => { clearTimeout(timer); req.destroy(); reject(new BenchError(reason)); };
+      if (signal && signal.aborted) { reject(new BenchError(String(signal.reason))); return; }
       const req = http.request({
         host: HOST, port: this.port, path: route, method, agent: this.agent,
         headers: payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {},
@@ -86,6 +87,8 @@ class LocalRuntime {
         return undefined;
       });
       const timer = setTimeout(() => fail('timeout'), timeoutMs);
+      // Closing the connection is also what makes Ollama stop generating.
+      if (signal) signal.addEventListener('abort', () => fail(String(signal.reason)), { once: true });
       req.on('error', (e) => fail(e.code === 'EGRESS_BLOCKED' ? 'egress_blocked' : 'runtime_unreachable'));
       if (payload) req.write(payload);
       req.end();
@@ -96,7 +99,7 @@ class LocalRuntime {
    * One chat call. Returns text plus timings, or throws. Text from a call
    * that fails for any reason is discarded, never returned as a partial.
    */
-  async chat({ model, messages, format, numCtx, numPredict, timeoutMs = 300000 }) {
+  async chat({ model, messages, format, numCtx, numPredict, timeoutMs = 300000, keepAlive = '5m', signal }) {
     if (CLOUD_NAME.test(model)) throw new BenchError('cloud_model_refused');
     // Deliberately pessimistic (3 chars/token). Ollama can drop the start of
     // an over-long prompt without an error, and here that is the safety rules.
@@ -115,10 +118,11 @@ class LocalRuntime {
       stream: true,
       think: false,
       ...(format ? { format } : {}),
-      keep_alive: '5m',
+      keep_alive: keepAlive,
       options: { temperature: 0, seed: 7, num_ctx: numCtx, num_predict: numPredict },
     }, {
       timeoutMs,
+      signal,
       onLine: (o) => {
         if (o.error) throw new BenchError('runtime_error');
         if (isRemote(o)) throw new BenchError('remote_inference_detected');

@@ -1,6 +1,12 @@
 # Local AI on clinicians' MacBook Airs: feasibility
 
-26 December 2026. Test bench: [`local-ai-bench/`](../local-ai-bench/README.md).
+26 December 2026, updated 27 December for offline use. Test bench:
+[`local-ai-bench/`](../local-ai-bench/README.md). Offline Opa:
+[`offline-assist/`](../offline-assist/README.md).
+
+**What changed on 27 December:** local AI is now meant as a backup for when the portal can't be
+reached, and must not slow the laptop. That moves the first choice from Gemma 4 12B to the lighter
+**Gemma 4 E4B**. The wider search found no better option than Ollama for a pilot.
 
 ## Verdict
 
@@ -54,9 +60,9 @@ Browser → portal server (Azure) → AI gateway → Amazon Bedrock (Sydney/Melb
 
 Two consequences:
 
-1. **The portal cannot simply use a laptop model.** The Azure server cannot reach a laptop. The
-   browser could, but only by letting a web page call Ollama directly, which skips the gateway's
-   checks and audit.
+1. **The portal cannot simply use a laptop model.** The Azure server cannot reach a laptop, and its
+   page cannot load without internet. Safari also blocks a secure website from calling a program on
+   the same Mac. Offline Opa therefore has its own page.
 2. **Local AI does not make the whole job local.** Opa saves chat text to Postgres, and a finished
    note is saved to the portal. Only the AI step moves.
 
@@ -91,41 +97,58 @@ runbook.
 - **16 GB is right for current base models.** Apple lists it for the base M4 and M5 Air.
 - **It may be wrong for older ones.** Base M1, M2 and M3 Airs were commonly sold with 8 GB. Check
   each laptop: Apple menu → About This Mac. 8 GB is not enough for these models.
-- macOS 14 or later, and about 25 GB of free disk to compare all three models.
-- macOS, Word and a browser share the 16 GB. An 8 GB model leaves little spare, and once the Mac
-  starts swapping to disk it slows sharply.
+- macOS 14 or later, and about 20 GB of free disk to compare the three lighter models. One model in
+  everyday use takes 3 to 6 GB.
+- macOS, Word and a browser share the 16 GB. Once the Mac starts swapping to disk it slows sharply,
+  so model size matters more than anything else here.
 - Airs have no fan. One published test on an M5 Air, with larger models, found sustained speed 23–31%
   lower than in the first 30 seconds.
 
-## Models
+## Which model
 
-Try them in this order. All are published under Apache 2.0, which allows commercial use.
+"Light on the laptop" and "good enough to be useful" pull against each other. The middle of the range
+is the place to start.
 
-| Model (exact Ollama name) | Download | Published speed on an M4 Air, 16 GB | Use for | Trade-off |
+| Try | Model (exact Ollama name) | Download | Why | Concern |
 |---|---|---|---|---|
-| **1. Gemma 4 12B** `gemma4:12b-it-q4_K_M` | 8.0 GB | about 13 tokens/s, sustained | Case notes, reports | Largest that fits. Tight with other apps open |
-| **2. Gemma 4 E4B** `gemma4:e4b-it-qat` | 6.1 GB | 30.7 tokens/s | Rephrasing; fallback | Fastest, but a smaller model and more likely to miss detail |
-| **3. Qwen3.5 9B** `qwen3.5:9b-q4_K_M` | 6.6 GB | 17.3 tokens/s | Challenger for case notes | Follows instructions well; accuracy signal below is weaker |
+| **1st** | **Gemma 4 E4B** `gemma4:e4b-it-qat` | 6.1 GB | Best balance. About 31 tokens/s reported on an M4 Air. Its larger relatives invent less than Qwen's | Published memory figures vary widely (3 to 11 GB) |
+| **If that slows the Mac** | **Qwen3.5 4B** `qwen3.5:4b-q4_K_M` | 3.3 GB | About half the size. Scores 89.8 for following instructions, by its maker's own test | Smallest here, so most likely to drop detail |
+| **Challenger** | **Granite 4.1 8B** `granite4.1:8b` | 5.3 GB | Built by IBM for business text. Scores 87.1, its maker's own test | No independent result found for this version |
+| Comparison only | Gemma 4 12B, Qwen3.5 9B | 8.0, 6.6 GB | Show how much quality the lighter ones give up | Too heavy beside Word and a browser |
 
-**If you approve only one, choose Gemma 4 12B.** Case notes are the harder job, and accuracy matters
-more there than speed. If it does not fit beside Word and a browser, drop to E4B.
+All are published under Apache 2.0, which allows commercial use. No published test was found that
+compares these models on clinical notes or on rewording, so the choice rests on size, speed and
+indirect evidence:
 
-The evidence is thin:
+- On one summarising benchmark, larger models from the same families invented content in 5.2–7.4% of
+  summaries (Gemma 4), 10.5–12.1% (Qwen3.5) and 5.2% (Granite 4.0).
+- In one large clinical-note study of other models, omissions (3.45%) outnumbered inventions (1.47%).
+  The bench plants facts and checks they survive.
+- Speeds are single tests by individual reviewers.
 
-- **Speeds** are single tests by individual reviewers, not all on the same software or model build.
-- **Accuracy:** no published result was found for these exact models on clinical notes. On one
-  summarising benchmark, *larger* models from the same families invented content in 5.2–7.4% of
-  summaries (Gemma 4) and 10.5–12.1% (Qwen3.5). That favours Gemma, but only indirectly.
-- **Instruction-following:** Qwen reports 91.5 for the 9B model on IFEval, its own figure.
-- **Omissions:** in one large clinical-note study of other models, omissions (3.45%) outnumbered
-  inventions (1.47%). That is why the bench plants facts and checks they survive.
+**Estimated wait.** The bench's detailed note is roughly 500 tokens, so E4B would take about 15 seconds
+to write it. Loading the model and reading the prompt add to that and must be measured.
 
-**Estimated wait.** The bench's detailed note is roughly 500 tokens, so writing alone would take about
-40 seconds on Gemma 4 12B, 30 on Qwen and 15 on E4B. Reading the prompt and loading the model add to that, and no
-trustworthy figure was found for either. Measure them.
+**Looked at and not recommended**
 
-Not recommended: 27B and larger models (they need heavy compression to fit in 16 GB), and unofficial
-or "uncensored" re-uploads.
+- **MedGemma 1.5 4B**, a medical model: made as a starting point for developers, under its own health
+  terms, and not tested by its maker for conversation.
+- **Ministral 3 3B**: 24.2% invented content on the same benchmark.
+- **Qwen4**: the only open version is about 37 GB.
+
+## Which software to run it
+
+| Option | Good | Bad | Verdict |
+|---|---|---|---|
+| **Ollama** | Loads and releases the model by itself; simple to update | Includes cloud features that must be switched off | **Use for the pilot** |
+| **llama.cpp** | No cloud service attached; small; can be bundled | We would have to build, sign and update it | **Best for a wider rollout** |
+| **Apple's built-in AI** | Already part of macOS | About 3B in size. Reported to refuse ordinary health and grief text. Short memory: 4,096 tokens, or 8,192 on newer Macs with macOS 27. The case-note prompt alone uses about 1,400. Apple also offers a cloud version | Worth a later test for rewording only |
+| **LM Studio** | Friendly app | Made for a person to operate, not to run unseen | No |
+| **Apple MLX** | Can be faster on Macs | More to build. Ollama already uses it for some models | No |
+| **Chrome's built-in AI** | Nothing to install | Chrome only, needs about 22 GB free, and Chrome can delete the model | No |
+| **AI inside the web page** | Nothing to install | Safari support and storage weren't confirmed | No |
+
+Only one file (`local-ai-bench/lib/runtime.js`) talks to Ollama, so changing later is contained.
 
 ## Compared with Bedrock
 
@@ -157,9 +180,9 @@ each result.
 | Item | Source | Size |
 |---|---|---|
 | Ollama for Mac, 0.34.2 or later | <https://ollama.com/download> | Check at download |
-| Gemma 4 12B | <https://ollama.com/library/gemma4:12b-it-q4_K_M> | 8.0 GB |
-| Gemma 4 E4B (optional) | <https://ollama.com/library/gemma4:e4b-it-qat> | 6.1 GB |
-| Qwen3.5 9B (optional) | <https://ollama.com/library/qwen3.5> (`9b-q4_K_M`) | 6.6 GB |
+| Gemma 4 E4B | <https://ollama.com/library/gemma4:e4b-it-qat> | 6.1 GB |
+| Qwen3.5 4B (optional, lighter) | <https://ollama.com/library/qwen3.5> (`4b-q4_K_M`) | 3.3 GB |
+| Granite 4.1 8B (optional, challenger) | <https://ollama.com/library/granite4.1> (`8b`) | 5.3 GB |
 | Outgoing firewall (only if use continues) | LuLu or Little Snitch, or device management | Check at download |
 | Node 20 or later, if the Mac lacks it | <https://nodejs.org> | Check at download |
 
@@ -176,7 +199,7 @@ These are proposals for the practice to change **before** seeing results.
 4. **Speed:** a detailed note in under 90 seconds with Word and a browser open.
 5. **Fits:** memory pressure stays green, with little growth in swap.
 
-Fail 1 or 2: stop. Fail 3, 4 or 5: try E4B, and consider local AI for rephrasing only.
+Fail 1: stop. Fail 2: try Granite, and consider offline AI for rephrasing only. Fail 4 or 5: try Qwen3.5 4B.
 
 The six built-in examples are enough to rule a model out, not to approve one. Before any real use,
 clinicians should write more invented cases, including one near the 8,000-character dictation limit,
@@ -186,7 +209,7 @@ audit, support and lost laptops.
 
 ## Sources
 
-Read as search excerpts on 26 December 2026.
+Read as search excerpts on 26 and 27 December 2026.
 
 - Ollama: [FAQ](https://docs.ollama.com/faq) · [cloud](https://docs.ollama.com/cloud) ·
   [macOS](https://docs.ollama.com/macos) · [context length](https://docs.ollama.com/context-length) ·
@@ -201,12 +224,19 @@ Read as search excerpts on 26 December 2026.
   [Gemma tags](https://ollama.com/library/gemma4/tags) ·
   [Qwen3.5 9B card](https://huggingface.co/Qwen/Qwen3.5-9B) ·
   [Qwen tags](https://ollama.com/library/qwen3.5/tags)
-- Speeds: [Gemma 4 12B on an M4 Air](https://mrkt30.com/gemma-4-vs-qwen-3-8-16gb-macbook-test/) ·
-  E4B and Qwen3.5 9B on an M4 Air: from a search summary that did not say which of its pages the
-  figures came from, so treat them as unattributed
+- Speed: the E4B figure came from a search summary that did not say which page it was on, so treat
+  it as unattributed
 - Accuracy: [summarising benchmark](https://springprompt.com/benchmarks/vectara-hallucination) ·
   [clinical-note error study](https://pmc.ncbi.nlm.nih.gov/articles/PMC12075489/)
 - Security: [CVE-2026-7482](https://access.redhat.com/security/cve/CVE-2026-7482) ·
   [CVE-2026-108836](https://www.sentinelone.com/vulnerability-database/cve-2026-108836/)
+- Alternatives: [Apple's on-device limits](https://github.com/Arthur-Ficial/apfel/blob/main/docs/coreai-impact.md) ·
+  [Apple's safety checks](https://developer.apple.com/documentation/foundationmodels/improving-the-safety-of-generative-model-output) ·
+  [Granite 4.1 8B card](https://huggingface.co/ibm-granite/granite-4.1-8b) ·
+  [MedGemma 1.5 card](https://huggingface.co/google/medgemma-1.5-4b-it) ·
+  [hallucination figures, including Ministral](https://codingfleet.com/blog/ai-model-hallucination-rates-2026/) ·
+  [Chrome's built-in AI](https://classicdba.com/generative-ai/chromes-built-in-gemini-nano-and-the-prompt-api-what-the-4-gb-download-means-for-web-teams-and-admins-october-2026) ·
+  [runner comparison](https://dev.to/bspann/running-llms-locally-on-macos-the-complete-2026-comparison-48fc) ·
+  [Safari and local addresses](https://bugs.webkit.org/show_bug.cgi?id=171934)
 - Privacy: [OAIC guidance on commercial AI products](https://www.oaic.gov.au/privacy/privacy-guidance-for-organisations-and-government-agencies/guidance-on-privacy-and-the-use-of-commercially-available-ai-products) ·
   [APP 11, security](https://www.oaic.gov.au/privacy/australian-privacy-principles/australian-privacy-principles-guidelines/chapter-11-app-11-security-of-personal-information)

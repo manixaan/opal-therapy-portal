@@ -104,6 +104,49 @@ describe('authentication', () => {
   });
 });
 
+// ── Offline Opa policy ──────────────────────────────────────────────────────
+
+describe('offline policy', () => {
+  const killSwitch = require('../../ai/ai-kill-switch');
+  const ask = () => request(buildApp()).get('/api/opa/offline-policy');
+  afterEach(() => {
+    delete process.env.OPA_OFFLINE_ENABLED;
+    delete process.env.OPA_OFFLINE_PORT;
+    killSwitch._setReaderForTests(null);
+  });
+
+  test('public, off by default, and says nothing else', async () => {
+    const res = await ask();
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ service: 'opal-portal', offlineAssist: false });
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+
+  test('on when enabled; off again when AI is switched off centrally', async () => {
+    process.env.OPA_OFFLINE_ENABLED = 'true';
+    killSwitch._setReaderForTests(() => 'true');
+    expect((await ask()).body.offlineAssist).toBe(true);
+    killSwitch._setReaderForTests(() => 'false');
+    expect((await ask()).body.offlineAssist).toBe(false);
+  });
+
+  test('stays on when only Bedrock is unavailable', async () => {
+    process.env.OPA_OFFLINE_ENABLED = 'true';
+    killSwitch._setReaderForTests(() => 'true');
+    delete process.env.OPA_AI_ENABLED;
+    expect((await ask()).body.offlineAssist).toBe(true);
+  });
+
+  test('signed-in config carries the port, and refuses a bad one', async () => {
+    const { agent } = await agentFor(buildApp(), 'therapist');
+    expect((await agent.get('/api/opa/config')).body.offline).toEqual({ enabled: false, port: null });
+    process.env.OPA_OFFLINE_ENABLED = 'true';
+    expect((await agent.get('/api/opa/config')).body.offline).toEqual({ enabled: true, port: 4317 });
+    process.env.OPA_OFFLINE_PORT = '80';
+    expect((await agent.get('/api/opa/config')).body.offline).toEqual({ enabled: false, port: null });
+  });
+});
+
 // ── Feature flag / graceful degrade ─────────────────────────────────────────
 
 describe('feature flag', () => {

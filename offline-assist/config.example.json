@@ -1,0 +1,5 @@
+{
+  "portalUrl": "https://portal.example.invalid",
+  "model": "gemma4:e4b-it-qat",
+  "port": 4317
+}
