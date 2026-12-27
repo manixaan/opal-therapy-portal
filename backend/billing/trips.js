@@ -219,16 +219,25 @@ async function computeAllocation(q, orgId, trip, { now = new Date(), tz = 'Austr
  * Generate Trip Invoices: sessions + travel + trip-cost allocation, grouped
  * per client into draft invoices, in one run.
  */
-async function generateTripInvoices({ pool = defaultPool, orgId, userId, tripId, now }) {
+function generateTripInvoices(o) {
+  return Gen.runInvoicing(() => tripRun(o));   // the trip is read again whenever the run starts over
+}
+
+async function tripRun({ pool = defaultPool, orgId, userId, tripId, now }) {
   const trip = await getTrip(pool, orgId, tripId);
   if (!trip) throw Object.assign(new Error('Trip not found'), { status: 404 });
   if (!trip.practitioners.length) throw Object.assign(new Error('Add at least one practitioner to the trip first'), { status: 400 });
   const from = Gen.ymd(trip.start_date), to = Gen.ymd(trip.end_date);
 
-  return Gen.runInvoicing({
+  const said = t => JSON.stringify({ ...t, status: null, updated_at: null });
+
+  return {
     pool, orgId, userId, from, to, now, kind: 'TRIP', trip,
     practitionerIds: trip.practitioners.map(p => p.user_id),
     preparePhase: async (q, plan) => {
+      // Edited between being read above and the run's own look at it.
+      const is = await getTrip(q, orgId, tripId);
+      if (!is || said(is) !== said(trip)) throw new Gen.ChangedDuringRun(['trips']);
       await syncTripClients(q, trip, plan.sessions.map(s => s.ev));
     },
     extraPhase: async (tx, ctx) => {
@@ -338,7 +347,7 @@ async function generateTripInvoices({ pool = defaultPool, orgId, userId, tripId,
           allocated: allocation.totals.allocated, allocations: allocation.allocations.map(a => ({ clientId: a.clientId, amount: a.amount })), runId } });
       await tx.query(`UPDATE trips SET status = CASE WHEN status IN ('PLANNED','IN_PROGRESS','COMPLETED') THEN 'INVOICED' ELSE status END, updated_at = NOW() WHERE id = $1`, [tripId]);
     },
-  });
+  };
 }
 
 module.exports = {

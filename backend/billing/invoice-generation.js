@@ -44,6 +44,7 @@ const T = require('./travel-billing');
 const DR = require('./day-route');
 const RF = require('./route-facts');
 const Settings = require('./billing-settings');
+const RunInputs = require('./run-inputs');
 const Issues = require('./billing-issues');
 const SB = require('./splose-billing-source');
 const PD = require('./payer-directory');
@@ -1927,7 +1928,43 @@ async function previewPlan(orgId, opts, q = defaultPool) {
   }
 }
 
-async function runInvoicing(opts) {
+/*
+ * What a run saves is true at the moment it saves. If the calendar, a client's
+ * details, the rates or anything else it read has changed since (run-inputs.js),
+ * it saves nothing and works everything out again from the newer values. If that
+ * keeps happening it gives up with a message, still having saved nothing:
+ * background runs come back by themselves, a person can press again.
+ */
+const RUN_ATTEMPTS = 4;
+class ChangedDuringRun extends Error {
+  constructor(parts) {
+    super('The calendar or billing details kept changing while the invoices were being worked out, so nothing was saved. Try again in a moment.');
+    Object.assign(this, { status: 409, code: 'CHANGED_DURING_RUN', parts });
+  }
+}
+
+/** `given`: the run's options, or (a trip's run) a function reading them afresh for each try. */
+async function runInvoicing(given) {
+  let swept = null;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const out = await runOnce(typeof given === 'function' ? await given() : given);
+      // Work an earlier try took off invoices (it is saved on its own) is still this run's doing.
+      if (swept && out.summary && !out.summary.sweptBeforeStart) out.summary.sweptBeforeStart = swept;
+      return out;
+    } catch (e) {
+      // Two saves that each held what the other needed: the database undid this one whole, so it is safe to redo.
+      if (e && e.code === '40P01' && attempt < RUN_ATTEMPTS) continue;
+      if (!(e instanceof ChangedDuringRun)) throw e;
+      swept = swept || e.swept || null;
+      console.warn(`invoicing: ${e.parts.join(', ')} changed during a run; ${attempt < RUN_ATTEMPTS ? 'working it out again' : 'gave up, nothing saved'}`);
+      if (attempt >= RUN_ATTEMPTS) throw e;
+      await new Promise(res => setTimeout(res, 150 * attempt)); // a drag or a burst of saves settles
+    }
+  }
+}
+
+async function runOnce(opts) {
   const q = opts.pool || defaultPool;
   const { orgId, from, to } = opts;
   if (!validRange(from, to)) throw Object.assign(new Error('from/to must be YYYY-MM-DD with from <= to'), { status: 400 });
@@ -1935,7 +1972,16 @@ async function runInvoicing(opts) {
   // path runs through here, so work dated before it is never drafted, re-priced
   // or flagged — the range starts on that day, and a range wholly before it does nothing.
   const Start = require('./invoicing-start');
-  const startsFrom = await Start.get(q, orgId);
+  let startsFrom = await Start.get(q, orgId);
+  let read = null;
+  if (!startsFrom || to >= startsFrom) {
+    // A new practice's defaults are made before the stamp, or making them would look like an edit.
+    await Settings.ensureSettings(q, orgId);
+    await RC.ensureDefaultRateCard(q, orgId);
+    read = { scope: { from, to, practitionerIds: opts.practitionerIds } };
+    read.stamp = await RunInputs.stamp(q, orgId, read.scope);
+    startsFrom = await Start.get(q, orgId);   // as of the stamp
+  }
   // Work that is now dated before it (a session moved there on the calendar)
   // comes off unsent invoices first — whichever range this run covers (G4-1).
   const sweptBeforeStart = startsFrom ? await Start.sweepBeforeStart({ pool: q, orgId, userId: opts.userId, date: startsFrom }) : null;
@@ -1949,7 +1995,9 @@ async function runInvoicing(opts) {
   if (opts.requestedFrom) plan.summary.invoicingStartsFrom = startsFrom;
   if (sweptBeforeStart) plan.summary.sweptBeforeStart = sweptBeforeStart;
   if (opts.preparePhase) await opts.preparePhase(q, plan);
-  return inOrgTurn(orgId, () => saveRun(q, opts, plan));
+  plan.read = read;
+  try { return await inOrgTurn(orgId, () => saveRun(q, opts, plan)); }
+  catch (e) { if (e instanceof ChangedDuringRun) e.swept = sweptBeforeStart; throw e; }
 }
 
 /** A run whose whole range is before the invoicing start date: nothing read, nothing written. */
@@ -1966,10 +2014,20 @@ async function saveRun(q, opts, plan) {
   const { orgId, userId, from, to } = opts;
   const { settings, sessions, nf2f, activities, issues, summary, profiles } = plan;
   const tx = await q.connect();
+  const stillTrue = async () => {
+    if (!plan.read) return;
+    const parts = await RunInputs.changedSinceRead(tx, orgId, plan.read.scope, plan.read.stamp, plan.profiles);
+    if (parts.length) throw new ChangedDuringRun(parts);
+  };
   try {
     if (opts.progress) opts.progress('Saving drafts');
     await tx.query('BEGIN');
     await tx.query(`SELECT pg_advisory_xact_lock(hashtext('opal-invoicing:' || $1::text))`, [orgId]);
+    // Every invoice this save may change is held before its lines are read, the way
+    // a person's edit holds it (invoice-lifecycle lockInvoice): their edit is either
+    // already there to be respected, or waits and lands on top. Never lost between.
+    await tx.query(`SELECT i.id FROM invoices i WHERE i.organisation_id = $1 AND ${UPDATABLE_SQL('i')} ORDER BY i.id FOR UPDATE OF i`, [orgId]);
+    await stillTrue();
     await Issues.closeRetired(tx, orgId);   // retired checks (3 Dec 2026) leave Needs attention
     const { rows: [run] } = await tx.query(
       `INSERT INTO invoice_runs (organisation_id, kind, trip_id, period_start, period_end, practitioner_user_id, created_by_user_id)
@@ -2394,6 +2452,9 @@ async function saveRun(q, opts, plan) {
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice_run.created', entityType: 'invoice_run', entityId: runId,
       after: { kind: opts.kind || 'NORMAL', from, to, practitionerIds: opts.practitionerIds || 'all',
         invoicesCreated: summary.invoicesCreated, invoicesUpdated: summary.invoicesUpdated, total: summary.total } });
+    // Once more: an edit that landed while this was being written. One that lands
+    // after this look counts as made after the run; the queue (migration 105) brings it in.
+    await stillTrue();
     await tx.query('COMMIT');
     summary.refinalised = await remakeFinalPdfs(q, orgId, userId, refinal);
     return { runId, summary };
@@ -2423,6 +2484,7 @@ async function remakeFinalPdfs(q, orgId, userId, invoiceIds) {
 }
 
 module.exports = {
+  ChangedDuringRun,
   addressIsPlaceable,
   UPDATABLE_SQL, isUpdatable, lineChanged,
   pricedZone, isEarlyIntervention, eiDecision, addressKey, runInvoicing, reraiseDismissedRecipients, prepare, previewPlan, sessionPlannedLines, nf2fPlannedLine, loadCandidateEvents, opalActivityIds, refreshDraft, insertLine, issueMessage, sessionZone, clientZone, ymd, validRange };
