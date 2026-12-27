@@ -10,6 +10,8 @@
 Phase 1 answers: *can Azure give us back the right data, with the right settings around it?*
 It does **not** tell us how long a full recovery takes. That needs Phase 2.
 
+**This plan replaces the restore drill in `deploy/AZURE_DEPLOYMENT.md` §6.2.** Do not follow that one: it uses the live server's names and connects the portal to the copy.
+
 **Who:** Antony runs every Azure step. Claude is blocked from Azure in this project and can only check results pasted back.
 
 ## Do not assume the test site is harmless
@@ -43,13 +45,13 @@ Fill in every row **before Step 1**. One STOP or "don't know" stops the practice
 |---|---|---|---|---|
 | 1 | **Authorization** | Antony has approved this run in writing: date, server names, spending limit, and deletion of the copy | Approval is assumed or is for something else | STOP |
 | 2 | **Data sensitivity** | Someone has stated what the test database holds. If any of it is real, Antony accepts a short-lived confidential copy in the same Azure account and region | Nobody knows what it holds | STOP |
-| 3 | **Access** | Only named people can manage the resource group. The operator can create, compare and delete the copy. The admin password is read from the key vault, never pasted or saved | Shared login, unknown people with access, or the password must be typed into a file or chat | STOP |
+| 3 | **Access** | Only named people can manage the resource group. The operator can create, compare and delete the copy. The admin password is read from the key vault, never pasted or saved. The Step 5 tools, certificate file and key vault sign-in are ready | Shared login, unknown people with access, or the password must be typed into a file or chat | STOP |
 | 4 | **Integrations and scheduled jobs** | No app's `DB_HOST` will be changed. The copy will not allow "any Azure service" | Anyone plans to point any portal, script or tool at the copy, other than the read-only check in Step 5 | STOP |
 | 5 | **File storage** | Everyone understands that uploaded files are not part of this restore, and nothing will open, copy or change them | The practice is expected to prove files can be recovered | STOP |
 | 6 | **Xero, Microsoft and Splose connections** | The saved connection keys on the copy will not be read, used or refreshed | Anyone plans to connect, sync or refresh from the copy. See "Why Phase 2 is blocked" | STOP |
 | 7 | **Rollback** | The current firewall rules on the original are written down, so the one temporary rule can be removed. No release to the test site is planned that day | The starting state is not recorded, or a release is due | STOP |
 | 8 | **Cleanup** | A named person will delete the copy the same day, with a set time and a backup person | Nobody is free to finish it | STOP |
-| 9 | **Cost** | The price Azure shows for the copy is written down and is under the approved limit. The operator has budget access to check it later | The price is unknown or over the limit | STOP |
+| 9 | **Cost** | An estimate for a server of the original's size and storage, from Azure's pricing calculator, is written down and is under the approved limit. The operator has budget access to check it later | The price is unknown or over the limit | STOP |
 
 **Stop straight away, at any step, if:** a name contains `prod`; a name does not match the table below; the copy asks to replace the original; real client details appear on screen; or the original test site stops working.
 
@@ -81,14 +83,14 @@ The copy should contain **A but not B**.
 2. On **Overview**, choose **Restore**. Write down the **earliest restore point**.
 3. Choose **Custom restore point (UTC)** and enter the restore time. Azure asks for **UTC**, not Perth time.
 4. Name the new server `opal-portal-staging-pg-drill`. Leave everything else as it is.
-5. On the review page, check the name, region and price against Gates 1 and 9. **If anything differs, stop.**
+5. On the review page, check the name and region against Gate 1. If Azure shows a price, check it against the estimate in Gate 9. **If the name or region differs, or the price is higher, stop.**
 6. Create it. Write down the start time, and the finish time when Azure says it is complete.
 
 If the restore fails, write down the error, check that no part-made copy is left, and stop.
 
 ### Step 3. Let one computer in
 
-On **each** server, open **Networking** and add one rule named `restore-drill-temp` for your own IP address only.
+On **each** server, open **Networking** and add one rule named `restore-drill-temp` for your own IP address only. Then **wait five minutes**: Microsoft says a rule can take that long to work.
 
 On the copy, leave **"Allow public access from any Azure service"** **off**. Microsoft says that option also lets in other customers' Azure services.
 
@@ -122,12 +124,13 @@ Then put your restore time in the first line and paste the whole block into Term
 (
 set -eu
 RESTORE_UTC='YYYY-MM-DD HH:MM:SS'
-case "$RESTORE_UTC" in *[A-Z]*) echo 'Set RESTORE_UTC first.'; exit 1;; esac
+case "$RESTORE_UTC" in 20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ;; *) echo 'Set RESTORE_UTC first.'; exit 1;; esac
 export PGSSLMODE=verify-full PGSSLROOTCERT="$HOME/azure-postgres-roots.pem"
 test -s "$PGSSLROOTCERT" || { echo 'Certificate file is missing.'; exit 1; }
 PGPASSWORD="$(az keyvault secret show --vault-name opal-portal-stg-kv --name db-password --query value -o tsv)"
 export PGPASSWORD PGOPTIONS='-c default_transaction_read_only=on -c TimeZone=UTC'
 OUT="$(mktemp -d)"
+echo "Results folder: $OUT"
 for S in opal-portal-staging-pg opal-portal-staging-pg-drill; do
 psql -X -At -F ' | ' -h "$S.postgres.database.azure.com" -U opaladmin -d opal_portal \
   -v ON_ERROR_STOP=1 -v restore="$RESTORE_UTC" > "$OUT/$S.txt" <<'SQL'
@@ -147,8 +150,8 @@ SELECT count(*), md5(string_agg(m::text, '' ORDER BY m::text)) FROM schema_migra
 SELECT count(*), md5(string_agg(concat_ws(':', table_name, column_name, data_type, is_nullable, column_default), ',' ORDER BY table_name, column_name))
   FROM information_schema.columns WHERE table_schema = 'public';
 SELECT 'indexes', count(*), md5(string_agg(indexdef, ',' ORDER BY indexdef)) FROM pg_indexes WHERE schemaname = 'public';
-SELECT 'constraints', count(*), count(*) FILTER (WHERE NOT convalidated) FROM pg_constraint WHERE connamespace = 'public'::regnamespace;
-SELECT 'triggers', count(*) FROM pg_trigger WHERE NOT tgisinternal;
+SELECT 'constraints', count(*), count(*) FILTER (WHERE NOT convalidated), md5(string_agg(conrelid::regclass || conname || pg_get_constraintdef(oid), ',' ORDER BY conrelid::regclass::text, conname)) FROM pg_constraint WHERE connamespace = 'public'::regnamespace;
+SELECT 'triggers', count(*), md5(string_agg(pg_get_triggerdef(oid), ',' ORDER BY pg_get_triggerdef(oid))) FROM pg_trigger WHERE NOT tgisinternal;
 \echo == extensions
 SELECT extname, extversion FROM pg_extension ORDER BY 1;
 \echo == logins
@@ -160,7 +163,7 @@ SELECT r.rolname, m.rolname, a.admin_option FROM pg_auth_members a
 SELECT datname, pg_get_userbyid(datdba), datacl FROM pg_database WHERE datname = current_database();
 SELECT nspname, pg_get_userbyid(nspowner), nspacl FROM pg_namespace WHERE nspname = 'public';
 SELECT pg_get_userbyid(relowner), relkind, relacl, count(*) FROM pg_class
-  WHERE relnamespace = 'public'::regnamespace GROUP BY 1, 2, 3 ORDER BY 1, 2, 3::text;
+  WHERE relnamespace = 'public'::regnamespace GROUP BY 1, 2, 3 ORDER BY 1, 2, relacl::text;
 \echo == settings stored per login or database
 SELECT coalesce(d.datname, 'all'), coalesce(r.rolname, 'all'), s.setconfig FROM pg_db_role_setting s
   LEFT JOIN pg_database d ON d.oid = s.setdatabase LEFT JOIN pg_roles r ON r.oid = s.setrole ORDER BY 1, 2;
@@ -175,23 +178,26 @@ echo "Full results: $OUT"
 )
 ```
 
-- **If the login fails on the copy, stop.** Do not reset any password without a new decision. Record it: a real recovery would hit the same problem.
-- If neither or both markers are on the copy, the restore time was probably wrong. Go to Step 6, then start again with a new approval.
+- **If the connection times out**, wait five minutes and check the temporary rule. That is the network, not the login.
+- **If the copy rejects the password, stop.** Do not reset any password without a new decision. Record it: a real recovery would hit the same problem.
+- First check that **both** markers appear on the original. If one is missing there, the sign-in was not recorded, and the markers cannot be used.
+- If the original has both, but the copy has neither or both, the restore time was probably wrong. Go to Step 6, then start again with a new approval.
 - Small differences in "rows" are expected, because the original kept working.
+- The settings list leaves out `TimeZone`, `default_transaction_read_only` and any setting this login is not allowed to see. Compare those by eye in **Server parameters**, Step 4.
 - Some server settings, such as file locations, always differ. Explain each one.
 
 ### Step 6. Clean up
 
 Do this even if an earlier step failed.
 
-1. Save the evidence below. Delete the results folder shown at the end of Step 5.
+1. Save the evidence below. Delete the results folder named at the start of Step 5's output, even if the script stopped early.
 2. Open the server ending in **`-drill`** and check the full name: `opal-portal-staging-pg-drill`.
 3. **Ask Antony for a final yes.** Then choose **Delete** and type that name. Treat this as permanent.
 4. On the original, remove only the `restore-drill-temp` rule. Compare the rules with the list from Gate 7.
 5. Check that the test site's `/ready` page still shows `"ready":true`.
 6. The next day, check that the copy is gone and is no longer adding cost.
 
-Microsoft says a deleted server's backup may be kept for [five days](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/how-to-restore-deleted-server). Assume the confidential copy's backup lasts that long.
+Microsoft says a deleted server's backup may be kept for [five days](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/how-to-restore-deleted-server). Assume the confidential copy's backup lasts that long, or longer if backups on the original are set to be immutable. Check that before Gate 2.
 
 ## Phase 1 evidence
 
@@ -202,7 +208,7 @@ Microsoft says a deleted server's backup may be kept for [five days](https://lea
 | Azure restore started and finished | |
 | Marker A present, marker B absent | |
 | History count and latest time match exactly | |
-| Migrations, columns and indexes match exactly | |
+| Migrations, columns, indexes, constraints and triggers match exactly | |
 | Logins, groups, owners and permissions: each difference explained | |
 | Server settings: each difference explained | |
 | Network rules: each difference listed | |
@@ -265,4 +271,4 @@ Only Phase 2 can measure recovery time: from "we need to recover" to a person si
 2. Look, without changing anything, at whether the live database has the backups, settings and alerts it should.
 3. Decide whether Phase 2 is worth its cost and risk.
 
-For a real emergency on the live portal, use `PRODUCTION_ROLLBACK_AND_RECOVERY.md`.
+For a real emergency on the live portal, use `PRODUCTION_ROLLBACK_AND_RECOVERY.md`. **That guide does not yet cover** firewall rules, server settings, saved Xero and Microsoft connections, or work that could be repeated. Read "Why Phase 2 is blocked" first.
