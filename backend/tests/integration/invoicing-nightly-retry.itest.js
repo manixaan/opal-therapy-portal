@@ -211,3 +211,91 @@ describe('two instances', () => {
     expect(await locksHeld()).toBe(0);
   });
 });
+
+describe('questions from the review', () => {
+  // Same database, but only `max` connections and a short wait, like a busy portal.
+  const smallPool = (max) => { const { Pool } = require('pg'); const p = new Pool({ ...db.pool.options, max, connectionTimeoutMillis: 300 }); p.on('error', () => {}); return p; };
+
+  test('the lock is lost and another instance really runs beside it: one invoice, same lines', async () => {
+    const control = await seedPractice('Control');
+    await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(0) });
+    const expected = await linesOf(control);
+    const org = await seedPractice('Two at once');
+    // A practice's first ever run also creates its rate card, and two of those together
+    // collide (one fails cleanly). An established practice has one: start from there.
+    await require('../../billing/invoice-generation').runInvoicing({ pool: db.pool, orgId: org.id, userId: null, from: day(-7), to: day(-7), kind: 'NORMAL', now: tickAt(0) });
+    let other;
+    const run = async (o) => {
+      await db.pool.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND pid <> pg_backend_pid()
+                              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`);
+      await new Promise(r => setTimeout(r, 100)); // let the drop reach this process
+      const Gen = require('../../billing/invoice-generation');
+      other = RJ.autoDraftsTick({ pool: db.pool, now: tickAt(0), run: Gen.runInvoicing });
+      return Gen.runInvoicing(o);
+    };
+    expect((await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(0), run }))[0]).toMatchObject({ ok: true });
+    expect((await other)[0]).toMatchObject({ orgId: org.id, ok: true }); // it did run too
+    expect(await invoicesOf(org)).toHaveLength(1);
+    expect(await linesOf(org)).toEqual(expected);
+    expect(await locksHeld()).toBe(0);
+  });
+
+  test('no spare connection: nothing hangs, the night is not marked done, and the next tick finishes it', async () => {
+    const org = await seedPractice('Busy');
+    const pool = smallPool(1); // the lock takes the only one
+    try {
+      expect(await RJ.autoDraftsTick({ pool, now: tickAt(0), run: ok })).toEqual([]);
+      expect((await settingsOf(org)).last_at).toBeNull();
+      expect(await locksHeld()).toBe(0);
+      const hog = await pool.connect(); // not even one
+      await expect(RJ.autoDraftsTick({ pool, now: tickAt(1), run: ok })).rejects.toThrow(/timeout/);
+      hog.release();
+      expect((await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(2) }))[0]).toMatchObject({ ok: true });
+    } finally { await pool.end(); }
+  });
+
+  test('the older-items check fails after the night is marked done: the night stands, the item waits for the next night', async () => {
+    const org = await seedPractice('Recheck');
+    const { rows: [e] } = await db.pool.query(`SELECT id, user_id FROM events WHERE organisation_id = $1 LIMIT 1`, [org.id]);
+    await db.pool.query(
+      `INSERT INTO billing_issues (organisation_id, calendar_event_id, issue_type, severity, status, service_date, message, dedupe_key)
+       VALUES ($1, $2, 'INVOICED_LINE_DIFFERS', 'WARNING', 'OPEN', $3, 'Synthetic', 'synthetic-recheck')`, [org.id, e.id, day(-7)]);
+    const calls = [];
+    const run = async (o) => { calls.push(o.from); if (calls.length === 2) throw new Error('synthetic'); return ok(); };
+    expect((await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(0), run }))[0]).toMatchObject({ ok: true });
+    expect(calls).toHaveLength(2);
+    expect((await settingsOf(org)).last_date).toBe(day(2));
+    expect(await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(1), run })).toEqual([]);
+    await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(96), run });
+    expect(calls).toHaveLength(4); // the next night asks about it again
+  });
+
+  test('midnight: a run that starts before it is recorded for the night it started; a missed weekday is covered the next night', async () => {
+    const org = await seedPractice('Midnight');
+    const spans = [];
+    const run = async (o) => { spans.push([o.from, o.to]); return ok(); };
+    const failing = async () => { throw new Error('synthetic'); };
+    await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(11), run: failing }); // 11:45 pm Wednesday
+    expect(await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(12), run })).toEqual([]); // midnight: too late
+    await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(96), run }); // Thursday 9 pm
+    expect(spans).toEqual([[day(0), day(3)]]);
+    expect((await settingsOf(org)).last_date).toBe(day(3));
+  });
+
+  test('a missed Sunday is NOT covered by Monday night, so the message says what to do', async () => {
+    const org = await seedPractice('Sunday');
+    const sunday = new Date(Date.parse(`${day(6)}T15:45:00Z`)), monday = new Date(Date.parse(`${day(7)}T13:00:00Z`));
+    const spans = [];
+    await RJ.autoDraftsTick({ pool: db.pool, now: sunday, run: async () => { throw new Error('synthetic'); } });
+    expect((await settingsOf(org)).last_error).toMatch(/run last week, Monday to Sunday/);
+    await RJ.autoDraftsTick({ pool: db.pool, now: monday, run: async (o) => { spans.push([o.from, o.to]); return ok(); } });
+    expect(spans).toEqual([[day(7), day(7)]]);
+  });
+
+  test('one practice with an unusable time zone does not stop the others', async () => {
+    const bad = await seedPractice('Bad zone'), good = await seedPractice('Good zone');
+    await db.pool.query(`UPDATE billing_settings SET timezone = 'Australia/Nowhere' WHERE organisation_id = $1`, [bad.id]);
+    const done = await RJ.autoDraftsTick({ pool: db.pool, now: tickAt(0), run: ok });
+    expect(done.map(d => d.orgId)).toEqual([good.id]);
+  });
+});

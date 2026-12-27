@@ -159,9 +159,9 @@ async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
        FROM billing_settings WHERE auto_drafts_enabled = TRUE`);
   const done = [];
   for (const r of rows) {
-    const local = localParts(now, r.tz);
-    if (local.hour < AUTO_DRAFTS_HOUR || r.last_date === local.date) continue;
     try {
+      const local = localParts(now, r.tz); // throws on an unusable time zone: that practice only
+      if (local.hour < AUTO_DRAFTS_HOUR || r.last_date === local.date) continue;
       const out = await withNightlyLock(pool, r.organisation_id, () => nightlyRun({ pool, orgId: r.organisation_id, date: local.date, now, run }));
       if (out) done.push(out);
     } catch (e) {
@@ -190,8 +190,12 @@ async function nightlyRun({ pool, orgId, date, now, run }) {
         invoicesUpdated: out && out.summary ? out.summary.invoicesUpdated : null,
         itemsNeedAttention: out && out.summary ? out.summary.itemsNeedAttention : null }), date]);
   } catch (e) {
+    // Retried until midnight. The next night starts from Monday again, so a
+    // Sunday that never finishes is not covered by it: say what to do instead.
+    const sunday = new Date(date + 'T00:00:00Z').getUTCDay() === 0;
     await pool.query(`UPDATE billing_settings SET auto_drafts_last_error = $2 WHERE organisation_id = $1`,
-      [orgId, 'The overnight drafts could not finish. They will be tried again automatically.']).catch(() => {});
+      [orgId, 'The overnight drafts could not finish. They will be tried again automatically'
+        + (sunday ? ' until midnight. If this message is still here on Monday, run last week, Monday to Sunday, with "Complete invoicing".' : '.')]).catch(() => {});
     console.error('invoicing nightly drafts failed:', e && e.message);
     return { orgId, from, to, ok: false };
   }
