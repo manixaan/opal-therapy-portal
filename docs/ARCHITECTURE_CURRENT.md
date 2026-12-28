@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DRAFT. **Not reviewed.** Do not rely on it for a decision until it has been checked. |
+| **Status** | DRAFT. Checked once against the code (about 170 statements) and corrected on 28 December 2026. **Not approved, and no live setting has been checked.** |
 | **Describes** | The code at commit `6078a63` |
 | **Date** | 27 December 2026 |
 | **Written from** | The code and set-up scripts only. Nobody looked in Azure, GitHub, Splose, Xero or Microsoft 365. |
@@ -100,12 +100,14 @@ The two Microsoft routes match by email to an existing, active, fully set-up acc
 | Role | In plain words |
 |---|---|
 | Owner | Everything, including money and settings. |
-| Admin | Day-to-day running, without owner-only areas. |
+| Admin | Scheduling and travel only: every calendar, client, therapist, hour and kilometre. No billing, accounting, settings or team controls (`backend/permissions.js:78-91`). |
 | Therapist | Their own work, plus anything the owner grants. |
 | Read-only | Looks, but cannot change business records (`backend/permissions.js:507-519`). |
 | Pre-employee | Onboarding screens only (`backend/permissions.js:380-387`). |
 
-The owner can also hand out onboarding and interview permissions one at a time (`backend/permissions.js:130-148`).
+The owner can also hand out onboarding and interview permissions one at a time (`backend/permissions.js:130-148`, interviews `backend/permissions.js:196-199`).
+
+**One door with no sign-in:** a client's invoice link. Anyone holding the link sees that one final PDF until it expires or is withdrawn (`backend/invoicing-routes.js:54-60`).
 
 ## 4. Outside services and their switches
 
@@ -122,7 +124,7 @@ The owner can also hand out onboarding and interview permissions one at a time (
 | Microsoft 365 | Create staff accounts | Writes | `M365_PROVISIONING_ENABLED` | **Off** | `backend/graph-identity.js:76-78` |
 | Splose | Clients, appointments, invoice check | Reads | A working key | A key is required to start | `backend/env-validation.js:22`, `backend/splose-credentials.js:43-62` |
 | Splose | Queue and review changes | Reads Splose; queues here | `ENABLE_SPLOSE_DRAFT_SYNC` | **Off** | `backend/feature-flags.js:65` |
-| Splose | Send changes | Writes | `ENABLE_SPLOSE_WRITE` | **Off** | `backend/feature-flags.js:46`, `backend/splose-api.js:353` |
+| Splose | Send changes. **Also allows** new clients and busy times to be written at once, outside the review queue (`backend/routes.js:2093-2098`, `backend/routes.js:2036-2038`) | Writes | `ENABLE_SPLOSE_WRITE` | **Off** | `backend/feature-flags.js:46`, `backend/splose-api.js:353` |
 | Splose | Send without pressing the button | Writes | `ENABLE_SPLOSE_AUTO_SYNC`, plus the two above | **Off** | `backend/feature-flags.js:74` |
 | Splose | Copies of reports and similar work | Writes | `ENABLE_SPLOSE_SUPPORT_ACTIVITIES` and `ENABLE_SPLOSE_APPOINTMENT_COPIES` | **Off** everywhere | `backend/feature-flags.js:87-101` |
 | Splose | Old calendar feed | Reads | `ENABLE_SPLOSE_CALENDAR_SYNC` | **Off** everywhere | `backend/feature-flags.js:54-56` |
@@ -133,17 +135,25 @@ The owner can also hand out onboarding and interview permissions one at a time (
 | AWS Bedrock | Opa assistant | Sends text, gets text | `OPA_AI_ENABLED` | **Off** | `backend/opa-provider.js:61-62` |
 | AWS Bedrock | Case-note drafting | Same | `CLINICAL_NOTE_AI_ENABLED` | **Off** | `backend/clinical-note-provider.js:106-107` |
 | AWS Bedrock | Opal Assist | Same | `OPAL_ASSIST_ENABLED` | **Off** | `backend/assist/assist-provider.js:22-23` |
-| Anthropic | Induction assistant | Same | `INDUCTION_AI_ENABLED` | **Off** | `backend/induction-assistant-routes.js:76-79` |
+| AWS Bedrock | Read returned staff onboarding forms | Sends the form's text | **No switch of its own**; only the emergency stop | n/a | `backend/ai/ai-policy.js:242-254` |
+| AWS Bedrock | Read a staff credential scan | Can send a **picture** of an identity document | **No switch of its own**; only the emergency stop | n/a | `backend/ai/ai-policy.js:256-292` |
+| Anthropic | Induction assistant (staff names, never client data) | Same | `INDUCTION_AI_ENABLED` | **Off** | `backend/induction-assistant-routes.js:76-79` |
 | All AI | Emergency stop | n/a | `AI_GLOBAL_DISABLE`, or a database setting | Not stopped | `backend/ai/ai-kill-switch.js:59-84` |
 | Google Maps | Addresses and drive times | Reads | `GOOGLE_MAPS_API_KEY` | No key, no lookup | `backend/maps-routes.js:39-41`, `backend/geo.js:88` |
 | Google search | Product search | Reads | `GOOGLE_CSE_KEY` and `GOOGLE_CSE_CX` | **Off** | `backend/store-search-routes.js:35-37` |
-| AeroDataBox | Flight times | Reads | `AERODATABOX_API_KEY` | No key, no lookup | `backend/flight-routes.js:38` |
+| AeroDataBox, through RapidAPI | Flight times | Reads | `AERODATABOX_API_KEY` | No key, no lookup | `backend/flight-routes.js:38` |
 | Apple | Phone notifications | Writes | `PUSH_NOTIFICATIONS_ENABLED` and four Apple settings | **Off** | `backend/push/push-jobs.js:32-34`, `backend/push/apns.js:33-44` |
 
 **What the set-up scripts set [Script]**
 - The first production script turned Outlook, Splose and Xero writing **off** (`deploy/prod-provision.sh:145-146`).
 - The launch script kept writing off but turned the Splose review queue **on** (`deploy/prod-golive-2026-10.sh:64-69`).
 - Later scripts turn on Opa and case-note AI in production (`deploy/prod-ai-enable-2026-10.sh:82-84`), and Assist in both places (`deploy/assist-enable-2026-11.sh:66`).
+
+**Also worth knowing**
+- Addresses, including clients' homes, are sent to Google Maps to find places and drive times.
+- Voice typing in the Support pop-up and the induction assistant uses the browser's own speech service, which may process sound outside the portal (`frontend/current/supportpop.js:112`).
+- The separate Accounting area has its own Xero switches for drafts, approval, sending and payments (`backend/finance-flags.js:12-20`).
+- Invoice texts have a switch, `INVOICE_SMS_ENABLED`, but no provider, so none can go (`backend/billing/invoice-delivery.js:177`).
 
 Each AI switch also needs the AI connection settings to be in place, or the feature stays off.
 
@@ -157,13 +167,13 @@ All of these run inside the web app. No separate job service or scheduling libra
 |---|---|---|---|---|---|
 | **Outlook to portal** `backend/server.js:820`, `backend/server.js:850-868`, `backend/server.js:1075-1079` | 90 seconds; first run after 5 seconds. A full check about every 60 rounds (`backend/server.js:1012-1039`). | Reads Outlook, updates the calendar | Each person's sync choice | **Within one copy only** | Carries on from its saved place |
 | **Portal to Outlook retries** `backend/outlook-push-sweep.js:57`, `backend/outlook-push-sweep.js:489-518`, `backend/server.js:1084-1088` | 3 minutes | Writes to Outlook | `ENABLE_OUTLOOK_WRITE` | Lock | Work owed is in the database |
-| **Splose change watcher** `backend/server.js:1132-1164`, `backend/splose-draft-sync.js:654-680` | 2 minutes; first after 12 seconds | Reads Splose, raises alerts; may import if a person chose automatic | `ENABLE_SPLOSE_DRAFT_SYNC` and a key **at start-up** | Within one copy only | Starts again |
-| **Splose automatic sending** `backend/splose-draft-sync.js:792-879`, `backend/splose-sync-routes.js:142-155` | 45 seconds after the last change, 3 minutes at most | Writes to Splose | `ENABLE_SPLOSE_AUTO_SYNC` and personal choice | Each change is claimed in the database (`backend/splose-draft-sync.js:547-551`) | **Timer lost.** Changes stay queued until the next change or a manual sync |
+| **Splose change watcher** `backend/server.js:1132-1164`, `backend/splose-draft-sync.js:654-680` | 2 minutes; first after 12 seconds | Reads Splose, raises alerts; may import if a person chose automatic | `ENABLE_SPLOSE_DRAFT_SYNC` and a key **at start-up**. If Splose is connected later, it does not start until the next restart | Within one copy only | Starts again |
+| **Splose automatic sending** `backend/splose-draft-sync.js:792-879`, `backend/splose-sync-routes.js:142-155` | 45 seconds after the last change, 3 minutes at most | Writes to Splose | `ENABLE_SPLOSE_AUTO_SYNC` and personal choice | Each change is claimed in the database (`backend/splose-draft-sync.js:547-551`) | **Timer lost.** Changes stay queued until the next change or a manual sync. A change that failed once is not retried by itself |
 | **Old Splose feed** `backend/server.js:1104-1121` | 15 minutes | Reads Splose, cancels events here | `ENABLE_SPLOSE_CALENDAR_SYNC` | Within one copy only (`backend/splose-poller.js:33-37`) | Starts again |
 | **Outlook instant alerts: register** `backend/server.js:1259-1276` | Once, after 10 seconds | Asks Microsoft to notify the portal | `WEBHOOK_BASE_URL` | Not found | Registers again; list is in memory only |
 | **Outlook instant alerts: renew** `backend/server.js:1210-1242`, `backend/server.js:1279` | 2 days | Same | Same | Not found | Two-day clock restarts |
-| **Calendar to invoices** `backend/billing/run-jobs.js:504-557` | About a second after a change; checks every 20 seconds too | Updates unsent invoices | `INVOICING_AUTO_DRAFTS` not `off` (`backend/billing/run-jobs.js:582`), plus billing setting | Lock | Waiting changes are in the database |
-| **Catch-up drafts** `backend/billing/run-jobs.js:174`, `backend/billing/run-jobs.js:246-262`, `backend/billing/run-jobs.js:594-606` | 3 minutes | Same | Same | Lock | Looks back 6 minutes |
+| **Calendar to invoices** `backend/billing/run-jobs.js:504-557` | About a second after a change; checks every 20 seconds too | Updates unsent invoices | `INVOICING_AUTO_DRAFTS` not `off` (`backend/billing/run-jobs.js:582`), plus billing setting | Lock | Waiting changes are in the database. One that fails five times is left alone, with no alert (`backend/billing/run-jobs.js:366`, `backend/billing/run-jobs.js:402`). Waiting changes are deleted if automatic drafts are switched off. |
+| **Catch-up drafts** `backend/billing/run-jobs.js:174`, `backend/billing/run-jobs.js:246-262`, `backend/billing/run-jobs.js:594-606` | 3 minutes. Picks up sessions that have **ended** since its last look, and a few out-of-date drafts. It does not look for recent edits. | Same | Same | Lock | Looks back 6 minutes |
 | **Overnight drafts** `backend/billing/run-jobs.js:88-89`, `backend/billing/run-jobs.js:130-165` | From 9 pm local, once a day; looks every 15 minutes | Drafts Monday to today | Same (billing setting default on, `backend/migrations/096_invoicing_background_and_decisions.sql:9`) | The day is claimed in the database | **Not retried that night** if cut off (section 10) |
 | **Splose invoice check** `backend/billing/run-jobs.js:559-581` | 5 minutes | Reads Splose invoices, updates unsent invoices | Billing setting, default on (`backend/migrations/104_splose_invoice_check.sql:8`) | Lock | Its place is in the database |
 | **Payments from Xero** `backend/billing/run-jobs.js:299-315`, `backend/billing/run-jobs.js:565` | 15 minutes, and on opening Invoicing | Reads Xero, updates invoice status | The two Xero invoice switches | Not found | Starts again |
@@ -210,7 +220,7 @@ All of these run inside the web app. No separate job service or scheduling libra
 3. If it is for a Splose client and the queue is on, a Splose change is queued. Nothing is sent yet (`backend/routes.js:2480-2501`).
 4. If allowed, an Outlook copy is noted as owed, then sent in the background (`backend/routes.js:2524-2526`). The 3-minute job retries failures.
 5. The Splose change goes when someone presses **Sync Splose**, or by itself if that is on (`backend/splose-draft-sync.js:547-560`).
-6. The database marks the change, and invoicing picks it up (`backend/migrations/105_invoicing_dirty_events.sql:27-46`).
+6. The database marks the change, and invoicing picks it up (`backend/migrations/105_invoicing_dirty_events.sql:27-46`). A session that has not started yet is dropped from that list and drafted once it has ended (`backend/billing/run-jobs.js:369-373`).
 
 ## 8. An invoice, step by step
 
@@ -235,13 +245,14 @@ All of these run inside the web app. No separate job service or scheduling libra
 
 | Gap | Why it matters | Where |
 |---|---|---|
-| **Overnight drafts are not retried the same night.** The day is marked done *before* the work starts. | A restart or failure skips that night. The next night starts from Monday again, so only a missed Sunday falls outside it. The 3-minute job covers recent changes only. | `backend/billing/run-jobs.js:138-161` |
+| **Overnight drafts are not retried the same night.** The day is marked done *before* the work starts. | A restart or failure skips that night. The next night starts from Monday again, so only a missed Sunday falls outside it. The 3-minute job covers only sessions that have just ended. | `backend/billing/run-jobs.js:138-161` |
 | **A Splose change can stick at "publishing".** If the app stops mid-send, later sends pick up only "pending" and "failed". | It stays listed, is never resent, and can block undoing a cancellation. Splose may or may not have received it. | `backend/splose-draft-sync.js:524`, `backend/splose-draft-sync.js:548`, `backend/event-cancel.js:195-197` |
 | **A new booking can reach Splose twice.** If Splose saves it but the answer is lost, sending it again creates a second appointment. Shown with a pretend Splose, not seen on the live system. | Double booking. Cancelling such a booking in the portal also leaves the first one in Splose. | `backend/splose-draft-sync.js:29` |
-| **An edit made while a change is being sent is refused by the database.** | The booking changes in the portal, but Splose is not told. | `backend/splose-draft-sync.js:207` |
-| **An invoicing run can save an out-of-date draft.** If a session is edited while a run is reading the calendar, the older amounts can overwrite the newer ones, with no warning. Shown in a local test. | A draft can hold the wrong amount until that week is run again. **Not fixed on any branch.** | `backend/billing/invoice-generation.js:1948-1952` |
+| **An edit made while a change is being sent is refused by the database.** | The booking changes in the portal, but Splose is not told. | `backend/migrations/120_splose_activity_queue_rows.sql:12-17` |
+| **An invoicing run can save an out-of-date draft.** If a session is edited while a run is reading the calendar, the older amounts can overwrite the newer ones, with no warning. Shown in a local test. | A draft can hold the wrong amount until that week is run again. Fixed on a local branch only. | `backend/billing/invoice-generation.js:1948-1952` |
 | **Automatic Splose timers are lost on restart.** | Queued changes wait for the next change or a manual sync. | `backend/splose-draft-sync.js:819` |
-| **The app assumes one running copy.** | A second copy would repeat the Outlook poll and split the sign-in limits. | `backend/server.js:850`, `backend/onboarding-expiry.js:32-36`, `backend/splose-credentials.js:12-15` |
+| **The app assumes one running copy.** | A second copy would repeat the Outlook poll and split the sign-in limits. Live screen updates, invoice progress and the guard on bulk emailing would also work only within each copy. | `backend/server.js:850`, `backend/onboarding-expiry.js:32-36`, `backend/splose-credentials.js:12-15` |
+| **Single points of failure, per the scripts.** | One small web server, one small database, files in one place, and at most 20 database connections shared by pages and jobs. | `deploy/prod-provision.sh:55-64`, `backend/database.js:53` |
 | **The shared error handler comes before most routes.** | Errors those routes pass on would miss its logging and tidy message. Many routes handle their own. | `backend/server.js:449`, `backend/server.js:490` |
 | **Outlook alert registrations are only in memory.** | Each restart registers again. No removal of old ones was found. | `backend/webhook-state.js`, `backend/server.js:1259-1276` |
 | **The reminder says 4 pm Friday but has no time check.** | It can arrive from 8 am Perth time. | `backend/server.js:1312`, `backend/server.js:1322` |
@@ -249,9 +260,12 @@ All of these run inside the web app. No separate job service or scheduling libra
 | **Node versions differ.** Tests use 26; the production script asks for 22. | Tests may not match the live app. | `.nvmrc:1`, `deploy/prod-provision.sh:65` |
 | **Staging shares production's Splose key, if the script was run.** | Turning on Splose writing in staging would change real records. | `deploy/prod-secrets-sync.sh:27-37` |
 
-**Two fixes are on local branches. Neither is released.**
-- `overnight-drafts-retry`: tries overnight drafts again, until midnight, after a failure or restart.
-- `splose-stuck-publish`: returns stuck Splose changes to the review list, and looks in Splose before sending a new booking again.
+**Fixes for the first five gaps are on local branches. None is released.** Each branch includes the older one in brackets.
+- `overnight-missed-sunday` (`overnight-drafts-retry`): overnight drafts are tried again after a failure or restart, and a lost Sunday is covered the next night.
+- `splose-late-send` (`splose-send-races`, `splose-stuck-publish`): stuck changes return to the review list, a frozen or unanswered send is not repeated blindly, and edits made during a send are kept.
+- `invoice-final-save` (`invoice-stale-run`): a run that overlaps an edit is done again.
+
+`docs/launch/SEVEN_ITEM_STATUS.md` lists what is still needed and the limits that remain.
 
 ## 11. Live settings nobody has checked
 
