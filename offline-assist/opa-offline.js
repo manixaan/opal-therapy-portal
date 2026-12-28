@@ -27,7 +27,8 @@ function readConfig(file) {
   const c = JSON.parse(fs.readFileSync(file, 'utf8'));
   const url = new URL(c.portalUrl);
   // Plain http would let any Wi-Fi network pretend to be the portal.
-  if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1') throw new Error('portalUrl must use https');
+  // *.localhost never leaves this Mac (local staging uses it).
+  if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && !url.hostname.endsWith('.localhost')) throw new Error('portalUrl must use https');
   if (typeof c.model !== 'string' || !c.model) throw new Error('model is required');
   const port = c.port === undefined ? 4317 : c.port;
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('port must be 1024-65535');
@@ -48,9 +49,16 @@ function openTab(url) {
   execFile('/usr/bin/open', ['-g', url], { timeout: 5000 }, (e) => { if (e) console.log(JSON.stringify({ event: 'open_failed' })); });
 }
 
-function plist(configFile) {
+/** Homebrew's real path has the version in it and vanishes on an upgrade. Prefer the link to it. */
+function nodePath() {
+  return ['/opt/homebrew/bin/node', '/usr/local/bin/node'].find((p) => {
+    try { return fs.realpathSync(p) === fs.realpathSync(process.execPath); } catch { return false; }
+  }) || process.execPath;
+}
+
+function plist(configFile, script = __filename) {
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const args = [process.execPath, __filename, 'run', path.resolve(configFile)].map((a) => `    <string>${esc(a)}</string>`).join('\n');
+  const args = [nodePath(), script, 'run', path.resolve(configFile)].map((a) => `    <string>${esc(a)}</string>`).join('\n');
   const log = esc(path.join(os.homedir(), 'Library', 'Logs', 'opa-offline.log'));
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -867,3 +867,75 @@ test('the process that holds clinical text loads no cloud, gateway or database c
   assert.equal(blocked, true);
   assert.deepEqual(files.filter((f) => /backend\/(ai\/|database|server|opa-)|node_modules\/(@anthropic-ai|@aws|@smithy|pg|axios|express)\//.test(f)), []);
 });
+
+// ── Opal Assist moving here and back, and the installer ─────────────────────
+
+test('Opal Assist: its own address for the page, and a way back that carries nothing', () => rig(async ({ tick, call }) => {
+  await tick('up');
+  const page = await call('/assist');
+  assert.equal(page.status, 200);
+  assert.match(page.raw, /Opa offline/);
+  const connect = await call('/connect');
+  assert.deepEqual([connect.status, connect.headers.location], [302, `${PORTAL}/assist#opa-offline=ready`]);
+  assert.equal((await call('/api/state')).body.assistUrl, `${PORTAL}/assist#opa-offline=ready`);
+  assert.equal((await call('/assist?text=secret')).status, 404);
+}));
+
+test('a tab arriving makes it look sooner, but not decide sooner', () => rig(async ({ t, tick, call, service }) => {
+  await tick('up');
+  let checks = 0;
+  service.loop = () => { checks += 1; service.timer = null; };
+  service.timer = setTimeout(() => {}, 1e6);
+  await call('/assist');
+  await call('/assist'); // again at once: ignored
+  assert.equal(checks, 1);
+  assert.equal(service.blockedBy(), 'online');
+  await tick('down', 2);
+  assert.equal(service.blockedBy(), 'online');
+  t.now += 1;
+  await tick('down', 1);
+  assert.equal(service.blockedBy(), null);
+}));
+
+test('addresses: https, or this Mac by name or number, and nothing that only looks like it', () => {
+  const dir = tmp();
+  const f = path.join(dir, 'c.json');
+  const read = (portalUrl) => { fs.writeFileSync(f, JSON.stringify({ portalUrl, model: 'm' })); return readConfig(f).portalUrl; };
+  assert.equal(read('http://opal-staging.localhost:5040'), 'http://opal-staging.localhost:5040');
+  for (const bad of ['http://localhost.evil.example', 'http://evillocalhost', 'http://127.0.0.1.evil.example']) assert.throws(() => read(bad), /https/);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('installer: the copy runs on its own, away from the project', () => {
+  const { writePackage } = require('../install');
+  const dir = tmp();
+  const out = path.join(dir, 'Opa offline');
+  assert.throws(() => writePackage(path.join(dir, 'no'), 'https://portal.example'), /has not been approved/);
+  writePackage(out, 'https://portal.example', 'a'.repeat(64));
+  const model = JSON.parse(fs.readFileSync(path.join(out, 'files/local-ai-bench/models.json'), 'utf8')).candidates.filter((c) => c.approved);
+  assert.deepEqual(model.map((c) => [c.tag, c.digest]), [['gemma4:e4b-it-qat', 'a'.repeat(64)]]);
+  const cfg = path.join(dir, 'c.json');
+  fs.writeFileSync(cfg, JSON.stringify({ portalUrl: 'https://portal.example', model: 'not-a-model' }));
+  // Reaches the model check, so every file it needs came along.
+  assert.throws(() => execFileSync(process.execPath, [path.join(out, 'files/offline-assist/opa-offline.js'), 'check', cfg], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
+    (e) => /^Not ready: model_not_in_manifest/.test(e.stdout));
+  const listed = execFileSync('find', [out], { encoding: 'utf8' });
+  assert.doesNotMatch(listed, /\/\.env|\/tests\/offline|\/database\.js|\/config\.json$/m);
+  assert.throws(() => writePackage(out, 'https://portal.example', 'a'.repeat(64)), /already exists/);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('installer: turns Ollama cloud off, keeps other settings, and stops at a file it cannot read', () => {
+  const { cloudOff } = require('../install');
+  const home = tmp();
+  const f = path.join(home, '.ollama', 'server.json');
+  assert.equal(cloudOff(home), true);
+  assert.equal(cloudOff(home), false);
+  fs.writeFileSync(f, '{"other":1}');
+  assert.equal(cloudOff(home), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { other: 1, disable_ollama_cloud: true });
+  fs.writeFileSync(f, '{broken');
+  assert.throws(() => cloudOff(home), /can't be read/);
+  assert.equal(fs.readFileSync(f, 'utf8'), '{broken');
+  fs.rmSync(home, { recursive: true });
+});

@@ -18,9 +18,20 @@ off by default.** Model choice and alternatives: [`docs/LOCAL_AI_FEASIBILITY.md`
 
 **In Opal Assist** (`/assist`, on a Mac) there is also a **Use offline** button. Choosing it locks that
 page: until the person presses **Use online**, nothing they typed can be sent to the portal or the
-cloud AI, even after a reload. It links to the offline page and passes no text to it. Assist never
-switches by itself in either direction. Choosing it while connected doesn't open the helper, which
-still waits for a real outage. It isn't offered on iPhones, iPads or in Office.
+cloud AI, even after a reload. It links to the offline page and passes no text to it. Choosing it while
+connected doesn't open the helper, which still waits for a real outage. It isn't offered on iPhones,
+iPads or in Office.
+
+**Assist also switches by itself** in a browser that has been connected to the helper (the last step of
+the set-up). While the tab is in view it checks the portal every 20 seconds, and three checks in a row
+with no answer count as an outage:
+
+| In Assist when the portal goes | What happens |
+|---|---|
+| Nothing in progress | The tab moves to Opa offline. When the portal is back it returns by itself, unless there is text on the page; then it shows a link |
+| A draft, an open panel or document, an attachment, dictation, or an answer on its way | The tab stays, so nothing is lost, and offers Opa offline in a new tab. If there is a draft, the button copies it first |
+
+An error message from the portal is an answer, so it never causes a switch.
 
 It can't see the calendar, client records or anything else in the portal. Nothing typed or answered is
 saved, or sent to the portal or Bedrock afterwards. The clinician copies what they need. The fact that
@@ -93,10 +104,34 @@ Mac could delete a record before it is sent.
 - It starts only if macOS reports normal memory pressure and at least 40% of memory available. That
   40% is a starting guess to adjust on a real MacBook Air.
 
-## Set up one test Mac
+## Set up with the installer
 
-Needs approval first, then steps 1 to 5 of the [test bench guide](../local-ai-bench/README.md). These
-Mac commands have not been run.
+Needs Node 20 and Ollama on the Mac, and the practice's approval of one exact model (its 64-character
+digest). It copies the helper to `~/Library/Application Support/OpaOffline`, starts it at every login
+and downloads the model if it is missing.
+
+```bash
+node install.js install --portal https://portal.example --approve <digest>
+```
+
+Then sign in to the portal and open `http://127.0.0.1:4317/connect` in the same browser. Each browser
+needs that once.
+
+For another Mac, make a folder to copy across, with a file to double-click:
+
+```bash
+node install.js package --portal https://portal.example --approve <digest> --out <new folder>
+```
+
+It is not signed by Apple, so macOS will warn before opening it. To remove it: `node install.js uninstall`.
+
+To try the switch on one Mac with made-up data, run `npm run local:staging -- --offline-ai --ref HEAD`
+from the repository root and install with `--portal http://opal-staging.localhost:5040`. That portal
+stops answering when Wi-Fi is turned off. Its cloud AI is not connected, so only the offline half answers.
+
+## Set up by hand
+
+Needs approval first, then steps 1 to 5 of the [test bench guide](../local-ai-bench/README.md).
 
 1. Copy `config.example.json` to `~/Library/Application Support/OpaOffline/config.json` and set
    `portalUrl` to the portal's address.
@@ -128,8 +163,8 @@ launchctl bootout gui/$(id -u)/au.opaltherapy.opa-offline
 
 ## Not done yet
 
-- **An installer.** This needs Node and a copy of the repository on the Mac. That is fine for one test
-  Mac, not for every clinician.
+- **A signed installer.** The one here needs Node and Ollama first, and macOS warns about it. That is
+  fine for a few Macs set up by one person, not for every clinician. Updates are a reinstall.
 - **A screen for the practice to read use records.** They are stored, but only the API shows them.
 - **Automatic checks.** GitHub does not run this folder's tests yet. Run them by hand.
 - **Networks that need a proxy.** The connection check ignores the Mac's proxy settings, so on such a

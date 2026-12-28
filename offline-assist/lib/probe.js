@@ -18,7 +18,7 @@ class Prober {
   }
 
   check() {
-    if (!hasLink() && !/^https?:\/\/127\./.test(this.portalUrl)) return Promise.resolve({ reading: 'no_link' });
+    if (!hasLink() && !/^https?:\/\/(127\.|[a-z0-9.-]+\.localhost(:|\/|$))/.test(this.portalUrl)) return Promise.resolve({ reading: 'no_link' });
     if (!this.child) {
       const child = fork(path.join(__dirname, 'probe-child.js'), [this.portalUrl], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
       const gone = () => { if (this.child === child) this.child = null; };

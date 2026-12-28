@@ -14,13 +14,15 @@ const http = require('http');
 
 const url = new URL('/api/opa/offline-policy', process.argv[2]);
 const TIMEOUT_MS = 4000;
+// *.localhost is this Mac by definition, but not every resolver knows it.
+const LOCAL = url.hostname.endsWith('.localhost') ? { lookup: (h, o, cb) => (o && o.all ? cb(null, [{ address: '127.0.0.1', family: 4 }]) : cb(null, '127.0.0.1', 4)) } : {};
 
 function probe() {
   return new Promise((resolve) => {
     let settled = false;
     const done = (r) => { if (!settled) { settled = true; clearTimeout(timer); req.destroy(); resolve(r); } };
     const timer = setTimeout(() => done({ reachable: false }), TIMEOUT_MS);
-    const req = (url.protocol === 'https:' ? https : http).get(url, { agent: false, headers: { accept: 'application/json' } }, (res) => {
+    const req = (url.protocol === 'https:' ? https : http).get(url, { agent: false, ...LOCAL, headers: { accept: 'application/json' } }, (res) => {
       let raw = '';
       res.setEncoding('utf8');
       res.on('data', (d) => { raw += d; if (raw.length > 4096) done({ reachable: true }); });

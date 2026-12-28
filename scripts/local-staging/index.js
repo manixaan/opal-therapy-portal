@@ -8,6 +8,7 @@
  *   npm run local:staging -- --ref main          # local commits not yet released
  *   npm run local:staging -- --env production    # NODE_ENV=production
  *   npm run local:staging -- --reset             # fresh synthetic data first
+ *   npm run local:staging -- --offline-ai        # try Opa offline: turning Wi-Fi off "loses" this portal
  *
  * Synthetic data only. backend/.env is never read: the code is exported from
  * git into .local-staging/, and every process gets an environment built here
@@ -28,7 +29,9 @@ const APP = path.join(RUN, 'app');
 const KEYS = path.join(RUN, 'generated-keys.json');
 // Fixed on purpose: --reset drops this database, so it must never be configurable.
 // The "_demo" suffix is what seed-invoicing-demo.js insists on.
-const DB = 'opal_local_staging_demo';
+// Its own copy for the offline test, so branches never share a schema.
+const OFFLINE_AI = process.argv.includes('--offline-ai');
+const DB = OFFLINE_AI ? 'opal_local_offline_demo' : 'opal_local_staging_demo';
 const DB_USER = process.env.OPAL_LOCAL_DB_USER || os.userInfo().username;
 const PORT = 5040;
 const APP_PORT = 5041;
@@ -100,7 +103,10 @@ function buildEnv(commit) {
     MIGRATE_ALLOW_PRODUCTION: 'true', // as hosted; DB_HOST above is fixed to this machine
     ALLOWED_EMAILS: 'synthetic.owner@example.test',
     SYNC_MAX_AUTO_DELETE: '25', SYNC_MAX_DELETE_PERCENT: '30',
-    AI_GLOBAL_DISABLE: 'true',
+    // The kill switch also withdraws offline AI, so it is lifted for that test.
+    // Cloud AI stays unreachable: nothing is configured and the network is blocked.
+    AI_GLOBAL_DISABLE: OFFLINE_AI ? 'false' : 'true',
+    OPA_OFFLINE_ENABLED: OFFLINE_AI ? 'true' : 'false',
     ...Object.fromEntries(off.map((k) => [k, 'false'])),
   };
 }
@@ -153,6 +159,10 @@ function prepareDatabase(env) {
 }
 
 // ── Front door: stands in for Azure's TLS terminator ────────────────────────
+/** Wi-Fi or a cable has an address. Tailscale and the like do not count. */
+const hasNetwork = () => Object.entries(os.networkInterfaces())
+  .some(([name, list]) => /^en\d/.test(name) && list.some((a) => a.family === 'IPv4' && !a.address.startsWith('169.254.')));
+
 function startFrontDoor() {
   const forwarded = (req) => ({
     ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-for': req.socket.remoteAddress,
@@ -176,6 +186,23 @@ function startFrontDoor() {
     up.on('error', () => socket.destroy());
     socket.on('error', () => up.destroy());
   });
+  // This portal is on this machine, so losing Wi-Fi would not affect it. Act as
+  // the hosted one would: no answer at all, and open connections cut.
+  if (OFFLINE_AI) {
+    const open = new Set();
+    let up = hasNetwork();
+    front.on('connection', (socket) => {
+      if (!hasNetwork()) { socket.destroy(); return; }
+      open.add(socket);
+      socket.on('close', () => open.delete(socket));
+    });
+    setInterval(() => {
+      const now = hasNetwork();
+      if (now !== up) say(now ? 'network is back: the portal answers again' : 'no network: the portal has stopped answering');
+      up = now;
+      if (!now) for (const s of open) s.destroy();
+    }, 1000).unref();
+  }
   return new Promise((resolve, reject) => {
     front.once('error', reject);
     front.listen(PORT, '127.0.0.1', resolve);

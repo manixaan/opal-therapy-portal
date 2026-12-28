@@ -32,6 +32,11 @@
   let turns = 0;
   let usable = false;
   let working = false;
+  // Opal Assist moved this tab here. Go back once the outage it saw is over.
+  const fromAssist = location.pathname === '/assist';
+  const arrived = Date.now();
+  let sawOutage = false;
+  let leaving = false;
 
   const task = () => document.querySelector('input[name=task]:checked').value;
 
@@ -85,7 +90,10 @@
     try { s = await (await fetch('/api/state')).json(); } catch { s = { usable: false, reason: 'unreachable' }; }
     usable = s.usable;
     $('status').className = 'status' + (usable ? ' ok' : '');
-    const words = usable ? 'The portal can’t be reached. Opa offline is ready.' : why(s.reason);
+    if (s.connection === 'offline') sawOutage = true;
+    // Assist notices a drop before this helper has confirmed it.
+    const confirming = fromAssist && !sawOutage && s.connection === 'online' && Date.now() - arrived < 45000;
+    const words = usable ? 'The portal can’t be reached. Opa offline is ready.' : why(confirming ? 'unknown_connection' : s.reason);
     // Only on change, so a screen reader is not read the same line every time.
     if ($('status').textContent !== words) $('status').textContent = words;
     const n = s.recordsWaiting || 0;
@@ -95,6 +103,15 @@
     if (s.syncUrl) $('records-send').href = s.syncUrl;
     $('damaged').hidden = !s.recordsDamaged;
     $('damaged').textContent = 'Some use records on this Mac are damaged or missing and can’t be sent. Please tell your administrator. (' + s.recordsDamaged + ')';
+    const canReturn = fromAssist && s.connection === 'online' && !confirming && Boolean(s.assistUrl);
+    if (canReturn) $('back-link').href = s.assistUrl;
+    $('back').hidden = !canReturn;
+    // By itself only if nothing would be lost, and only after a real outage.
+    if (canReturn && sawOutage && !leaving && !working && !$('text').value.trim() && !$('log').children.length) {
+      leaving = true;
+      location.replace(s.assistUrl);
+      return;
+    }
     refresh();
     setTimeout(poll, 3000);
   }

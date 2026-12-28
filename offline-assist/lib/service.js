@@ -23,6 +23,8 @@ const { recent } = require('./assistant');
 const PAGE = path.join(__dirname, '..', 'page');
 const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  // The same page, for a tab Opal Assist moved here. It moves back by itself.
+  '/assist': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/sync': ['sync.html', 'text/html; charset=utf-8'],
@@ -36,6 +38,8 @@ const NOT_READY_REMINDER_MS = 24 * 3600 * 1000;
 // before opening another tab.
 const SYNC_RETRY_MS = 4 * 3600 * 1000;
 const SYNC_MIN_GAP_MS = 5 * 60 * 1000; // even if the connection keeps dropping
+const HURRY_MS = 60 * 1000; // check often for this long after a tab arrives
+const HURRY_GAP_MS = 2000;
 const POSTS = ['/api/ask', '/api/stop', '/api/sync/batch', '/api/sync/saved'];
 
 // Reasons safe to show. Anything else becomes a general failure.
@@ -60,6 +64,7 @@ class Service {
     this.checkedAt = -Infinity;
     this.remindedAt = -Infinity;
     this.timer = null;
+    this.hurryAt = -Infinity;
     this.stopped = false;
   }
 
@@ -88,6 +93,7 @@ class Service {
       recordsWaiting: this.outbox.waiting,
       recordsDamaged: this.outbox.damaged,
       syncUrl: this.syncUrl(),
+      assistUrl: this.assistUrl(),
     };
   }
 
@@ -114,6 +120,18 @@ class Service {
   }
 
   syncUrl() { return `${this.portalUrl}/opa-offline-sync.html`; }
+
+  /** Opal Assist, told that this Mac has the helper. Carries nothing else. */
+  assistUrl() { return `${this.portalUrl}/assist#opa-offline=ready`; }
+
+  /** Opal Assist says the portal is gone. Look now, but decide by the same rules. */
+  hurry() {
+    const now = this.now();
+    if (elapsed(now, this.hurryAt) < HURRY_GAP_MS) return;
+    this.hurryAt = now;
+    // No timer means a check is already running; its next one will be soon.
+    if (this.timer) { clearTimeout(this.timer); this.loop(); }
+  }
 
   /**
    * Open the hand-over page, in the background, when records are waiting and
@@ -188,8 +206,9 @@ class Service {
   }
 
   async loop() {
+    this.timer = null;
     try { await this.tick(); } catch (e) { this.log({ event: 'tick_failed', reason: e.code || e.name }); }
-    if (!this.stopped) this.timer = setTimeout(() => this.loop(), this.connectivity.nextDelayMs());
+    if (!this.stopped) this.timer = setTimeout(() => this.loop(), elapsed(this.now(), this.hurryAt) < HURRY_MS ? HURRY_GAP_MS : this.connectivity.nextDelayMs());
   }
 
   handler() {
@@ -214,8 +233,11 @@ class Service {
       if (req.headers.host !== self) return json(403, { reason: 'forbidden' });
       if (req.method === 'GET' && Object.prototype.hasOwnProperty.call(FILES, req.url)) {
         const [file, type] = FILES[req.url];
+        if (req.url === '/assist') this.hurry();
         return send(200, type, fs.readFileSync(path.join(PAGE, file)));
       }
+      // Opened once by the installer, so Opal Assist in this browser knows the helper is here.
+      if (req.method === 'GET' && req.url === '/connect') { res.setHeader('location', this.assistUrl()); return send(302, 'text/plain', ''); }
       if (req.method === 'GET' && req.url === '/api/state') return json(200, this.status());
       if (req.method !== 'POST' || !POSTS.includes(req.url)) return json(404, { reason: 'not_found' });
       if (req.headers.origin !== `http://${self}` || req.headers['content-type'] !== 'application/json') {

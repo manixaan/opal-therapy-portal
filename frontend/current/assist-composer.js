@@ -359,6 +359,7 @@
   api.dictationState = function () { return C.dictation; };
   /** The server's attachment cap (from the Assist config), applied once known. */
   api.setMaxAttachmentChars = function (n) { if (n > 0) C.maxAttachmentChars = n; };
+  api.isDictating = function () { return C.listening; };
   api.busyReading = function () { return C.attachments.some(function (a) { return a.loading; }); };
   /** Characters still free for attachments in this message. */
   api.roomLeft = function () { return Math.max(0, C.maxAttachmentChars - usedAttachmentChars()); };

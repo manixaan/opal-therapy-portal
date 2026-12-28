@@ -818,6 +818,21 @@
     });
   }
 
+  /** What the person would want to take with them: the draft, or the question that just failed. Names restored. */
+  function unsentText() {
+    var typed = $('oa-input').value.trim(); if (typed) return typed;
+    if (S.review) return S.review.raw || '';
+    var n = S.messages.length;
+    return n > 1 && S.messages[n - 1].error && S.messages[n - 2].role === 'user' ? shown(S.messages[n - 2].text) : '';
+  }
+  /** Is it safe for this tab to move away by itself? Anything open, attached or unsaved means no. */
+  function isIdle() {
+    return !S.busy && !S.review && !unsentText() && !S.pendingReport && !S.selection
+      && !(COMPOSER().attachmentsText() || COMPOSER().busyReading() || COMPOSER().isDictating())
+      && !S.messages.some(function (m) { return m.doc || m.error; }) // a document may hold edits that never saved
+      && !document.querySelector('.oa-cf-backdrop');
+  }
+
   /** Offline chosen: drop a half-finished send. Online chosen: fetch the lists a locked page could not. Neither sends the draft. */
   function onModeChange(locked) {
     clearTimeout(S.recheckTimer); S.checkSeq = (S.checkSeq || 0) + 1;
@@ -832,7 +847,7 @@
     if (S.surface !== 'web') { document.body.classList.add('oa-pane'); $('oa-hint').textContent = 'Names and contact details are hidden before sending.'; $('oa-input').placeholder = 'Ask Opal Assist…'; }
     if (global.innerWidth < 760) $('oa-menu').style.display = '';
     pruneMaps(); wirePortalButton();
-    OFFLINE.attach({ isBusy: function () { return S.busy; }, onChange: onModeChange });
+    OFFLINE.attach({ isBusy: function () { return S.busy; }, onChange: onModeChange, isIdle: isIdle, draft: unsentText });
     COMPOSER().init({ attachments: S.surface === 'web', onChange: updateContext });
     // The client comes from the link (?client=splose:patient:<id>), else the last one picked in this browser.
     var startRef = params.get('client');

@@ -14,6 +14,7 @@ kept between runs.
 | `--ref main` | Run local commits. The default is `origin/main` as last fetched. Uncommitted edits are never included. |
 | `--env production` | Run with `NODE_ENV=production` instead of `staging`. |
 | `--reset` | Delete this copy's data and seed it again. |
+| `--offline-ai` | Allow Opa offline, and stop answering while Wi-Fi is off. Uses its own database, `opal_local_offline_demo`. See [`offline-assist/README.md`](../offline-assist/README.md). |
 
 ## Sign-ins
 
@@ -49,6 +50,6 @@ The test passwords are at the top of `backend/scripts/seed-invoicing-demo.js` (f
   generated on first run and kept in `.local-staging/` (gitignored).
 - `scripts/local-staging/network-guard.js` blocks every server connection that leaves this machine,
   and keeps the portal off the local network. Your browser can still load Google Fonts.
-- It only uses the database `opal_local_staging_demo`.
+- It only uses the database `opal_local_staging_demo` (`opal_local_offline_demo` with `--offline-ai`).
 
 To remove it completely, stop it, then run `dropdb opal_local_staging_demo` and delete `.local-staging/`.
