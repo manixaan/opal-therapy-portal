@@ -19,4 +19,11 @@ function offlineAssistConfig() {
   return { enabled, port: enabled ? port : null };
 }
 
-module.exports = { offlineAssistConfig, offlinePort };
+/** Keeping an encrypted copy of Assist chats on the Mac. Its own switch, as it stores text. */
+function offlineChatsConfig() {
+  const { enabled, port } = offlineAssistConfig();
+  const on = enabled && process.env.OPA_OFFLINE_CHATS_ENABLED === 'true';
+  return { enabled: on, port: on ? port : null };
+}
+
+module.exports = { offlineAssistConfig, offlineChatsConfig, offlinePort };

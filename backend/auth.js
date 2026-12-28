@@ -274,6 +274,9 @@ router.post('/api/auth/sign-out-all', async (req, res) => {
     console.error('sign-out-all DB error:', err.message);
     // Even if the bulk delete fails, fall through and destroy the current session
   }
+  // Everywhere includes Macs that keep an offline copy of Assist chats.
+  await db.pool.query('UPDATE assist_offline_devices SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [userId])
+    .catch((err) => console.error('sign-out-all offline Macs error:', err.code || err.name));
 
   // Audit log (best-effort)
   try {

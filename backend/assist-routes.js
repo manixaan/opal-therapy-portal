@@ -50,7 +50,8 @@ const caseload = require('./splose-caseload');
 const documents = require('./assist/assist-document');
 const reports = require('./assist/report-kinds');
 const { toPlainText, plainTextStream } = require('./assist/plain-text');
-const { offlineAssistConfig } = require('./opa-offline-config');
+const { offlineAssistConfig, offlineChatsConfig } = require('./opa-offline-config');
+const { namesFor } = require('./assist/offline-chats');
 
 const router = express.Router();
 const pool = db.pool;
@@ -290,6 +291,7 @@ router.get('/api/assist/config', safe(async (req, res) => {
     outlookDrafts: { available: graphMail.isAvailable(req.user), reason: graphMail.unavailableReason(req.user) },
     // Whether the page may offer the helper on the user's own Mac. The server never talks to it.
     offline: offlineAssistConfig(),
+    offlineChats: offlineChatsConfig().enabled,
   });
 }));
 
@@ -402,7 +404,7 @@ async function prepare(req, res) {
   }
   let history = [];
   if (conversation) {
-    const { rows } = await pool.query(`SELECT role, content, kind FROM assist_messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT ${HISTORY_TURNS}`, [conversation.id]);
+    const { rows } = await pool.query(`SELECT role, content, kind FROM assist_messages WHERE conversation_id = $1 ORDER BY COALESCE(written_offline_at, created_at) DESC, id DESC LIMIT ${HISTORY_TURNS}`, [conversation.id]);
     history = trimHistory(await cleanHistory(rows.reverse().map((r) => ({ role: r.role, content: historyText(r) })), known));
   }
   const surface = conversation ? conversation.surface : surfaceOf(body);
@@ -702,10 +704,13 @@ router.get('/api/assist/conversations', safe(async (req, res) => {
 
 router.get('/api/assist/conversations/:id', safe(async (req, res) => {
   if (!isUuid(req.params.id)) return res.status(404).json({ error: 'Conversation not found' });
-  const c = await pool.query('SELECT id, title, surface, client_ref, updated_at, expires_at FROM assist_conversations WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+  const c = await pool.query('SELECT id, title, surface, client_ref, updated_at, expires_at, offline_tokens FROM assist_conversations WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
   if (!c.rows.length) return res.status(404).json({ error: 'Conversation not found' });
-  const m = await pool.query('SELECT id, role, content, kind, hidden_count, created_at, edited_at FROM assist_messages WHERE conversation_id = $1 ORDER BY id ASC', [req.params.id]);
-  res.json({ conversation: c.rows[0], messages: m.rows.map((r) => {
+  const m = await pool.query('SELECT id, role, content, kind, hidden_count, created_at, edited_at, written_offline_at FROM assist_messages WHERE conversation_id = $1 ORDER BY COALESCE(written_offline_at, created_at), id', [req.params.id]);
+  // Who the codes in offline-written parts mean. The browser never saw those names.
+  const { offline_tokens: offlineTokens, ...conversation } = c.rows[0];
+  const offlineNames = await namesFor(offlineTokens);
+  res.json({ conversation, offlineNames, offlineKnown: (offlineTokens || []).filter((t) => offlineNames[t.token]), messages: m.rows.map((r) => {
     if (r.kind !== 'document' && r.kind !== 'casenote') return r;
     let doc = null; try { doc = JSON.parse(r.content); } catch (_) { doc = null; }
     return { ...r, content: doc ? documents.documentToText(doc) : '', document: doc };

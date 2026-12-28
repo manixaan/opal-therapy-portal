@@ -25,7 +25,7 @@ const ALL_TABLES = [
   // Practice integration connections (migration 069) — references users.
   'integration_connections',
   // Opal Assist (migration 070) — turns before threads, threads before users.
-  'assist_messages', 'assist_conversations',
+  'assist_messages', 'assist_conversations', 'assist_offline_turns', 'assist_offline_devices',
   'induction_assistant_messages', 'induction_assistant_conversations',
   'opa_messages', 'opa_conversations', 'opa_feature_knowledge', 'opa_offline_usage',
   // Splose draft-and-publish (migration 058) — both reference events/users.
