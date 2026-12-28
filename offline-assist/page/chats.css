@@ -18,6 +18,7 @@
 .card blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; }
 .card .pick { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .card .pick b { min-width: 110px; }
-@media (max-width: 720px) { .room { grid-template-columns: 1fr; } .room aside { height: auto; max-height: 40vh; position: static; border-right: 0; border-bottom: 1px solid var(--line); } }
+@media (max-width: 720px) { .room { grid-template-columns: minmax(0, 1fr); } .room aside { height: auto; max-height: 40vh; position: static; border-right: 0; border-bottom: 1px solid var(--line); } }
 .card .more { display: block; margin: 8px 0; }
 .card .more input { display: block; width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin-top: 4px; }
+.room fieldset, .room aside { min-width: 0; }
