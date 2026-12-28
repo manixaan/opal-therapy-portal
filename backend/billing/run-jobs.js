@@ -15,7 +15,9 @@
  *    day, every organisation with auto drafts on gets a run for the current
  *    week so far (Monday → today), all practitioners. It is the same
  *    idempotent run the owner presses, so by Monday the week's drafts already
- *    exist and pressing "Create drafts" only tops up what changed.
+ *    exist and pressing "Create drafts" only tops up what changed. The night is
+ *    marked done only once its run has succeeded, so a restart or a failure is
+ *    picked up by a later tick the same night (every 15 minutes until midnight).
  */
 
 const { pool: defaultPool } = require('../database');
@@ -124,8 +126,32 @@ async function recheckLockedLineItems({ pool, orgId, before, run, now }) {
 }
 
 /**
+ * Do `work` while holding this organisation's nightly lock; null when another
+ * instance holds it. The lock lives on its own connection, so Postgres frees it
+ * by itself if this process dies. Losing that connection mid-run is harmless:
+ * runs are idempotent and take turns on saveRun's own lock.
+ */
+async function withNightlyLock(pool, orgId, work) {
+  const c = await pool.connect();
+  let broken = null;
+  const onError = (e) => { broken = e; };
+  c.on('error', onError);
+  try {
+    const { rows: [l] } = await c.query(`SELECT pg_try_advisory_lock(hashtext('opal-invoicing-nightly:' || $1::text)) AS ok`, [orgId]);
+    if (!l.ok) return null;
+    try { return await work(); }
+    finally {
+      await c.query(`SELECT pg_advisory_unlock(hashtext('opal-invoicing-nightly:' || $1::text))`, [orgId]).catch((e) => { broken = broken || e; });
+    }
+  } finally {
+    c.removeListener('error', onError);
+    c.release(broken || undefined); // a broken connection is closed, never returned to the pool still locked
+  }
+}
+
+/**
  * One pass: run every organisation that is due. Exposed for tests.
- * Due = auto drafts on, past the hour locally, and not yet run today.
+ * Due = auto drafts on, past the hour locally, and not yet finished today.
  */
 async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.runInvoicing } = {}) {
   const { rows } = await pool.query(
@@ -133,35 +159,52 @@ async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
        FROM billing_settings WHERE auto_drafts_enabled = TRUE`);
   const done = [];
   for (const r of rows) {
-    const local = localParts(now, r.tz);
-    if (local.hour < AUTO_DRAFTS_HOUR || r.last_date === local.date) continue;
-    // Claim the day first so two app instances never both run it.
-    const { rowCount } = await pool.query(
-      `UPDATE billing_settings SET auto_drafts_last_date = $2::date
-        WHERE organisation_id = $1 AND (auto_drafts_last_date IS NULL OR auto_drafts_last_date < $2::date)`,
-      [r.organisation_id, local.date]);
-    if (!rowCount) continue;
-    const from = mondayOf(local.date);
-    const to = local.date;
     try {
-      const out = await run({ pool, orgId: r.organisation_id, userId: null, from, to, kind: 'NORMAL', now });
-      await pool.query(
-        `UPDATE billing_settings SET auto_drafts_last_at = NOW(), auto_drafts_last_error = NULL,
-                auto_drafts_last_period = $2 WHERE organisation_id = $1`,
-        [r.organisation_id, JSON.stringify({ from, to, runId: out && out.runId,
-          invoicesCreated: out && out.summary ? out.summary.invoicesCreated : null,
-          invoicesUpdated: out && out.summary ? out.summary.invoicesUpdated : null,
-          itemsNeedAttention: out && out.summary ? out.summary.itemsNeedAttention : null })]);
-      done.push({ orgId: r.organisation_id, from, to, ok: true });
-      await recheckLockedLineItems({ pool, orgId: r.organisation_id, before: from, run, now });
+      const local = localParts(now, r.tz); // throws on an unusable time zone: that practice only
+      if (local.hour < AUTO_DRAFTS_HOUR || r.last_date === local.date) continue;
+      const out = await withNightlyLock(pool, r.organisation_id, () => nightlyRun({ pool, orgId: r.organisation_id, date: local.date, now, run }));
+      if (out) done.push(out);
     } catch (e) {
-      await pool.query(`UPDATE billing_settings SET auto_drafts_last_error = $2 WHERE organisation_id = $1`,
-        [r.organisation_id, 'The overnight drafts could not finish; they will try again tomorrow night.']).catch(() => {});
-      console.error('invoicing nightly drafts failed:', e && e.message);
-      done.push({ orgId: r.organisation_id, from, to, ok: false });
+      console.error('invoicing nightly drafts could not start:', e && e.message);
     }
   }
   return done;
+}
+
+/** One organisation's night, under its lock. Marked done only after the run has succeeded. */
+async function nightlyRun({ pool, orgId, date, now, run }) {
+  // Another instance may have finished it since the list was read.
+  const { rows: [due] } = await pool.query(
+    `SELECT to_char(auto_drafts_last_date, 'YYYY-MM-DD') AS last_date FROM billing_settings WHERE organisation_id = $1 AND auto_drafts_enabled = TRUE
+        AND (auto_drafts_last_date IS NULL OR auto_drafts_last_date < $2::date)`, [orgId, date]);
+  if (!due) return null;
+  // Monday to today. When last Sunday was never finished (a failure, a crash, the
+  // portal down), last week too: nothing else goes back for it. One week at most.
+  const monday = mondayOf(date), dayBefore = n => new Date(Date.parse(monday + 'T00:00:00Z') - n * 86400000).toISOString().slice(0, 10);
+  const missed = !!due.last_date && due.last_date < dayBefore(1);
+  const from = missed ? dayBefore(7) : monday;
+  const to = date;
+  try {
+    const out = await run({ pool, orgId, userId: null, from, to, kind: 'NORMAL', now });
+    await pool.query(
+      `UPDATE billing_settings SET auto_drafts_last_date = $3::date, auto_drafts_last_at = NOW(), auto_drafts_last_error = NULL,
+              auto_drafts_last_period = $2 WHERE organisation_id = $1`,
+      [orgId, JSON.stringify({ from, to, runId: out && out.runId,
+        invoicesCreated: out && out.summary ? out.summary.invoicesCreated : null,
+        invoicesUpdated: out && out.summary ? out.summary.invoicesUpdated : null,
+        itemsNeedAttention: out && out.summary ? out.summary.itemsNeedAttention : null }), date]);
+  } catch (e) {
+    // Retried until midnight, then the next night, which goes back for it — unless no
+    // night has ever finished here, when a lost Sunday is left to a person.
+    const lost = !due.last_date && new Date(date + 'T00:00:00Z').getUTCDay() === 0;
+    await pool.query(`UPDATE billing_settings SET auto_drafts_last_error = $2 WHERE organisation_id = $1`,
+      [orgId, 'The overnight drafts could not finish. They will be tried again automatically'
+        + (lost ? ' until midnight. If this message is still here on Monday, run last week, Monday to Sunday, with "Complete invoicing".' : '.')]).catch(() => {});
+    console.error('invoicing nightly drafts failed:', e && e.message);
+    return { orgId, from, to, ok: false };
+  }
+  await recheckLockedLineItems({ pool, orgId, before: from, run, now });
+  return { orgId, from, to, ok: true };
 }
 
 // ── Live drafts: follow the calendar (29 Nov 2026) ─────────────────────────
