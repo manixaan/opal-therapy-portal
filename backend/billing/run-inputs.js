@@ -7,7 +7,8 @@
  * while: Splose, maps), then saves under a lock. Saving without looking again
  * put older amounts over newer ones. So a run takes a stamp before it reads,
  * and saves only if the stamp is still the same once it holds the lock and
- * again just before it commits (invoice-generation.js runInvoicing).
+ * again just before it commits; it looks a last time just after, and starts
+ * over if something slipped in between (invoice-generation.js runInvoicing).
  *
  * Left out of the stamp: sync bookkeeping, and what a run writes itself —
  * otherwise every run would see its own work as somebody's edit. Everything
@@ -53,6 +54,13 @@ async function stamp(q, orgId, { from, to, practitionerIds }) {
        (SELECT md5(string_agg((to_jsonb(t) - ARRAY['updated_at', 'status'])::text || COALESCE(p.user_id::text, ''), '|' ORDER BY t.id, p.user_id))
           FROM trips t LEFT JOIN trip_practitioners p ON p.trip_id = t.id
          WHERE t.organisation_id = $1 AND t.end_date >= $2::date AND t.start_date <= $3::date) AS trips,
+       (SELECT md5(string_agg((to_jsonb(c) - ARRAY['updated_at', 'receipt_file_data', 'receipt_storage_key', 'receipt_storage_backend', 'receipt_file_name', 'receipt_mime'])::text, '|' ORDER BY c.id))
+          FROM trip_costs c JOIN trips t ON t.id = c.trip_id
+         WHERE t.organisation_id = $1 AND t.end_date >= $2::date AND t.start_date <= $3::date) AS trip_costs,
+       -- A run adds the clients it finds, as included at the usual weight; only a person's choice counts.
+       (SELECT md5(string_agg(concat_ws(' ', c.trip_id, c.client_id, c.included, c.weight), '|' ORDER BY c.trip_id, c.client_id))
+          FROM trip_clients c JOIN trips t ON t.id = c.trip_id
+         WHERE t.organisation_id = $1 AND t.end_date >= $2::date AND t.start_date <= $3::date AND (c.included IS NOT TRUE OR c.weight <> 1)) AS trip_clients,
        -- (Generating a trip's invoices marks it INVOICED itself; no status changes what is billed.)
        -- The calendar's own minutes; a leg a run froze itself ('invoicing') and the km it fills in are its own work.
        (SELECT md5(string_agg(concat_ws(' ', l.user_id, l.local_date, l.origin_canon, l.destination_canon, l.minutes), '|'

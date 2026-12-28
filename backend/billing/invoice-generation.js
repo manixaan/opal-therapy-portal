@@ -1015,12 +1015,9 @@ async function prepare(q, orgId, opts) {
         add(leg.origin, leg.destination, direct, owner, side);
         if (leg.detour) for (const l of leg.detour.legs) add(l.origin, l.destination, minsOf(l.origin, l.destination), owner, side);
       }
-      const stored = toFreeze.length ? await CTM.freezeLegs(q, d.userId, d.date, toFreeze, now) : 0;
-      if (stored) {
-        await recordAudit(q, { orgId, actorUserId: opts.userId || null, action: 'travel.day_frozen', entityType: 'travel_day',
-          entityId: `${d.userId}|${d.date}`, after: { legs: toFreeze.map(l => ({ origin: l.origin, destination: l.destination, minutes: l.minutes, km: l.km })) },
-          reason: 'Past day priced for the first time: travel the calendar never recorded is frozen at the route lookup' });
-      }
+      // Written with the invoices (freezeTravel): it is for good, so a run that ends up
+      // saving nothing must not leave an older drive time behind for the next one to bill.
+      if (toFreeze.length) d.toFreeze = toFreeze;
     }
     const inOrder = [...d.list].sort((a, b) => new Date(a.ev.start_time) - new Date(b.ev.start_time));
     d.allocation = T.allocateDay({
@@ -1932,23 +1929,34 @@ async function previewPlan(orgId, opts, q = defaultPool) {
  * What a run saves is true at the moment it saves. If the calendar, a client's
  * details, the rates or anything else it read has changed since (run-inputs.js),
  * it saves nothing and works everything out again from the newer values. If that
- * keeps happening it gives up with a message, still having saved nothing:
- * background runs come back by themselves, a person can press again.
+ * keeps happening it gives up with a message: background runs come back by
+ * themselves, a person can press again. A change landing in the instant of the
+ * save itself is seen just after it, and the run is done again on top.
  */
 const RUN_ATTEMPTS = 4;
 class ChangedDuringRun extends Error {
-  constructor(parts) {
-    super('The calendar or billing details kept changing while the invoices were being worked out, so nothing was saved. Try again in a moment.');
+  constructor(parts, saved = false) {
+    super(saved ? 'The drafts were saved, but the calendar or billing details changed again as they were, so some may already be out of date. Try again in a moment.'
+      : 'The calendar or billing details kept changing while the invoices were being worked out, so nothing was saved. Try again in a moment.');
     Object.assign(this, { status: 409, code: 'CHANGED_DURING_RUN', parts });
   }
 }
 
 /** `given`: the run's options, or (a trip's run) a function reading them afresh for each try. */
 async function runInvoicing(given) {
-  let swept = null;
+  let swept = null, saved = null;
   for (let attempt = 1; ; attempt++) {
     try {
       const out = await runOnce(typeof given === 'function' ? await given() : given);
+      const late = out.changedAtCommit || [];
+      delete out.changedAtCommit;
+      if (saved) {
+        // What an earlier try of this run already saved is this run's doing too.
+        out.summary.invoicesCreated += saved.invoicesCreated;
+        out.summary.invoicesUpdated = Math.max(out.summary.invoicesUpdated, saved.invoicesUpdated);
+        out.summary.invoiceIds = [...new Set([...(saved.invoiceIds || []), ...(out.summary.invoiceIds || [])])];
+      }
+      if (late.length) { swept = swept || out.summary.sweptBeforeStart || null; saved = out.summary; throw new ChangedDuringRun(late, true); }
       // Work an earlier try took off invoices (it is saved on its own) is still this run's doing.
       if (swept && out.summary && !out.summary.sweptBeforeStart) out.summary.sweptBeforeStart = swept;
       return out;
@@ -1957,8 +1965,8 @@ async function runInvoicing(given) {
       if (e && e.code === '40P01' && attempt < RUN_ATTEMPTS) continue;
       if (!(e instanceof ChangedDuringRun)) throw e;
       swept = swept || e.swept || null;
-      console.warn(`invoicing: ${e.parts.join(', ')} changed during a run; ${attempt < RUN_ATTEMPTS ? 'working it out again' : 'gave up, nothing saved'}`);
-      if (attempt >= RUN_ATTEMPTS) throw e;
+      console.warn(`invoicing: ${e.parts.join(', ')} changed during a run; ${attempt < RUN_ATTEMPTS ? 'working it out again' : 'gave up'}`);
+      if (attempt >= RUN_ATTEMPTS) throw saved ? new ChangedDuringRun(e.parts, true) : e;
       await new Promise(res => setTimeout(res, 150 * attempt)); // a drag or a burst of saves settles
     }
   }
@@ -2010,13 +2018,25 @@ function beforeStartResult(startsFrom, from, to) {
       invoicingStartsFrom: startsFrom, beforeInvoicingStart: true, requested: { from, to } } };
 }
 
+/** The past days this run priced for the first time keep the travel it billed (migration 116). */
+async function freezeTravel(tx, opts, plan) {
+  for (const d of plan.dayPlans || []) {
+    if (!d.toFreeze) continue;
+    const stored = await require('./calendar-travel-minutes').freezeLegs(tx, d.userId, d.date, d.toFreeze, plan.now);
+    if (!stored) continue;
+    await recordAudit(tx, { orgId: opts.orgId, actorUserId: opts.userId || null, action: 'travel.day_frozen', entityType: 'travel_day',
+      entityId: `${d.userId}|${d.date}`, after: { legs: d.toFreeze.map(l => ({ origin: l.origin, destination: l.destination, minutes: l.minutes, km: l.km })) },
+      reason: 'Past day priced for the first time: travel the calendar never recorded is frozen at the route lookup' });
+  }
+}
+
 async function saveRun(q, opts, plan) {
   const { orgId, userId, from, to } = opts;
   const { settings, sessions, nf2f, activities, issues, summary, profiles } = plan;
   const tx = await q.connect();
+  const changed = async (c) => (plan.read ? RunInputs.changedSinceRead(c, orgId, plan.read.scope, plan.read.stamp, plan.profiles) : []);
   const stillTrue = async () => {
-    if (!plan.read) return;
-    const parts = await RunInputs.changedSinceRead(tx, orgId, plan.read.scope, plan.read.stamp, plan.profiles);
+    const parts = await changed(tx);
     if (parts.length) throw new ChangedDuringRun(parts);
   };
   try {
@@ -2028,6 +2048,7 @@ async function saveRun(q, opts, plan) {
     // already there to be respected, or waits and lands on top. Never lost between.
     await tx.query(`SELECT i.id FROM invoices i WHERE i.organisation_id = $1 AND ${UPDATABLE_SQL('i')} ORDER BY i.id FOR UPDATE OF i`, [orgId]);
     await stillTrue();
+    await freezeTravel(tx, opts, plan);
     await Issues.closeRetired(tx, orgId);   // retired checks (3 Dec 2026) leave Needs attention
     const { rows: [run] } = await tx.query(
       `INSERT INTO invoice_runs (organisation_id, kind, trip_id, period_start, period_end, practitioner_user_id, created_by_user_id)
@@ -2452,12 +2473,15 @@ async function saveRun(q, opts, plan) {
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice_run.created', entityType: 'invoice_run', entityId: runId,
       after: { kind: opts.kind || 'NORMAL', from, to, practitionerIds: opts.practitionerIds || 'all',
         invoicesCreated: summary.invoicesCreated, invoicesUpdated: summary.invoicesUpdated, total: summary.total } });
-    // Once more: an edit that landed while this was being written. One that lands
-    // after this look counts as made after the run; the queue (migration 105) brings it in.
+    // Once more: an edit that landed while this was being written.
     await stillTrue();
     await tx.query('COMMIT');
+    // And one that landed between that look and the commit: everything committed
+    // before this run is visible now, so nothing slips between the two (runInvoicing
+    // works it out again). An edit after this is simply made after the run.
+    const changedAtCommit = await changed(tx).catch(() => ['(could not be checked)']);
     summary.refinalised = await remakeFinalPdfs(q, orgId, userId, refinal);
-    return { runId, summary };
+    return { runId, summary, changedAtCommit };
   } catch (err) {
     await tx.query('ROLLBACK').catch(() => {});
     throw err;

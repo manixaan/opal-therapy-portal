@@ -82,6 +82,12 @@ const invoices = async () => (await q(`SELECT id, status, total::text AS total, 
 const sessionLine = async (id = ev) => (await q(`SELECT * FROM invoice_lines WHERE calendar_event_id = $1 AND component = 'SESSION'`, [id])).rows[0];
 const dirtyIds = async () => (await q(`SELECT event_id::text AS id FROM invoicing_dirty_events`)).rows.map(r => r.id);
 const settle = () => RJ.dirtyTick({ pool: db.pool, now: new Date(Date.now() + 5000) });
+const travel = async () => (await lines()).filter(l => l.component === 'TRAVEL_LABOUR').map(l => l.qty);
+async function timedBlock() {
+  const who = { clientId: 'k1', clientName: 'Kim Synthetic' };
+  const id = await session(3, 1, { type: 'admin', meta: { booking: { group: 'nf2f', kind: 'case-management', clientId: 'k1', clientName: 'Kim Synthetic', clients: [who] } } });
+  await q(`INSERT INTO event_billing_timers (event_id, user_id, status, accumulated_seconds, limit_seconds) VALUES ($1, $2, 'STOPPED', 3600, 3600)`, [id, user.id]);
+}
 const longer = (id = ev, hours = 2) => q(`UPDATE events SET end_time = start_time + make_interval(hours => $2), updated_at = NOW() WHERE id = $1`, [id, hours]);
 
 /** The drafts are what a quiet run makes of the calendar as it is now, and their totals add up. */
@@ -170,20 +176,93 @@ describe('newer values another run has already saved', () => {
 });
 
 describe('everything else a run reads', () => {
-  const nf2f = { group: 'nf2f', kind: 'emails', client: { id: 'k1', name: 'Kim Synthetic' }, clients: [{ id: 'k1', name: 'Kim Synthetic' }] };
   test.each([
     ['a client’s payer', () => Profiles.upsertProfile(db.pool, org.id, 'k1', null, { payerName: 'New Plan Manager' }), async () => expect((await invoices())[0].payer_name).toBe('New Plan Manager')],
     ['attendance', () => q(`INSERT INTO calendar_event_billing (event_id, organisation_id, attendance) VALUES ($1, $2, 'NOT_BILLABLE')`, [ev, org.id]), async () => expect(await sessionQty()).toEqual([])],
     ['the rates', () => q(`UPDATE billing_rate_rules SET session_hourly_rate = 100`), async () => expect((await sessionLine()).unit_price).toMatch(/^100/)],
     ['the billing settings', () => q(`UPDATE billing_settings SET session_description = 'Synthetic wording'`), async () => expect((await sessionLine()).description).toMatch(/Synthetic wording/)],
     ['the invoicing start date', () => q(`UPDATE billing_settings SET invoicing_starts_from = $1`, [day(1)]), async () => expect(await sessionQty()).toEqual([])],
-    ['where the therapist works from', () => q(`UPDATE users SET work_location_schedule = '{}', default_work_location = NULL`), async () => {}],
-    ['a drive time typed in by hand', () => q(`UPDATE travel_route_facts SET minutes = 25, provider = 'manual' WHERE TRUE`), async () => {}],
-    ['a non-face-to-face block added', () => session(3, 1, { type: 'admin', meta: { booking: nf2f } }), async () => {}],
+    ['where the therapist works from', () => q(`UPDATE users SET work_location_schedule = '{}', default_work_location = NULL`), async () => expect(await travel()).not.toEqual(['0.3333', '0.3333'])],
+    ['a timed non-face-to-face block added', timedBlock, async () => expect((await lines()).filter(l => l.component === 'NF2F').map(l => [l.date, l.qty])).toEqual([[day(3), '1.0000']])],
   ])('%s', async (_n, edit, check) => {
     await run();
     await AT['after reading, before saving'](edit);
     await check(); await expectTrue();
+  });
+
+  // Once a past day has been billed its travel is fixed, so these count until the first draft is saved.
+  const TRAVEL_EDITS = [
+    ['a drive time typed in by hand', () => q(`UPDATE travel_route_facts SET minutes = 25, provider = 'manual'`), ['0.8333', '0.8333']],
+    ['a drive time the calendar records', () => q(`INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, side, source)
+       VALUES ($1, $2, 'base, zone mm1', 'kim home, zone mm1', 'Base, Zone MM1', 'Kim home, Zone MM1', 16, 'before', 'calendar')
+       ON CONFLICT (user_id, local_date, origin_canon, destination_canon) DO UPDATE SET minutes = 16, source = 'calendar'`, [user.id, day(0)]), ['0.4333', '0.3333']],
+  ];
+  test.each(TRAVEL_EDITS)('%s is on the first draft, and stays', async (_n, edit, qty) => {
+    await AT['after reading, before saving'](edit);
+    expect(await travel()).toEqual(qty); await expectTrue(); expect(await travel()).toEqual(qty);
+  });
+  test('a run that saves nothing fixes no drive time either: one typed in afterwards is billed', async () => {
+    let h = 2;
+    await expect(run({ preparePhase: () => longer(ev, h++) })).rejects.toMatchObject({ code: 'CHANGED_DURING_RUN' });
+    expect((await q(`SELECT 1 FROM calendar_travel_legs`)).rows).toEqual([]);
+    await TRAVEL_EDITS[0][1](); await run();
+    expect(await travel()).toEqual(TRAVEL_EDITS[0][2]);
+  });
+});
+
+describe('an edit in the instant between the last look and the save', () => {
+  // An edit to a row the save is holding waits for it: that one is made after the run.
+  let landed;
+  const atCommit = (edit, times = 1) => poolThat(/^COMMIT$/, async () => { landed = false; const going = Promise.resolve(edit()).then(() => { landed = true; }); await Promise.race([going, sleep(1000)]); if (!landed) late = going; }, times);
+  let late = null;
+  const wording = () => q(`UPDATE billing_settings SET session_description = 'Synthetic wording'`);
+  const startLater = () => q(`UPDATE billing_settings SET invoicing_starts_from = $1`, [day(1)]);
+  const newPayer = () => Profiles.upsertProfile(db.pool, org.id, 'k1', null, { payerName: 'New Plan Manager' });
+  test.each([
+    ['a client’s payer', newPayer, async () => expect((await invoices()).map(i => i.payer_name)).toEqual(['New Plan Manager'])],
+    ['the rates', () => q(`UPDATE billing_rate_rules SET session_hourly_rate = 100`), async () => expect((await sessionLine()).unit_price).toMatch(/^100/)],
+    ['attendance', () => q(`INSERT INTO calendar_event_billing (event_id, organisation_id, attendance) VALUES ($1, $2, 'NOT_BILLABLE')`, [ev, org.id]), async () => expect(await sessionQty()).toEqual([])],
+    ['a timed non-face-to-face block', timedBlock, async () => expect((await lines()).filter(l => l.component === 'NF2F')).toHaveLength(1)],
+    ['a session', () => longer(), async () => expect(await sessionQty()).toEqual([2])],
+  ])('%s, on the first draft', async (_n, edit, check) => {
+    const out = await run({ pool: atCommit(edit) });
+    expect(landed).toBe(true);
+    await check(); await expectTrue();
+    expect(out.summary.invoicesCreated).toBe(1);       // told once, though it took two goes
+    expect(await invoices()).toHaveLength(1);
+  });
+  test.each([['a client’s payer', newPayer, async () => expect((await invoices())[0].payer_name).toBe('New Plan Manager')],
+    ['the rates', () => q(`UPDATE billing_rate_rules SET session_hourly_rate = 100`), async () => expect((await sessionLine()).unit_price).toMatch(/^100/)],
+    ['the billing settings', wording, async () => expect((await sessionLine()).description).toMatch(/Synthetic wording/)],
+    ['the invoicing start date', startLater, async () => expect(await sessionQty()).toEqual([])]])('%s, on a draft already there', async (_n, edit, check) => {
+    await run(); await run({ pool: atCommit(edit) });
+    expect(landed).toBe(true);
+    await check(); await expectTrue();
+  });
+
+  test('the settings, while the first draft takes its number from them: the change waits for the save, and the next run uses it', async () => {
+    await run({ pool: atCommit(wording) }); await late;
+    await run();
+    expect((await sessionLine()).description).toMatch(/Synthetic wording/); await expectTrue();
+  });
+
+  test('a person’s own edit to the line waits for the save, and stands', async () => {
+    await run(); await longer(); let typed;
+    await run({ pool: atCommit(async () => {
+      const l = await sessionLine();
+      typed = Life.editLine({ pool: db.pool, orgId: org.id, userId: user.id, invoiceId: l.invoice_id, lineId: l.id, patch: { quantity: '5', reason: 'Synthetic' } });
+      await Promise.race([typed, sleep(300)]);
+    }) });
+    await typed;
+    expect(await sessionLine()).toMatchObject({ quantity: '5.0000', is_overridden: true }); await expectTrue();
+  });
+
+  test('if it happens at every save, it says the drafts may be out of date, and the next run is right', async () => {
+    let rate = 100;
+    await expect(run({ pool: atCommit(() => q(`UPDATE billing_rate_rules SET session_hourly_rate = $1`, [++rate]), 99) }))
+      .rejects.toMatchObject({ status: 409, code: 'CHANGED_DURING_RUN', message: expect.stringMatching(/were saved.*may already be out of date/i) });
+    await run();
+    expect(Number((await sessionLine()).unit_price)).toBe(rate); expect(await invoices()).toHaveLength(1);
   });
 });
 
@@ -283,7 +362,7 @@ test('a deadlock with another save is redone, not lost', async () => {
 describe('a trip’s run', () => {
   const Trips = require('../../billing/trips');
   const makeTrip = async () => (await Trips.createTrip(db.pool, org.id, user.id, { name: 'Synthetic trip', startDate: day(0), endDate: day(1), mmmContext: 1, practitionerIds: [user.id] })).id;
-  const go = (id) => Trips.generateTripInvoices({ pool: db.pool, orgId: org.id, userId: null, tripId: id });
+  const go = (id, pool = db.pool) => Trips.generateTripInvoices({ pool, orgId: org.id, userId: null, tripId: id });
 
   test('marking the trip invoiced is not taken for an edit', async () => {
     const id = await makeTrip();
@@ -292,6 +371,19 @@ describe('a trip’s run', () => {
     expect((await q(`SELECT status FROM trips WHERE id = $1`, [id])).rows[0].status).toBe('INVOICED');
     expect(console.warn.mock.calls.filter(c => /changed during a run/.test(String(c[0])))).toEqual([]);
     expect((await lines()).find(l => l.component === 'TRIP_COST').amount).toBe('300.00');
+  });
+
+  const cost = (id) => q(`INSERT INTO trip_costs (organisation_id, trip_id, category, amount, billable_mode) VALUES ($2, $1, 'ACCOMMODATION', 300, 'SHARED_BILLABLE')`, [id, org.id]);
+  const billed = async () => (await lines()).filter(l => l.component === 'TRIP_COST').map(l => l.amount);
+  test.each([['after the costs are shared out', /UPDATE invoice_runs SET status = 'COMPLETED'/], ['in the instant of the save', /^COMMIT$/]])('a cost corrected %s: the new amount is billed', async (_n, re) => {
+    const id = await makeTrip(); await cost(id);
+    await go(id, poolThat(re, () => q(`UPDATE trip_costs SET amount = 180`)));
+    expect(await billed()).toEqual(['180.00']); expect(await invoices()).toHaveLength(1);
+  });
+  test('a client taken off the trip while it runs is not charged for it', async () => {
+    const id = await makeTrip(); await cost(id); await session(1, 1, { at: '04:00', client: 'k2', name: 'Lee Synthetic' }); await profile('k2', 'Lee Synthetic');
+    await go(id, poolThat(/UPDATE invoice_runs SET status = 'COMPLETED'/, () => q(`UPDATE trip_clients SET included = FALSE WHERE client_id = 'k2'`)));
+    expect((await lines()).filter(l => l.component === 'TRIP_COST').map(l => [l.client_id, l.amount])).toEqual([['k1', '300.00']]);
   });
 
   test('its dates and a session changed while it runs: the new ones are used', async () => {
