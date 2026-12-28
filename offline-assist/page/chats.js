@@ -199,7 +199,7 @@
       if (discard.dataset.sure) { await call('discard', { turn: a.turn }); await reload(); return; }
       discard.dataset.sure = '1'; discard.textContent = 'Delete for good?';
     });
-    if (a.kind === 'later') { d.append(el('strong', 'One message is waiting'), el('p', 'The portal can’t check client names right now. It will be sent when it can.')); return d; }
+    if (a.kind === 'later') { d.append(el('strong', 'One message is waiting'), el('p', 'The portal couldn’t take it just now. It’s tried again every few minutes.'), el('blockquote', a.text + '\n\n' + a.answer), discard); return d; }
     if (a.kind === 'refused') {
       d.append(el('strong', 'One message couldn’t be added to Opal Assist'), el('p', 'It may hold a detail that can’t be hidden, or be about a client who is no longer yours. Copy anything you need, then delete it.'));
       d.append(el('blockquote', a.text + '\n\n' + a.answer), discard);
@@ -267,13 +267,16 @@
     if ($('send').disabled) return;
     const t = task(); const text = $('text').value.trim(); const chat = chatId;
     const [y, m, d] = $('date').value.split('-');
-    working = true; asking = text; draw(true); refresh();
+    // Emptied now, so anything typed while waiting is kept.
+    working = true; asking = text; $('text').value = ''; draw(true); refresh();
     const r = await call('ask', { chatId: chat, task: t, text, date: t === 'case_note' && d ? d + '/' + m + '/' + y : undefined });
     working = false; asking = null;
-    if (!session) return; // locked meanwhile; the answer is in the copy, the text in the draft
-    if (r.reason) { draw(true); $('log').append(el('div', why(r.reason), 'msg')); refresh(); return; }
+    if (!session) return; // locked meanwhile; the answer is in the copy
+    const giveBack = () => { $('text').value = [text, $('text').value].filter(Boolean).join('\n\n'); };
+    if (r.reason) { giveBack(); saveDraft(); draw(true); $('log').append(el('div', why(r.reason), 'msg')); refresh(); return; }
     const before = current() ? current().messages.filter((x) => x.role === 'user').length : 0;
-    if (r.saved) { $('text').value = ''; saveDraft(); }
+    if (!r.saved) giveBack();
+    saveDraft();
     await reload();
     if (!r.saved) $('log').append(message({ role: 'assistant', text: r.answer }), el('div', 'This answer couldn’t be saved on this Mac. Copy it now if you need it. Your text is still in the box.', 'msg'));
     $('memory').hidden = !(t === 'ask' && r.remembered < before);

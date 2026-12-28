@@ -32,7 +32,7 @@ class Chats {
     this.answers = new Map(); // turn id → what the portal said about it
     this.checkedAt = new Map();
     this.warnedAt = new Map();
-    this.busy = false; this.due = false; this.answering = 0; this.online = false;
+    this.busy = false; this.due = false; this.answering = 0; this.online = false; this.offline = false;
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     for (const id of fs.readdirSync(root).filter((f) => UUID.test(f))) {
       const v = Vault.load({ dir: path.join(root, id), id, keychain, now, scrypt });
@@ -88,6 +88,11 @@ class Chats {
   async unlock(id, pin) {
     const vault = this.vaults.get(id);
     if (!vault) throw fail('no_copy');
+    if (vault.expired()) {
+      await this.expire(vault);
+      if (!this.vaults.has(id)) throw fail('expired');
+      if (vault.expired()) throw fail('unknown_connection');
+    }
     try { await vault.open(pin); } catch (e) {
       if (e.reason === 'too_many' || e.reason === 'expired') await this.remove(vault, e.reason);
       throw e;
@@ -117,6 +122,15 @@ class Chats {
     if (this.open && !this.answering && Math.abs(this.now() - this.open.usedAt) >= IDLE_MS) { this.lock(); this.log({ event: 'copy_locked' }); }
   }
 
+  /**
+   * Seven days without the portal. Deleted only when the Mac really is offline.
+   * Online, or not sure yet (lid just opened, clock just corrected), ask first.
+   */
+  async expire(vault) {
+    if (this.online) await this.heard(vault, await this.call('standing', { body: { id: vault.id } }));
+    else if (this.offline) await this.remove(vault, 'expired');
+  }
+
   /** `reason` is shown to whoever opens the page next; null says nothing. */
   async remove(vault, reason) {
     if (this.open && this.open.vault === vault) this.lock();
@@ -142,17 +156,24 @@ class Chats {
 
   /** Finish what a refresh while locked could not: keep the names, drop sent turns now in the copy. */
   tidy(vault) {
-    const copy = vault.read('copy', { chats: [], takenAt: 0 });
+    const copy = vault.read('copy', { chats: [], takenAt: 0, clientsAt: 0 });
     let names = vault.read('names', {});
-    const done = vault.turns().filter((t) => t.sent && t.sentAt <= copy.takenAt);
+    // Client chats may be from an earlier copy than the rest (see apply).
+    const about = (t) => t.clientRef || (copy.chats.find((c) => c.id === t.sent) || {}).clientRef;
+    const done = vault.turns().filter((t) => t.sent && t.sentAt <= (about(t) ? copy.clientsAt : copy.takenAt));
     const live = copy.chats.filter((c) => Date.parse(c.expiresAt) > this.now());
     if (done.length) {
-      for (const t of done) names[t.sent] = { ...names[t.sent], ...t.names };
+      for (const t of done) {
+        const was = names[t.sent] || {};
+        names[t.sent] = { ...was, ...t.names };
+        // The portal could not say what its codes stand for, so keep the words themselves.
+        if (t.own) names[t.sent].said = { ...was.said, [t.at]: [t.text, t.answer] };
+      }
       vault.write('names', names);
       done.forEach((t) => vault.removeTurn(t.id));
     }
     if (live.length !== copy.chats.length) { copy.chats = live; vault.write('copy', copy); }
-    if (Object.keys(names).some((id) => !live.some((c) => c.id === id)) && copy.takenAt) {
+    if (Object.keys(names).some((id) => !live.some((c) => c.id === id)) && copy.takenAt && copy.clientsAt === copy.takenAt) {
       names = Object.fromEntries(Object.entries(names).filter(([id]) => live.some((c) => c.id === id)));
       vault.write('names', names);
     }
@@ -164,7 +185,10 @@ class Chats {
     const chats = copy.chats.map((c) => {
       const n = { ...c.names, ...names[c.id] };
       return { id: c.id, alias: c.offlineId || null, title: putBack(c.title, n), client: c.client, clientRef: c.clientRef, updatedAt: c.updatedAt,
-        messages: c.messages.map((m) => ({ role: m.role, text: putBack(m.text, n), at: m.at, offline: m.offline })) };
+        messages: c.messages.map((m) => {
+          const own = m.offline && n.said && n.said[new Date(m.at).toISOString()];
+          return { role: m.role, text: own ? own[m.role === 'user' ? 0 : 1] : putBack(m.text, n), at: m.at, offline: m.offline };
+        }) };
     });
     const turns = vault.turns();
     for (const t of turns) {
@@ -208,11 +232,11 @@ class Chats {
 
   // ── The portal ────────────────────────────────────────────────────────────
   /** Called after every connection check. */
-  async tick(online) {
+  async tick(online, offline = !online) {
     this.watch();
     const back = online && !this.online;
-    this.online = online;
-    for (const v of [...this.vaults.values()]) if (v.expired()) await this.remove(v, 'expired');
+    this.online = online; this.offline = offline;
+    for (const v of [...this.vaults.values()]) if (v.expired()) await this.expire(v);
     if (!online) { this.warn(); return; }
     if (back) {
       this.due = true;
@@ -263,12 +287,14 @@ class Chats {
         if (t.sent || (said && said.kind !== 'later')) continue;
         const r = await this.call('additions', { token, body: { id: t.id, chatId: t.chatId, clientRef: t.clientRef, at: t.at, text: t.text, answer: t.answer, ...t.decision } });
         if (r.status === 400) { this.answers.set(t.id, { kind: 'refused' }); continue; }
+        // This one failed there; the others may not. It is tried again next time.
+        if (!r.ok && r.status) { this.answers.set(t.id, { kind: 'later' }); continue; }
         if (!(await this.heard(vault, r))) return;
         const { result } = r.json;
         if (result === 'saved') {
           this.answers.delete(t.id);
           // Discarded or changed in the meantime: leave that as it is.
-          if (vault.turnIds().includes(t.id)) vault.addTurn({ ...t, sent: r.json.chatId || t.chatId, sentAt: this.now(), names: r.json.names || {} });
+          if (vault.turnIds().includes(t.id)) vault.addTurn({ ...t, sent: r.json.chatId || t.chatId, sentAt: this.now(), names: r.json.names || {}, own: Boolean(r.json.repeat) });
           sent += 1;
         } else if (result === 'review') this.answers.set(t.id, { kind: 'review', words: r.json.words, preview: r.json.preview, listMissing: r.json.listMissing, notFound: r.json.notFound, before: t.decision });
         else this.answers.set(t.id, { kind: result === 'later' ? 'later' : 'refused' });
@@ -281,14 +307,16 @@ class Chats {
   }
 
   apply(vault, { chats, existing, clientsUnavailable }, takenAt) {
-    let all = chats;
+    let all = chats; let clientsAt = takenAt;
     if (clientsUnavailable) {
       // The portal could not say which clients are theirs today. Keep the client
       // chats already here, less any since deleted. That means reading them.
       if (!vault.isOpen) return;
-      all = chats.concat(vault.read('copy', { chats: [] }).chats.filter((c) => c.clientRef && existing.includes(c.id)));
+      const old = vault.read('copy', { chats: [], clientsAt: 0 });
+      clientsAt = old.clientsAt;
+      all = chats.concat(old.chats.filter((c) => c.clientRef && existing.includes(c.id)));
     }
-    vault.write('copy', { chats: all, takenAt });
+    vault.write('copy', { chats: all, takenAt, clientsAt });
     if (vault.isOpen) this.tidy(vault);
   }
 }

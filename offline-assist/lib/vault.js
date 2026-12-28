@@ -123,7 +123,7 @@ class Vault {
     if (paused && !this.meta.paused) this.lock();
     this.meta.paused = paused;
     if (same) return;
-    if (!paused) this.meta.contactAt = now;
+    this.meta.contactAt = now; // paused is still in touch: the 7 days are about not being
     this.saveMeta();
   }
 
@@ -153,6 +153,7 @@ class Vault {
     }
     this.meta.tries = 0; this.meta.waitUntil = 0;
     this.saveMeta();
+    if (this.meta.paused) throw fail('paused'); // while the PIN was being checked
     this.priv = crypto.createPrivateKey({ key: Buffer.from(inside.priv, 'base64'), format: 'der', type: 'pkcs8' });
     this.sync = { pub: Buffer.from(inside.pub, 'base64'), token: inside.token };
   }

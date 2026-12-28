@@ -144,6 +144,24 @@ describe('the copy', () => {
     expect(copy.clientsUnavailable).toBe(true);
   });
 
+  test('a clinician who has lost their practitioner link loses client chats, rather than keeping old ones', async () => {
+    await chat(me, { ref: CLIENT }); const mac = await link(me);
+    const no = new caseload.CaseloadError('practitioner_mapping_required', 403, 'x');
+    caseload.listOwnClients.mockRejectedValue(no); caseload.loadOwnClient.mockRejectedValue(no);
+    expect((await mac.call('/copy')).body).toMatchObject({ chats: [], clientsUnavailable: false });
+    expect((await mac.call('/additions', turn({ clientRef: CLIENT }))).body.result).toBe('refused');
+  });
+
+  test('suspended and reinstated before the Mac connects: the link does not come back', async () => {
+    const mac = await link(me); await mac.call('/copy');
+    await db.pool.query(`UPDATE users SET account_status = 'suspended', is_active = FALSE WHERE id = $1`, [me.id]);
+    await db.pool.query(`UPDATE users SET account_status = 'active', is_active = TRUE WHERE id = $1`, [me.id]);
+    expect(await standing(mac.id)).toBe('ended');
+    const other = await link(me); // an ordinary role change leaves it alone
+    await db.pool.query(`UPDATE users SET role = 'admin' WHERE id = $1`, [me.id]);
+    expect(await standing(other.id)).toBe('active');
+  });
+
   test('expired chats are left out', async () => {
     const id = await chat(me);
     await db.pool.query(`UPDATE assist_conversations SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1`, [id]);
@@ -173,6 +191,7 @@ describe('merging', () => {
     const r = await Promise.all([1, 2, 3].map(() => mac.call('/additions', t)));
     expect(r.map((x) => x.body.result)).toEqual(['saved', 'saved', 'saved']);
     expect(await all('SELECT 1 FROM assist_messages')).toHaveLength(2);
+    expect((await mac.call('/additions', t)).body).toMatchObject({ result: 'saved', repeat: true, chatId: expect.any(String) });
     await db.pool.query('DELETE FROM assist_conversations');
     expect((await mac.call('/additions', t)).body.result).toBe('saved');
     expect(await all('SELECT 1 FROM assist_conversations')).toHaveLength(0);
@@ -232,6 +251,12 @@ describe('names', () => {
     expect((await mac.call('/additions', turn({ chatId: t.chatId, text: 'Then Gwendolyn rang.', reviewed: true, confirmedNames: ['Gwendolyn'] }))).body.names).toEqual({ PERSON_102: 'Gwendolyn' });
   });
 
+  test('a code typed in the text is never given to someone else; stray NULs are dropped', async () => {
+    const mac = await link(me);
+    expect((await mac.call('/additions', turn({ text: '[STAFF_101] met Priyanka Vellore.\u0000' }))).body).toMatchObject({ result: 'saved', names: { STAFF_102: 'Priyanka Vellore' } });
+    expect((await all('SELECT content FROM assist_messages ORDER BY id'))[0].content).toBe('[STAFF_101] met [STAFF_102].');
+  });
+
   test('nothing is stored unseen, even with nothing to ask; a name typed to hide must be found', async () => {
     const mac = await link(me);
     const t = turn({ text: 'Bronwyn said mornings are hard.', reviewed: false });
@@ -247,8 +272,10 @@ describe('names', () => {
     const mac = await link(me); const id = await chat(me, { ref: CLIENT });
     people(true);
     expect((await mac.call('/additions', turn({ reviewed: false }))).body).toMatchObject({ result: 'review', listMissing: true });
-    directory._setCacheForTests({ entries: [], partial: false });
+    directory._setCacheForTests({ entries: [], partial: true });
     expect((await mac.call('/additions', turn({ chatId: id }))).body.result).toBe('later');
+    directory._setCacheForTests({ entries: [], partial: false });
+    expect((await mac.call('/additions', turn({ chatId: id }))).body.result).toBe('refused'); // waiting would never help
     expect(await all('SELECT 1 FROM assist_messages')).toHaveLength(2);
   });
 });

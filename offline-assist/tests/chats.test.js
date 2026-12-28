@@ -248,7 +248,7 @@ test('seven days without the portal: warned, then deleted; a clock put back open
   t.now += 5.5 * DAY; await tick('down', 1);
   assert.match(t.alarms.at(-1).title, /soon/);
   assert.equal((await unlock(id)).status, 200); await call('lock');
-  t.now += 2 * DAY; await tick('down', 1);
+  t.now += 2 * DAY; await tick('down');
   assert.equal(fs.existsSync(path.join(root, id)), false);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'removed.json'))).unsent, 1);
 }));
@@ -323,6 +323,61 @@ test('two people on one Mac: separate PINs, one open at a time; setting up again
   const again = await setUp('582914');
   assert.equal(again.r.body.reason, 'already_here');
   assert.ok(t.calls.length);
+}));
+
+test('one message the portal cannot take does not hold up the rest, or the copy', () => rig(async ({ t, root, setUp, tick, ask, view, portal }) => {
+  const { id } = await setUp(); await tick('down'); await ask('Bad one'); t.now += 1000; await ask('Good one');
+  const answer = portal.answer; let copies = 0;
+  portal.answer = async (r, o) => { if (r === 'copy') copies += 1; return r === 'additions' && o.body.text === 'Bad one' ? { ok: false, status: 500 } : answer(r, o); };
+  await tick('up');
+  const v = await view();
+  assert.deepEqual([v.waiting, v.attention[0].kind, copies > 0], [1, 'later', true]);
+  for (let d = 0; d < 9; d += 1) { t.now += DAY; await tick('up', 1); }
+  assert.ok(fs.existsSync(path.join(root, id)), 'nine days of contact is not seven days without');
+}));
+
+test('paused for longer than a week, a clock jump, or a lid closed for a week: asks before deleting', () => rig(async ({ t, root, setUp, tick, unlock, call, portal, service }) => {
+  const { id } = await setUp(); await call('lock');
+  portal.standing = 'paused'; for (let d = 0; d < 9; d += 1) { t.now += DAY; await tick('up', 1); }
+  portal.standing = 'active'; t.now += 6 * MIN; await tick('up', 1);
+  assert.equal((await unlock(id)).status, 200); await call('lock');
+  t.now += 8 * DAY; await tick('up', 1);
+  assert.equal((await unlock(id)).status, 200, 'the portal said it may stay'); await call('lock');
+  t.now += 8 * DAY; service.chats.online = false; service.chats.offline = false;
+  assert.equal((await unlock(id)).body.reason, 'unknown_connection', 'not sure yet, so neither opened nor deleted');
+  await tick('down');
+  assert.equal(fs.existsSync(path.join(root, id)), false);
+}));
+
+test('paused while the PIN was being checked: stays shut', () => rig(async ({ setUp, call, service }) => {
+  const { id } = await setUp(); await call('lock');
+  const v = service.chats.vaults.get(id); const kek = v.kek;
+  v.kek = async function slow(...a) { const k = await kek.apply(this, a); this.contact(true); return k; };
+  assert.equal((await call('unlock', { id, pin: PIN })).body.reason, 'paused');
+  assert.equal(v.isOpen, false);
+}));
+
+test('the reply to a send is lost: the words stay readable here', () => rig(async ({ setUp, tick, ask, view, portal }) => {
+  await setUp(); await tick('down'); await ask('Priyanka rang');
+  const answer = portal.answer; let done = null;
+  portal.answer = async (r, o) => {
+    if (r !== 'additions') return answer(r, o);
+    if (!done) { done = await answer(r, o); return { ok: false }; }
+    return { ok: true, json: { service: 'opal-portal', standing: 'active', result: 'saved', repeat: true, chatId: done.json.chatId } };
+  };
+  await tick('up'); await tick('down'); await tick('up');
+  const v = await view();
+  assert.equal(v.waiting, 0);
+  assert.deepEqual(v.chats.find((c) => c.id === CHAT).messages.slice(2).map((m) => m.text), ['Priyanka rang', 'Reworded marmalade.']);
+}));
+
+test('client list lost between sending and copying: the message and its names stay', () => rig(async ({ t, setUp, tick, ask, view, call, portal }) => {
+  await setUp(); await tick('down'); await ask('Priyanka again', CLIENT_CHAT);
+  portal.clientsUnavailable = true; await tick('up');
+  const texts = async () => (await view()).chats.find((c) => c.id === CLIENT_CHAT).messages.slice(2).map((m) => m.text);
+  assert.deepEqual(await texts(), ['Priyanka again', 'Reworded marmalade.']);
+  portal.clientsUnavailable = false; t.now += 4 * MIN; await call('touch'); t.now += 2 * MIN; await tick('up', 1);
+  assert.deepEqual(await texts(), ['Priyanka again', 'Reworded marmalade.']);
 }));
 
 test('damage and tampering are noticed; files cannot be swapped; a crash mid-write loses nothing', async () => {

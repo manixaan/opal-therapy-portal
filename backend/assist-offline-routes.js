@@ -154,7 +154,10 @@ router.post('/api/assist-offline/copy', fromMac, safe(async (req, res) => {
   // chats are left out, and the Mac keeps the ones it already has.
   let clients = null;
   if (all.some((c) => c.client_ref)) {
-    try { clients = new Map((await caseload.listOwnClients(req)).clients.map((c) => [`splose:patient:${c.id}`, c.fullName])); } catch (_) { clients = null; }
+    try { clients = new Map((await caseload.listOwnClients(req)).clients.map((c) => [`splose:patient:${c.id}`, c.fullName])); } catch (err) {
+      // A firm "no" (no practitioner link, say) means no clients, not "could not check".
+      clients = err instanceof caseload.CaseloadError ? new Map() : null;
+    }
   }
   const chats = [];
   for (const c of all) {
@@ -196,12 +199,20 @@ router.post('/api/assist-offline/additions', fromMac, safe(async (req, res) => {
   const answer = (result, extra) => res.json(reply('active', { result, ...extra }));
   const me = req.user.id;
 
-  if ((await pool.query('SELECT 1 FROM assist_offline_turns WHERE user_id = $1 AND id = $2', [me, b.id])).rowCount) return answer('saved');
-
   const find = (runner, lock = '') => runner.query(
     `SELECT * FROM assist_conversations WHERE user_id = $1 AND (id = $2 OR offline_id = $2) ORDER BY (id = $2) DESC LIMIT 1${lock}`, [me, b.chatId]);
 
-  await directory.load(); // may ask Splose, so before the transaction and not during it
+  // Already stored, but the Mac never heard. It keeps its own words, as the names are not known here.
+  const again = async (runner) => { const c = (await find(runner)).rows[0]; return answer('saved', { repeat: true, chatId: c && c.id }); };
+  if ((await pool.query('SELECT 1 FROM assist_offline_turns WHERE user_id = $1 AND id = $2', [me, b.id])).rowCount) return again(pool);
+
+  // These may ask Splose, so before the transaction and not during it.
+  const people = await directory.load();
+  let mine = false;
+  if (b.clientRef && !(await find(pool)).rowCount) {
+    try { mine = await caseload.loadOwnClient(req, CLIENT.exec(b.clientRef)[1]); } catch (err) { return answer(err instanceof caseload.CaseloadError ? 'refused' : 'later'); }
+    if (!mine) return answer('refused');
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -213,12 +224,12 @@ router.post('/api/assist-offline/additions', fromMac, safe(async (req, res) => {
       // Without the client's name it can't be hidden, so nothing is stored.
       let name = null;
       try { name = await directory.byRef(clientRef); } catch (_) { /* later */ }
-      if (!name) { await client.query('ROLLBACK'); return answer('later'); }
-      if (!chat) {
-        let mine;
-        try { mine = await caseload.loadOwnClient(req, CLIENT.exec(clientRef)[1]); } catch (_) { await client.query('ROLLBACK'); return answer('later'); }
-        if (!mine) { await client.query('ROLLBACK'); return answer('refused'); }
+      if (!name) {
+        await client.query('ROLLBACK');
+        // Waiting only helps if the list was incomplete.
+        return answer(people.partial || (people.stale || []).length || (people.notConnected || []).length ? 'later' : 'refused');
       }
+      if (!chat && !mine) { await client.query('ROLLBACK'); return answer('later'); } // deleted this moment
     }
     const known = [...(clientRef ? [{ token: 'CLIENT_1', ref: clientRef, role: 'client' }] : []), ...((chat && chat.offline_tokens) || [])];
     const taken = new Set();
@@ -227,7 +238,7 @@ router.post('/api/assist-offline/additions', fromMac, safe(async (req, res) => {
       rows.forEach((r) => tokensIn(r.content).forEach((t) => taken.add(t)));
     }
     const r = await hideNames({
-      texts: [b.text.trim(), b.answer.trim()], known, taken,
+      texts: [b.text, b.answer].map((s) => s.replace(/\0/g, '').trim()), known, taken, // Postgres refuses NUL
       confirmedNames: words(b.confirmedNames), ignoredWords: words(b.ignoredWords), reviewed: b.reviewed === true,
     });
     if (r.status !== 'clean') {
@@ -236,7 +247,7 @@ router.post('/api/assist-offline/additions', fromMac, safe(async (req, res) => {
     }
 
     const receipt = await client.query('INSERT INTO assist_offline_turns (user_id, id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [me, b.id]);
-    if (!receipt.rowCount) { await client.query('ROLLBACK'); return answer('saved'); }
+    if (!receipt.rowCount) { await client.query('ROLLBACK'); return again(client); }
     // The Mac's clock may be wrong. Never later than now, or it would sort after everything to come.
     const now = Date.now();
     const written = new Date(Math.min(now, Math.max(at.getTime(), now - RETENTION_DAYS * 86400000)));

@@ -78,7 +78,7 @@ Optional, one person at a time, and off unless the portal has `OPA_OFFLINE_CHATS
 - **Back online:** while the copy is open, what was written joins the same chats, placed by time and marked "Written offline".
   Names are hidden first, and the person sees each message as it will be stored and presses Send, as they do online.
   Nothing is overwritten or filed.
-- **Locked** after 5 quiet minutes. **Deleted** after 10 wrong PINs, 7 days without the portal, an unlink, a changed password,
+- **Locked** after 5 quiet minutes. **Deleted** after 10 wrong PINs, 7 days without the portal (once the Mac is confirmed offline; if it can connect, it asks the portal instead), an unlink, a changed password,
   "sign out everywhere", or the account being suspended or made read-only. Unsent writing goes with it.
 
 How it is protected (`lib/vault.js`): the key needs both the PIN and a random secret in the Mac user's Keychain, so a copied

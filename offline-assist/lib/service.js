@@ -134,7 +134,7 @@ class Service {
     if (changed === 'online') this.syncDue = true;
     this.sync(now);
     // Not waited for: a slow send must not delay noticing the next drop.
-    if (this.chats) this.chatsDone = this.chats.tick(this.connectivity.state === 'online' && this.connectivity.latest === 'up').catch((e) => this.log({ event: 'copy_tick_failed', reason: e.code || e.name }));
+    if (this.chats) this.chatsDone = this.chats.tick(this.connectivity.state === 'online' && this.connectivity.latest === 'up', this.connectivity.state === 'offline' && this.connectivity.latest === 'down').catch((e) => this.log({ event: 'copy_tick_failed', reason: e.code || e.name }));
     return changed;
   }
 

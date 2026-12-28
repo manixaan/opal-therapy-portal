@@ -53,7 +53,8 @@ function renumber(result, { typed, known, taken }) {
  *        | {{ status: 'refused' }}
  */
 async function hideNames({ texts, known, taken, confirmedNames = [], ignoredWords = [], reviewed = false }) {
-  const used = new Set([...taken, ...known.map((k) => k.token)]);
+  // Codes typed in this very text count as taken too.
+  const used = new Set([...taken, ...known.map((k) => k.token), ...texts.flatMap((t) => [...tokensIn(t)])]);
   let current = known;
   const out = []; const names = {}; const words = new Map();
   let hiddenCount = 0; let listMissing = false;
