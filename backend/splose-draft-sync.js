@@ -53,10 +53,12 @@ function coalesceChange(existing, incoming) {
  *   _sends  [{ start, end, serviceId, at }] — creates sent whose answer never
  *           came back (crash, timeout, gateway error). Splose may hold them.
  *   _later  { action, payload } — a change made while the row was being sent.
+ *   _reinstated  the session was cancelled here and brought back: one of its
+ *           sends that is cancelled in Splose is no reason not to book it again.
  * Callers that copy an old payload, or send overrides, never carry it over.
  */
 function withoutBookkeeping(payload) {
-  const { _sends, _later, ...rest } = payload || {};
+  const { _sends, _later, _reinstated, ...rest } = payload || {};
   return rest;
 }
 
@@ -270,8 +272,11 @@ async function ownAppointment(q, userId, appt, { isLive = () => true } = {}) {
       WHERE q.user_id = $1 AND q.status <> 'done' AND q.payload->>'patientId' = ANY($2::text[])
         AND jsonb_array_length(COALESCE(q.payload->'_sends', '[]'::jsonb)) > 0
       ORDER BY q.created_at DESC`, [userId, patients]);
-  const hit = rows.find(r => r.payload._sends.some(s => sameTimes(s, appt) && madeBySend(s, appt) !== false
+  const hits = rows.filter(r => r.payload._sends.some(s => sameTimes(s, appt) && madeBySend(s, appt) !== false
     && (s.serviceId == null || appt.serviceId == null || String(s.serviceId) === String(appt.serviceId))));
+  // Two bookings can fit: the one it is already linked to, then one that still wants it, before one cancelled here.
+  const hit = hits.find(r => r.splose_id && String(r.splose_id) === String(appt.id))
+    || hits.find(r => !r.gone && !(r.payload.target === 'activity' ? r.action === 'cancel' : r.splose_id)) || hits[0];
   if (hit) {
     const live = ['pending', 'publishing', 'failed'].includes(hit.status);
     if (hit.payload.target === 'activity') {
@@ -631,8 +636,8 @@ function createPublisher(deps) {
     if (!left.length) { settled(sends); return; }
     for (const a of left) {
       const own = await ownAppointment(db.pool, row.user_id, a);
-      if (own && own.link && String(own.eventId) !== String(row.event_id)) {
-        unsure('Another booking for this client at this time is still on its way to Splose. Send that one first, then sync this again');
+      if (own && (own.link || own.mine) && !own.cancelledHere && String(own.eventId) !== String(row.event_id)) {
+        unsure('What Splose has for this client looks like another booking here, so leave it there. Link or sync that booking first, then sync this again. If that is not possible, discard this change');
       }
     }
     unsure(`Splose has appointment ${left.slice(0, 3).map(a => a.id).join(' and ')} for this client, which may be this booking. Check: if it is, cancel it in Splose and sync again; if not, discard this change`);
@@ -753,7 +758,7 @@ function createPublisher(deps) {
       const since = sends.some(x => x.at && a.createdAt && new Date(a.createdAt).getTime() >= new Date(x.at).getTime() - 5 * 60000);
       return { a, sent, since, owned: owned.has(String(a.id)), cancelled: isCancelledAppointment(a),
         certain: !!sent && sends.some(x => sameTimes(x, a) && madeBySend(x, a) !== false) && String(sent.serviceId) === String(a.serviceId) };
-    }).filter(f => (f.owned ? f.sent && f.since : f.cancelled ? f.sent && f.since : f.sent || f.since));
+    }).filter(f => (f.owned ? f.sent && f.since : f.cancelled ? f.sent && f.since && !p._reinstated : f.sent || f.since));
     if (!found.length) return settled(sends);
     const [f] = found;
     if (found.length > 1 || !f.certain || f.owned || f.cancelled) {
@@ -936,19 +941,30 @@ function createPublisher(deps) {
    */
   async function cancelWithSplose(row, err, goneId) {
     let removed = false;
+    // Others the watcher took for this same session: only one that still stands in Splose keeps the session.
+    const { rows: others } = await db.pool.query(
+      `SELECT DISTINCT splose_appointment_id AS id FROM splose_change_alerts a WHERE event_id = $1 AND kind = 'created' AND details->>'duplicateOf' = $2
+          AND NOT EXISTS (SELECT 1 FROM events o WHERE o.splose_id = a.splose_appointment_id)`, [row.event_id, goneId]);
+    const standing = [], over = [];
+    try { for (const o of others) ((await readLive(o.id)).gone ? over : standing).push(String(o.id)); }
+    catch (_) { err.message = 'Splose cancelled this appointment, but it could not be read to see whether another stands for the same session. Sync again'; return false; }
+    if (standing.length) {
+      err.message = `Splose cancelled this appointment but still has ${standing.slice(0, 3).join(' and ')} for the same session. If a question about it is open, answer that first. If it should not stand, cancel it in Splose and sync again`;
+      return false;
+    }
     await finish(row, async (q) => {
       const r = await q.query(
         `UPDATE events SET is_deleted = TRUE, deleted_at = NOW(), last_modified_by = 'splose', updated_at = NOW()
           WHERE id = $1 AND COALESCE(splose_id, $2) = $2 AND NOT EXISTS (
             SELECT 1 FROM splose_change_alerts a WHERE a.event_id = events.id AND a.kind = 'created' AND a.details->>'duplicateOf' = $2
-               AND NOT EXISTS (SELECT 1 FROM events o WHERE o.splose_id = a.splose_appointment_id))`, [row.event_id, goneId]);
+               AND a.splose_appointment_id <> ALL($3::text[]))`, [row.event_id, goneId, over]);
       removed = r.rowCount > 0;
       if (removed) await q.query(`UPDATE splose_sync_queue SET status = 'discarded', error = $2, updated_at = NOW() WHERE id = $1`, [row.id, err.message]);
     });
     if (removed) return true;
     const { rows: [e] } = await db.pool.query(`SELECT splose_id FROM events WHERE id = $1`, [row.event_id]);
     err.message = e && String(e.splose_id) === goneId
-      ? 'Splose cancelled this appointment but may hold a second one for the same session. Answer the “cancelled in Splose” question first, then sync again'
+      ? 'Splose cancelled this appointment, and something else about it changed while it was being sent. Sync again'
       : 'This session was linked to another Splose appointment while this was being sent. Sync again';
     return false;
   }

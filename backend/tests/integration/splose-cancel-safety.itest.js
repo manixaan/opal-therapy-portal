@@ -238,3 +238,107 @@ describe('a session is not removed while Splose still holds an appointment for i
     expect((await yes(a)).status).toBe(409); expect((await eventOf(ev.id)).splose_id).toBeNull();
   });
 });
+
+// ── Second review (28 Dec 2026) ─────────────────────────────────────────────
+const reinstate = async (id) => (await require('../../event-cancel').reinstateEvent({ ev: await eventOf(id), actorId: user.id })).body;
+const discard = async (id) => expect((await agent.delete(`/api/splose-sync/pending/${(await liveRow(id)).id}`)).status).toBeLessThan(300);
+const shown = async () => (await agent.get('/api/splose-sync/alerts')).body.alerts;
+
+describe('a session cancelled here after a lost answer, then brought back', () => {
+  test('nothing goes on telling staff to cancel its appointment, and it takes that one up', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); await watch({ auto: false });
+    expect((await shown()).map(x => x.details.cancelledHere)).toEqual([true]);
+    await reinstate(a.id);
+    expect(await liveRow(a.id)).toMatchObject({ action: 'create', status: 'pending', error: null });
+    expect(await shown()).toEqual([]);
+    expect(await publish()).toMatchObject({ failed: 0 });
+    expect((await eventOf(a.id)).splose_id).toBe('7001'); expect(liveIds()).toEqual(['7001']); expect(await shown()).toEqual([]);
+  });
+  test('cancelled again: the question is back', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); await watch({ auto: false });
+    await reinstate(a.id); await cancelHere(a.id);
+    expect((await shown()).map(x => [x.sploseAppointmentId, x.details.cancelledHere])).toEqual([['7001', true]]);
+  });
+  test('brought back and not sent: the same question now offers to link it, and “yes” does', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); await watch({ auto: false });
+    await reinstate(a.id); await discard(a.id);
+    const [x] = await shown(); expect(x.details.cancelledHere).toBeUndefined();
+    expect((await yes(x)).status).toBe(200); expect((await eventOf(a.id)).splose_id).toBe('7001'); expect(await sessions()).toBe(1);
+  });
+  test('the person had already cancelled it in Splose, before the check: it is booked again, once', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); cancelInSplose('7001'); await reinstate(a.id);
+    expect(await publish()).toMatchObject({ failed: 0 });
+    expect(liveIds()).toEqual(['7002']); expect((await eventOf(a.id)).splose_id).toBe('7002');
+  });
+  test('the same after the check had finished', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); cancelInSplose('7001');
+    expect(await publish()).toMatchObject({ failed: 0 }); expect(await liveRow(a.id)).toBeNull();
+    expect((await reinstate(a.id)).splose).toBe('rebook_queued');
+    expect((await liveRow(a.id)).payload).toMatchObject({ serviceId: 5, patientId: 41 });
+    expect(await publish()).toMatchObject({ failed: 0 });
+    expect(liveIds()).toEqual(['7002']); expect((await eventOf(a.id)).splose_id).toBe('7002');
+  });
+  test('it never arrived: booked once', async () => {
+    const a = await lost(); await cancelHere(a.id); expect(await publish()).toMatchObject({ failed: 0 });
+    await reinstate(a.id); expect(await publish()).toMatchObject({ failed: 0 }); expect(liveIds()).toHaveLength(1);
+  });
+  test('a cancellation of a known appointment that a person dropped: it still stands, so it is not booked twice', async () => {
+    const a = await linked(); await cancelHere(a.id); await discard(a.id);
+    await reinstate(a.id); await publish();
+    expect(liveIds()).toEqual(['7001']); expect((await eventOf(a.id)).splose_id).toBe('7001');
+  });
+});
+
+describe('what Splose has belongs to another booking here', () => {
+  const landsFor = async (b) => { splose.onNext(POST, 'save+drop'); await only(b); };
+  const notPointedAt = async (a) => { const { error } = await liveRow(a.id); expect(error).toMatch(/another booking/i); expect(error).not.toMatch(/7001/); expect(error.length).toBeLessThanOrEqual(200); };
+  test('cancelled after the other was booked: neither message nor alert says to cancel it', async () => {
+    const a = await lost(); await discard(a.id);
+    const b = await book(); await queueCreate(b.id); await landsFor(b);
+    await cancelHere(a.id); await only(a); await notPointedAt(a);
+    await watch({ auto: false }); expect((await shown()).filter(x => x.details.cancelledHere)).toEqual([]);
+    await only(b); expect((await eventOf(b.id)).splose_id).toBe('7001');
+    expect(await publish()).toMatchObject({ failed: 0 }); expect(liveIds()).toEqual(['7001']);
+  });
+  test('a report copy, or one set to be ignored, or one whose change was dropped', async () => {
+    const a = await lost(); await cancelHere(a.id);
+    const r = await book({ report: true });
+    await enqueue(r.id, 'create', { target: 'activity', group: 'report', bookingKind: 'fca-report', patientId: 41, serviceId: 5001, start: LATER, end: '2026-09-08T05:00:00.000Z' });
+    await landsFor(r); await only(a); await notPointedAt(a);
+  });
+  test.each(['ignore', 'discard'])('its change was set to %s', async (how) => {
+    const a = await lost(); await cancelHere(a.id);
+    const b = await book(); await queueCreate(b.id); await landsFor(b);
+    if (how === 'discard') await discard(b.id); else expect((await agent.post(`/api/splose-sync/pending/${(await liveRow(b.id)).id}/ignore`)).status).toBe(200);
+    await only(a); await notPointedAt(a);
+  });
+});
+
+describe('an extra appointment and a session Splose cancelled', () => {
+  const extra = async () => {
+    const ev = await linked(); splose.add({ start: START, end: END, patientId: 41 }); await watch({ auto: false });
+    const [x] = await openAlerts(); await agent.post(`/api/splose-sync/alerts/${x.id}/ack`).send({ verdict: 'invalid' });
+    return ev;
+  };
+  test('the extra was cancelled long ago: a queued move does not get stuck on it', async () => {
+    const ev = await extra(); cancelInSplose('7002'); await enqueue(ev.id, 'update', { start: START, end: LATER }); cancelInSplose('7001');
+    expect(await publish()).toMatchObject({ failed: 0 }); expect(await liveRow(ev.id)).toBeNull(); expect((await eventOf(ev.id)).is_deleted).toBe(true);
+  });
+  test('the extra still stands: the session is kept, and the message names it', async () => {
+    const ev = await extra(); await enqueue(ev.id, 'update', { start: START, end: LATER }); cancelInSplose('7001');
+    expect(await publish()).toMatchObject({ failed: 1 }); expect((await liveRow(ev.id)).error).toMatch(/7002/);
+    expect((await liveRow(ev.id)).error.length).toBeLessThanOrEqual(200); expect((await eventOf(ev.id)).is_deleted).not.toBe(true);
+  });
+  test('Splose cannot be read about the extra: the session is kept and tried again', async () => {
+    const ev = await extra(); await enqueue(ev.id, 'update', { start: START, end: LATER }); cancelInSplose('7001');
+    const broken = { getAppointment: async (id) => { if (String(id) === '7002') return TIMEOUT(); return api.getAppointment(id); } };
+    expect(await publish(broken)).toMatchObject({ failed: 1 }); expect((await liveRow(ev.id)).error).toMatch(/could not be read/); expect((await eventOf(ev.id)).is_deleted).not.toBe(true);
+  });
+  test('cancelled here too, then the old question answered “yes”: the other one is not taken over, nor cancelled', async () => {
+    const ev = await extra(); cancelInSplose('7001'); await watch({ auto: false });
+    const c = (await openAlerts()).find(x => x.kind === 'cancelled'); await cancelHere(ev.id);
+    expect((await yes(c)).status).toBe(200); await publish();
+    expect(splose.state.cancels).toBe(0); expect(liveIds()).toEqual(['7002']);
+    expect(await eventOf(ev.id)).toMatchObject({ splose_id: '7001', status: 'cancelled' }); expect((await eventOf(ev.id)).is_deleted).not.toBe(true);
+  });
+});

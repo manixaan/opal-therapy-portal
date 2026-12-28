@@ -295,14 +295,22 @@ router.get('/api/splose-sync/alerts', safe(async (req, res) => {
   const manager = ['owner', 'admin'].includes(req.user.role);
   // Managers also see alerts for practitioners with no portal account yet.
   const r = await db.pool.query(
-    `SELECT a.*, e.title AS event_title FROM splose_change_alerts a
+    `SELECT a.*, e.title AS event_title, (e.id IS NOT NULL AND e.is_deleted IS NOT TRUE AND LOWER(COALESCE(e.status, '')) <> 'cancelled') AS event_stands
+       FROM splose_change_alerts a
        LEFT JOIN events e ON e.id = a.event_id
       WHERE a.acknowledged_at IS NULL AND (a.user_id = $1 ${manager ? 'OR a.user_id IS NULL' : ''})
         AND NOT (a.kind = 'unlinked' AND COALESCE(e.splose_sync_ignored_at IS NOT NULL, FALSE))
+        -- "cancelled here, still in Splose" no longer holds once a session has that appointment, or the booking is back and will take it up
+        AND NOT (a.kind = 'created' AND a.details ? 'cancelledHere' AND (
+              EXISTS (SELECT 1 FROM events h WHERE h.splose_id = a.splose_appointment_id AND h.is_deleted IS NOT TRUE)
+              OR (e.is_deleted IS NOT TRUE AND LOWER(COALESCE(e.status, '')) <> 'cancelled' AND EXISTS (
+                    SELECT 1 FROM splose_sync_queue w WHERE w.event_id = e.id AND w.action = 'create' AND w.status IN ('pending','publishing','failed')))))
       ORDER BY a.detected_at
       LIMIT 50`,
     [userId]
   );
+  // Brought back but not on its way: an ordinary "booked in Splose" question, which links it.
+  for (const a of r.rows) if (a.event_stands && a.details && a.details.cancelledHere) delete a.details.cancelledHere;
   res.json({ alerts: r.rows.map(a => ({
     id: a.id, kind: a.kind, sploseAppointmentId: a.splose_appointment_id, eventId: a.event_id,
     title: a.event_title || (a.details && a.details.title) || null, details: a.details || {}, detectedAt: a.detected_at,
@@ -362,7 +370,7 @@ router.post('/api/splose-sync/alerts/:id/ack', safe(async (req, res) => {
         ? 'This is the portal’s own copy of a report or other work, not a new booking. Press Sync Splose and it will be matched.'
         : 'The portal sent this one itself, so it is not a new booking. If it is not wanted in Splose, cancel it there.', code: 'own_booking' });
     }
-    if (d.cancelledHere || own.cancelledHere) {
+    if (own.cancelledHere || (d.cancelledHere && !own.eventId)) {
       return res.status(409).json({ error: 'This looks like a booking the portal sent and then cancelled. If it is, cancel it in Splose. If it is a new booking, make it in the portal.', code: 'own_booking' });
     }
   }
@@ -704,7 +712,7 @@ async function takeRebooked(alert, own, actorUserId) {
     await c.query('BEGIN');
     const r = await c.query(
       `UPDATE events SET splose_id = $3, last_synced_to_splose = NOW(), updated_at = NOW()
-        WHERE id = $1 AND splose_id = $2 AND is_deleted IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM events o WHERE o.splose_id = $3)`,
+        WHERE id = $1 AND splose_id = $2 AND is_deleted IS NOT TRUE AND LOWER(COALESCE(status, '')) <> 'cancelled' AND NOT EXISTS (SELECT 1 FROM events o WHERE o.splose_id = $3)`,
       [own.eventId, own.duplicateOf, alert.splose_appointment_id]);
     if (!r.rowCount) { await c.query('ROLLBACK'); return false; }
     // What was said about the old number no longer says anything about this session.
@@ -740,6 +748,9 @@ async function applyExternalChange(alert, userId, actorUserId = userId) {
   const d = alert.details || {};
   if (alert.kind === 'cancelled' || alert.kind === 'deleted') {
     if (!alert.event_id) return { kind: alert.kind, changed: false };
+    // Cancelled here as well: both agree, and the record of it (reason, charge) is kept.
+    const { rows: [here] } = await db.pool.query(`SELECT LOWER(COALESCE(status, '')) = 'cancelled' AS cancelled FROM events WHERE id = $1`, [alert.event_id]);
+    if (here && here.cancelled) return { kind: alert.kind, changed: false };
     const now = await followTheOther(alert, actorUserId);
     if (now) return { kind: alert.kind, changed: true, eventId: alert.event_id, rebooked: true, sploseAppointmentId: now };
     const r = await db.pool.query(

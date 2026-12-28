@@ -199,16 +199,20 @@ async function reinstateEvent({ ev, actorId, ip = null }, d = deps()) {
     // A booking whose own create was never confirmed goes back to being that
     // create: sending it looks in Splose first.
     const back = ev.splose_id ? { rowCount: 0 } : await d.db.pool.query(
-      `UPDATE splose_sync_queue SET action = 'create', updated_at = NOW()
+      `UPDATE splose_sync_queue SET action = 'create', status = 'pending', error = NULL, payload = payload || '{"_reinstated": true}'::jsonb, updated_at = NOW()
         WHERE id = $1 AND status IN ('pending','failed') AND jsonb_array_length(COALESCE(payload->'_sends', '[]'::jsonb)) > 0`, [live[0].id]);
     if (!back.rowCount) await d.db.pool.query(`DELETE FROM splose_sync_queue WHERE id = $1 AND status IN ('pending','failed')`, [live[0].id]);
     splose = 'cancel_dropped';
-  } else if (was.sploseQueued && ev.splose_id && !live[0]) {
-    // The Splose appointment is cancelled there for good: queue a new one.
-    if (d.flags.isSploseDraftSyncEnabled()) {
-      const last = await d.db.pool.query(
-        `SELECT payload FROM splose_sync_queue WHERE event_id = $1 AND action = 'create' ORDER BY created_at DESC LIMIT 1`, [ev.id]);
-      const prev = (last.rows[0] && last.rows[0].payload) || {};
+  } else if (was.sploseQueued && !live[0]) {
+    const { rows: sent } = await d.db.pool.query(
+      `SELECT action, status, payload FROM splose_sync_queue WHERE event_id = $1 AND COALESCE(payload->>'target', '') <> 'activity'
+        ORDER BY created_at DESC, updated_at DESC`, [ev.id]);
+    // The person dropped the cancellation: a known appointment still stands, so there is nothing to book again.
+    const dropped = ev.splose_id && sent[0] && sent[0].action === 'cancel' && sent[0].status === 'discarded';
+    // Otherwise it is cancelled there for good, or (its number never learned) none was left: queue a new one.
+    if (!dropped && d.flags.isSploseDraftSyncEnabled()) {
+      const last = sent.find(r => r.action === 'create') || sent.find(r => r.payload && r.payload.serviceId) || {};
+      const { reasonId, cancelNote, ...prev } = last.payload || {};
       await d.db.pool.query(`UPDATE events SET splose_id = NULL WHERE id = $1`, [ev.id]);
       const qrow = await d.draftSync.enqueueChange(d.db, {
         userId: ev.user_id, createdBy: actorId, eventId: ev.id, action: 'create',
