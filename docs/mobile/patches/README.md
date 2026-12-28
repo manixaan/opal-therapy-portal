@@ -1,7 +1,7 @@
 # Opal Assist on the phone: patch for the Opa app
 
 `opal-assist-phone.patch` belongs in the **Opa-Mobile-Companion** repository, which is separate from
-this one. It was made against its commit `9375bad` and has not been applied there.
+this one. It was made against its commit `9375bad` and is applied there only on the local branch `claude/opal-assist-phone` (`56d553b`), not on `main`.
 
 It adds an **Opal Assist** row to the Voice tab, under More. The person types, sees exactly what will
 be sent with names hidden, and then sends. It uses the portal's existing `/api/assist` routes and the
