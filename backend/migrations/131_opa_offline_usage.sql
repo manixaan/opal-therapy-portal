@@ -1,9 +1,10 @@
 -- ═══════════════════════════════════════════════════════════════════════════
---  130 — Offline Opa: a record that AI was used while the portal was away
+--  131 — Offline Opa: a record that AI was used while the portal was away
 -- ═══════════════════════════════════════════════════════════════════════════
--- Numbered 130, not the next free number here, because `main` already uses 054
--- to 129. Check again when merging: two files with one number stop EVERY
--- database update (see tests/migration-numbers.test.js).
+-- Numbered 131, not the next free number here, because `main` already uses 054
+-- to 129 and the referral programme uses 130. Check again when merging: two
+-- files with one number stop EVERY database update (see
+-- tests/migration-numbers.test.js).
 --
 -- Offline Opa (offline-assist/) runs on a clinician's Mac, outside the AI
 -- gateway, so it writes no ai_interactions row. This table holds what the Mac

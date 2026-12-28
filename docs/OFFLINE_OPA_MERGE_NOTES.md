@@ -21,8 +21,9 @@ applied as a patch, so the original commits (tip `80e071a`) are not in that bran
 
 ## Database update number
 
-Ours is `130`. It was `054`, which `main` also uses: in the rehearsal that stopped every database update.
-If `main` has reached 130, renumber again. `tests/migration-numbers.test.js` fails if two files share one.
+Ours is `131`. It was `054`, which `main` also uses: in the rehearsal that stopped every database update.
+It was then `130`, until the referral programme (`130_referral_program.sql`) took that number.
+If `main` has reached 131, renumber again. `tests/migration-numbers.test.js` fails if two files share one.
 
 ## Checks that passed on the rehearsed merge
 
@@ -31,7 +32,7 @@ frontend unit groups; the offline-usage, Opa and migration integration tests; th
 
 Every unit test was also run on the rehearsed merge and on `main` alone: 6,883 and 6,810 passed. The same
 two failed on both, because `compression` and `@tesseract.js-data/eng` are not installed here. Applying
-update 130 before or after `main`'s 054 to 129 gave the same table and column structure.
+this update (then numbered 130) before or after `main`'s 054 to 129 gave the same table and column structure.
 
 ## Not shown by the rehearsal
 
