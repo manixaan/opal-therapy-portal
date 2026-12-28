@@ -42,7 +42,16 @@
     return { x: vp.w - w - 24, y: vp.h - h - 88, w: w, h: h };
   }
 
-  var helpers = { opaClampRect: opaClampRect, opaDefaultRect: opaDefaultRect };
+  // The offline helper's address, or null. Only a Mac, only a whole-number
+  // port, only 127.0.0.1: nothing the server sends can change the host.
+  function opaOfflineUrl(offline, platform) {
+    if (!offline || offline.enabled !== true || !/^Mac/i.test(String(platform || ''))) return null;
+    var port = offline.port;
+    if (typeof port !== 'number' || port % 1 !== 0 || port < 1024 || port > 65535) return null;
+    return 'http://127.0.0.1:' + port + '/';
+  }
+
+  var helpers = { opaClampRect: opaClampRect, opaDefaultRect: opaDefaultRect, opaOfflineUrl: opaOfflineUrl };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (!global || !global.document) return; // node/test stops here
 
@@ -58,6 +67,7 @@
     abort: null,              // AbortController for cancel
     suggestions: null,        // server-provided page suggestions cache
     drag: null,
+    offlineUrl: null,         // set only if the practice has turned it on
   };
 
   function esc(s) {
@@ -289,6 +299,10 @@
           return '<button type="button" class="opa-act" data-i="' + m.i + '" data-k="' + k + '">' + esc(a.label || 'Open') + '</button>';
         }).join('') + '</div>';
       }
+      if (m.offline && OPA.offlineUrl) {
+        extras += '<div class="opa-acts"><a class="opa-act opa-offline" target="_blank" rel="noopener noreferrer" href="' +
+          esc(OPA.offlineUrl) + '">Open Opa offline</a></div>';
+      }
       if (m.retry) {
         extras += '<div class="opa-acts"><button type="button" class="opa-act opa-retry">Try again</button></div>';
       }
@@ -351,6 +365,49 @@
       })
       .catch(function () { OPA.aiEnabled = null; });
   }
+
+  // ── Offline Opa ──────────────────────────────────────────────────────────
+  // A link, not a fetch: Safari blocks a secure page from calling a program on
+  // the same Mac, but opening its page in a new tab is allowed. Nothing typed
+  // here is passed along. Offered only when the portal gave NO answer. A
+  // refusal, an error or a switched-off Opa is an answer, and never leads here.
+  function loadOffline() {
+    fetch('/api/opa/config', { credentials: 'include' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { if (j) OPA.offlineUrl = opaOfflineUrl(j.offline, navigator.platform); })
+      .catch(function () { /* keep what we knew: this may be the outage */ });
+  }
+
+  function portalUnreachable() {
+    return fetch('/health', { cache: 'no-store' }).then(function () { return false; }, function () { return true; });
+  }
+
+  // The browser says the network went. It is often wrong, so ask before
+  // alarming anyone, and say it once per outage.
+  var outageShown = false;
+  function onBrowserOffline() {
+    setTimeout(function () {
+      if (!OPA.offlineUrl || outageShown) return;
+      portalUnreachable().then(function (down) {
+        if (!down || outageShown) return;
+        outageShown = true;
+        if (!panel) buildPanel();
+        pushOpa({ text: "Opal Portal can't be reached. Opa offline can still help with wording and notes on this Mac.", offline: true, copy: false });
+        renderBody();
+        fab.classList.add('opa-fab-alert');
+        fab.setAttribute('aria-label', 'Ask Opa — the portal is offline, Opa offline is available');
+      });
+    }, 5000);
+  }
+  function onBrowserOnline() {
+    outageShown = false;
+    if (fab) {
+      fab.classList.remove('opa-fab-alert');
+      fab.setAttribute('aria-label', 'Ask Opa — Opal Therapy assistant');
+    }
+  }
+  global.addEventListener('offline', onBrowserOffline);
+  global.addEventListener('online', onBrowserOnline);
 
   // ── Real chat (Phase 2): server-side model behind /api/opa/chat ──────────
   function chatContext() {
@@ -441,6 +498,15 @@
     OPA.busy = false; OPA.abort = null;
     if (err && err.name === 'AbortError') {
       pushOpa({ text: 'Stopped.', copy: false });
+    } else if (OPA.offlineUrl) {
+      OPA.busy = true;
+      return portalUnreachable().then(function (down) {
+        OPA.busy = false;
+        pushOpa(down
+          ? { text: "I can't reach Opal Portal. Opa offline can still help with wording and notes on this Mac.", offline: true, retry: true, copy: false }
+          : { text: "I couldn't retrieve that just now. You can try again, or open the Resource Hub directly.", retry: true, copy: false });
+        renderBody();
+      });
     } else {
       pushOpa({ text: "I couldn't retrieve that just now. You can try again, or open the Resource Hub directly.", retry: true, copy: false });
     }
@@ -663,6 +729,7 @@
   function boot() {
     if (!document.body || document.getElementById('opa-fab')) return;
     buildFab();
+    loadOffline();
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);

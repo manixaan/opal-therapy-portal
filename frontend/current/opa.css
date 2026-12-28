@@ -26,6 +26,12 @@ body.bsp-open #opa-fab, body.dd-open #opa-fab {
 #opa-fab:hover { transform: translateY(-2px) scale(1.05); box-shadow: var(--shadow-lg); }
 #opa-fab:focus-visible { outline: none; box-shadow: var(--focus-ring), var(--shadow-md); }
 #opa-fab.opa-fab-hidden { display: none; }
+/* The portal can't be reached and Opa offline is available. */
+#opa-fab.opa-fab-alert::after {
+  content: "!"; position: absolute; top: -4px; right: -4px;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: #a3491f; color: #fff; font: 700 13px/20px sans-serif; text-align: center;
+}
 
 .opa-fab-pebble {
   width: 30px; height: 30px; display: inline-block; position: relative; flex-shrink: 0;
@@ -170,6 +176,7 @@ body.bsp-open #opa-fab, body.dd-open #opa-fab {
   cursor: pointer; font-family: inherit;
   transition: background var(--t-fast);
 }
+a.opa-act { text-decoration: none; }
 .opa-act:hover { background: var(--accent-soft); }
 .opa-act:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .opa-thinking { color: var(--muted); font-style: italic; }

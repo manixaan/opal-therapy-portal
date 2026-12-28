@@ -1,0 +1,142 @@
+'use strict';
+
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const LIMIT = { ask: 4000, rephrase: 4000, case_note: 8000 };
+  const HINT = {
+    ask: 'Ask a question',
+    rephrase: 'Paste the text to reword',
+    case_note: 'Type or paste your rough session notes. Use first names only.',
+  };
+  const WHY = {
+    online: 'You’re online. Use Opa in the portal; it’s the better one. Your text here stays until you close the page.',
+    unknown_connection: 'Checking the connection…',
+    never_authorised: 'Opa offline hasn’t been turned on for this Mac yet. Connect to the internet once to check.',
+    switched_off_by_practice: 'Your practice has turned Opa offline off.',
+    authorisation_expired: 'This Mac hasn’t connected for a week, so Opa offline is paused. Connect once to turn it back on.',
+    memory_busy: 'Your Mac is low on memory, so Opa stopped to keep it running well. Close an app or some browser tabs and try again.',
+    busy: 'Opa is still working on the last one.',
+    stopped: 'Stopped.',
+    text_too_long: 'That’s too long. Try it in smaller parts.',
+    empty_text: 'Type something first.',
+    timeout: 'That took too long, so Opa stopped. Try a shorter piece of text.',
+    output_truncated: 'The answer got too long to finish, so it was discarded. Try a shorter piece of text.',
+    malformed_output: 'Opa’s answer came out garbled, so it was discarded. Please try again.',
+    malformed_stream: 'Opa’s answer came out garbled, so it was discarded. Please try again.',
+    unreachable: 'Opa offline isn’t running on this Mac. Your text is still here. Please tell your administrator.',
+  };
+  const why = (r) => WHY[r] || 'Opa offline isn’t working on this Mac right now. Please tell your administrator. (' + String(r).slice(0, 40) + ')';
+
+  const history = []; // "Ask" turns only
+  let usable = false;
+  let working = false;
+
+  const task = () => document.querySelector('input[name=task]:checked').value;
+
+  function refresh() {
+    const t = task();
+    const n = $('text').value.length;
+    $('text').placeholder = HINT[t];
+    $('date-row').hidden = t !== 'case_note';
+    $('count').textContent = n > LIMIT[t] * 0.8 ? n + ' of ' + LIMIT[t] + ' characters' : '';
+    $('send').disabled = !usable || working || !n || n > LIMIT[t];
+    $('stop').hidden = !working;
+  }
+
+  // Text only, never HTML: a model's words are not to be trusted as markup.
+  function show(text, mine, draft) {
+    const el = document.createElement('div');
+    el.className = 'msg' + (mine ? ' me' : '');
+    if (draft) {
+      const tag = document.createElement('span');
+      tag.className = 'draft';
+      tag.textContent = 'Draft from offline AI. Check every line against your notes.';
+      el.append(tag);
+    }
+    const words = document.createElement('span');
+    words.textContent = text;
+    el.append(words);
+    $('log').append(el);
+    el.scrollIntoView({ block: 'nearest' });
+    return el;
+  }
+
+  function addCopy(el, text) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Copy';
+    b.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch { b.textContent = 'Select the text and press Command-C'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1800);
+    });
+    el.append(b);
+  }
+
+  function noteText(d) {
+    const parts = ['Identify:', d.identify, '', 'Session details:', d.sessionDetails];
+    if (d.plan.length) parts.push('', 'Plan:', ...d.plan.map((p) => '- ' + p));
+    return parts.join('\n');
+  }
+
+  async function poll() {
+    let s;
+    try { s = await (await fetch('/api/state')).json(); } catch { s = { usable: false, reason: 'unreachable' }; }
+    usable = s.usable;
+    $('status').className = 'status' + (usable ? ' ok' : '');
+    const words = usable ? 'The portal can’t be reached. Opa offline is ready.' : why(s.reason);
+    // Only on change, so a screen reader is not read the same line every time.
+    if ($('status').textContent !== words) $('status').textContent = words;
+    refresh();
+    setTimeout(poll, 3000);
+  }
+
+  $('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if ($('send').disabled) return;
+    const t = task();
+    const text = $('text').value.trim();
+    if (!text) return;
+    working = true;
+    const mine = show(text, true);
+    $('text').value = '';
+    refresh();
+    const waiting = show('Opa is working. The first answer can take a minute.');
+    const [y, m, d] = $('date').value.split('-');
+    let reason = null;
+    try {
+      const r = await fetch('/api/ask', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ task: t, text, history: t === 'ask' ? history : [], date: t === 'case_note' && d ? d + '/' + m + '/' + y : undefined }),
+      });
+      const j = await r.json();
+      if (!r.ok) reason = j.reason;
+      else {
+        const out = t === 'case_note' ? noteText(j.result) : j.result;
+        waiting.remove();
+        const el = show(out, false, t === 'case_note');
+        addCopy(el, out);
+        if (t === 'case_note' && j.result.warnings.length) show('Points to check:\n' + j.result.warnings.map((w) => '- ' + w).join('\n'));
+        if (t === 'ask') history.push({ role: 'user', content: text }, { role: 'assistant', content: out });
+      }
+    } catch { reason = 'unreachable'; }
+    working = false;
+    if (reason) {
+      waiting.remove();
+      mine.remove();
+      // Give the text back: nobody should have to retype a note.
+      if (!$('text').value) $('text').value = text;
+      else show(text, true);
+      show(why(reason));
+    }
+    refresh();
+  });
+  $('stop').addEventListener('click', () => {
+    fetch('/api/stop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {});
+  });
+  $('text').addEventListener('input', refresh);
+  $('text').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.metaKey) $('form').requestSubmit(); });
+  document.querySelectorAll('input[name=task]').forEach((i) => i.addEventListener('change', refresh));
+  window.addEventListener('beforeunload', (e) => { if ($('text').value.trim() || $('log').children.length) e.preventDefault(); });
+  poll();
+}());

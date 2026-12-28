@@ -30,6 +30,7 @@ const db = require('./database');
 const { pool } = require('./database');
 const { requireAuth } = require('./permissions');
 const provider = require('./opa-provider');
+const killSwitch = require('./ai/ai-kill-switch');
 const { searchOpaKnowledge, validateContext } = require('./opa-knowledge');
 const { buildSystemPrompt, OPA_NAV_ALLOWLIST } = require('./opa-prompt');
 const log = require('./logger').createLogger('opa');
@@ -48,6 +49,31 @@ const MAX_FALLBACK_CHARS = 4000;
 const MAX_ACTIONS = 2;
 const MAX_ACTION_LABEL = 40;
 const HISTORY_TURNS = 12;
+
+// ── Offline Opa (offline-assist/) ────────────────────────────────────────────
+
+/** Off unless switched on. The port is where the helper serves its page. */
+function offlineAssistConfig() {
+  const port = Number(process.env.OPA_OFFLINE_PORT || 4317);
+  const enabled = process.env.OPA_OFFLINE_ENABLED === 'true'
+    && Number.isInteger(port) && port >= 1024 && port <= 65535;
+  return { enabled, port: enabled ? port : null };
+}
+
+/**
+ * PUBLIC ON PURPOSE, and the only Opa route that is. The laptop helper asks
+ * this to learn two things: that the portal can be reached, and whether the
+ * practice still allows offline AI. It has no session, because it holds no
+ * credentials. The reply is one yes/no and says nothing about anyone.
+ *
+ * The AI kill switch is honoured here, so switching AI off centrally reaches
+ * every laptop the next time it is online. Bedrock being unavailable does NOT
+ * turn this off: that is unrelated to whether offline use is allowed.
+ */
+router.get('/api/opa/offline-policy', async (req, res) => {
+  const offlineAssist = offlineAssistConfig().enabled && await killSwitch.isGloballyEnabled();
+  res.set('Cache-Control', 'no-store').json({ service: 'opal-portal', offlineAssist });
+});
 
 // ── Gate ─────────────────────────────────────────────────────────────────────
 
@@ -442,7 +468,7 @@ router.get('/api/opa/conversations/:id', safe(async (req, res) => {
 // ── Config + suggestions ─────────────────────────────────────────────────────
 
 router.get('/api/opa/config', safe(async (req, res) => {
-  res.json({ enabled: provider.isEnabled() });
+  res.json({ enabled: provider.isEnabled(), offline: offlineAssistConfig() });
 }));
 
 // Suggestion chips per module. `roles` limits a chip to those roles; chips

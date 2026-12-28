@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Opa offline</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <span class="pebble" aria-hidden="true"></span>
+    <div><h1>Opa offline</h1><p>Runs on this Mac. A smaller AI than usual Opa, so check its work.</p></div>
+  </header>
+  <p id="status" role="status" class="status">Checking the connection…</p>
+  <section id="log" aria-live="polite" aria-label="Conversation"></section>
+  <form id="form">
+    <fieldset>
+      <legend class="sr">What do you need?</legend>
+      <label><input type="radio" name="task" value="ask" checked><span>Ask</span></label>
+      <label><input type="radio" name="task" value="rephrase"><span>Rephrase</span></label>
+      <label><input type="radio" name="task" value="case_note"><span>Draft a case note</span></label>
+    </fieldset>
+    <label id="date-row" hidden>Session date <input type="date" id="date"></label>
+    <label class="sr" for="text">Your text</label>
+    <textarea id="text" rows="5" placeholder="Ask a question"></textarea>
+    <div class="row">
+      <span id="count"></span>
+      <button type="button" id="stop" class="quiet" hidden>Stop</button>
+      <button type="submit" id="send">Send</button>
+    </div>
+  </form>
+  <p class="foot">Nothing on this page is saved or sent to the portal. Closing or reloading it clears everything, so copy what you need.</p>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
