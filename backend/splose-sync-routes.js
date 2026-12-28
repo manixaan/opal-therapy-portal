@@ -302,7 +302,7 @@ router.get('/api/splose-sync/alerts', safe(async (req, res) => {
         AND NOT (a.kind = 'unlinked' AND COALESCE(e.splose_sync_ignored_at IS NOT NULL, FALSE))
         -- "cancelled here, still in Splose" no longer holds once a session has that appointment, or the booking is back and will take it up
         AND NOT (a.kind = 'created' AND a.details ? 'cancelledHere' AND (
-              EXISTS (SELECT 1 FROM events h WHERE h.splose_id = a.splose_appointment_id AND h.is_deleted IS NOT TRUE)
+              EXISTS (SELECT 1 FROM events h WHERE h.splose_id = a.splose_appointment_id)
               OR (e.is_deleted IS NOT TRUE AND LOWER(COALESCE(e.status, '')) <> 'cancelled' AND EXISTS (
                     SELECT 1 FROM splose_sync_queue w WHERE w.event_id = e.id AND w.action = 'create' AND w.status IN ('pending','publishing','failed')))))
       ORDER BY a.detected_at
@@ -755,7 +755,7 @@ async function applyExternalChange(alert, userId, actorUserId = userId) {
     if (now) return { kind: alert.kind, changed: true, eventId: alert.event_id, rebooked: true, sploseAppointmentId: now };
     const r = await db.pool.query(
       `UPDATE events SET is_deleted = TRUE, deleted_at = NOW(), last_modified_by = 'splose', updated_at = NOW()
-        WHERE id = $1 AND (is_deleted IS NULL OR is_deleted = FALSE) AND COALESCE(splose_id, $2) = $2 RETURNING outlook_id`,
+        WHERE id = $1 AND (is_deleted IS NULL OR is_deleted = FALSE) AND splose_id = $2 RETURNING outlook_id`,
       [alert.event_id, String(alert.splose_appointment_id)]   // not a session that has since moved on to another appointment
     );
     // A queued change for a now-cancelled appointment has nothing left to do.
@@ -773,8 +773,8 @@ async function applyExternalChange(alert, userId, actorUserId = userId) {
     if (!alert.event_id || !d.to) return { kind: 'moved', changed: false };
     const r = await db.pool.query(
       `UPDATE events SET start_time = $2, end_time = $3, last_modified_by = 'splose', updated_at = NOW()
-        WHERE id = $1 RETURNING outlook_id`,
-      [alert.event_id, d.to.start, d.to.end]
+        WHERE id = $1 AND splose_id = $4 RETURNING outlook_id`,
+      [alert.event_id, d.to.start, d.to.end, String(alert.splose_appointment_id)]
     );
     const outlookId = r.rows[0] && r.rows[0].outlook_id;
     let outlook = false;

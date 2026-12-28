@@ -53,8 +53,8 @@ function coalesceChange(existing, incoming) {
  *   _sends  [{ start, end, serviceId, at }] — creates sent whose answer never
  *           came back (crash, timeout, gateway error). Splose may hold them.
  *   _later  { action, payload } — a change made while the row was being sent.
- *   _reinstated  the session was cancelled here and brought back: one of its
- *           sends that is cancelled in Splose is no reason not to book it again.
+ *   _reinstated  when the session, cancelled here, was brought back: an earlier
+ *           send of it that is cancelled in Splose is no reason not to book it again.
  * Callers that copy an old payload, or send overrides, never carry it over.
  */
 function withoutBookkeeping(payload) {
@@ -317,7 +317,7 @@ async function mayNeedCancel(db, eventId, sploseId) {
  * Record a draft change for an event, merging into any live pending row.
  * Returns the resulting row, or null when the change cancelled itself out.
  */
-async function enqueueChange(db, { userId, createdBy, eventId, action, payload: given }) {
+async function enqueueChange(db, { userId, createdBy, eventId, action, payload: given, reinstated = false }) {
   const payload = withoutBookkeeping(given);
   // "Ignore permanently" (080): this booking is never written to Splose, so
   // no edit, move or re-queue may put it back in the queue.
@@ -348,16 +348,18 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload: 
       `UPDATE splose_sync_queue SET payload = jsonb_set(payload, '{_later}', $2::jsonb)
         WHERE id = $1 AND status = 'publishing' AND COALESCE(payload->'_later', 'null'::jsonb) = $3::jsonb RETURNING *`,
       [existing.id, JSON.stringify(later), JSON.stringify(was)]);
-    return r.rows[0] || enqueueChange(db, { userId, createdBy, eventId, action, payload });
+    return r.rows[0] || enqueueChange(db, { userId, createdBy, eventId, action, payload, reinstated });
   }
   if (!existing && (action === 'create' || action === 'cancel')) {
     // The last one for this booking was dropped by a person after an unclear
     // answer: Splose may still hold it, so this one looks there before sending.
     const { rows: [last] } = await db.pool.query(
-      `SELECT status, payload FROM splose_sync_queue
+      `SELECT action, status, payload FROM splose_sync_queue
         WHERE event_id = $1 AND COALESCE(payload->>'target', '') = $2 AND ($2 <> 'activity' OR payload->>'patientId' = $3)
         ORDER BY created_at DESC, updated_at DESC LIMIT 1`, [eventId, isActivity ? 'activity' : '', String(payload.patientId)]);
-    if (last && last.status === 'discarded' && ((last.payload || {})._sends || []).length) {
+    if (reinstated) payload._reinstated = new Date().toISOString();
+    // The same for a cancellation that finished because nothing of it was left: somebody may have booked it by hand since.
+    if (last && (last.status === 'discarded' || (reinstated && last.status === 'done' && last.action === 'cancel')) && ((last.payload || {})._sends || []).length) {
       if (action === 'create') payload._sends = last.payload._sends;
       else return insertRow({ action, payload: { ...last.payload, ...payload, _sends: last.payload._sends } });
     }
@@ -369,7 +371,7 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload: 
         `UPDATE splose_sync_queue SET status = 'discarded', updated_at = NOW() WHERE id = $1 AND status IN ('pending', 'failed') RETURNING id`,
         [existing.id]
       );
-      if (gone && gone.rows && !gone.rows.length) return enqueueChange(db, { userId, createdBy, eventId, action, payload });
+      if (gone && gone.rows && !gone.rows.length) return enqueueChange(db, { userId, createdBy, eventId, action, payload, reinstated });
     }
     return null;
   }
@@ -382,7 +384,7 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload: 
         WHERE id = $1 AND status IN ('pending', 'failed') RETURNING *`,
       [existing.id, merged.action, JSON.stringify(merged.payload)]
     );
-    return r.rows[0] || enqueueChange(db, { userId, createdBy, eventId, action, payload });
+    return r.rows[0] || enqueueChange(db, { userId, createdBy, eventId, action, payload, reinstated });
   }
   return insertRow(merged);
 
@@ -752,13 +754,16 @@ function createPublisher(deps) {
     const { rows: held } = await db.pool.query(`SELECT splose_id FROM events WHERE splose_id = ANY($1::text[]) AND id <> $2`, [ids, row.event_id]);
     const owned = new Set([...held.map(h => String(h.splose_id)), ...await require('./splose-activity-sync').copyAppointmentIds(db.pool, ids)]);
 
+    // Cancelled there before the session was brought back: that is what bringing it back undoes.
+    const undone = (a) => !!p._reinstated && (a.createdAt ? new Date(a.createdAt) < new Date(p._reinstated)
+      : !sends.some(x => x.at && new Date(x.at) >= new Date(p._reinstated)));
     const found = maybe.map(a => {
       const sent = sends.find(x => minutesApart(x.start, a.start) < 1 && minutesApart(x.end, a.end) < 1);
       // Made after one of our sends (5 minutes' grace for the two clocks).
       const since = sends.some(x => x.at && a.createdAt && new Date(a.createdAt).getTime() >= new Date(x.at).getTime() - 5 * 60000);
       return { a, sent, since, owned: owned.has(String(a.id)), cancelled: isCancelledAppointment(a),
         certain: !!sent && sends.some(x => sameTimes(x, a) && madeBySend(x, a) !== false) && String(sent.serviceId) === String(a.serviceId) };
-    }).filter(f => (f.owned ? f.sent && f.since : f.cancelled ? f.sent && f.since && !p._reinstated : f.sent || f.since));
+    }).filter(f => (f.owned ? f.sent && f.since : f.cancelled ? f.sent && f.since && !undone(f.a) : f.sent || f.since));
     if (!found.length) return settled(sends);
     const [f] = found;
     if (found.length > 1 || !f.certain || f.owned || f.cancelled) {
@@ -1033,9 +1038,10 @@ function createPublisher(deps) {
         const event = now || { start_time: row.start_time, end_time: row.end_time, splose_id: row.splose_id };
         try {
           const { sploseId, activity, as, removed } = await publishRow(row, event);
+          const keepSends = row.action === 'cancel' && !sploseId;   // its number never learned: looked for again if the session is brought back
           const mine = await finish(row, async (q) => {
             await q.query(
-              `UPDATE splose_sync_queue SET status = 'done', splose_appointment_id = $2, payload = payload - '_sends' - '_later',
+              `UPDATE splose_sync_queue SET status = 'done', splose_appointment_id = $2, payload = payload - '_later' - '_reinstated'${keepSends ? '' : ` - '_sends'`},
                       error = NULL, published_at = NOW(), updated_at = NOW() WHERE id = $1`,
               [row.id, sploseId]
             );
@@ -1196,6 +1202,12 @@ function createWatcher(deps) {
       );
       alerts.push(...detectUnlinked({ localEvents: unlinkedRows, pendingEventIds }));
 
+      // "Still in Splose" is over for one that is cancelled there now.
+      await db.pool.query(
+        `UPDATE splose_change_alerts SET acknowledged_at = NOW(), verdict = 'valid', note = 'Cancelled in Splose'
+          WHERE acknowledged_at IS NULL AND kind = 'created' AND details ? 'cancelledHere' AND splose_appointment_id = ANY($1::text[])`,
+        [(appts || []).filter(isCancelledAppointment).map(a => String(a.id))]);
+
       let inserted = 0;
       const notify = new Map();
       const standing = new Set((appts || []).filter(a => !isCancelledAppointment(a)).map(a => String(a.id)));
@@ -1283,7 +1295,8 @@ const AUTO_SYNC_MIN_GAP_MS  = 15 * 1000;
 function autoPublishable(rows) {
   return (rows || []).filter((r) => {
     if (r.status !== 'pending') return false;
-    if (Number(r.attempts || 0) > 0) return false;
+    // Tried before: left for a person, unless a person has just brought the session back.
+    if (Number(r.attempts || 0) > 0 && !(r.action === 'create' && (r.payload || {})._reinstated)) return false;
     if (r.action === 'create') {
       const p = r.payload || {};
       return !!(p.patientId && p.serviceId);

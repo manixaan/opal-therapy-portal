@@ -342,3 +342,56 @@ describe('an extra appointment and a session Splose cancelled', () => {
     expect(await eventOf(ev.id)).toMatchObject({ splose_id: '7001', status: 'cancelled' }); expect((await eventOf(ev.id)).is_deleted).not.toBe(true);
   });
 });
+
+// ── Recheck of the second review ────────────────────────────────────────────
+describe('brought back: booked once, never silently left, and old questions cannot undo it', () => {
+  const autoSync = async () => { const s = S.createAutoSync({ db, publisher: publisher(), minGapMs: 0 }); await s._fire(user.id); s.stop(); };
+  test.each(['Sync', 'on its own'])('the check had finished, then staff booked it by hand: a person is asked, not booked twice (%s)', async (how) => {
+    const a = await lost(); await cancelHere(a.id); await publish(); expect(await liveRow(a.id)).toBeNull();
+    splose.add({ start: START, end: END, patientId: 41, createdAt: hoursLater(5) }); await reinstate(a.id);
+    if (how === 'Sync') await publish(); else await autoSync();
+    expect(liveIds()).toHaveLength(1); expect((await liveRow(a.id)).error).toMatch(/link it or discard/);
+  });
+  test('with automatic sending on it goes by itself, though the question had been asked before', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); await watch({ auto: false }); await reinstate(a.id);
+    await autoSync(); expect((await eventOf(a.id)).splose_id).toBe('7001'); expect(liveIds()).toEqual(['7001']);
+  });
+  test('cancelled in Splose and the waiting cancellation dropped: booked again, once', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); cancelInSplose('7001'); await discard(a.id); await reinstate(a.id);
+    expect(await publish()).toMatchObject({ failed: 0 }); expect(liveIds()).toEqual(['7002']);
+  });
+  test('“yes” to the old “cancelled in Splose” question, even one already open on screen, does not remove it', async () => {
+    const a = await linked(); cancelInSplose('7001'); await watch({ auto: false }); const [c] = await openAlerts();
+    await cancelHere(a.id); await publish(); expect((await reinstate(a.id)).splose).toBe('rebook_queued');
+    expect(await shown()).toEqual([]);
+    await q(`UPDATE splose_change_alerts SET acknowledged_at = NULL WHERE id = $1`, [c.id]);   // answered at the same moment
+    await yes(c); expect((await eventOf(a.id)).is_deleted).not.toBe(true); expect(await liveRow(a.id)).not.toBeNull();
+    await publish(); expect(liveIds()).toEqual(['7002']);
+  });
+  test('sent again, answer lost, then that one cancelled in Splose: not booked again without asking', async () => {
+    const a = await lost(); await cancelHere(a.id); await reinstate(a.id);
+    splose.onNext(POST, 'save+drop'); await publish(); expect(liveIds()).toEqual(['7001']);
+    cancelInSplose('7001'); expect(await publish()).toMatchObject({ failed: 1 }); expect(liveIds()).toEqual([]);
+  });
+  test('a dropped cancellation, then moved while cancelled: still not booked twice', async () => {
+    const a = await linked(); await cancelHere(a.id); await discard(a.id);
+    await enqueue(a.id, 'update', { start: START, end: LATER }); await publish(); await reinstate(a.id); await publish();
+    expect(liveIds()).toEqual(['7001']);
+  });
+  test('no question is left about one that is cancelled in Splose or that the portal is cancelling', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); await watch({ auto: false });
+    cancelInSplose('7001'); await publish(); await reinstate(a.id); await publish(); await watch({ auto: false });
+    expect(await shown()).toEqual([]); expect(liveIds()).toEqual(['7002']);
+  });
+  test('linked again, then deleted here: no order to cancel what the portal cancels itself', async () => {
+    const a = await lost({ landed: true }); await cancelHere(a.id); await publish(); await watch({ auto: false }); await reinstate(a.id); await publish();
+    await enqueue(a.id, 'cancel', { start: START, end: END }); await q(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [a.id]);
+    expect(await shown()).toEqual([]); await publish(); expect(liveIds()).toEqual([]); expect(await shown()).toEqual([]);
+  });
+  test('an old “moved in Splose” question cannot move a session that has gone on to another appointment', async () => {
+    const a = await linked();
+    const { rows: [m] } = await q(`INSERT INTO splose_change_alerts (user_id, event_id, splose_appointment_id, kind, fingerprint, details)
+      VALUES ($1, $2, '6999', 'moved', 'synthetic', $3) RETURNING *`, [user.id, a.id, JSON.stringify({ to: { start: LATER, end: '2026-09-08T05:00:00.000Z' } })]);
+    const before = (await eventOf(a.id)).start_time; await yes(m); expect((await eventOf(a.id)).start_time).toEqual(before);
+  });
+});

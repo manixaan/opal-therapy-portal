@@ -199,23 +199,32 @@ async function reinstateEvent({ ev, actorId, ip = null }, d = deps()) {
     // A booking whose own create was never confirmed goes back to being that
     // create: sending it looks in Splose first.
     const back = ev.splose_id ? { rowCount: 0 } : await d.db.pool.query(
-      `UPDATE splose_sync_queue SET action = 'create', status = 'pending', error = NULL, payload = payload || '{"_reinstated": true}'::jsonb, updated_at = NOW()
+      `UPDATE splose_sync_queue SET action = 'create', status = 'pending', error = NULL, payload = payload || jsonb_build_object('_reinstated', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')), updated_at = NOW()
         WHERE id = $1 AND status IN ('pending','failed') AND jsonb_array_length(COALESCE(payload->'_sends', '[]'::jsonb)) > 0`, [live[0].id]);
-    if (!back.rowCount) await d.db.pool.query(`DELETE FROM splose_sync_queue WHERE id = $1 AND status IN ('pending','failed')`, [live[0].id]);
+    if (back.rowCount) d.notifyQueued(ev.user_id);
+    else await d.db.pool.query(`DELETE FROM splose_sync_queue WHERE id = $1 AND status IN ('pending','failed')`, [live[0].id]);
     splose = 'cancel_dropped';
   } else if (was.sploseQueued && !live[0]) {
     const { rows: sent } = await d.db.pool.query(
       `SELECT action, status, payload FROM splose_sync_queue WHERE event_id = $1 AND COALESCE(payload->>'target', '') <> 'activity'
         ORDER BY created_at DESC, updated_at DESC`, [ev.id]);
     // The person dropped the cancellation: a known appointment still stands, so there is nothing to book again.
-    const dropped = ev.splose_id && sent[0] && sent[0].action === 'cancel' && sent[0].status === 'discarded';
+    const cancel = sent.find(r => r.action === 'cancel');
+    const dropped = ev.splose_id && cancel && cancel.status === 'discarded';
     // Otherwise it is cancelled there for good, or (its number never learned) none was left: queue a new one.
     if (!dropped && d.flags.isSploseDraftSyncEnabled()) {
       const last = sent.find(r => r.action === 'create') || sent.find(r => r.payload && r.payload.serviceId) || {};
       const { reasonId, cancelNote, ...prev } = last.payload || {};
       await d.db.pool.query(`UPDATE events SET splose_id = NULL WHERE id = $1`, [ev.id]);
+      // Questions about the old appointment no longer say anything about this session.
+      if (ev.splose_id) {
+        await d.db.pool.query(
+          `UPDATE splose_change_alerts SET acknowledged_at = NOW(), acknowledged_by = $3, verdict = 'valid', note = 'The session was brought back and is booked again'
+            WHERE acknowledged_at IS NULL AND event_id = $1 AND splose_appointment_id = $2 AND kind IN ('cancelled', 'deleted', 'moved')`,
+          [ev.id, String(ev.splose_id), actorId]);
+      }
       const qrow = await d.draftSync.enqueueChange(d.db, {
-        userId: ev.user_id, createdBy: actorId, eventId: ev.id, action: 'create',
+        userId: ev.user_id, createdBy: actorId, eventId: ev.id, action: 'create', reinstated: true,
         payload: { ...prev, start: new Date(ev.start_time).toISOString(), end: new Date(ev.end_time).toISOString(),
           patientId: prev.patientId || (Number(ev.client_id) || ev.client_id), summary: prev.summary || ev.title },
       });
