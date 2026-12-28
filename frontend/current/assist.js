@@ -380,7 +380,8 @@
   var renderQueued = false;
   function scheduleRender() { if (renderQueued) return; renderQueued = true; requestAnimationFrame(function () { renderQueued = false; renderStack(); }); }
 
-  function setStatus(text, cls) { var p = $('oa-status'); p.textContent = text; p.className = 'oa-pill' + (cls ? ' ' + cls : ''); }
+  var OFFLINE = global.OpalAssistOffline;
+  function setStatus(text, cls) { var p = $('oa-status'); if (OFFLINE.isLocked()) { text = 'Offline selected'; cls = 'warn'; } p.textContent = text; p.className = 'oa-pill' + (cls ? ' ' + cls : ''); }
   /** The side-panel mark breathes faster while a reply is being written. */
   function setThinking(on) {
     var mark = $('oa-brand-mark');
@@ -441,6 +442,7 @@
 
   /** Run the server check on the message (and selection) and open the review card. `quiet` re-checks an open card in the background. */
   function runCheck(rawText, quiet) {
+    if (OFFLINE.isLocked()) return Promise.resolve();
     var seq = S.checkSeq = (S.checkSeq || 0) + 1;
     var current = function () { return seq === S.checkSeq && (!quiet || !!S.review); };
     if (!quiet) { setBusy(true); setStatus('Checking…'); }
@@ -473,13 +475,14 @@
       .catch(function (err) {
         if (!current()) return;
         if (quiet) { S.review.failed = true; renderReview(false); return; } // Send stays off
-        setBusy(false); setStatus('Check failed', 'warn');
+        setBusy(false); setStatus('Check failed', 'warn'); OFFLINE.offer();
         if (err && err.message && err.message !== 'check_failed') $('oa-review-slot').innerHTML = '<p class="oa-note warn">' + esc(err.message) + '</p>';
       });
   }
 
   // ── Sending ───────────────────────────────────────────────────────────────
   function confirmSend() {
+    if (OFFLINE.isLocked()) return;
     var r = S.review;
     if (!r || r.pending) return;
     S.review = null; renderReview();
@@ -520,6 +523,7 @@
     }).catch(function (err) {
       live.live = false;
       if (!live.text) { live.text = err && err.name === 'AbortError' ? 'Stopped.' : 'Opal Assist is unavailable right now.'; live.error = true; }
+      if (!err || err.name !== 'AbortError') OFFLINE.offer();
     }).then(function () {
       live.live = false; S.abort = null; setBusy(false); setStatus('Ready'); setThinking(false);
       saveMap(); renderStack(); loadThreads(); $('oa-input').focus();
@@ -710,7 +714,8 @@
   // ── Events ────────────────────────────────────────────────────────────────
   var COMPOSER = function () { return global.OpalAssistComposer; };
   function onSend() {
-    if (S.busy || !S.enabled) return;
+    if (S.busy || !S.enabled || OFFLINE.isLocked()) return;
+    OFFLINE.dismiss();
     if (S.surface === 'web') {
       if (COMPOSER().busyReading()) { setStatus('Still reading the file…', 'warn'); return; }
       // Attached files travel as the "selected content": checked for names like the message, then guarded again by the server.
@@ -813,11 +818,21 @@
     });
   }
 
+  /** Offline chosen: drop a half-finished send. Online chosen: fetch the lists a locked page could not. Neither sends the draft. */
+  function onModeChange(locked) {
+    clearTimeout(S.recheckTimer); S.checkSeq = (S.checkSeq || 0) + 1;
+    S.review = null; renderReview();
+    if (locked) { COMPOSER().stopDictation(); setStatus(''); return; }
+    setStatus(S.enabled ? 'Ready' : 'Not switched on', S.enabled ? '' : 'off');
+    loadThreads(); loadClients('');
+  }
+
   // ── Boot ──────────────────────────────────────────────────────────────────
   function boot() {
     if (S.surface !== 'web') { document.body.classList.add('oa-pane'); $('oa-hint').textContent = 'Names and contact details are hidden before sending.'; $('oa-input').placeholder = 'Ask Opal Assist…'; }
     if (global.innerWidth < 760) $('oa-menu').style.display = '';
     pruneMaps(); wirePortalButton();
+    OFFLINE.attach({ isBusy: function () { return S.busy; }, onChange: onModeChange });
     COMPOSER().init({ attachments: S.surface === 'web', onChange: updateContext });
     // The client comes from the link (?client=splose:patient:<id>), else the last one picked in this browser.
     var startRef = params.get('client');
@@ -836,6 +851,7 @@
       .then(function (c) {
         if (!c) return;
         S.enabled = !!c.enabled;
+        OFFLINE.configure(c.offline);
         S.historyTurns = c.historyTurns || 16;
         S.maxMessageChars = c.maxMessageChars || 0;
         S.maxAttachmentChars = c.maxAttachmentChars || 0;

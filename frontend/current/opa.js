@@ -44,8 +44,9 @@
 
   // The offline helper's address, or null. Only a Mac, only a whole-number
   // port, only 127.0.0.1: nothing the server sends can change the host.
-  function opaOfflineUrl(offline, platform) {
-    if (!offline || offline.enabled !== true || !/^Mac/i.test(String(platform || ''))) return null;
+  // An iPad also reports a Mac platform, so a touch screen rules it out.
+  function opaOfflineUrl(offline, platform, touchPoints) {
+    if (!offline || offline.enabled !== true || !/^Mac/i.test(String(platform || '')) || touchPoints > 1) return null;
     var port = offline.port;
     if (typeof port !== 'number' || port % 1 !== 0 || port < 1024 || port > 65535) return null;
     return 'http://127.0.0.1:' + port + '/';
@@ -374,7 +375,7 @@
   function loadOffline() {
     fetch('/api/opa/config', { credentials: 'include' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { if (j) OPA.offlineUrl = opaOfflineUrl(j.offline, navigator.platform); })
+      .then(function (j) { if (j) OPA.offlineUrl = opaOfflineUrl(j.offline, navigator.platform, navigator.maxTouchPoints); })
       .catch(function () { /* keep what we knew: this may be the outage */ });
   }
 

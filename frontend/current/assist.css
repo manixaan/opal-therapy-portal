@@ -389,3 +389,10 @@ select:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .oa-od-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 7px 10px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); }
 .oa-od-input:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .oa-od .oa-no-msg a { color: var(--accent-deep); font-weight: 600; }
+
+/* ── Offline chosen (assist-offline.js): the ways to send are taken away, not just disabled. ── */
+.oa-offline-card { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; padding: 10px 12px; font-size: 13px; color: var(--warn); background: var(--warn-soft); border-radius: var(--radius-sm); }
+.oa-offline-card[hidden], .oa-offline-card [hidden] { display: none; }
+.oa-offline-card span { flex: 1 1 320px; }
+.oa-offline-card a { text-decoration: none; }
+body.oa-offline #oa-send, body.oa-offline #oa-attach, body.oa-offline #oa-mic, body.oa-offline #oa-model, body.oa-offline #oa-hint { display: none; }

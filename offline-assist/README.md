@@ -16,6 +16,12 @@ off by default.** Model choice and alternatives: [`docs/LOCAL_AI_FEASIBILITY.md`
 4. When the portal returns, a second notification says so and the offline page stops taking requests.
    What is on the page stays until it is closed.
 
+**In Opal Assist** (`/assist`, on a Mac) there is also a **Use offline** button. Choosing it locks that
+page: until the person presses **Use online**, nothing they typed can be sent to the portal or the
+cloud AI, even after a reload. It links to the offline page and passes no text to it. Assist never
+switches by itself in either direction. Choosing it while connected doesn't open the helper, which
+still waits for a real outage. It isn't offered on iPhones, iPads or in Office.
+
 It can't see the calendar, client records or anything else in the portal. Nothing on the page is
 saved, and nothing is sent to the portal or Bedrock afterwards. The clinician copies what they need.
 

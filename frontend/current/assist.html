@@ -12,11 +12,13 @@
   <meta name="theme-color" content="#0f7c6c" />
   <!-- Day / night, shared with the portal (same saved choice). Not deferred: stamps <html data-theme> before first paint. -->
   <script src="/theme.js?v=2"></script>
+  <!-- Before every other Assist script: its lock must be in place before anything can send. -->
+  <script src="/assist-offline.js?v=1"></script>
   <link rel="icon" href="/icons/opal-assist.svg?v=3" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assist.css?v=18">
+  <link rel="stylesheet" href="/assist.css?v=19">
   <link rel="stylesheet" href="/theme.css?v=6">
 </head>
 <body>
@@ -48,6 +50,7 @@
         <button class="oa-btn ghost sm oa-cf-open" id="oa-client-file" type="button" title="Look up this client's case, sessions and your notes, and tick what to attach" hidden>Client file</button>
         <button class="oa-btn ghost sm oa-cf-open" id="oa-report" type="button" title="Draft a progress report or support letter from your case notes, in the template's headings" hidden>Report</button>
         <button class="oa-btn sm" id="oa-use-selection" type="button" style="display:none;">Use selection</button>
+        <button class="oa-btn ghost sm" id="oa-offline-toggle" type="button" hidden>Use offline</button>
         <span class="oa-pill" id="oa-status">Checking…</span>
         <button class="oa-theme" id="theme-toggle" type="button" onclick="window.OpalTheme.cycle()" title="Theme" aria-label="Theme"></button>
       </header>
@@ -58,6 +61,11 @@
 
       <footer class="oa-compose">
         <div class="oa-compose-inner">
+          <div class="oa-offline-card" id="oa-offline-card" role="status" hidden>
+            <strong id="oa-offline-title"></strong>
+            <span id="oa-offline-text"></span>
+            <a class="oa-btn sm" id="oa-offline-open" target="_blank" rel="noopener noreferrer" hidden>Open Opa offline</a>
+          </div>
           <div id="oa-review-slot"></div>
           <div class="oa-report-pending" id="oa-report-pending" hidden><span id="oa-report-pending-text"></span><button class="oa-btn ghost sm" id="oa-report-cancel" type="button">Not a report</button></div>
           <div class="oa-selection" id="oa-selection"><strong>Selected content attached</strong><span id="oa-selection-info"></span><button class="oa-btn ghost sm" id="oa-selection-clear" type="button">Remove</button></div>
@@ -111,6 +119,6 @@
   <script src="/assist-plan-radar.js?v=1"></script>
   <script src="/assist-outlook.js?v=1"></script>
   <script src="/assist-composer.js?v=6"></script>
-  <script src="/assist.js?v=22"></script>
+  <script src="/assist.js?v=23"></script>
 </body>
 </html>

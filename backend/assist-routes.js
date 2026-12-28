@@ -50,6 +50,7 @@ const caseload = require('./splose-caseload');
 const documents = require('./assist/assist-document');
 const reports = require('./assist/report-kinds');
 const { toPlainText, plainTextStream } = require('./assist/plain-text');
+const { offlineAssistConfig } = require('./opa-offline-config');
 
 const router = express.Router();
 const pool = db.pool;
@@ -287,6 +288,8 @@ router.get('/api/assist/config', safe(async (req, res) => {
     // What the page shows beside the send button, and what it needs to show how full a chat is.
     model: provider.describeModel(), historyTurns: HISTORY_TURNS, maxMessageChars: MAX_MESSAGE_CHARS, maxAttachmentChars: MAX_SELECTION_CHARS,
     outlookDrafts: { available: graphMail.isAvailable(req.user), reason: graphMail.unavailableReason(req.user) },
+    // Whether the page may offer the helper on the user's own Mac. The server never talks to it.
+    offline: offlineAssistConfig(),
   });
 }));
 

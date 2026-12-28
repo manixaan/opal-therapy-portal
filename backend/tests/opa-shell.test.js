@@ -111,6 +111,7 @@ describe('opa send wiring', () => {
 describe('the offline link', () => {
   test('only a Mac, only when switched on, only 127.0.0.1', () => {
     expect(opaOfflineUrl({ enabled: true, port: 4317 }, 'MacIntel')).toBe('http://127.0.0.1:4317/');
+    expect(opaOfflineUrl({ enabled: true, port: 4317 }, 'MacIntel', 5)).toBeNull(); // an iPad
     for (const [offline, platform] of [
       [undefined, 'MacIntel'],
       [{ enabled: false, port: 4317 }, 'MacIntel'],

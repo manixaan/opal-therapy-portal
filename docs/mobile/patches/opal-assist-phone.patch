@@ -1,0 +1,565 @@
+diff --git a/App.tsx b/App.tsx
+index 3697180..5ed3a2e 100644
+--- a/App.tsx
++++ b/App.tsx
+@@ -12,6 +12,7 @@ import { EditAppointmentScreen } from './src/screens/EditAppointmentScreen';
+ import { VoiceCaptureScreen } from './src/screens/VoiceCaptureScreen';
+ import { CaseNoteReviewScreen } from './src/screens/CaseNoteReviewScreen';
+ import { AskOpaScreen } from './src/screens/AskOpaScreen';
++import { AssistScreen } from './src/screens/AssistScreen';
+ import { NotesOwingScreen } from './src/screens/NotesOwingScreen';
+ import { PushRouter, navigationRef } from './src/push/PushRouter';
+ import { BiometricGate } from './src/components/BiometricGate';
+@@ -123,6 +124,16 @@ function Root() {
+             headerTitleStyle: { color: colors.text },
+           }}
+         />
++        <Stack.Screen
++          name="Assist"
++          component={AssistScreen}
++          options={{
++            title: 'Opal Assist',
++            headerBackTitle: 'Back',
++            headerTintColor: colors.primaryDark,
++            headerTitleStyle: { color: colors.text },
++          }}
++        />
+       </Stack.Navigator>
+     </NavigationContainer>
+   );
+diff --git a/src/api/ai/aiClient.ts b/src/api/ai/aiClient.ts
+index 54496ae..01f79e5 100644
+--- a/src/api/ai/aiClient.ts
++++ b/src/api/ai/aiClient.ts
+@@ -59,6 +59,9 @@ const CLINICAL_ROLES: ReadonlySet<string> = new Set(['owner', 'admin', 'therapis
+ const CLINICAL_PURPOSES: ReadonlySet<AiPurpose> = new Set<AiPurpose>([
+   'case_note_generation',
+   'case_note_regeneration',
++  // Opal Assist: people paste their own notes into it, and the portal refuses read-only accounts too.
++  'assist_check',
++  'assist_chat',
+ ]);
+ 
+ // ── Request identity ─────────────────────────────────────────────────────────
+diff --git a/src/api/ai/aiTypes.ts b/src/api/ai/aiTypes.ts
+index e69a4c3..08351cc 100644
+--- a/src/api/ai/aiTypes.ts
++++ b/src/api/ai/aiTypes.ts
+@@ -23,7 +23,7 @@
+  */
+ 
+ /** Which portal feature is being asked for. Sent as `purpose`. */
+-export type AiPurpose = 'case_note_generation' | 'case_note_regeneration' | 'assistant_question';
++export type AiPurpose = 'case_note_generation' | 'case_note_regeneration' | 'assistant_question' | 'assist_check' | 'assist_chat';
+ 
+ /**
+  * The backend's transcript ceiling, mirrored so the app can refuse BEFORE the
+diff --git a/src/api/ai/index.ts b/src/api/ai/index.ts
+index c239364..c7b61b8 100644
+--- a/src/api/ai/index.ts
++++ b/src/api/ai/index.ts
+@@ -8,7 +8,7 @@
+ import { callAi, newRequestId } from './aiClient';
+ import { aiFailure } from './aiErrors';
+ import type { AiResult } from './aiTypes';
+-import type { CaseNoteDraft, NameDecisions, NamesCheck, OpaChatResponse, RegenerateInstruction } from '../../types/api';
++import type { AssistCheck, AssistKnown, AssistReply, CaseNoteDraft, NameDecisions, NamesCheck, OpaChatResponse, RegenerateInstruction } from '../../types/api';
+ 
+ export { setAiAuthProbe, newRequestId } from './aiClient';
+ export type { AiAuthSnapshot } from './aiClient';
+@@ -166,6 +166,74 @@ export async function askOpa(
+   return result;
+ }
+ 
++/** The portal's own message limit (MAX_MESSAGE_CHARS default in backend/assist-routes.js). */
++export const MAX_ASSIST_CHARS = 30000;
++
++/**
++ * Opal Assist, step 1. The portal replaces the names and contact details it
++ * recognises with tokens and lists other words that might be a name. No AI is
++ * called. Sent: the text as typed, to the portal only.
++ */
++export function checkAssist(input: {
++  text: string; known: AssistKnown[]; confirmedNames: string[];
++}): Promise<AiResult<AssistCheck>> {
++  return callAi<AssistCheck>({
++    purpose: 'assist_check',
++    path: '/api/assist/check',
++    timeoutMs: 20000,
++    payload: { surface: 'mobile', text: input.text, known: input.known, confirmedNames: input.confirmedNames },
++    select: (body) => {
++      const b = body as Record<string, unknown> | null;
++      if (!b || typeof b.text !== 'string' || !Array.isArray(b.hidden) || !Array.isArray(b.candidates) || !Array.isArray(b.known)) {
++        throw new Error('malformed_assist_check');
++      }
++      return {
++        text: b.text,
++        hidden: b.hidden as AssistCheck['hidden'],
++        candidates: (b.candidates as Array<{ word: string }>).map((c) => c.word),
++        known: b.known as AssistKnown[],
++        cautions: Array.isArray(b.cautions) ? (b.cautions as Array<{ message: string }>).map((c) => c.message) : [],
++        directoryPartial: b.directoryPartial === true
++          || (Array.isArray(b.directoryNotConnected) && b.directoryNotConnected.length > 0),
++      };
++    },
++  });
++}
++
++/** The shared wording talks about case notes and drafts; Assist has neither. */
++function assistWording<T extends { code: string; message: string }>(failure: T): T {
++  if (failure.code === 'blocked') return { ...failure, message: 'A safety check declined that message. Your words are still here. Reword them, or write it yourself.' };
++  if (failure.code === 'unavailable') return { ...failure, message: 'Opal Assist isn’t available right now. Your words are still here.' };
++  return failure;
++}
++
++/**
++ * Opal Assist, step 2. Sent: the CHECKED text only, never what was typed. The
++ * portal checks it again and refuses it if a name is still in the clear.
++ */
++export async function askAssist(input: {
++  message: string; known: AssistKnown[]; hiddenCount: number; conversationId?: string;
++}): Promise<AiResult<AssistReply>> {
++  const result = await callAi<{ status?: string; answer?: string; conversationId?: string }>({
++    purpose: 'assist_chat',
++    path: '/api/assist/chat',
++    payload: {
++      surface: 'mobile',
++      message: input.message,
++      known: input.known,
++      hiddenCount: input.hiddenCount,
++      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
++    },
++    select: (body) => (body ?? {}) as { status?: string; answer?: string; conversationId?: string },
++  });
++  if (result.status !== 'ok') return assistWording(result);
++  // Refusals and outages come back as HTTP 200 with a status in the body.
++  const { status, answer, conversationId } = result.data;
++  if (status === 'blocked' || status === 'unavailable') return assistWording(aiFailure(status, result.requestId));
++  if (status !== 'ok' || !answer?.trim() || !conversationId) return aiFailure('server_error', result.requestId);
++  return { status: 'ok', data: { answer, conversationId }, requestId: result.requestId };
++}
++
+ /** A failure produced without a call — for preconditions owned by a screen. */
+ export const localAiFailure = (code: Parameters<typeof aiFailure>[0]) =>
+   aiFailure(code, newRequestId());
+diff --git a/src/api/endpoints.ts b/src/api/endpoints.ts
+index aa80603..814479f 100644
+--- a/src/api/endpoints.ts
++++ b/src/api/endpoints.ts
+@@ -273,4 +273,9 @@ export async function listCaseNoteDrafts(): Promise<CaseNoteDraft[]> {
+   return res.caseNoteDrafts;
+ }
+ 
++/** Is Opal Assist switched on for this practice? Its AI calls live in src/api/ai. */
++export function getAssistConfig(): Promise<{ enabled: boolean }> {
++  return apiFetch<{ enabled: boolean }>('/api/assist/config');
++}
++
+ // Opa chat is an AI call and lives in src/api/ai (askOpa).
+diff --git a/src/navigation/types.ts b/src/navigation/types.ts
+index 8b81e08..8189652 100644
+--- a/src/navigation/types.ts
++++ b/src/navigation/types.ts
+@@ -42,6 +42,8 @@ export type RootStackParamList = {
+     restoredBody?: string;
+   };
+   AskOpa: undefined;
++  /** Opal Assist: reword, summarise or draft, through the portal. */
++  Assist: undefined;
+   /** Finished sessions with no case note yet. */
+   NotesOwing: undefined;
+ };
+diff --git a/src/screens/AssistScreen.tsx b/src/screens/AssistScreen.tsx
+new file mode 100644
+index 0000000..cacff0c
+--- /dev/null
++++ b/src/screens/AssistScreen.tsx
+@@ -0,0 +1,215 @@
++import React, { useCallback, useEffect, useRef, useState } from 'react';
++import {
++  ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView,
++  StyleSheet, Text, TextInput, View,
++} from 'react-native';
++import { Card, PrimaryButton, SectionLabel } from '../components/ui';
++import { getAssistConfig } from '../api/endpoints';
++import { askAssist, checkAssist, MAX_ASSIST_CHARS } from '../api/ai';
++import { useConnectivity } from '../offline/connectivity';
++import { colors, radius, spacing, typography } from '../theme/theme';
++import type { AssistCheck, AssistKnown } from '../types/api';
++
++/**
++ * Opal Assist on the phone — reword, summarise, draft.
++ *
++ * It works through the portal, like every AI feature in this app: there is no
++ * AI on the phone. Two steps, both the person's own tap:
++ *   1. Check  the portal hides names and contact details. No AI is called.
++ *   2. Send   exactly the checked text goes to the practice's AI service.
++ * With no connection nothing is sent and nothing is queued for later; the
++ * words stay in the box. The token → name list lives in memory only.
++ */
++
++interface Message { id: number; role: 'user' | 'assist'; text: string }
++
++/** Put real names back for display. A token we don't know stays as it is. */
++export function restoreNames(text: string, names: Record<string, string>): string {
++  return text.replace(/\[([A-Z][A-Z_]*_\d+)\]/g, (whole, token: string) => names[token] ?? whole);
++}
++
++export function AssistScreen() {
++  const [enabled, setEnabled] = useState<boolean | null>(null);
++  const [messages, setMessages] = useState<Message[]>([]);
++  const [input, setInput] = useState('');
++  const [review, setReview] = useState<AssistCheck | null>(null);
++  const [notice, setNotice] = useState<string | null>(null);
++  const [busy, setBusy] = useState(false);
++  const names = useRef<Record<string, string>>({});
++  const known = useRef<AssistKnown[]>([]);
++  const confirmed = useRef<string[]>([]);
++  const conversation = useRef<string | undefined>(undefined);
++  const nextId = useRef(0);
++  const { online } = useConnectivity();
++
++  useEffect(() => {
++    let live = true;
++    getAssistConfig()
++      .then((c) => { if (live) setEnabled(c.enabled === true); })
++      .catch(() => { /* unknown: the check itself will say what is wrong */ });
++    return () => { live = false; };
++  }, []);
++
++  const check = useCallback(async () => {
++    const text = input.trim();
++    if (!text || busy) return;
++    Keyboard.dismiss();
++    setBusy(true);
++    setNotice(null);
++    const r = await checkAssist({ text, known: known.current, confirmedNames: confirmed.current });
++    setBusy(false);
++    if (r.status !== 'ok') { setReview(null); setNotice(r.message); return; }
++    r.data.hidden.forEach((h) => { names.current[h.token] = h.name; });
++    setReview(r.data);
++  }, [input, busy]);
++
++  const hide = useCallback(async (word: string) => {
++    confirmed.current = [...new Set([...confirmed.current, word])];
++    // Send stays off until the portal's own new text is back.
++    await check();
++  }, [check]);
++
++  const send = useCallback(async () => {
++    if (!review || busy) return;
++    const checked = review;
++    const mine = ++nextId.current;
++    setReview(null);
++    setBusy(true);
++    setNotice(null);
++    setMessages((m) => [...m, { id: mine, role: 'user', text: checked.text }]);
++    const r = await askAssist({
++      message: checked.text,
++      known: checked.known,
++      hiddenCount: checked.hidden.length,
++      conversationId: conversation.current,
++    });
++    setBusy(false);
++    if (r.status !== 'ok') {
++      // The words are still in the box, so take the unanswered copy off the thread.
++      setMessages((m) => m.filter((x) => x.id !== mine));
++      setNotice(r.message);
++      return;
++    }
++    known.current = checked.known;
++    confirmed.current = [];
++    conversation.current = r.data.conversationId;
++    setInput('');
++    setMessages((m) => [...m, { id: ++nextId.current, role: 'assist', text: r.data.answer }]);
++  }, [review, busy]);
++
++  if (enabled === false) {
++    return (
++      <View style={styles.pane}>
++        <Text style={styles.off}>Opal Assist isn’t switched on for this portal yet. Please ask the practice owner.</Text>
++      </View>
++    );
++  }
++
++  return (
++    <KeyboardAvoidingView
++      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
++      style={styles.pane}
++      keyboardVerticalOffset={90}
++    >
++      <ScrollView contentContainerStyle={styles.thread} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
++        {!online ? (
++          <Text style={styles.notice} accessibilityRole="alert">
++            No connection to the portal. Opal Assist needs one: there’s no offline AI on this iPhone. Your words stay here and nothing is queued to send later.
++          </Text>
++        ) : null}
++        {messages.length === 0 && !review ? (
++          <Text style={styles.intro}>
++            Reword, summarise or draft. Names and contact details are hidden first, and you see exactly what will be sent. Check every reply before you use it.
++          </Text>
++        ) : null}
++        {messages.map((m) => (
++          <View key={m.id} style={[styles.bubble, m.role === 'user' ? styles.mine : styles.theirs]}>
++            <Text selectable style={m.role === 'user' ? styles.mineText : styles.theirsText}>
++              {restoreNames(m.text, names.current)}
++            </Text>
++          </View>
++        ))}
++        {review ? (
++          <Card>
++            <SectionLabel>This is exactly what will be sent</SectionLabel>
++            <Text style={styles.preview}>{review.text}</Text>
++            {review.directoryPartial ? (
++              <Text style={styles.notice}>Some names may not be recognised right now. Read the text above carefully before sending.</Text>
++            ) : null}
++            {review.cautions.map((c) => <Text key={c} style={styles.notice}>{c}</Text>)}
++            {review.candidates.map((c) => (
++              <View key={c} style={styles.candidate}>
++                <Text style={styles.word}>{c}</Text>
++                <Pressable
++                  accessibilityRole="button"
++                  accessibilityLabel={`Hide ${c}`}
++                  disabled={busy}
++                  onPress={() => hide(c)}
++                  style={styles.hide}
++                >
++                  <Text style={styles.link}>Hide</Text>
++                </Pressable>
++              </View>
++            ))}
++            <PrimaryButton title="Send" onPress={send} disabled={busy} />
++            <Pressable accessibilityRole="button" disabled={busy} onPress={() => setReview(null)} style={styles.edit}>
++              <Text style={styles.link}>Edit message</Text>
++            </Pressable>
++          </Card>
++        ) : null}
++        {notice ? <Text style={styles.notice} accessibilityRole="alert">{notice}</Text> : null}
++        {busy ? <ActivityIndicator color={colors.primaryDark} /> : null}
++      </ScrollView>
++      {!review ? (
++        <View style={styles.compose}>
++          <TextInput
++            style={styles.input}
++            value={input}
++            onChangeText={setInput}
++            editable={!busy}
++            multiline
++            maxLength={MAX_ASSIST_CHARS}
++            placeholder="Ask Opal Assist…"
++            placeholderTextColor={colors.textMuted}
++            accessibilityLabel="Message Opal Assist"
++          />
++          <PrimaryButton title="Check" onPress={check} disabled={busy || !input.trim()} />
++        </View>
++      ) : null}
++    </KeyboardAvoidingView>
++  );
++}
++
++const styles = StyleSheet.create({
++  pane: { flex: 1, backgroundColor: colors.background },
++  thread: { padding: spacing.md, gap: spacing.sm, flexGrow: 1 },
++  intro: { ...typography.caption, color: colors.textMuted, textAlign: 'center', marginVertical: spacing.lg },
++  off: { ...typography.body, color: colors.text, padding: spacing.lg, textAlign: 'center' },
++  notice: {
++    ...typography.caption, color: colors.text, backgroundColor: colors.warningSoft,
++    borderRadius: radius.card, padding: spacing.sm, marginVertical: spacing.xs,
++  },
++  bubble: { maxWidth: '88%', borderRadius: radius.card, padding: spacing.md },
++  mine: { alignSelf: 'flex-end', backgroundColor: colors.primary },
++  theirs: {
++    alignSelf: 'flex-start', backgroundColor: colors.surface,
++    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
++  },
++  mineText: { ...typography.body, color: colors.primaryText },
++  theirsText: { ...typography.body, color: colors.text, lineHeight: 22 },
++  preview: { ...typography.body, color: colors.text, marginBottom: spacing.sm },
++  candidate: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
++  word: { ...typography.body, color: colors.text, flex: 1 },
++  hide: { padding: spacing.sm },
++  edit: { alignItems: 'center', padding: spacing.md },
++  link: { ...typography.body, color: colors.primaryDark },
++  compose: {
++    padding: spacing.md, gap: spacing.sm,
++    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border,
++  },
++  input: {
++    ...typography.body, color: colors.text, backgroundColor: colors.surface,
++    borderWidth: 1, borderColor: colors.border, borderRadius: radius.card,
++    padding: spacing.md, minHeight: 48, maxHeight: 180,
++  },
++});
+diff --git a/src/screens/VoiceScreen.tsx b/src/screens/VoiceScreen.tsx
+index 8286ef4..99c8235 100644
+--- a/src/screens/VoiceScreen.tsx
++++ b/src/screens/VoiceScreen.tsx
+@@ -286,6 +286,12 @@ export function VoiceScreen() {
+           title="Ask Opa"
+           onPress={() => nav.navigate('AskOpa')}
+         />
++        <SecondaryRow
++          icon="sparkles-outline"
++          title="Opal Assist"
++          onPress={() => nav.navigate('Assist')}
++          hidden={!canWrite}
++        />
+         <SecondaryRow
+           icon="create-outline"
+           title="Quick note, task or reminder"
+diff --git a/src/types/api.ts b/src/types/api.ts
+index f8d42b2..43bdcb4 100644
+--- a/src/types/api.ts
++++ b/src/types/api.ts
+@@ -400,3 +400,19 @@ export interface NotesOwingResponse {
+   count: number;
+   windowDays: number;
+ }
++
++// ── Opal Assist ──────────────────────────────────────────────────────────────
++/** Who a token stands for. Echoed back so a person keeps the same token through a chat. */
++export interface AssistKnown { token: string; ref?: string; name?: string; role?: string }
++export interface AssistCheck {
++  /** The text with tokens in place: exactly what a send would carry. */
++  text: string;
++  hidden: Array<{ token: string; name: string }>;
++  /** Words that might be a name and would be sent as written. */
++  candidates: string[];
++  known: AssistKnown[];
++  cautions: string[];
++  /** Part of the practice directory could not be loaded, so a name may be missed. */
++  directoryPartial: boolean;
++}
++export interface AssistReply { answer: string; conversationId: string }
+diff --git a/tests/assist.test.tsx b/tests/assist.test.tsx
+new file mode 100644
+index 0000000..55da570
+--- /dev/null
++++ b/tests/assist.test.tsx
+@@ -0,0 +1,126 @@
++/**
++ * Opal Assist on the phone. fetch is mocked, so every assertion about what is
++ * sent is about the real request. Fictional names only.
++ */
++
++import React from 'react';
++import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
++import './navigation-mock';
++import { AssistScreen, restoreNames } from '../src/screens/AssistScreen';
++import { setAiAuthProbe } from '../src/api/ai';
++import { _resetConnectivity } from '../src/offline/connectivity';
++
++const TYPED = 'Reword: Wattle did well with Fern.';
++const CHECKED = {
++  text: 'Reword: [CLIENT_1] did well with Fern.',
++  hidden: [{ token: 'CLIENT_1', name: 'Wattle Fernsby' }],
++  candidates: [{ word: 'Fern', reason: 'capitalised' }],
++  known: [{ token: 'CLIENT_1', ref: 'splose:patient:1', role: 'client' }],
++  cautions: [],
++  directoryPartial: false,
++};
++const REPLY = { status: 'ok', answer: '[CLIENT_1] made progress.', conversationId: 'c1' };
++
++type Handler = (body: Record<string, unknown>) => { body: unknown; status?: number };
++let calls: Array<{ path: string; body: Record<string, unknown> }>;
++let routes: Record<string, Handler>;
++let down: boolean;
++
++beforeEach(() => {
++  _resetConnectivity();
++  calls = [];
++  down = false;
++  routes = {
++    '/api/assist/config': () => ({ body: { enabled: true } }),
++    '/api/assist/check': () => ({ body: CHECKED }),
++    '/api/assist/chat': () => ({ body: REPLY }),
++  };
++  global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
++    if (down) throw new TypeError('Network request failed');
++    const path = url.replace(/^https?:\/\/[^/]+/, '');
++    const body = init?.body ? JSON.parse(init.body as string) : {};
++    calls.push({ path, body });
++    const r = routes[path](body);
++    const status = r.status ?? 200;
++    return { ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(r.body) };
++  }) as unknown as typeof fetch;
++  setAiAuthProbe(() => ({ confirmed: true, role: 'therapist' }));
++});
++afterEach(() => setAiAuthProbe(null));
++
++const to = (path: string) => calls.filter((c) => c.path === path);
++async function typeAndCheck() {
++  await render(<AssistScreen />);
++  await fireEvent.changeText(screen.getByLabelText('Message Opal Assist'), TYPED);
++  await fireEvent.press(screen.getByText('Check'));
++}
++
++test('check, see what will be sent, send: only the checked text goes to the AI, and names come back', async () => {
++  await typeAndCheck();
++  await waitFor(() => expect(screen.getByText(CHECKED.text)).toBeTruthy());
++  expect(to('/api/assist/chat')).toHaveLength(0);
++  await fireEvent.press(screen.getByText('Send'));
++  await waitFor(() => expect(screen.getByText('Wattle Fernsby made progress.')).toBeTruthy());
++  const sent = to('/api/assist/chat')[0].body;
++  expect(sent).toMatchObject({ surface: 'mobile', message: CHECKED.text, hiddenCount: 1 });
++  expect(JSON.stringify(sent)).not.toMatch(/Wattle/);
++});
++
++test('hiding another word asks the portal again and sends its new text', async () => {
++  await typeAndCheck();
++  await waitFor(() => expect(screen.getByLabelText('Hide Fern')).toBeTruthy());
++  routes['/api/assist/check'] = () => ({ body: { ...CHECKED, text: 'Reword: [CLIENT_1] did well with [PERSON_1].', candidates: [] } });
++  await fireEvent.press(screen.getByLabelText('Hide Fern'));
++  await waitFor(() => expect(screen.getByText(/with \[PERSON_1\]/)).toBeTruthy());
++  expect(to('/api/assist/check')[1].body.confirmedNames).toEqual(['Fern']);
++  await fireEvent.press(screen.getByText('Send'));
++  await waitFor(() => expect(to('/api/assist/chat')).toHaveLength(1));
++  expect(to('/api/assist/chat')[0].body.message).toBe('Reword: [CLIENT_1] did well with [PERSON_1].');
++});
++
++test('no connection: says there is no offline AI, keeps the words, and sends nothing when it returns', async () => {
++  await render(<AssistScreen />);
++  await waitFor(() => expect(to('/api/assist/config')).toHaveLength(1));
++  down = true;
++  await fireEvent.changeText(screen.getByLabelText('Message Opal Assist'), TYPED);
++  await fireEvent.press(screen.getByText('Check'));
++  await waitFor(() => expect(screen.getByText(/there’s no offline AI on this iPhone/)).toBeTruthy());
++  expect(screen.getByLabelText('Message Opal Assist').props.value).toBe(TYPED);
++  down = false;
++  await new Promise((r) => { setTimeout(r, 50); });
++  expect(calls.filter((c) => c.path !== '/api/assist/config')).toHaveLength(0);
++});
++
++test.each([
++  ['the AI is unavailable', { body: { status: 'unavailable', answer: 'x' } }, /isn’t available right now/],
++  ['a safety check declines', { body: { status: 'blocked', answer: 'x' } }, /safety check declined/],
++  ['a name is still in the clear', { status: 422, body: { error: 'identifiers_present', code: 'known_name_present' } }, /safety check declined/],
++])('%s: a plain message, and the words are still in the box', async (_name, reply, wording) => {
++  routes['/api/assist/chat'] = () => reply;
++  await typeAndCheck();
++  await waitFor(() => expect(screen.getByText('Send')).toBeTruthy());
++  await fireEvent.press(screen.getByText('Send'));
++  await waitFor(() => expect(screen.getByText(wording)).toBeTruthy());
++  expect(screen.getByLabelText('Message Opal Assist').props.value).toBe(TYPED);
++});
++
++test('a read-only or signed-out person sends nothing at all', async () => {
++  setAiAuthProbe(() => ({ confirmed: true, role: 'read_only' }));
++  await typeAndCheck();
++  await waitFor(() => expect(screen.getByText(/doesn’t have access/)).toBeTruthy());
++  setAiAuthProbe(() => ({ confirmed: false, role: null }));
++  await fireEvent.press(screen.getByText('Check'));
++  await waitFor(() => expect(screen.getByText(/Please sign in/)).toBeTruthy());
++  expect(to('/api/assist/check')).toHaveLength(0);
++});
++
++test('switched off for the practice: says so, with nowhere to type', async () => {
++  routes['/api/assist/config'] = () => ({ body: { enabled: false } });
++  await render(<AssistScreen />);
++  await waitFor(() => expect(screen.getByText(/isn’t switched on/)).toBeTruthy());
++  expect(screen.queryByLabelText('Message Opal Assist')).toBeNull();
++});
++
++test('names go back only where the token is known', () => {
++  expect(restoreNames('[CLIENT_1] and [DATE_OF_BIRTH_1] and [X_9]', { CLIENT_1: 'Wattle', DATE_OF_BIRTH_1: '1 May' })).toBe('Wattle and 1 May and [X_9]');
++});

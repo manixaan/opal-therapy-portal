@@ -513,3 +513,40 @@ describe('a very busy moment reads as busy, not broken', () => {
     expect(s.text).toMatch(/very busy/);
   });
 });
+
+describe('offline helper setting, and the phone', () => {
+  afterEach(() => { delete process.env.OPA_OFFLINE_ENABLED; delete process.env.OPA_OFFLINE_PORT; });
+
+  test('config says whether offline is offered: off by default, a bad port counts as off, signed-in only', async () => {
+    const app = buildApp();
+    expect((await request(app).get('/api/assist/config')).status).toBe(401);
+    const agent = await login(app, user());
+    const offline = async () => (await agent.get('/api/assist/config')).body.offline;
+    expect(await offline()).toEqual({ enabled: false, port: null });
+    process.env.OPA_OFFLINE_ENABLED = 'true';
+    expect(await offline()).toEqual({ enabled: true, port: 4317 });
+    process.env.OPA_OFFLINE_PORT = '80';
+    expect(await offline()).toEqual({ enabled: false, port: null });
+  });
+
+  test('the phone surface: check, then a plain reply; a name still in the clear is refused', async () => {
+    const agent = await login(buildApp(), user());
+    // The app adds this envelope to every AI call; Assist must ignore it.
+    const envelope = { purpose: 'assist_chat', requestId: 'r', client: { app: 'opa-ios', version: '1', environment: 'local' }, surface: 'mobile' };
+    const checked = await agent.post('/api/assist/check').send({ ...envelope, text: 'Reword: Aiden did well.' });
+    expect(checked.body.text).toBe('Reword: [CLIENT_1] did well.');
+    const r = await agent.post('/api/assist/chat').send({ ...envelope, message: checked.body.text, known: checked.body.known, hiddenCount: 1 });
+    expect(r.body).toMatchObject({ status: 'ok', conversationId: CONV.id });
+    expect(typeof r.body.answer).toBe('string');
+    expect(r.body.document).toBeUndefined();
+    expect((await agent.post('/api/assist/chat').send({ ...envelope, message: 'Reword: Aiden did well.' })).status).toBe(422);
+  });
+
+  test('the phone surface refuses signed-out and read-only callers', async () => {
+    const app = buildApp();
+    expect((await request(app).post('/api/assist/chat').send({ surface: 'mobile', message: 'hi' })).status).toBe(401);
+    const agent = await login(app, user({ role: 'read_only' }));
+    expect((await agent.post('/api/assist/chat').send({ surface: 'mobile', message: 'hi' })).status).toBe(403);
+    expect((await agent.post('/api/assist/check').send({ surface: 'mobile', text: 'hi' })).status).toBe(403);
+  });
+});

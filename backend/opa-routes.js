@@ -31,6 +31,7 @@ const { pool } = require('./database');
 const { requireAuth } = require('./permissions');
 const provider = require('./opa-provider');
 const killSwitch = require('./ai/ai-kill-switch');
+const { offlineAssistConfig } = require('./opa-offline-config');
 const { searchOpaKnowledge, validateContext } = require('./opa-knowledge');
 const { buildSystemPrompt, OPA_NAV_ALLOWLIST } = require('./opa-prompt');
 const log = require('./logger').createLogger('opa');
@@ -51,14 +52,6 @@ const MAX_ACTION_LABEL = 40;
 const HISTORY_TURNS = 12;
 
 // ── Offline Opa (offline-assist/) ────────────────────────────────────────────
-
-/** Off unless switched on. The port is where the helper serves its page. */
-function offlineAssistConfig() {
-  const port = Number(process.env.OPA_OFFLINE_PORT || 4317);
-  const enabled = process.env.OPA_OFFLINE_ENABLED === 'true'
-    && Number.isInteger(port) && port >= 1024 && port <= 65535;
-  return { enabled, port: enabled ? port : null };
-}
 
 /**
  * PUBLIC ON PURPOSE, and the only Opa route that is. The laptop helper asks
