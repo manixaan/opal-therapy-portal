@@ -172,7 +172,8 @@ All of these run inside the web app. No separate job service or scheduling libra
 | **Old Splose feed** `backend/server.js:1104-1121` | 15 minutes | Reads Splose, cancels events here | `ENABLE_SPLOSE_CALENDAR_SYNC` | Within one copy only (`backend/splose-poller.js:33-37`) | Starts again |
 | **Outlook instant alerts: register** `backend/server.js:1259-1276` | Once, after 10 seconds | Asks Microsoft to notify the portal | `WEBHOOK_BASE_URL` | Not found | Registers again; list is in memory only |
 | **Outlook instant alerts: renew** `backend/server.js:1210-1242`, `backend/server.js:1279` | 2 days | Same | Same | Not found | Two-day clock restarts |
-| **Calendar to invoices** `backend/billing/run-jobs.js:504-557` | About a second after a change; checks every 20 seconds too | Updates unsent invoices | `INVOICING_AUTO_DRAFTS` not `off` (`backend/billing/run-jobs.js:582`), plus billing setting | Lock | Waiting changes are in the database. One that fails five times is left alone, with no alert (`backend/billing/run-jobs.js:366`, `backend/billing/run-jobs.js:402`). Waiting changes are deleted if automatic drafts are switched off. |
+| **Calendar to invoices** `backend/billing/run-jobs.js:504-557` | About a second after a change; checks every 20 seconds too | Updates unsent invoices | `INVOICING_AUTO_DRAFTS` not `off` (`backend/billing/run-jobs.js:582`), plus billing setting | Lock | Waiting changes are in the database. One that fails five times is left alone; a health alert says so (`backend/billing/run-jobs.js:366`, `backend/billing/run-jobs.js:402`). Waiting changes are deleted if automatic drafts are switched off. |
+| **Health alerts** `backend/health-alerts.js` | 5 minutes; first after 1 minute | Looks for failed overnight drafts, Splose sends, invoice updates and bursts of failed sign-ins; tells monitoring and `HEALTH_ALERT_EMAIL`, once a day each | On, unless `HEALTH_ALERTS=off`. No email until an address is set | Lock | What was sent is in the database |
 | **Catch-up drafts** `backend/billing/run-jobs.js:174`, `backend/billing/run-jobs.js:246-262`, `backend/billing/run-jobs.js:594-606` | 3 minutes. Picks up sessions that have **ended** since its last look, and a few out-of-date drafts. It does not look for recent edits. | Same | Same | Lock | Looks back 6 minutes |
 | **Overnight drafts** `backend/billing/run-jobs.js:88-89`, `backend/billing/run-jobs.js:130-165` | From 9 pm local, once a day; looks every 15 minutes | Drafts Monday to today | Same (billing setting default on, `backend/migrations/096_invoicing_background_and_decisions.sql:9`) | The day is claimed in the database | **Not retried that night** if cut off (section 10) |
 | **Splose invoice check** `backend/billing/run-jobs.js:559-581` | 5 minutes | Reads Splose invoices, updates unsent invoices | Billing setting, default on (`backend/migrations/104_splose_invoice_check.sql:8`) | Lock | Its place is in the database |
@@ -291,9 +292,9 @@ Use **view only**. Do not press Save, Restart, Sync or Apply. Do not copy secret
 
 A developer can instead run `bash deploy/prod-golive-2026-10.sh check`. That step lists setting **names**, backup days and `/ready`, and changes nothing (`deploy/prod-golive-2026-10.sh:27-41`). Its other steps **do** make changes.
 
-## 12. Old documents this would replace
+## 12. Old documents this replaces
 
-Only once this draft is reviewed and approved. Until then, treat these as out of date:
+Marked as history:
 
 - `docs/ARCHITECTURE_SUMMARY.md`
 - `docs/PRODUCTION_ARCHITECTURE.md`

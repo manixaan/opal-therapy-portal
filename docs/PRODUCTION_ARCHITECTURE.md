@@ -1,3 +1,5 @@
+> **History.** This describes an early plan, not the portal as it is. See [ARCHITECTURE_CURRENT.md](ARCHITECTURE_CURRENT.md).
+
 # Therapy Scheduler — Production Architecture & Implementation Plan
 **Version:** 1.0  
 **Date:** May 10, 2026  
