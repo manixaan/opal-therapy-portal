@@ -959,6 +959,8 @@ test('installer: the copy runs on its own, away from the project', () => {
   // Reaches the model check, so every file it needs came along.
   assert.throws(() => execFileSync(process.execPath, [path.join(out, 'files/offline-assist/opa-offline.js'), 'check', cfg], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
     (e) => /^Not ready: model_not_in_manifest/.test(e.stdout));
+  // And what is loaded later, or started as its own process.
+  for (const f of fs.readdirSync(path.join(__dirname, '..', 'lib'))) assert.ok(fs.existsSync(path.join(out, 'files/offline-assist/lib', f)), f);
   const listed = execFileSync('find', [out], { encoding: 'utf8' });
   assert.doesNotMatch(listed, /\/\.env|\/tests\/offline|\/database\.js|\/config\.json$/m);
   assert.throws(() => writePackage(out, 'https://portal.example', 'a'.repeat(64)), /already exists/);
