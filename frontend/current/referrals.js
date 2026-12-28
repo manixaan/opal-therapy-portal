@@ -109,7 +109,16 @@
     },
   };
 
-  var api_ = { esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
+  /** An Opal-served mark that is missing may only mean Splose was not read in full. */
+  function zonesWarning(z) {
+    return z && !z.complete ? 'Splose returned only part of the client list, so some Opal-served regions may be missing.' : '';
+  }
+  function searchLine(s) {
+    if (!s || s.status === 'ok') return '';
+    return (s.status === 'partial' ? 'Part of the search did not complete: ' : 'No search was completed: ') + (s.reason || '');
+  }
+
+  var api_ = { zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api_;
   if (typeof document === 'undefined') return;
 
@@ -263,6 +272,7 @@
         return '<label><input type="checkbox" data-region="' + r.key + '"' + (f.regions.indexOf(r.key) >= 0 ? ' checked' : '') + '> ' + esc(r.label)
           + ' <span class="rf-n">' + (counts[r.key] || 0) + '</span>' + (served && served[r.key] ? '<span class="rf-chip rf-served-chip">Opal-served</span>' : '') + '</label>';
       }).join('') + '</fieldset>'
+      + (zonesWarning(S.zones) ? '<p class="rf-warn" role="status">' + esc(zonesWarning(S.zones)) + '</p>' : '')
       + (S.meta.can.restricted ? (S.zones ? btn('zones-off', 'Hide Opal-served zones', 'is-link') : btn('zones-on', 'Show Opal-served zones (restricted)', 'is-link')) : '')
       + '</div></div></details>';
   }
@@ -345,7 +355,7 @@
   function dupHtml(list, act, id) {
     return list.map(function (d) {
       return '<li><b>' + esc(d.name) + '</b>' + (d.branch ? ' · ' + esc(d.branch) : '') + (d.archived ? ' (archived)' : '') + ' <span class="rf-sub">' + esc(d.reasons.join(', ')) + '</span> '
-        + (act ? btn(act, 'This is them', 'is-link', 'data-v="' + esc(d.id) + '" data-id="' + esc(id) + '"') : btn('open', 'Open', 'is-link', 'data-v="' + esc(d.id) + '"')) + '</li>';
+        + (act && !d.archived ? btn(act, 'This is them', 'is-link', 'data-v="' + esc(d.id) + '" data-id="' + esc(id) + '"') : btn('open', 'Open', 'is-link', 'data-v="' + esc(d.id) + '"')) + '</li>';
     }).join('');
   }
 
@@ -370,7 +380,8 @@
           return '<li><b>' + esc(s.source_label) + '</b> ' + link(s.source_url, 'open') + '<div class="rf-sub">' + esc([S.meta.sourceQuality[s.source_quality],
             s.source_date ? 'dated ' + fmtDate(s.source_date) : 'no source date', 'collected ' + fmtDate(s.collected_at), s.verified_by_name && 'checked by ' + s.verified_by_name].filter(Boolean).join(' · ')) + '</div>' + evidenceHtml(s.evidence) + '</li>';
         }).join('') + '</ul>'
-        + (can ? '<div class="rf-actions">' + btn('edit', 'Edit', 'is-primary') + btn(p.archived_at ? 'restore' : 'archive', p.archived_at ? 'Restore' : 'Archive', '', 'data-v="' + p.id + '"') + '</div>' : ''));
+        + (can ? '<div class="rf-actions">' + btn('edit', 'Edit', 'is-primary') + btn(p.archived_at ? 'restore' : 'archive', p.archived_at ? 'Restore' : 'Archive', '', 'data-v="' + p.id + '"')
+          + (p.archived_at && S.meta.can.restricted ? btn('erase', 'Delete for good', 'is-link', 'data-v="' + p.id + '"') : '') + '</div>' : ''));
     } catch (e) { toast('Could not open that profile', e.message, 'warn'); }
   }
 
@@ -392,12 +403,12 @@
     }).join('') + '</fieldset>';
   }
 
-  async function profileForm(p, mode, candidate) {
+  async function profileForm(p, mode, candidate, contentHash) {
     var orgs = {};
     try { (await api('/profiles?kind=organisation&sort=name')).profiles.forEach(function (o) { orgs[o.id] = o.name + (o.branch ? ' · ' + o.branch : ''); }); } catch (e) { /* the field stays optional */ }
     if (p.parent_id && !orgs[p.parent_id]) orgs[p.parent_id] = p.parent_name || 'Current organisation';
     var regions = S.meta.regions.filter(function (r) { return r.key !== 'unmapped'; });
-    S.form = { mode: mode, profile: p, candidate: candidate || null };
+    S.form = { mode: mode, profile: p, candidate: candidate || null, contentHash: contentHash };
     openDialog(mode === 'edit' ? 'Edit ' + p.name : mode === 'accept' ? 'Check and accept' : 'Add a contact',
       '<form id="rf-form" novalidate><p class="rf-hint">Business details only. Do not enter anything about a participant or their family.</p>'
       + select('kind', 'This is', { person: 'A person', organisation: 'An organisation' }, p.kind || 'person')
@@ -433,7 +444,7 @@
     try {
       if (f.mode === 'edit') saved = (await api('/profiles/' + f.profile.id, { method: 'PATCH', body: Object.assign(body, { version: f.profile.version }) })).profile.id;
       else if (f.mode === 'add') saved = (await api('/profiles', { method: 'POST', body: Object.assign(body, { confirmDistinct: !!confirmDistinct }) })).profile.id;
-      else saved = (await api('/candidates/' + f.candidate + '/accept', { method: 'POST', body: { verified: !!fd.get('verified'), fields: body, confirmDistinct: !!confirmDistinct } })).profileId;
+      else saved = (await api('/candidates/' + f.candidate + '/accept', { method: 'POST', body: { verified: !!fd.get('verified'), contentHash: f.contentHash, fields: body, confirmDistinct: !!confirmDistinct } })).profileId;
     } catch (e) {
       if (e.data && e.data.duplicates) {
         byId('rf-dups').innerHTML = '<div class="rf-warn" role="alert"><b>' + esc(e.message) + '</b><ul class="rf-plain">' + dupHtml(e.data.duplicates, f.mode === 'accept' ? 'link' : null, f.candidate) + '</ul>'
@@ -462,7 +473,7 @@
   function reviewHtml() {
     if (!S.candidates) return '<div class="rf-empty">Loading…</div>';
     if (!S.candidates.length) return '<div class="rf-empty">Nothing is waiting for review.</div>';
-    return '<p class="rf-hint">Nothing here is in the program until you accept it.</p>' + S.candidates.map(function (c) {
+    return '<p class="rf-hint">Nothing here is in the program until you accept it. Rejecting removes the details.</p>' + S.candidates.map(function (c) {
       var p = c.proposed;
       return '<article class="rf-card"><h3>' + esc(p.name) + '</h3><p class="rf-chips">' + (c.origin === 'splose' ? '<span class="rf-chip">Restricted: Splose</span>' : c.origin === 'waitlist' ? '<span class="rf-chip">From the waitlist</span>' : '')
         + '<span class="rf-chip">' + esc(S.meta.roleTypes[p.role_type] || 'Role not known') + '</span>' + otChip(p.ot_status || 'unknown') + '</p>'
@@ -480,7 +491,7 @@
     var c = (S.candidates || []).find(function (x) { return x.id === candidateId; });
     if (!c) return;
     var labels = { name: 'Name', role_type: 'Role', affiliation: 'Organisation name', branch: 'Branch', specialty: 'Specialty', blurb: 'About', business_email: 'Email', business_phone: 'Phone', website: 'Website', office_regions: 'Office', coverage_regions: 'Coverage', ot_status: 'In-house OT' };
-    openDialog('Add this source to an existing profile', '<form id="rf-link" data-p="' + esc(profileId) + '" data-c="' + esc(candidateId) + '">'
+    openDialog('Add this source to an existing profile', '<form id="rf-link" data-p="' + esc(profileId) + '" data-c="' + esc(candidateId) + '" data-h="' + esc(c.content_hash) + '">'
       + '<p>The source is attached and the profile keeps its current details. Tick anything you want to replace.</p><fieldset class="rf-field rf-checks"><legend>Replace with the new value</legend>'
       + Object.keys(labels).filter(function (k) { return k in c.proposed; }).map(function (k) {
         var v = c.proposed[k];
@@ -533,11 +544,11 @@
   function runHtml(r) {
     var x = r.report || {}, lines = [];
     if (r.status === 'completed') {
-      lines.push(x.sitesRead + ' websites read, ' + x.queued + ' sent to Review' + (x.alreadySeen ? ', ' + x.alreadySeen + ' already seen' : '') + '.');
-      if (x.search && x.search.status !== 'ok') lines.push('No search was completed: ' + (x.search.reason || ''));
+      lines.push(x.sitesRead + ' websites read, ' + x.queued + ' sent to Review' + (x.updated ? ', ' + x.updated + ' updated in Review' : '') + (x.alreadySeen ? ', ' + x.alreadySeen + ' already seen' : '') + '.');
+      if (searchLine(x.search)) lines.push(searchLine(x.search));
       if (x.ai && x.ai.status !== 'ok') lines.push('AI reading was not used: ' + (x.ai.reason || ''));
       if (x.limitReached) lines.push('More websites were found than one run reads. Narrow the brief to see the rest.');
-      (x.skipped || []).forEach(function (s) { lines.push('Skipped ' + s.site + ': ' + (WHY[s.reason] || String(s.reason).replace(/_/g, ' ')) + '.'); });
+      (x.skipped || []).forEach(function (s) { lines.push('Skipped ' + (s.site || 'a website found by Google Places') + ': ' + (WHY[s.reason] || String(s.reason).replace(/_/g, ' ')) + '.'); });
     } else lines.push(r.status === 'running' ? 'Running…' : 'This run did not finish. Start it again.');
     var a = S.meta.avenues.find(function (v) { return v.key === r.brief.avenue; });
     return '<article class="rf-card"><b>' + esc((a ? a.label : '') + ' in ' + regionNames(r.brief.regions)) + '</b> <span class="rf-sub">' + fmtDate(r.started_at) + '</span><ul class="rf-notes">'
@@ -549,7 +560,7 @@
   function waitlistHtml() {
     var r = S.waitlistResult;
     var why = { noReferrer: 'no referrer recorded', noOrganisation: 'no organisation, so may be family', sameAsClient: 'referrer and client are the same person',
-      sameSurname: 'referrer shares the client’s surname', unusable: 'details could not be used' };
+      sameSurname: 'referrer and client share a surname', clientUnknown: 'no client name to check against, so may be family', unusable: 'details could not be used' };
     return '<div class="rf-card"><h3>Referrers on the waitlist</h3><p>Send the people and organisations named as referrers on the Waitlist to Review. Clients stay on the Waitlist, and nothing there changes.</p>'
       + '<div class="rf-err" role="alert" id="rf-wl-err"></div>' + btn('waitlist-read', 'Read the waitlist')
       + (r ? '<p role="status"><b>' + r.queued + ' sent to Review.</b> ' + (r.alreadySeen ? r.alreadySeen + ' already seen. ' : '')
@@ -586,7 +597,7 @@
     var html = '<p class="rf-hint">Owner only. Worked out from Splose when you ask, and not saved. Discovery never sees any of it.'
       + (S.meta.integrations.splose.configured ? '' : ' <b>Splose is not connected on this environment.</b>') + '</p><div class="rf-err" role="alert" id="rf-res-err"></div>'
       + '<section class="rf-card"><h3>Existing relationships</h3><p>Bring plan managers, referrers, GPs and specialists from Splose into Review. Other contacts stay in Splose, because they may be family.</p>'
-      + btn('splose-read', 'Read Splose contacts') + (S.sploseResult ? '<p role="status">' + S.sploseResult.queued + ' sent to Review, ' + S.sploseResult.alreadySeen + ' already seen, ' + S.sploseResult.withheld + ' left in Splose.'
+      + btn('splose-read', 'Read Splose contacts') + (S.sploseResult ? '<p role="status">' + S.sploseResult.queued + ' sent to Review, ' + S.sploseResult.updated + ' updated in Review, ' + S.sploseResult.alreadySeen + ' already seen, ' + S.sploseResult.withheld + ' left in Splose.'
         + (S.sploseResult.complete ? '' : ' Splose returned only part of the list.') + '</p>' : '') + '</section>'
       + '<section class="rf-card"><h3>Relationship check</h3><p>Shows which accepted Splose contacts are on an open case now, and suggests where a look at Dormant Cases may help.</p>' + btn('signals', 'Check now');
     if (g) {
@@ -623,6 +634,9 @@
     if (!a) return '<div class="rf-empty">Loading…</div>';
     return '<div class="rf-card"><h3>Who can use the referral program</h3><p class="rf-hint">You always can. Administrators can only if you say so. The Restricted tab stays with you.</p>'
       + (a.users.length ? a.users.map(function (u) {
+        if (!u.delegable) {
+          return '<div class="rf-warn"><b>' + esc(u.name || u.email) + '</b> is no longer an administrator, so this access does not work. ' + btn('revoke', 'Remove it', 'is-link', 'data-v="' + esc(u.id) + '"') + '</div>';
+        }
         return '<fieldset class="rf-field rf-checks" data-user="' + esc(u.id) + '"><legend>' + esc(u.name || u.email) + '</legend>' + a.available.map(function (p) {
           return '<label><input type="checkbox" value="' + esc(p) + '"' + (u.granted.indexOf(p) >= 0 ? ' checked' : '') + '> ' + esc(a.labels[p]) + '</label>';
         }).join('') + btn('grant', 'Save', '', 'data-v="' + esc(u.id) + '"') + '</fieldset>';
@@ -645,10 +659,14 @@
     archive: function (v) { changeProfile(v, 'archive'); },
     restore: function (v) { changeProfile(v, 'restore'); },
     distinct: function () { submitForm(byId('rf-form'), true); },
-    check: function (v) { var c = S.candidates.find(function (x) { return x.id === v; }); if (c) profileForm(c.proposed, 'accept', c.id); },
+    check: function (v) { var c = S.candidates.find(function (x) { return x.id === v; }); if (c) profileForm(c.proposed, 'accept', c.id, c.content_hash); },
     link: function (v, el) { linkDialog(v, el.dataset.id); },
     reject: async function (v) {
-      try { await api('/candidates/' + v + '/reject', { method: 'POST', body: {} }); await afterChange(); say('Rejected'); } catch (e) { toast('Could not reject', e.message, 'warn'); }
+      var c = S.candidates.find(function (x) { return x.id === v; });
+      try { await api('/candidates/' + v + '/reject', { method: 'POST', body: { contentHash: c && c.content_hash } }); await afterChange(); say('Rejected'); } catch (e) {
+        toast('Could not reject', e.message, 'warn');
+        if (e.data && e.data.error === 'changed') await load('review', LOADERS.review);
+      }
     },
     'zones-on': async function () { try { S.zones = await api('/restricted/zones'); renderBody(); } catch (e) { toast('Could not show zones', e.message, 'warn'); } },
     'zones-off': function () { S.zones = null; renderBody(); },
@@ -659,6 +677,13 @@
       try { S.waitlistResult = await api('/waitlist-referrers', { method: 'POST' }); await refreshMeta(); render(); } catch (e) { byId('rf-wl-err').textContent = e.message; el.disabled = false; }
     },
     'splose-read': function () { restricted(async function () { S.sploseResult = await api('/restricted/splose-contacts', { method: 'POST' }); await refreshMeta(); render(); }); },
+    revoke: async function (v) {
+      try { await api('/permissions/' + v, { method: 'PUT', body: { permissions: [] } }); await load('access', LOADERS.access); } catch (e) { toast('Could not remove access', e.message, 'warn'); }
+    },
+    erase: async function (v) {
+      if (!global.confirm('Delete this contact for good? The profile, its sources and its review record are removed. This cannot be undone.')) return;
+      try { await api('/profiles/' + v, { method: 'DELETE' }); closeDialog(); await afterChange(); } catch (e) { dialogError(e.message); }
+    },
     grant: async function (v) {
       var set = root().querySelector('[data-user="' + v + '"]');
       var list = Array.prototype.map.call(set.querySelectorAll('input:checked'), function (i) { return i.value; });
@@ -715,7 +740,7 @@
       else if (form.id === 'rf-link') {
         var fd = new FormData(form);
         try {
-          await api('/candidates/' + form.dataset.c + '/accept', { method: 'POST', body: { verified: !!fd.get('verified'), linkToProfileId: form.dataset.p, applyFields: fd.getAll('apply') } });
+          await api('/candidates/' + form.dataset.c + '/accept', { method: 'POST', body: { verified: !!fd.get('verified'), contentHash: form.dataset.h, linkToProfileId: form.dataset.p, applyFields: fd.getAll('apply') } });
           closeDialog(); await afterChange();
         } catch (x) { dialogError(x.message); }
       } else if (form.id === 'rf-brief') {

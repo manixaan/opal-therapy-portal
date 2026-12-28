@@ -846,7 +846,8 @@ describe('changed assets are cache-busted', () => {
       // css 5: month chips take the category colour by night too (14 Nov 2026).
       ['theme.js', 2], ['theme.css', 9],
       // Referral program: first pins.
-      ['referrals.js', 1], ['referrals.css', 1],
+      // 2: partial-read warning, stale-decision check, permanent delete, stray-access removal.
+      ['referrals.js', 2], ['referrals.css', 1],
     ]) {
       const ext = file.endsWith('.css') ? 'href' : 'src';
       expect(`${file}:${SHELL.includes(`${ext}="/${file}?v=${version}"`)}`).toBe(`${file}:true`);

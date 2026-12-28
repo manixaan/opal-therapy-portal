@@ -77,6 +77,25 @@ describe('in-house OT', () => {
     ['We can connect you with an occupational therapist.', 'mention'],
     ['Our participants often need occupational therapy.', 'mention'],
     ['We offer support coordination.', null],
+    // A sentence about vacancies, capacity, place, kind of work or who is not "we have none".
+    ['We do not have any occupational therapist vacancies at the moment.', 'mention'],
+    ['We do not currently have capacity for new occupational therapy clients.', 'mention'],
+    ['We do not offer home visits for occupational therapy.', 'mention'],
+    ['We do not provide occupational therapy reports for legal matters.', 'mention'],
+    ['We cannot provide urgent occupational therapy assessments.', 'mention'],
+    ['We do not provide occupational therapy in Broome.', 'mention'],
+    ['We do not provide occupational therapy to children under seven.', 'mention'],
+    ['Occupational therapy reports are not provided.', 'mention'],
+    ['Occupational therapy is not available on Sundays.', 'mention'],
+    ['We have no in-house OT vacancies.', 'mention'],
+    ['If your provider does not offer occupational therapy, talk to us.', 'mention'],
+    ['Many providers do not offer occupational therapy.', 'mention'],
+    ['We do not provide occupational therapy or physiotherapy.', 'none'],
+    ['We do not offer physiotherapy, speech therapy or occupational therapy services.', 'none'],
+    ['We do not have an occupational therapist on staff.', 'none'],
+    ['We don\u2019t offer occupational therapy ourselves, but we can refer you.', 'none'],
+    ['Our services do not include occupational therapy.', 'none'],
+    ['We are unable to provide in-house occupational therapy at this time.', 'none'],
   ])('%s → %s', (s, want) => expect(d.otInSentence(s)).toBe(want));
 
   test('silence is unknown, and says why', () => {
@@ -102,6 +121,22 @@ describe('coverage', () => {
   test('a suburb, "Peel Street" or Derby in England places nothing', () => {
     expect(at('We service Joondalup and Fremantle. Office on Peel Street.').coverage).toEqual([]);
     expect(d.namedRegions([{ url: 'u', text: 'We support people across Derby and Nottingham.' }]).coverage).toEqual([]);
+  });
+});
+
+describe('a street named after a town is not the town', () => {
+  const at = (text) => d.namedRegions([{ url: 'u', text: `Western Australia\n${text}` }]);
+  test.each(['Our office is located at 12 Broome Street, Highgate WA.', 'Visit us at 5 Derby Road, Shenton Park.', 'Our office is at 3 Broome St, Cottesloe.',
+    'Office: 9 Kununurra Way, Example.', 'Located on Derby Tce.'])('%s', (s) => {
+    expect(at(s)).toMatchObject({ office: [], coverage: [] });
+  });
+  test('the town itself still counts beside such a street', () => {
+    expect(at('Our office is at 1 Derby Road, Broome.').office).toEqual(['broome']);
+  });
+  test('the AI reader is held to the same rule', () => {
+    const pg = [{ url: 'u', text: 'Our office is located at 12 Broome Street, Highgate.' }];
+    const r = d.applyAiFacts({ proposed: { ot_status: 'unknown' }, evidence: [], notes: [] }, [{ field: 'coverage_regions', value: 'broome', quote: pg[0].text }], pg);
+    expect(r.proposed.coverage_regions).toBeUndefined();
   });
 });
 
@@ -133,6 +168,29 @@ describe('a run', () => {
     const { report } = await d.runDiscovery({ brief: brief({ websites: [] }) }, { capabilities: caps({ places_search: true }), readPage: reader({}),
       searchPlaces: async () => { throw Object.assign(new Error('x'), { response: { status: 403 } }); } });
     expect(report.search).toMatchObject({ status: 'failed', reason: expect.stringContaining('403') });
+  });
+  test('one failed region does not hide the one that worked', async () => {
+    let n = 0;
+    const { report } = await d.runDiscovery({ brief: brief({ regions: ['broome', 'derby'], websites: [] }) }, { capabilities: caps({ places_search: true }), readPage: reader(pages),
+      searchPlaces: async () => { n += 1; if (n === 2) throw new Error('x'); return ['https://example.org/']; } });
+    expect(report.sitesRead).toBe(1);
+    expect(report.search).toMatchObject({ status: 'partial', reason: expect.stringContaining('Derby') });
+    expect(report.search.reason).not.toContain('Broome');
+  });
+  test('a website known only from Google Places is not kept when it is skipped', async () => {
+    const { report } = await d.runDiscovery({ brief: brief({ websites: ['https://typed.org/'] }) }, { capabilities: caps({ places_search: true }), readPage: reader({}),
+      searchPlaces: async () => ['https://fromplaces.org/', 'https://www.facebook.com/fromplaces'] });
+    expect(JSON.stringify(report)).not.toMatch(/fromplaces|facebook/);
+    expect(report.skipped).toEqual(expect.arrayContaining([{ site: 'typed.org', reason: 'http_404' },
+      { site: null, source: 'places', reason: 'http_404' }, { site: null, source: 'places', reason: 'not_their_own_site' }]));
+  });
+  test('what was looked for, and what the AI added, is not a change in the website', async () => {
+    const both = { 'https://example.org': page('<p>We provide support coordination and plan management.</p><p>We focus on young adults.</p>') };
+    const hash = async (avenue, ai) => (await d.runDiscovery({ brief: brief({ avenue }) }, { capabilities: caps({ ai_reader: !!ai }), readPage: reader(both), readWithAi: async () => ai })).candidates[0].contentHash;
+    const first = await hash('support_coordinator');
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(await hash('plan_manager')).toBe(first);
+    expect(await hash('plan_manager', [{ field: 'specialty', value: 'Young adults', quote: 'We focus on young adults.' }])).toBe(first);
   });
   test('switched off, it reads nothing', async () => {
     const readPage = jest.fn();
@@ -176,7 +234,44 @@ describe('what the model says', () => {
   });
 });
 
+describe('an AI claim needs a quote that says it', () => {
+  const text = 'Occupational therapy\nWe value kindness and respect.\nWe do not have any occupational therapist vacancies.\nOur Broome office is open.\nWe focus on young adults.';
+  const read = (fact) => d.applyAiFacts({ proposed: { ot_status: 'unknown' }, evidence: [], notes: [] }, [fact], [{ url: 'u', text }]);
+  test.each([
+    { field: 'ot_status', value: 'reported_none', quote: 'Occupational therapy' },
+    { field: 'ot_status', value: 'offered', quote: 'Occupational therapy' },
+    { field: 'ot_status', value: 'reported_none', quote: 'We do not have any occupational therapist vacancies.' },
+    { field: 'specialty', value: 'Autism and brain injury', quote: 'We value kindness and respect.' },
+    { field: 'branch', value: 'Derby', quote: 'Our Broome office is open.' },
+  ])('dropped: %j', (fact) => {
+    const r = read(fact);
+    expect(r.proposed).toEqual({ ot_status: 'unknown' });
+    expect(r.evidence).toEqual([]);
+  });
+  test('kept when the words are there', () => {
+    expect(read({ field: 'specialty', value: 'Young adults', quote: 'We focus on young adults.' }).proposed.specialty).toBe('Young adults');
+    expect(read({ field: 'branch', value: 'Broome', quote: 'Our Broome office is open.' }).proposed.branch).toBe('Broome');
+  });
+});
+
 describe('page parsing', () => {
+  test('no hostile page can hold the server up at any stage', () => {
+    const big = 1000000;
+    const run = (html) => {
+      const p = { ...d.parsePage(html), url: 'https://example.org/' };
+      const t = process.hrtime.bigint();
+      d.buildCandidate({ pages: [p], brief: { avenue: 'plan_manager' } });
+      return Number(process.hrtime.bigint() - t) / 1e6;
+    };
+    // 40,000 is enough to show quadratic growth without hanging the old code for minutes.
+    expect(run(`<title>a${' '.repeat(40000)}b</title>`)).toBeLessThan(300);
+    expect(run(`<title>a${'&nbsp;'.repeat(40000)}b</title>`)).toBeLessThan(300);
+    expect(run(`<meta property="og:site_name" content="a${' '.repeat(3900)}b">`)).toBeLessThan(300);
+    if (run(`<title>a${' '.repeat(40000)}b</title>`) < 300) {
+      for (const unit of [' ', ' |', ' - ', '-']) expect(run(`<title>a${unit.repeat(big / unit.length)}b</title>`)).toBeLessThan(1500);
+      for (const unit of ['a ', 'OT ', 'we do not provide ', '. ', '0 ', 'a@', '(02) ', 'broome ']) expect(run(`<p>${unit.repeat(big / unit.length)}</p>`)).toBeLessThan(3000);
+    }
+  });
   test('a hostile page is read in linear time', () => {
     const t = Date.now();
     for (const s of ['<script>', '<a href="', '<!--', '<', '&#x', '<p ']) d.parsePage(s.repeat(150000));

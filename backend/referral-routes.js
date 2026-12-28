@@ -29,6 +29,7 @@ const db = require('./database');
 const { pool } = require('./database');
 const {
   requireAuth, requirePermission, requireRole, hasPermission, REFERRAL_PERMISSIONS, REFERRAL_PERMISSION_LABELS,
+  REFERRAL_DELEGABLE_ROLE,
 } = require('./permissions');
 const log = require('./logger').createLogger('referrals');
 const model = require('./referral-model');
@@ -316,6 +317,29 @@ for (const [verb, sql] of [['archive', 'CURRENT_TIMESTAMP'], ['restore', 'NULL']
   }));
 }
 
+/**
+ * Take the personal details out of decided candidates. What stays is the id,
+ * the decision and two keys, enough not to raise the same thing again.
+ */
+const ERASE = `proposed = '{}'::jsonb, evidence = '[]'::jsonb, source_label = 'Details removed', source_url = NULL,
+  source_ref = NULL, source_date = NULL, decision_note = NULL`;
+
+/** For good, and every copy: the profile, its sources, and what it came from. */
+router.delete('/api/referrals/profiles/:id', ownerOnly, safe(async (req, res) => {
+  const status = await inTransaction(async (c) => {
+    const p = await loadProfile(c, req, req.params.id, 'FOR UPDATE');
+    if (!p) return 404;
+    if (!p.archived_at) return 409;
+    await c.query(`UPDATE referral_candidates SET ${ERASE} WHERE accepted_profile_id = $1`, [p.id]);
+    await c.query('DELETE FROM referral_profiles WHERE id = $1', [p.id]);
+    return 200;
+  });
+  if (status === 404) return notFound(res);
+  if (status === 409) return res.status(409).json({ error: 'not_archived', message: 'Archive this contact before deleting it for good.' });
+  await audit(req, 'REFERRAL_PROFILE_DELETED', req.params.id);
+  res.json({ ok: true });
+}));
+
 // ═════════════════════════════════════════════════════════════════════════════
 //  REVIEW QUEUE
 // ═════════════════════════════════════════════════════════════════════════════
@@ -324,11 +348,13 @@ for (const [verb, sql] of [['archive', 'CURRENT_TIMESTAMP'], ['restore', 'NULL']
  * Queue one proposal. Something already waiting, or already decided with the
  * same content, is not raised again; something decided whose content has since
  * CHANGED is, so a new OT statement on a known website reaches a person.
+ * A newer read of a website or Splose contact replaces an unread older one.
+ * @returns {'queued'|'updated'|'alreadySeen'}
  */
 async function queueCandidate(req, c) {
-  const key = model.dedupeKey(c.proposed, c.sourceRef);
-  const hash = model.contentHash(c.proposed, c.evidence);
-  const { rowCount } = await pool.query(
+  const hash = c.contentHash || model.contentHash(c.proposed, c.evidence);
+  const key = model.queueKey({ ...c, contentHash: hash });
+  const { rows } = await pool.query(
     `INSERT INTO referral_candidates
        (organisation_id, run_id, origin, proposed, evidence, source_label, source_url, source_ref, source_date,
         source_quality, collected_by, dedupe_key, content_hash)
@@ -338,11 +364,18 @@ async function queueCandidate(req, c) {
         SELECT content_hash FROM referral_candidates
          WHERE organisation_id IS NOT DISTINCT FROM $1::uuid AND origin = $3::varchar AND dedupe_key = $12::varchar AND state <> 'pending'
          ORDER BY decided_at DESC LIMIT 1)
-     ON CONFLICT DO NOTHING`,
+     ON CONFLICT (COALESCE(organisation_id, '00000000-0000-0000-0000-000000000000'::uuid), origin, dedupe_key) WHERE state = 'pending'
+     DO UPDATE SET run_id = EXCLUDED.run_id, proposed = EXCLUDED.proposed, evidence = EXCLUDED.evidence,
+       source_label = EXCLUDED.source_label, source_url = EXCLUDED.source_url, source_date = EXCLUDED.source_date,
+       source_quality = EXCLUDED.source_quality, collected_by = EXCLUDED.collected_by, collected_at = CURRENT_TIMESTAMP,
+       content_hash = EXCLUDED.content_hash
+     WHERE referral_candidates.content_hash <> EXCLUDED.content_hash
+     RETURNING (xmax = 0) AS inserted`,
     [orgOf(req), c.runId || null, c.origin, JSON.stringify({ ...c.proposed, notes: c.notes || [] }),
       JSON.stringify(c.evidence || []), c.sourceLabel, c.sourceUrl || null, c.sourceRef || null, c.sourceDate || null,
       c.sourceQuality, req.user.id, key, hash]);
-  return rowCount === 1;
+  if (!rows[0]) return 'alreadySeen';
+  return rows[0].inserted ? 'queued' : 'updated';
 }
 
 const visibleCandidates = 'organisation_id IS NOT DISTINCT FROM $1 AND origin <> ALL($2::text[])';
@@ -351,7 +384,7 @@ router.get('/api/referrals/candidates', manage, safe(async (req, res) => {
   const state = ['pending', 'accepted', 'rejected'].includes(req.query.state) ? req.query.state : 'pending';
   const { rows } = await pool.query(
     `SELECT id, run_id, origin, proposed, evidence, source_label, source_url, source_ref, source_date, source_quality,
-            collected_at, state, decision_note, decided_at, accepted_profile_id
+            content_hash, collected_at, state, decision_note, decided_at, accepted_profile_id
        FROM referral_candidates WHERE ${visibleCandidates} AND state = $3
       ORDER BY collected_at DESC LIMIT 300`, [orgOf(req), hiddenOrigins(req), state]);
   const profiles = await comparable(pool, req);
@@ -367,12 +400,17 @@ async function lockCandidate(c, req) {
   return rows[0] ? dates(rows[0]) : null;
 }
 
+/** The reviewer sends back what they were shown; a newer read since is not it. */
+const CHANGED = { error: 'changed', message: 'This was read again and has changed since you opened it. Check the new details first.' };
+const changedSince = (cand, body) => body?.contentHash !== undefined && body.contentHash !== cand.content_hash;
+
 /**
  * Accept, one of two ways:
  *   as a new profile      { verified: true, fields?, confirmDistinct? }
  *   onto an existing one  { verified: true, linkToProfileId, applyFields? }
  * Linking attaches the source and the view. It changes no existing value
- * except the fields the reviewer names in applyFields.
+ * except the fields the reviewer names in applyFields, and does not say the
+ * others were verified.
  */
 router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res) => {
   const body = req.body || {};
@@ -383,6 +421,7 @@ router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res
     const cand = await lockCandidate(c, req);
     if (!cand) return { status: 404, body: { error: 'not_found' } };
     if (cand.state !== 'pending') return { status: 409, body: { error: 'already_decided', message: 'This one has already been decided.' } };
+    if (changedSince(cand, body)) return { status: 409, body: CHANGED };
     const { notes, ...proposed } = cand.proposed;
     const bad = (errors) => ({ status: 400, body: { error: 'invalid', message: errors[0].message, errors } });
     let profileId;
@@ -390,6 +429,9 @@ router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res
     if (body.linkToProfileId) {
       const target = await loadProfile(c, req, body.linkToProfileId, 'FOR UPDATE');
       if (!target) return { status: 404, body: { error: 'not_found' } };
+      if (target.archived_at) {
+        return { status: 409, body: { error: 'archived', message: 'That contact is archived. Restore it first, then attach this source.' } };
+      }
       const apply = (Array.isArray(body.applyFields) ? body.applyFields : [])
         .filter((f) => f in proposed && !['kind', 'views', 'parent_id', 'status'].includes(f));
       // An OT status travels with its evidence or not at all.
@@ -400,7 +442,6 @@ router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res
         ...target,
         ...Object.fromEntries(fields.map((f) => [f, proposed[f] ?? null])),
         views: [...new Set([...target.views, ...proposed.views])],
-        last_verified_on: model.today(),
       });
       if (errors.length) return bad(errors);
       await updateProfile(c, req, target.id, value);
@@ -429,18 +470,20 @@ router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res
   res.status(out.status).json(out.body);
 }));
 
+/** Rejecting erases the details: often this is somebody who should not be here. */
 router.post('/api/referrals/candidates/:id/reject', manage, safe(async (req, res) => {
-  const note = model.text(req.body?.note, 500);
   const out = await inTransaction(async (c) => {
     const cand = await lockCandidate(c, req);
     if (!cand) return 404;
     if (cand.state !== 'pending') return 409;
+    if (changedSince(cand, req.body)) return 'changed';
     await c.query(
-      `UPDATE referral_candidates SET state = 'rejected', decided_by = $2, decided_at = CURRENT_TIMESTAMP, decision_note = $3
-        WHERE id = $1`, [cand.id, req.user.id, note]);
+      `UPDATE referral_candidates SET state = 'rejected', decided_by = $2, decided_at = CURRENT_TIMESTAMP, ${ERASE}
+        WHERE id = $1`, [cand.id, req.user.id]);
     return 200;
   });
   if (out === 404) return notFound(res);
+  if (out === 'changed') return res.status(409).json(CHANGED);
   if (out === 409) return res.status(409).json({ error: 'already_decided', message: 'This one has already been decided.' });
   await audit(req, 'REFERRAL_CANDIDATE_REJECTED', req.params.id);
   res.json({ ok: true });
@@ -458,11 +501,10 @@ router.post('/api/referrals/waitlist-referrers', requireRole('owner', 'admin'), 
   const { proposals, left } = model.referrersFromWaitlist(rows);
   const result = { rows: rows.length, queued: 0, alreadySeen: 0, left };
   for (const proposed of proposals) {
-    const queued = await queueCandidate(req, {
+    result[await queueCandidate(req, {
       origin: 'waitlist', proposed, sourceLabel: 'Portal waitlist', sourceDate: model.today(), sourceQuality: 'practice_system',
       notes: ['The waitlist does not record what this person does. Check their role, and that they are not family of a client.'],
-    });
-    if (queued) result.queued += 1; else result.alreadySeen += 1;
+    })] += 1;
   }
   await audit(req, 'REFERRAL_WAITLIST_READ', null, result);
   res.json(result);
@@ -492,12 +534,11 @@ router.post('/api/referrals/import', manage, safe(async (req, res) => {
   for (const row of rows) {
     const { proposed, skip } = model.proposalFromRow(row, kind === 'waitlist' ? 'waitlist' : 'prospect');
     if (skip) { result.skipped[skip] = (result.skipped[skip] || 0) + 1; continue; }
-    const queued = await queueCandidate(req, {
+    result[await queueCandidate(req, {
       origin, proposed, sourceLabel, sourceQuality: 'staff_list',
       sourceDate: model.isoDate(row.reached_out_on) || sourceDate,
       notes: ['From a staff-supplied list. Office, coverage and OT are not known until somebody checks.'],
-    });
-    if (queued) result.queued += 1; else result.alreadySeen += 1;
+    })] += 1;
   }
   await audit(req, 'REFERRAL_LIST_IMPORTED', null, { kind, rows: rows.length, ...result });
   res.json(result);
@@ -523,10 +564,10 @@ async function executeRun(req, runId, brief) {
   try {
     const { candidates, report } = await discovery.runDiscovery({ brief, userId: req.user.id, organisationId: orgOf(req) });
     report.queued = 0;
+    report.updated = 0;
     report.alreadySeen = 0;
     for (const c of candidates) {
-      const queued = await queueCandidate(req, { ...c, origin: 'discovery', runId });
-      if (queued) report.queued += 1; else report.alreadySeen += 1;
+      report[await queueCandidate(req, { ...c, origin: 'discovery', runId })] += 1;
     }
     await pool.query(
       "UPDATE referral_discovery_runs SET status = 'completed', report = $2, finished_at = CURRENT_TIMESTAMP WHERE id = $1",
@@ -600,14 +641,13 @@ router.put('/api/referrals/restricted/localities', safe(async (req, res) => {
 
 router.post('/api/referrals/restricted/splose-contacts', safe(async (req, res) => {
   const { complete, proposals, withheld } = await spl.businessContacts();
-  const result = { complete, withheld, queued: 0, alreadySeen: 0 };
+  const result = { complete, withheld, queued: 0, updated: 0, alreadySeen: 0 };
   for (const p of proposals) {
-    const queued = await queueCandidate(req, {
+    result[await queueCandidate(req, {
       origin: 'splose', proposed: p.proposed, sourceRef: p.ref, sourceDate: model.today(),
       sourceLabel: 'Splose contact', sourceQuality: 'practice_system',
       notes: ['Splose holds this contact’s type, not what they do for a client. Check their role.'],
-    });
-    if (queued) result.queued += 1; else result.alreadySeen += 1;
+    })] += 1;
   }
   await audit(req, 'REFERRAL_SPLOSE_CONTACTS_READ', null, result);
   res.json(result);
@@ -638,12 +678,14 @@ router.get('/api/referrals/restricted/signals', safe(async (req, res) => {
 // ═════════════════════════════════════════════════════════════════════════════
 
 router.get('/api/referrals/permissions', ownerOnly, safe(async (req, res) => {
+  // Administrators, and anybody else still carrying a grant so it can be removed.
   const { rows } = await pool.query(
-    `SELECT id, name, email, permissions FROM users
-      WHERE organisation_id IS NOT DISTINCT FROM $1 AND role = 'admin' AND is_active = TRUE ORDER BY name`, [orgOf(req)]);
+    `SELECT id, name, email, role, permissions FROM users
+      WHERE organisation_id IS NOT DISTINCT FROM $1 AND is_active = TRUE AND role <> 'owner'
+        AND (role = $2 OR permissions ?| $3::text[]) ORDER BY name`, [orgOf(req), REFERRAL_DELEGABLE_ROLE, REFERRAL_PERMISSIONS]);
   res.json({
     available: REFERRAL_PERMISSIONS, labels: REFERRAL_PERMISSION_LABELS,
-    users: rows.map((u) => ({ id: u.id, name: u.name, email: u.email,
+    users: rows.map((u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, delegable: u.role === REFERRAL_DELEGABLE_ROLE,
       granted: (Array.isArray(u.permissions) ? u.permissions : []).filter((p) => REFERRAL_PERMISSIONS.includes(p)) })),
   });
 }));
@@ -660,7 +702,8 @@ router.put('/api/referrals/permissions/:userId', ownerOnly, safe(async (req, res
   const { rows } = await pool.query(
     'SELECT id, role, permissions FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2', [req.params.userId, orgOf(req)]);
   if (!rows[0]) return notFound(res);
-  if (rows[0].role !== 'admin') {
+  // Taking access away is always allowed, whatever the person's role is now.
+  if (requested.length && rows[0].role !== REFERRAL_DELEGABLE_ROLE) {
     return res.status(409).json({ error: 'role_not_delegable', message: 'The referral program can only be given to an administrator.' });
   }
   // This endpoint owns referrals.* and nothing else on the row.

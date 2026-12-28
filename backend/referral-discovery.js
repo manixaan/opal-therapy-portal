@@ -141,6 +141,9 @@ function decode(s) {
   });
 }
 
+/** Collapse first: splitting on a long run of spaces is quadratic. */
+const oneLine = (s) => String(s || '').slice(0, 4000).replace(/\s+/g, ' ').trim();
+
 const SKIP = new Set(['script', 'style', 'noscript', 'svg', 'template', 'iframe']);
 const INLINE = new Set(['a', 'b', 'i', 'em', 'strong', 'span', 'small', 'u', 'sup', 'sub', 'mark', 'abbr', 'font']);
 
@@ -176,7 +179,7 @@ function parsePage(html) {
     if (tag[1] !== '/') {
       if (SKIP.has(name) || name === 'title') {
         const close = lower.indexOf(`</${name}`, i);
-        if (name === 'title' && !title && close > 0) title = decode(src.slice(i, close)).trim();
+        if (name === 'title' && !title && close > 0) title = oneLine(decode(src.slice(i, Math.min(close, i + 4000))));
         if (close < 0) break;
         const end = src.indexOf('>', close);
         i = end < 0 ? src.length : end + 1;
@@ -205,6 +208,29 @@ const OT_MENTION = new RegExp(OT.replace('occupational', '[Oo]ccupational').repl
 const NEG_VERB = new RegExp(`\\b(?:(?:do|does) not|don['’]t|doesn['’]t|no longer|cannot|can['’]t|(?:are|is) (?:not able|unable) to)\\s+(?:currently |directly |yet )?(?:offer|provide|deliver|employ|have|supply|include)\\b[^.;:!?]{0,60}${OT}`, 'i');
 const NEG_NOUN = new RegExp(`\\b(?:no|without(?: an?)?) (?:in-?\\s?house |internal |on-?\\s?site )${OT}`, 'i');
 const NEG_AFTER = new RegExp(`${OT}[^.;:!?]{0,30}\\b(?:is|are) not (?:currently )?(?:offered|provided|available|something we)`, 'i');
+/**
+ * The patterns above only notice a negative. These say the negative is about OT
+ * ITSELF: the verb's object is OT (alone or in a list of therapies) and the
+ * thought ends there. "No OT vacancies", "no capacity for OT clients", "no home
+ * visits for OT", "no OT reports" and "no OT in Broome" all go further, and are
+ * left for a person to read.
+ */
+const SERVICE = '(?: (?:services?|supports?))?';
+const ALLIED = '(?:physio(?:therapy|therapists?)?|speech (?:therapy|pathology)|psycholog(?:y|ists?)|allied health|nursing|counselling|behaviou?r support|podiatry|dietetics|exercise physiology)';
+const QUALIFIER = '(?:(?:any|an?|our own|in-?\\s?house|internal|direct|on-?\\s?site|qualified|dedicated) ){0,3}';
+const JOIN = '(?:,? (?:and|or|nor) |, )';
+const ENDS = "(?=\\s*(?:$|[.,;:!?)–—]|(?:in-?\\s?house|ourselves|directly|internally|on-?\\s?site|on (?:our )?(?:staff|team)|in our (?:own )?team|at (?:this|the) (?:time|stage|moment)|at present|currently(?=\\s*(?:$|[.,;]))|but|so|because|though|however)(?:$|[^a-z])))";
+const OT_ONLY = `${QUALIFIER}(?:${ALLIED}${SERVICE}${JOIN}){0,4}${QUALIFIER}${OT}${SERVICE}(?:${JOIN}${QUALIFIER}${ALLIED}${SERVICE}){0,4}${ENDS}`;
+const NONE_VERB = new RegExp(`\\b(?:(?:do|does) not|don['’]t|doesn['’]t|no longer|cannot|can['’]t|(?:are|is) (?:not able|unable) to)\\s+(?:(?:currently|directly|yet) ){0,2}(?:offer|provide|deliver|employ|have|supply|include)\\s+${OT_ONLY}`, 'i');
+const NONE_NOUN = new RegExp(`\\b(?:no|without(?: an?)?) (?:in-?\\s?house |internal |on-?\\s?site )${OT}${SERVICE}${ENDS}`, 'i');
+const NONE_AFTER = new RegExp(`^(?:please note,? )?(?:our |in-?\\s?house )?${OT}${SERVICE} (?:is|are) not (?:currently )?(?:offered|provided|something we (?:offer|provide|do))${ENDS}`, 'i');
+/** "If your provider does not offer OT" is not about this organisation. */
+const NONE_OTHERS = /\b(?:if|unless|whether|when|where|many|some|most|few|other|others|your|they|their|who|which)\b/i;
+function saysNone(s) {
+  const m = NONE_VERB.exec(s) || NONE_NOUN.exec(s) || NONE_AFTER.exec(s);
+  return !!m && !NONE_OTHERS.test(s.slice(0, m.index));
+}
+
 /** "No waitlist for OT" and "you don't need a referral for OT" are about access. */
 const NEG_OTHER_SUBJECT = /wait|referral|gap|fee|cost|charge|appointment|need|require|today|weekend|after.?hours/i;
 const POS_TEAM = new RegExp(`\\b(?:our|we have|we employ|in-?house|team of|experienced|qualified)\\b[^.;:!?]{0,40}${OT}`, 'i');
@@ -219,7 +245,7 @@ const POS_OTHER_SUBJECT = /\b(needs?|requir\w*|clients?|participants?|famil\w+|y
 function otInSentence(s) {
   if (!OT_MENTION.test(s)) return null;
   const neg = NEG_VERB.exec(s) || NEG_NOUN.exec(s) || NEG_AFTER.exec(s);
-  if (neg) return NEG_OTHER_SUBJECT.test(neg[0]) ? 'mention' : 'none';
+  if (neg) return !NEG_OTHER_SUBJECT.test(neg[0]) && saysNone(s) ? 'none' : 'mention';
   const pos = POS_TEAM.exec(s) || POS_VERB.exec(s);
   if (pos && !POS_BROKERED.test(s) && !POS_OTHER_SUBJECT.test(pos[0])) return 'offered';
   return 'mention';
@@ -259,6 +285,12 @@ const REGION_PHRASES = {
   // "Peel" alone is a street, a surname and a verb.
   peel: /\bpeel region\b|\bpeel and\b|\band peel\b|\bmandurah (?:and|&) (?:the )?peel\b/i,
 };
+/** "12 Broome Street" is in Highgate; "Derby Road" is in Shenton Park. */
+const TOWN = '(?:kununurra|halls creek|derby|broome|fitzroy crossing)';
+const TOWN_STREET = new RegExp(`\\b${TOWN}\\s+(?:street|road|rd|avenue|ave|highway|hwy|crescent|cres|terrace|tce|parade|pde|boulevard|blvd|lane|drive)\\b`
+  + `|\\d[a-z]?\\s+${TOWN}\\s+(?:st|dr|way|place|pl|court|ct|close|cl|loop|ln)\\b|\\b${TOWN}\\s+st(?=\\s*(?:[,.]|$))`, 'gi');
+const namesRegion = (key, s) => REGION_PHRASES[key].test(s.replace(TOWN_STREET, ' '));
+
 const WA_CONTEXT = /\bWA\b|western australia|\bperth\b|kimberley/i;
 const COVERAGE_CUE = /servic|cover|support|across|throughout|region|area|location|visit|travel|based|office|operat|deliver|work|communit/i;
 const NOT_COVERED = /\b(not|no longer|don['’]t|doesn['’]t|unable|except|excluding|outside)\b/i;
@@ -273,8 +305,8 @@ function namedRegions(pages) {
   for (const p of pages) {
     for (const s of sentencesOf(p.text)) {
       if (NOT_COVERED.test(s)) continue;
-      for (const [key, re] of Object.entries(REGION_PHRASES)) {
-        if (!re.test(s)) continue;
+      for (const key of model.REGION_KEYS) {
+        if (!namesRegion(key, s)) continue;
         const isTown = model.REGIONS.find((r) => r.key === key).locality;
         if (isTown && OFFICE_CUE.test(s) && !office.has(key)) {
           office.add(key); evidence.push({ field: 'office_regions', region: key, quote: s.slice(0, 500), url: p.url, method: 'rule' });
@@ -298,7 +330,7 @@ function siteName(pages) {
   const home = pages[0];
   const og = home.meta['og:site_name'];
   if (og) return { value: og.slice(0, 200), quote: og };
-  const parts = home.title.split(/\s+[|–—-]\s+|\s*[|]\s*/).map((s) => s.trim()).filter(Boolean);
+  const parts = oneLine(home.title).split(/ ?\| ?| [–—-] /).map((s) => s.trim()).filter(Boolean);
   if (!parts.length) return null;
   const stem = model.hostOf(home.url).split('.')[0].replace(/[^a-z0-9]/g, '');
   const match = parts.find((p) => { const n = p.toLowerCase().replace(/[^a-z0-9]/g, ''); return n && (stem.includes(n) || n.includes(stem)); });
@@ -424,6 +456,30 @@ ot_status: "reported_none" only when a sentence says they have no in-house occup
 
 const squash = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
 
+/**
+ * An OT claim the rules could not read for themselves. It needs a sentence, not
+ * a heading; a negative the rules set aside as being about something else is
+ * not the model's to reinstate.
+ */
+const HANDED_ON = new RegExp(`\\b(?:leave|hand over)\\b[^.;:!?]{0,20}${OT}[^.;:!?]{0,20}\\bto (?:other|external|another|separate)`
+  + `|${OT}${SERVICE} (?:is|are|falls?|sits?) (?:outside|beyond|not (?:part|one) of)\\b`, 'i');
+function aiOtSupported(value, quote) {
+  const ruled = otInSentence(quote);
+  if (value === 'reported_none') return ruled === 'none' || HANDED_ON.test(quote);
+  if (ruled !== 'mention') return ruled === 'offered';
+  return /\b(?:we|our|us)\b/i.test(quote) && !/\b(?:no|not|never|without|cannot)\b|n['’]t\b/i.test(quote)
+    && !POS_BROKERED.test(quote) && !POS_OTHER_SUBJECT.test(quote) && !HANDED_ON.test(quote);
+}
+
+const FILLER = new Set(['and', 'the', 'for', 'with', 'who', 'are', 'their', 'our', 'people', 'clients', 'participants', 'including', 'support', 'supports', 'services']);
+/** Every word of the answer that carries meaning is in the quote, whatever its ending. */
+function wordsInQuote(value, quote) {
+  const words = (v) => squash(v).match(/[a-z0-9]{3,}/g) || [];
+  const have = new Set(words(quote).map((w) => w.slice(0, 5)));
+  const need = words(value).filter((w) => !FILLER.has(w));
+  return need.length > 0 && need.every((w) => have.has(w.slice(0, 5)));
+}
+
 async function readWithAi({ pages, userId, organisationId }) {
   const corpus = pages.map((p) => `[${p.url}]\n${p.text}`).join('\n\n').slice(0, LIMITS.aiChars);
   const result = await gateway.generate({
@@ -454,7 +510,7 @@ function applyAiFacts(candidate, facts, pages) {
     const cite = { field: f.field, quote: f.quote.slice(0, 500), url: page.url, method: 'ai' };
 
     if (f.field === 'coverage_regions') {
-      if (!REGION_PHRASES[f.value]?.test(f.quote)) { dropped += 1; continue; }
+      if (!model.REGION_KEYS.includes(f.value) || !namesRegion(f.value, f.quote)) { dropped += 1; continue; }
       const have = c.proposed.coverage_regions || [];
       if (!have.includes(f.value)) {
         c.proposed.coverage_regions = [...have, f.value];
@@ -463,8 +519,7 @@ function applyAiFacts(candidate, facts, pages) {
       }
     } else if (f.field === 'ot_status') {
       if (!['reported_none', 'offered'].includes(f.value) || !OT_MENTION.test(f.quote)) { dropped += 1; continue; }
-      const ruled = otInSentence(f.quote);
-      if ((f.value === 'reported_none' && ruled === 'offered') || (f.value === 'offered' && ruled === 'none')) { dropped += 1; continue; }
+      if (!aiOtSupported(f.value, f.quote)) { dropped += 1; continue; }
       if (c.proposed.ot_status === f.value) continue;
       c.evidence.push(cite);
       const rulesUndecided = candidate.proposed.ot_status === 'unknown' && !c.otDisputed
@@ -480,6 +535,8 @@ function applyAiFacts(candidate, facts, pages) {
         delete c.proposed.ot_source_url;
         c.notes.push('The sources disagree about in-house OT, so it is left as unknown.');
       }
+    } else if (f.field === 'branch' ? !quote.includes(squash(f.value)) || !squash(f.value) : !wordsInQuote(f.value, f.quote)) {
+      dropped += 1;
     } else if (!c.proposed[f.field]) {
       const value = model.text(f.value, f.field === 'specialty' ? 300 : 200);
       if (value) { c.proposed[f.field] = value; c.evidence.push(cite); }
@@ -538,33 +595,41 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
   }
 
   const sites = new Map();
-  const addSite = (url) => {
+  // Google's terms: an address known only from Places is used to visit the
+  // site and is not written down, so a skipped one is reported without it.
+  const skip = (site, fromPlaces, reason) => report.skipped.push(fromPlaces ? { site: null, source: 'places', reason } : { site, reason });
+  const addSite = (url, fromPlaces) => {
     const h = model.hostOf(url);
     if (!h || sites.has(h)) return;
-    if (notOwnSite(url)) { report.skipped.push({ site: h, reason: 'not_their_own_site' }); return; }
+    if (notOwnSite(url)) { skip(h, fromPlaces, 'not_their_own_site'); return; }
     if (sites.size >= LIMITS.sites) { report.limitReached = true; return; }
-    sites.set(h, url);
+    sites.set(h, { url, fromPlaces });
   };
-  brief.websites.forEach(addSite);
+  brief.websites.forEach((url) => addSite(url, false));
 
   if (caps.places_search.available) {
     report.search.status = 'ok';
     const lists = [];
+    const failed = [];
     for (const key of brief.regions) {
-      const query = `${AVENUES[brief.avenue].search} ${model.REGIONS.find((r) => r.key === key).search}`;
+      const region = model.REGIONS.find((r) => r.key === key);
+      const query = `${AVENUES[brief.avenue].search} ${region.search}`;
       report.search.queries.push(query);
       try {
         const urls = await places(query);
         report.search.found += urls.length;
         lists.push(urls);
       } catch (e) {
-        report.search.status = 'failed';
-        report.search.reason = `Google Places refused or did not answer (${e.response?.status || 'no response'}).`;
+        failed.push(`${region.label} (${e.response?.status || 'no response'})`);
       }
+    }
+    if (failed.length) {
+      report.search.status = lists.length ? 'partial' : 'failed';
+      report.search.reason = `Google Places refused or did not answer for ${failed.join(', ')}.`;
     }
     // Take turns, so the first region cannot use up the whole site limit.
     for (let i = 0; i < Math.max(0, ...lists.map((l) => l.length)); i += 1) {
-      for (const l of lists) if (l[i]) addSite(l[i]);
+      for (const l of lists) if (l[i]) addSite(l[i], true);
     }
   } else {
     report.search.status = 'unavailable';
@@ -575,10 +640,14 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
   report.ai = aiOn ? { status: 'ok', reason: null } : { status: 'unavailable', reason: caps.ai_reader.needs };
 
   const candidates = [];
-  for (const [host, url] of sites) {
+  for (const [host, { url, fromPlaces }] of sites) {
     try {
       const pages = await readSite(url, readPage);
       let candidate = buildCandidate({ pages, brief });
+      // Taken before the AI adds to it, and without what the brief was looking
+      // for: neither is a change in what the website says.
+      const { role_type: _, ...says } = candidate.proposed;
+      const contentHash = model.contentHash(says, candidate.evidence.filter((e) => e.field !== 'role_type'));
       if (aiOn) {
         try {
           candidate = applyAiFacts(candidate, await ai({ pages, userId, organisationId }), pages);
@@ -589,10 +658,10 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
           report.ai = { status: 'failed', reason: `The AI gateway did not answer (${e.reason || 'provider_error'}). Fixed rules were used.` };
         }
       }
-      candidates.push(candidate);
+      candidates.push({ ...candidate, contentHash });
       report.sitesRead += 1;
     } catch (e) {
-      report.skipped.push({ site: host, reason: e.reason || 'could_not_read' });
+      skip(host, fromPlaces, e.reason || 'could_not_read');
     }
   }
   return { candidates, report };

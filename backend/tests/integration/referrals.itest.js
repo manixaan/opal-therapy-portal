@@ -24,6 +24,7 @@ beforeAll(() => {
   app.use(express.json());
   app.use(session({ secret: process.env.SESSION_SECRET, resave: false, saveUninitialized: false }));
   app.use('/', require('../../auth'));
+  app.use('/', require('../../app-routes'));
   app.use('/', routes);
 });
 
@@ -108,7 +109,7 @@ describe('who may do what', () => {
   test('a read-only account with a stray grant cannot write', async () => {
     const a = await agentFor('read_only', ['referrals.view', 'referrals.manage']);
     expect((await a.post(`${API}/profiles`).send(profile())).status).toBe(403);
-    expect((await a.get(`${API}/meta`)).body.can).toEqual({ manage: false, discover: false, restricted: false });
+    expect((await a.get(`${API}/meta`)).status).toBe(403);
   });
 
   test('another organisation’s profile is a 404, and is not in the list', async () => {
@@ -129,6 +130,41 @@ describe('who may do what', () => {
     expect((await db.getUser(admin.user.id)).permissions).toEqual(['interviews.access', 'referrals.view']);
     const t = await agentFor('therapist');
     expect((await owner.put(`${API}/permissions/${t.user.id}`).send({ permissions: ['referrals.view'] })).status).toBe(409);
+  });
+});
+
+describe('access ends when somebody stops being an administrator', () => {
+  const ALL = ['referrals.view', 'referrals.manage', 'referrals.discover'];
+  const role = (u, r) => owner.patch(`/api/admin/users/${u.id}/role`).send({ role: r });
+
+  test('demotion closes it at once, in the same session, and removes only these grants', async () => {
+    const a = await agentFor('admin', [...ALL, 'interviews.access']);
+    expect((await a.get(`${API}/profiles`)).status).toBe(200);
+    expect((await role(a.user, 'therapist')).status).toBe(200);
+    expect((await a.get(`${API}/profiles`)).status).toBe(403);
+    expect((await a.post(`${API}/profiles`).send(profile())).status).toBe(403);
+    expect((await db.getUser(a.user.id)).permissions).toEqual(['interviews.access']);
+    // Coming back as an administrator is a new decision for the owner.
+    expect((await role(a.user, 'admin')).status).toBe(200);
+    expect((await a.get(`${API}/profiles`)).status).toBe(403);
+  });
+  test('a role change leaves an administrator’s grants, and an empty column, alone', async () => {
+    const a = await agentFor('admin', ALL);
+    await role(a.user, 'admin');
+    expect((await db.getUser(a.user.id)).permissions).toEqual(ALL);
+    const t = await agentFor('therapist');
+    expect((await role(t.user, 'read_only')).status).toBe(200);
+    expect((await db.getUser(t.user.id)).permissions || []).toEqual([]);
+  });
+  test('a grant left behind by any other path is inert, visible to the owner, and removable', async () => {
+    const t = await agentFor('therapist', ALL);
+    expect((await t.get(`${API}/profiles`)).status).toBe(403);
+    const seen = (await owner.get(`${API}/permissions`)).body.users.find((u) => u.id === t.user.id);
+    expect(seen).toMatchObject({ role: 'therapist', granted: ALL });
+    const url = `${API}/permissions/${t.user.id}`;
+    expect((await owner.put(url).send({ permissions: ['referrals.view'] })).status).toBe(409);
+    expect((await owner.put(url).send({ permissions: [] })).status).toBe(200);
+    expect((await owner.get(`${API}/permissions`)).body.users.find((u) => u.id === t.user.id)).toBeUndefined();
   });
 });
 
@@ -268,6 +304,68 @@ describe('review', () => {
   });
 });
 
+describe('nothing is dropped, and nothing private is kept', () => {
+  const list = (rows, label = 'Fixture list') => owner.post(`${API}/import`).send({ kind: 'list', source_label: label, source_date: '2026-05-01', rows });
+  const pending = async (state = 'pending') => (await owner.get(`${API}/candidates?state=${state}`)).body.candidates;
+  const people = [{ name: 'Ann First', organisation: 'Org', role: 'support coordinator', email: 'intake@org.test' },
+    { name: 'Bob Second', organisation: 'Org', role: 'support coordinator', email: 'intake@org.test' }];
+
+  test('two people at one mailbox, and two branches on one website, each reach review', async () => {
+    expect((await list(people)).body).toMatchObject({ queued: 2, alreadySeen: 0 });
+    const branch = { organisation: 'Provider', role: 'provider', website: 'https://prov.test' };
+    expect((await list([{ ...branch, branch: 'Broome' }, { ...branch, branch: 'Peel' }])).body).toMatchObject({ queued: 2, alreadySeen: 0 });
+    expect((await list(people)).body).toMatchObject({ queued: 0, alreadySeen: 2 });
+  });
+  test('new details about something already waiting are shown, with their own source', async () => {
+    await list([people[0]], 'First list');
+    expect((await list([{ ...people[0], phone: '08 9000 2222' }], 'Second list')).body).toMatchObject({ queued: 1 });
+    expect((await pending()).map((c) => [c.source_label, c.proposed.business_phone]).sort()).toEqual([['First list', undefined], ['Second list', '08 9000 2222']]);
+  });
+  test('a rejected person’s details are erased, and they are still not raised again', async () => {
+    await list([people[0]]);
+    const [c] = await pending();
+    expect((await owner.post(`${API}/candidates/${c.id}/reject`).send({ note: 'Ann is family' })).status).toBe(200);
+    const row = (await db.pool.query('SELECT row_to_json(r)::text AS t FROM referral_candidates r')).rows[0].t;
+    expect(row).not.toMatch(/Ann|First|intake|org\.test|family/i);
+    expect((await pending('rejected'))[0].proposed).toEqual({});
+    expect((await list([people[0]])).body).toMatchObject({ queued: 0, alreadySeen: 1 });
+  });
+  test('only the owner can delete a contact for good, only once archived, and no copy is left', async () => {
+    await list([people[0]]);
+    const [c] = await pending();
+    const { profileId } = (await owner.post(`${API}/candidates/${c.id}/accept`).send({ verified: true })).body;
+    const a = await agentFor('admin', ['referrals.view', 'referrals.manage']);
+    const url = `${API}/profiles/${profileId}`;
+    expect((await a.delete(url)).status).toBe(403);
+    expect((await owner.delete(url)).status).toBe(409);
+    await owner.post(`${url}/archive`);
+    const other = await agentFor('owner', [], (await seedOrganisation('Elsewhere')).id);
+    expect((await other.delete(url)).status).toBe(404);
+    expect((await owner.delete(url)).status).toBe(200);
+    expect((await owner.get(url)).status).toBe(404);
+    const { rows } = await db.pool.query("SELECT row_to_json(r)::text AS t FROM referral_candidates r UNION ALL SELECT row_to_json(s)::text FROM referral_profile_sources s UNION ALL SELECT metadata::text FROM audit_logs WHERE action LIKE 'REFERRAL%'");
+    expect(JSON.stringify(rows)).not.toMatch(/Ann|intake@/);
+  });
+  test('an archived profile must be restored before a source is attached', async () => {
+    const p = await create({ website: 'https://old.test' });
+    await owner.post(`${API}/profiles/${p.id}/archive`);
+    await list([{ organisation: 'Example Coordination', role: 'provider', website: 'https://old.test' }]);
+    const [c] = await pending();
+    const url = `${API}/candidates/${c.id}/accept`;
+    expect((await owner.post(url).send({ verified: true, linkToProfileId: p.id })).body.error).toBe('archived');
+    expect(await pending()).toHaveLength(1);
+    await owner.post(`${API}/profiles/${p.id}/restore`);
+    expect((await owner.post(url).send({ verified: true, linkToProfileId: p.id })).status).toBe(200);
+  });
+  test('attaching a source does not claim the older details were checked again', async () => {
+    const p = await create({ website: 'https://old.test', last_verified_on: '2024-01-01' });
+    await list([{ organisation: 'Example Coordination', role: 'provider', website: 'https://old.test', phone: '08 9000 3333' }]);
+    const [c] = await pending();
+    await owner.post(`${API}/candidates/${c.id}/accept`).send({ verified: true, linkToProfileId: p.id, applyFields: ['business_phone'] });
+    expect((await owner.get(`${API}/profiles/${p.id}`)).body.profile).toMatchObject({ last_verified_on: '2024-01-01', business_phone: '08 9000 3333' });
+  });
+});
+
 describe('discovery', () => {
   const brief = { regions: ['broome'], avenue: 'support_coordinator', websites: ['https://example.org'], sourcesAuthorised: true };
   const found = { proposed: { kind: 'organisation', views: ['prospect'], name: 'Example Coordination', role_type: 'support_coordinator', website: 'https://example.org', ot_status: 'unknown' },
@@ -283,6 +381,26 @@ describe('discovery', () => {
     expect((await owner.get(`${API}/discovery/runs`)).body.runs[0]).toMatchObject({ status: 'completed', report: { queued: 1 } });
     expect((await owner.get(`${API}/candidates`)).body.candidates[0]).toMatchObject({ origin: 'discovery', source_url: 'https://example.org/', source_quality: 'own_website' });
     expect((await owner.get(`${API}/profiles`)).body.total).toBe(0);
+  });
+
+  test('an unread find is refreshed when the site changes, and a stale decision is refused', async () => {
+    const run = async (name, hash) => {
+      jest.spyOn(discovery, 'runDiscovery').mockResolvedValue({ candidates: [{ ...found, contentHash: hash.repeat(64), proposed: { ...found.proposed, name } }], report: { sitesRead: 1, skipped: [] } });
+      await owner.post(`${API}/discovery/runs`).send(brief); await routes._lastRun;
+      return (await owner.get(`${API}/discovery/runs`)).body.runs[0].report;
+    };
+    expect(await run('Old Name', 'a')).toMatchObject({ queued: 1, updated: 0 });
+    const [seen] = (await owner.get(`${API}/candidates`)).body.candidates;
+    expect(await run('Old Name', 'a')).toMatchObject({ queued: 0, updated: 0, alreadySeen: 1 });
+    expect(await run('New Name', 'b')).toMatchObject({ queued: 0, updated: 1, alreadySeen: 0 });
+    const now = (await owner.get(`${API}/candidates`)).body.candidates;
+    expect(now.map((c) => c.proposed.name)).toEqual(['New Name']);
+    for (const act of ['accept', 'reject']) {
+      const r = await owner.post(`${API}/candidates/${seen.id}/${act}`).send({ verified: true, contentHash: seen.content_hash });
+      expect([r.status, r.body.error]).toEqual([409, 'changed']);
+    }
+    expect((await owner.post(`${API}/candidates/${seen.id}/reject`).send({ contentHash: now[0].content_hash })).status).toBe(200);
+    expect(await run('New Name', 'b')).toMatchObject({ queued: 0, alreadySeen: 1 });
   });
 
   test('one run at a time, and a crash is recorded as failed', async () => {
@@ -323,7 +441,7 @@ describe('referrers on the portal waitlist', () => {
     await entry({ name: 'Else Where', company: 'Other Practice' }, (await seedOrganisation('Elsewhere')).id);
     const before = (await db.pool.query('SELECT * FROM waitlist_entries ORDER BY id')).rows;
     expect((await owner.post(url)).body).toEqual({ rows: 8, queued: 2, alreadySeen: 0,
-      left: { noReferrer: 1, noOrganisation: 1, sameAsClient: 2, sameSurname: 1, unusable: 0 } });
+      left: { noReferrer: 1, noOrganisation: 1, sameAsClient: 2, sameSurname: 1, clientUnknown: 0, unusable: 0 } });
     expect((await owner.post(url)).body).toMatchObject({ queued: 0, alreadySeen: 2 });
     const c = (await owner.get(`${API}/candidates`)).body.candidates;
     expect(c.map((x) => x.proposed.name).sort()).toEqual(['Example Hospital', 'Sam Sample']);
@@ -341,8 +459,8 @@ describe('referrers on the portal waitlist', () => {
     const admin = await agentFor('admin', ['referrals.view', 'referrals.manage']);
     expect((await admin.post(url)).body.queued).toBe(1);
     const [c] = (await admin.get(`${API}/candidates`)).body.candidates;
-    expect((await therapist.get(`${API}/candidates`)).body.candidates).toEqual([]);
-    expect((await therapist.post(`${API}/candidates/${c.id}/accept`).send({ verified: true })).status).toBe(404);
+    expect((await therapist.get(`${API}/candidates`)).status).toBe(403);
+    expect((await therapist.post(`${API}/candidates/${c.id}/accept`).send({ verified: true })).status).toBe(403);
     const ok = await admin.post(`${API}/candidates/${c.id}/accept`).send({ verified: true, fields: { role_type: 'support_coordinator' } });
     expect((await owner.get(`${API}/profiles?view=waitlist`)).body.profiles[0]).toMatchObject({ id: ok.body.profileId, role_type: 'support_coordinator' });
   });
@@ -351,7 +469,7 @@ describe('referrers on the portal waitlist', () => {
 describe('restricted, from Splose', () => {
   test('only typed business contacts reach review, and only the owner sees them there', async () => {
     mockSplose();
-    expect((await owner.post(`${API}/restricted/splose-contacts`)).body).toEqual({ complete: true, withheld: 1, queued: 2, alreadySeen: 0 });
+    expect((await owner.post(`${API}/restricted/splose-contacts`)).body).toEqual({ complete: true, withheld: 1, queued: 2, updated: 0, alreadySeen: 0 });
     const a = await agentFor('admin', ['referrals.view', 'referrals.manage']);
     expect((await a.get(`${API}/candidates`)).body.candidates).toEqual([]);
     expect((await a.get(`${API}/meta`)).body.pendingCandidates).toBe(0);

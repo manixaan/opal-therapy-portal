@@ -319,19 +319,26 @@ function priority(p, { regions = [], now = new Date() } = {}) {
 
 // ── Candidates ───────────────────────────────────────────────────────────────
 
-/** Stable identity for "we have already looked at this one". */
-function dedupeKey(proposed, sourceRef) {
+/**
+ * Which waiting candidate this one is. A Splose contact and a website each have
+ * one current state, so a newer read replaces an unread older one. A row from
+ * somebody's list has no such identity: two people may share a mailbox and two
+ * branches a website, so only an identical row is "already seen", and anything
+ * else reaches the reviewer. Holds no name or address.
+ */
+function queueKey({ origin, proposed, sourceRef, contentHash: hash }) {
   if (sourceRef) return `ref:${sourceRef}`.slice(0, 300);
-  const host = proposed.kind === 'organisation' ? hostOf(proposed.website) : '';
-  if (host && !SHARED_HOSTS.has(host)) return `web:${host}`.slice(0, 300);
-  const email = normEmail(proposed.business_email);
-  if (email) return `email:${email}`.slice(0, 300);
-  return `name:${proposed.kind}:${normName(proposed.name)}:${normName(proposed.affiliation)}`.slice(0, 300);
+  if (origin === 'discovery') return `web:${hostOf(proposed.website)}`.slice(0, 300);
+  return `row:${hash}`;
 }
+
+/** Spacing, case and accents are not a difference between two names. */
+const fold = (v) => String(v ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
 function contentHash(proposed, evidence) {
   // The day we looked is not a change in what the source says.
-  const stable = Object.keys(proposed).filter((k) => k !== 'ot_checked_on').sort().map((k) => [k, proposed[k]]);
+  const stable = Object.keys(proposed).filter((k) => k !== 'ot_checked_on').sort()
+    .map((k) => [k, typeof proposed[k] === 'string' ? fold(proposed[k]) : proposed[k]]);
   const quotes = (evidence || []).map((e) => [e.field, e.quote]);
   return crypto.createHash('sha256').update(JSON.stringify([stable, quotes])).digest('hex');
 }
@@ -388,6 +395,40 @@ function proposalFromRow(row, view) {
   return { proposed: compact(value) };
 }
 
+const nameTokens = (v) => fold(v).replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter((w) => w.length > 1);
+
+/** Words that say who somebody is to the client, or that nothing was recorded. */
+const NOT_AN_ORGANISATION = new Set(('participant participants client clients patient self myself himself herself family families parent parents mother father '
+  + 'mum mom dad carer carers caregiver guardian guardians nominee sibling brother sister son daughter partner spouse husband wife child aunt uncle '
+  + 'aunty auntie cousin niece nephew nan nana grandma grandmother grandfather grandparent step foster friend neighbour relative in law of the to and or by for '
+  + 'his her their my own is na none nil no not applicable unknown tbc tba referred referral referrer private individual home personal').split(' '));
+
+/** "Mother", "N/A", "Tom's mum" and the person's own name are not organisations. */
+function namesOrganisation(company, ...people) {
+  const known = new Set(people.flatMap(nameTokens));
+  if (/^\W*n\W*a\W*$/i.test(company)) return false;
+  return nameTokens(company).some((w) => !NOT_AN_ORGANISATION.has(w) && !known.has(w));
+}
+
+/** Last word, or the part before the comma: "Tom Jones", "Jones, Tom". */
+function surnames(v) {
+  const [before, after] = String(v || '').split(',');
+  const t = nameTokens(after && after.trim() ? before : v);
+  return t.slice(-1);
+}
+/** Either surname anywhere in the other name, so word order cannot hide it. */
+function shareSurname(a, b) {
+  const [ta, tb] = [nameTokens(a), nameTokens(b)];
+  return surnames(a).some((s) => tb.includes(s)) || surnames(b).some((s) => ta.includes(s));
+}
+const samePerson = (a, b) => {
+  const [x, y] = [a, b].map((v) => nameTokens(v).sort().join(' '));
+  return !!x && x === y;
+};
+
+/** What the waitlist's email import writes when it finds no client name. */
+const CLIENT_UNKNOWN = 'imported contact';
+
 /**
  * Referrers named on the portal's waitlist → proposals.
  *
@@ -399,25 +440,25 @@ function proposalFromRow(row, view) {
  */
 function referrersFromWaitlist(rows) {
   const proposals = new Map();
-  const left = { noReferrer: 0, noOrganisation: 0, sameAsClient: 0, sameSurname: 0, unusable: 0 };
-  const surname = (n) => normName(n).split(' ').filter(Boolean).slice(1).pop() || '';
+  const left = { noReferrer: 0, noOrganisation: 0, sameAsClient: 0, sameSurname: 0, clientUnknown: 0, unusable: 0 };
   for (const r of rows) {
     const person = text(r.referrer_name, 200);
     const org = text(r.referrer_company, 200);
     const email = normEmail(r.referrer_email);
     if (!person && !org && !email) { left.noReferrer += 1; continue; }
-    if ((person && normName(person) === normName(r.contact_name)) || (email && email === normEmail(r.contact_email))) {
+    if (samePerson(person, r.contact_name) || (email && email === normEmail(r.contact_email))) {
       left.sameAsClient += 1; continue;
     }
-    if (!org) { left.noOrganisation += 1; continue; }
-    if (person && surname(person) && surname(person) === surname(r.contact_name)) { left.sameSurname += 1; continue; }
+    if (!org || !namesOrganisation(org, person, r.contact_name)) { left.noOrganisation += 1; continue; }
+    if (person && (!nameTokens(r.contact_name).length || fold(r.contact_name) === CLIENT_UNKNOWN)) { left.clientUnknown += 1; continue; }
+    if (person && shareSurname(person, r.contact_name)) { left.sameSurname += 1; continue; }
     const { value, errors } = cleanProfile({
       kind: person ? 'person' : 'organisation', views: ['waitlist'], name: person || org,
       affiliation: person ? org : null, role_type: 'referrer', business_email: r.referrer_email,
     });
     if (errors.length) { left.unusable += 1; continue; }
     const proposed = compact(value);
-    const key = dedupeKey(proposed);
+    const key = JSON.stringify([proposed.kind, fold(proposed.name), fold(proposed.affiliation), email]);
     if (!proposals.has(key)) proposals.set(key, proposed);
   }
   return { proposals: [...proposals.values()], left };
@@ -433,6 +474,6 @@ module.exports = {
   REGIONS, REGION_KEYS, UNMAPPED, VIEWS, ROLE_TYPES, STATUSES, OT_STATUSES, SOURCE_QUALITY,
   PROFILE_FIELDS, IMPORT_FIELDS, SHARED_HOSTS, STALE_DAYS,
   text, isoDate, today, webUrl, hostOf, phoneKey, regionList, townRegion,
-  cleanProfile, findDuplicates, priority, dedupeKey, contentHash,
+  cleanProfile, findDuplicates, priority, queueKey, contentHash,
   roleFromText, proposalFromRow, referrersFromWaitlist, compact,
 };

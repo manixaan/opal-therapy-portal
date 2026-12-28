@@ -238,6 +238,9 @@ const REFERRAL_PERMISSIONS = [
   'referrals.discover',  // start a public-source discovery run
 ];
 
+/** The only role the Owner may give them to; see getPermissions. */
+const REFERRAL_DELEGABLE_ROLE = 'admin';
+
 const REFERRAL_PERMISSION_LABELS = {
   'referrals.view': 'See the referral program',
   'referrals.manage': 'Edit profiles and review candidates',
@@ -273,7 +276,10 @@ function getPermissions(role, extraPerms = []) {
   // unrecognised string in the column is ignored rather than silently becoming
   // a capability nobody reviewed — the column is now writable through an API,
   // so "whatever is in the JSONB" is no longer a safe contract.
-  const extras = extraPerms.filter((p) => KNOWN_PERMISSIONS.has(p));
+  // A referral grant counts only while the person is an administrator, the one
+  // role it can be given to. A grant left on the row by a role change is inert.
+  const extras = extraPerms.filter((p) => KNOWN_PERMISSIONS.has(p)
+    && (role === REFERRAL_DELEGABLE_ROLE || !REFERRAL_PERMISSIONS.includes(p)));
   return [...new Set([...merged, ...extras])];
 }
 
@@ -588,6 +594,7 @@ module.exports = {
   INTERVIEW_PERMISSION_LABELS,
   REFERRAL_PERMISSIONS,
   REFERRAL_PERMISSION_LABELS,
+  REFERRAL_DELEGABLE_ROLE,
   KNOWN_PERMISSIONS,
   PRE_EMPLOYEE_PATHS,
   isPreEmployeePath,

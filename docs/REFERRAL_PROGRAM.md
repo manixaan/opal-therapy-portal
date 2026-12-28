@@ -18,7 +18,9 @@ Code: `backend/referral-*.js`, `frontend/current/referrals.js`, migration
 | Practice owner | All of these, plus the Restricted and Access screens |
 
 Only the owner has these by default. The owner grants them per person on the
-Access screen.
+Access screen, to administrators only. A grant stops working the moment
+somebody is no longer an administrator, and a role change removes it. Making
+them an administrator again does not bring it back.
 
 ## How a contact gets in
 
@@ -27,6 +29,19 @@ list, Splose, discovery)
 and someone accepts it. Likely duplicates are shown at that point. The reviewer
 decides; nothing is merged automatically. Each accepted source is kept with its
 date, link and evidence. Nothing is written back to a source.
+
+Rows from a list are "already seen" only when identical, so two people at one
+mailbox both reach Review. A website or Splose contact that has changed replaces
+its own unread entry, and a decision made on the older version is refused.
+Attaching a source to a profile does not mark its other details as verified.
+
+## Removing someone
+
+Rejecting a candidate erases its details. An owner can permanently delete an
+archived contact, which also clears its sources and the candidates it came from.
+What remains is the decision, an internal id and one-way fingerprints (for a
+website or Splose contact, its address or Splose id) so it is not raised again.
+Accepted sources are kept until then. Database backups follow their own schedule.
 
 "Reported no in-house OT" needs evidence or it stays "Unknown". It raises
 priority, and contacts with an OT, or unknown, stay in the list.
@@ -37,8 +52,10 @@ priority, and contacts with an OT, or unknown, stay in the list.
 Waitlist to Review: referrer name, company and email only. It needs
 `referrals.manage` and the Waitlist's own owner/admin role. Client details are
 used once, in memory, to leave out a referrer who is the client or shares their
-surname; a referrer with no company is also left out, because they may be
-family. No waitlist row, area or date is kept, and the Waitlist is not changed.
+surname. A referrer is also left out, because they may be family, when the
+company is blank or not an organisation ("Mother", "N/A"), or when the client's
+name was never recorded. Family with another surname and a real employer cannot
+be recognised, so the reviewer still checks. No waitlist row, area or date is kept, and the Waitlist is not changed.
 The Waitlist does not record the referrer's role, so the reviewer sets it.
 Referrer columns arrived in migration 129; older rows are blank until filled in.
 
@@ -74,7 +91,12 @@ restrict storing the rest; facts come from the organisation's own site. It
 respects `robots.txt` and refuses private network addresses.
 
 Simple rules read each page. If the AI gateway is configured it also reads the
-page, and any claim without a word-for-word quote on that page is dropped.
+page, and any claim without a word-for-word quote on that page that supports it
+is dropped. "Reported no in-house OT" needs a sentence about OT itself: one about
+vacancies, capacity, one kind of report or one place is left as Unknown.
+
+A website found through Places that could not be read is reported without its
+address.
 
 ## What it needs
 

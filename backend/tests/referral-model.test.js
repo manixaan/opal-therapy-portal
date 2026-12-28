@@ -21,6 +21,18 @@ describe('permissions', () => {
   });
 });
 
+describe('a grant only counts while the person is an administrator', () => {
+  test('a demoted or never-delegable role holds nothing, whatever the column says', () => {
+    for (const role of ['therapist', 'read_only', 'pre_employee', 'made_up']) {
+      for (const p of REFERRAL_PERMISSIONS) expect([role, hasPermission({ role, permissions: REFERRAL_PERMISSIONS }, p)]).toEqual([role, false]);
+    }
+    for (const p of REFERRAL_PERMISSIONS) expect(hasPermission({ role: 'admin', permissions: REFERRAL_PERMISSIONS }, p)).toBe(true);
+  });
+  test('other delegated permissions are resolved as before', () => {
+    expect(getPermissions('therapist', ['interviews.access', 'referrals.view'])).toContain('interviews.access');
+  });
+});
+
 describe('regions', () => {
   test('are exactly the ten program regions', () => {
     expect(m.REGIONS.map((r) => r.label)).toEqual(['North of river', 'South of river', 'Central Perth', 'Kununurra',
@@ -124,4 +136,36 @@ test('looking again tomorrow at an unchanged page is not new content', () => {
   const a = { name: 'A', ot_checked_on: '2026-01-01' };
   expect(m.contentHash(a, [])).toBe(m.contentHash({ ...a, ot_checked_on: '2026-01-02' }, []));
   expect(m.contentHash(a, [])).not.toBe(m.contentHash({ ...a, ot_status: 'offered' }, []));
+});
+
+describe('waitlist referrers who are probably family stay on the waitlist', () => {
+  const run = (o) => m.referrersFromWaitlist([{ contact_name: 'Tom Jones', referrer_name: 'Pat Brown', ...o }]);
+  test.each(['Mother', 'N/A', 'n.a.', 'Self / family', 'Self-referred', 'none', 'Parent of Tom Jones', 'Tom\u2019s mum', 'Jones family', 'Pat Brown', '-', 'Mother in law', 'Family friend', 'Private'])(
+    'company "%s" is not an organisation', (referrer_company) => {
+      const r = run({ referrer_company });
+      expect(r.proposals).toEqual([]);
+      expect(r.left.noOrganisation).toBe(1);
+    });
+  test.each(['Example Coordination', 'Fictional Family Support Services', 'Carers Example WA', 'St Example Hospital'])('company "%s" is', (referrer_company) => {
+    expect(run({ referrer_company }).proposals).toHaveLength(1);
+  });
+  test.each([['Jones, Tom', 'Mary Jones'], ['Tom Jones', 'Jones, Mary'], ['Tom Smith-Jones', 'Mary Smith'], ['Tom Mu\u00f1oz', 'Mary Munoz'], ['JONES Tom', 'Mary Jones']])(
+    'client "%s" and referrer "%s" share a surname', (contact_name, referrer_name) => {
+      const r = run({ contact_name, referrer_name, referrer_company: 'Example Shop' });
+      expect(r.proposals).toEqual([]);
+      expect(r.left.sameSurname).toBe(1);
+    });
+  test('the same person written surname first is still the client', () => {
+    expect(run({ contact_name: 'Jones, Tom', referrer_name: 'Tom Jones', referrer_company: 'Example Shop' }).left.sameAsClient).toBe(1);
+  });
+  test('with no client name to compare, the referrer is left out rather than guessed at', () => {
+    const r = run({ contact_name: 'Imported contact', referrer_company: 'Example Shop' });
+    expect(r.proposals).toEqual([]);
+    expect(r.left.clientUnknown).toBe(1);
+  });
+  test('two coordinators who share a mailbox are two people', () => {
+    const row = { contact_name: 'Tom Jones', referrer_company: 'Org', referrer_email: 'intake@org.test' };
+    const r = m.referrersFromWaitlist([{ ...row, referrer_name: 'Ann First' }, { ...row, referrer_name: 'Bob Second' }, { ...row, referrer_name: 'ann first' }]);
+    expect(r.proposals.map((p) => p.name)).toEqual(['Ann First', 'Bob Second']);
+  });
 });

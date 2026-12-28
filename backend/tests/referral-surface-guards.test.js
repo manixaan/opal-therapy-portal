@@ -29,6 +29,20 @@ describe('region map and list', () => {
   });
 });
 
+describe('the screen says what it knows', () => {
+  test('the map warns when Opal-served zones came from a partial read', () => {
+    expect(R.zonesWarning({ complete: false })).toMatch(/only part of the client list/);
+    expect(R.zonesWarning({ complete: true })).toBe('');
+    expect(R.zonesWarning(null)).toBe('');
+    expect(JS.slice(JS.indexOf('function regionPanel'), JS.indexOf('function resultsHtml'))).toContain('zonesWarning(S.zones)');
+  });
+  test('a partly failed search is not reported as no search', () => {
+    expect(R.searchLine({ status: 'ok' })).toBe('');
+    expect(R.searchLine({ status: 'partial', reason: 'No answer for Derby.' })).toBe('Part of the search did not complete: No answer for Derby.');
+    expect(R.searchLine({ status: 'failed', reason: 'x' })).toMatch(/^No search was completed/);
+  });
+});
+
 describe('private data stays put', () => {
   test('nothing is kept in browser storage', () => {
     expect(JS).not.toMatch(/localStorage|sessionStorage|indexedDB|SploseSync/);
