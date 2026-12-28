@@ -641,9 +641,15 @@ async function executeRun(req, runId, brief) {
       const { rows } = await c.query('SELECT brief FROM referral_discovery_runs WHERE id = $1 FOR UPDATE', [runId]);
       const left = new Set((rows[0]?.brief?.websites || []).map((w) => model.hostOf(w)));
       const erased = new Set(brief.websites.map((w) => model.hostOf(w)).filter((h) => !left.has(h)));
+      // Nor may a typed address that turned out to lead to an erased website.
+      const { rows: gone } = await c.query(
+        `SELECT dedupe_key FROM referral_candidates WHERE organisation_id IS NOT DISTINCT FROM $1 AND origin = 'discovery'
+            AND source_label = 'Details removed'`, [orgOf(req)]);
+      for (const g of gone) erased.add(g.dedupe_key.replace(/^web:/, '').split('/')[0]);
+      for (const d of report.redirects || []) if (erased.has(d.to)) erased.add(d.from);
       const kept = withoutSites(rows[0]?.brief, storable(report), erased);
-      await c.query("UPDATE referral_discovery_runs SET status = 'completed', report = $2, finished_at = CURRENT_TIMESTAMP WHERE id = $1",
-        [runId, JSON.stringify(kept.report)]);
+      await c.query("UPDATE referral_discovery_runs SET status = 'completed', brief = $3, report = $2, finished_at = CURRENT_TIMESTAMP WHERE id = $1",
+        [runId, JSON.stringify(kept.report), JSON.stringify(kept.brief)]);
     });
   } catch (e) {
     log.error('referral discovery failed', { error: e.message, runId });

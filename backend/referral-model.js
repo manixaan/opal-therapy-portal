@@ -438,7 +438,8 @@ function namesOrganisation(company, email, ...people) {
 /** "Mum", "Pat (friend)", "The family"; but Son Tran and Nan Black are names. */
 function describedAsFamily(name) {
   const alsoNames = ['friend', 'neighbour'];
-  if (nameTokens(name).some((x) => KIN.has(x) && !alsoNames.includes(x))) return true;
+  const always = ['parent', 'parents', 'guardian', 'guardians'];
+  if (nameTokens(name).some((x) => (KIN.has(x) && !alsoNames.includes(x)) || always.includes(x))) return true;
   const says = (part) => nameTokens(part).some((x) => MAYBE_KIN.has(x) || alsoNames.includes(x));
   const [first, ...rest] = String(name).split(/[(/]| [-–—] |,/);
   const whole = nameTokens(first).filter((x) => !['the', 'of', 'my', 'his', 'her', 'their'].includes(x));

@@ -486,6 +486,20 @@ describe('discovery', () => {
     await owner.post(`${API}/candidates/${c.id}/reject`).send({ contentHash: c.content_hash });
     expect((await db.pool.query('SELECT brief::text || report::text AS t FROM referral_discovery_runs')).rows[0].t).not.toMatch(/janesmith|example\.org/);
   });
+  test('an address that turns out to lead to an erased site is not kept', async () => {
+    await runWith([found]);
+    const [c] = await pendingNow();
+    let finish;
+    jest.spyOn(discovery, 'runDiscovery').mockReturnValue(new Promise((r) => { finish = r; }));
+    await owner.post(`${API}/discovery/runs`).send({ ...brief, websites: ['https://janesmith.test/', 'https://kept.org/'] });
+    await owner.post(`${API}/candidates/${c.id}/reject`).send({ contentHash: c.content_hash });
+    finish({ candidates: [found], report: { sitesRead: 1, skipped: [], redirects: [{ from: 'janesmith.test', to: 'example.org' }] } });
+    await routes._lastRun;
+    const all = (await db.pool.query('SELECT brief::text || report::text AS t FROM referral_discovery_runs')).rows.map((r) => r.t).join();
+    expect(all).not.toMatch(/janesmith|example\.org/);
+    expect(all).toContain('kept.org');
+    expect(await pendingNow()).toEqual([]);
+  });
   test('a site erased while a run is going is not written back when it ends', async () => {
     await runWith([found]);
     const [c] = await pendingNow();

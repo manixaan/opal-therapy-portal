@@ -170,7 +170,7 @@ describe('waitlist referrers who are probably family stay on the waitlist', () =
     expect(run({ referrer_company: 'Zzyzx', referrer_email: 'pat@gmail.com' }).proposals).toEqual([]);
     expect(run({ referrer_company: 'Mother', referrer_email: 'pat@zzyzx.test' }).proposals).toEqual([]);
   });
-  test.each(['Mum', 'Pat (mother)', 'Pat Brown - carer', 'Client', 'Participant', 'The family', 'Pat (friend)', 'Son'])('a referrer written as "%s" is family', (referrer_name) => {
+  test.each(['Mum', 'Pat (mother)', 'Pat Brown - carer', 'Client', 'Participant', 'The family', 'Pat (friend)', 'Son', 'Legal guardian', 'Tom\u2019s parent', 'Pat Brown parent'])('a referrer written as "%s" is family', (referrer_name) => {
     expect(run({ referrer_name, referrer_company: 'Example Services' }).proposals).toEqual([]);
   });
   test.each(['Son Tran', 'Nan Black'])('"%s" is somebody’s name', (referrer_name) => {
