@@ -175,3 +175,13 @@ test('only exact, bodyless reads are allowed while locked', () => {
   expect(allowedWhileLocked('/api/assist/config', { method: 'GET', body: 'x' })).toBe(false);
   expect(allowedWhileLocked('/api/assist/conversations')).toBe(false);
 });
+
+test('the lock covers fetch, so no Assist script may send any other way', () => {
+  const other = /XMLHttpRequest|sendBeacon|WebSocket|EventSource|RTCPeerConnection|window\.open|global\.open\(|\.submit\(/;
+  const scripts = fs.readdirSync(FRONT).filter((f) => /^assist[\w-]*\.js$/.test(f));
+  expect(scripts.length).toBeGreaterThan(10);
+  expect(scripts.filter((f) => other.test(read(f)))).toEqual([]);
+  // Dictation is the one thing with its own connection: on this computer only, and stopped by the lock.
+  expect(read('assist-composer.js')).toMatch(/processLocally !== true\) throw/);
+  expect(read('assist.js')).toMatch(/if \(locked\) \{ COMPOSER\(\)\.stopDictation\(\)/);
+});

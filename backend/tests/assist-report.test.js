@@ -359,6 +359,10 @@ describe('fill the template', () => {
   test('creates the client-bound document, fills sections and fields, downloads the Word file', async () => {
     const w = dom();
     w.URL.createObjectURL = () => 'blob:x'; w.URL.revokeObjectURL = () => {};
+    // jsdom cannot download: following the link would log an error after this
+    // file has finished, which makes a single-process Jest run exit 1.
+    const downloads = [];
+    w.HTMLAnchorElement.prototype.click = function () { downloads.push([this.href, this.download]); };
     const calls = [];
     const api = (p, o = {}) => {
       calls.push({ p, o });
@@ -379,6 +383,7 @@ describe('fill the template', () => {
     expect(JSON.stringify(patch.o.body)).not.toMatch(/\(N1\)|CLIENT_1/);
     expect(patch.o.body.sections.selected).toEqual(['OPAL_SECTION_REPORT_GOAL_1']);
     expect(calls[2].p).toBe('/api/templates/documents/doc-1/export.docx');
+    expect(downloads).toEqual([['blob:x', 'Progress Report.docx']]);
   });
 
   test('a role without Templates is told so', async () => {
