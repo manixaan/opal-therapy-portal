@@ -336,24 +336,41 @@ for (const [verb, sql] of [['archive', 'CURRENT_TIMESTAMP'], ['restore', 'NULL']
 const ERASE = `proposed = '{}'::jsonb, evidence = '[]'::jsonb, source_label = 'Details removed', source_url = NULL,
   source_ref = NULL, source_date = NULL, decision_note = NULL`;
 
-/** The run history lists the websites that were typed in; forget these ones. */
+/** What a run may still say once these websites are forgotten. */
+function withoutSites(brief, report, hosts) {
+  const skipped = (report?.skipped || []).filter((s) => !hosts.has(s.site));
+  const redirects = (report?.redirects || []).filter((r) => !hosts.has(r.from) && !hosts.has(r.to));
+  return {
+    brief: { ...brief, websites: (brief?.websites || []).filter((w) => !hosts.has(model.hostOf(w))) },
+    report: report && { ...report, skipped, redirects },
+  };
+}
+
+/** The run history lists the websites that were typed in; forget these ones, and any address that led to them. */
 async function forgetSites(c, req, websites) {
-  const hosts = new Set(websites.map((w) => model.hostOf(w)).filter(Boolean));
-  if (!hosts.size) return;
+  const final = websites.map((w) => model.hostOf(w)).filter(Boolean);
+  if (!final.length) return;
   const { rows } = await c.query(
     'SELECT id, brief, report FROM referral_discovery_runs WHERE organisation_id IS NOT DISTINCT FROM $1 ORDER BY id FOR UPDATE', [orgOf(req)]);
+  const hosts = new Set(final);
+  for (const r of rows) for (const d of r.report?.redirects || []) if (final.includes(d.to)) hosts.add(d.from);
   for (const r of rows) {
-    const sites = (r.brief?.websites || []).filter((w) => !hosts.has(model.hostOf(w)));
-    const skipped = (r.report?.skipped || []).filter((s) => !hosts.has(s.site));
-    if (sites.length === (r.brief?.websites || []).length && skipped.length === (r.report?.skipped || []).length) continue;
+    const kept = withoutSites(r.brief, r.report, hosts);
+    if (JSON.stringify(kept.brief) === JSON.stringify(r.brief) && JSON.stringify(kept.report?.skipped) === JSON.stringify(r.report?.skipped)
+      && JSON.stringify(kept.report?.redirects || []) === JSON.stringify(r.report?.redirects || [])) continue;
     await c.query('UPDATE referral_discovery_runs SET brief = $2, report = $3 WHERE id = $1',
-      [r.id, JSON.stringify({ ...r.brief, websites: sites }), r.report ? JSON.stringify({ ...r.report, skipped }) : null]);
+      [r.id, JSON.stringify(kept.brief), kept.report ? JSON.stringify(kept.report) : null]);
   }
 }
 
 /** For good, and every copy: the profile, its sources, and what it came from. */
 router.delete('/api/referrals/profiles/:id', ownerOnly, safe(async (req, res) => {
+  if (!isUuid(req.params.id)) return notFound(res);
   const status = await inTransaction(async (c) => {
+    // One erasure at a time, and an organisation's people before it: deleting
+    // it also touches them, so any other order can deadlock.
+    await c.query("SELECT pg_advisory_xact_lock(hashtext('referral_erase'), hashtext($1))", [orgOf(req) || '']);
+    await c.query('SELECT id FROM referral_profiles WHERE parent_id = $1 ORDER BY id FOR UPDATE', [req.params.id]);
     const p = await loadProfile(c, req, req.params.id, 'FOR UPDATE');
     if (!p) return 404;
     if (!p.archived_at) return 409;
@@ -618,9 +635,16 @@ async function executeRun(req, runId, brief) {
         report.skipped.push(c.fromPlaces ? { site: null, source: 'places', reason: 'could_not_save' } : { site: model.hostOf(c.proposed.website), reason: 'could_not_save' });
       }
     }
-    await pool.query(
-      "UPDATE referral_discovery_runs SET status = 'completed', report = $2, finished_at = CURRENT_TIMESTAMP WHERE id = $1",
-      [runId, JSON.stringify(storable(report))]);
+    await inTransaction(async (c) => {
+      // A website erased while this was running is gone from the saved brief;
+      // the report must not write it back.
+      const { rows } = await c.query('SELECT brief FROM referral_discovery_runs WHERE id = $1 FOR UPDATE', [runId]);
+      const left = new Set((rows[0]?.brief?.websites || []).map((w) => model.hostOf(w)));
+      const erased = new Set(brief.websites.map((w) => model.hostOf(w)).filter((h) => !left.has(h)));
+      const kept = withoutSites(rows[0]?.brief, storable(report), erased);
+      await c.query("UPDATE referral_discovery_runs SET status = 'completed', report = $2, finished_at = CURRENT_TIMESTAMP WHERE id = $1",
+        [runId, JSON.stringify(kept.report)]);
+    });
   } catch (e) {
     log.error('referral discovery failed', { error: e.message, runId });
     await pool.query(

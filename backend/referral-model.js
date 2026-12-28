@@ -397,17 +397,24 @@ function proposalFromRow(row, view) {
 
 const nameTokens = (v) => fold(v).replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter((w) => w.length > 1);
 
-/** Words for who somebody is to the client. Any one of them in a name is enough. */
-const KIN = new Set(('mum mom mummy mother dad daddy father parent parents son daughter brother sister sibling siblings spouse husband wife partner fiance fiancee '
-  + 'aunt aunty auntie uncle cousin niece nephew nan nana nanna grandma grandpa grandmother grandfather grandparent grandson granddaughter '
-  + 'stepmother stepmum stepfather stepdad stepson stepdaughter carer caregiver guardian nominee self myself himself herself retired').split(' '));
-
-/** Words organisations have in their names and people do not. */
-const ORG_WORDS = new Set(('pty ltd limited inc incorporated association foundation trust council department government agency authority institute society '
-  + 'alliance network group services service solutions supports coordination coordinators management consulting consultants consultancy hospital clinic clinics '
-  + 'centre center medical healthcare therapy therapies psychology physiotherapy practice practitioners school college university tafe church mission '
-  + 'provider providers company corporation enterprises partnership collective cooperative co-op org organisation organization shop connections pathways').split(' '));
+const words = (s) => new Set(s.split(' '));
+/** Family, whatever else is written beside it: "Mum (school teacher)". */
+const KIN = words('mum mom mummy mother dad daddy father daughter brother sister sibling siblings spouse husband wife fiance fiancee '
+  + 'aunt aunty auntie uncle cousin niece nephew nana nanna grandma grandpa grandmother grandfather grandparent grandson granddaughter '
+  + 'stepmother stepmum stepfather stepdad stepson stepdaughter carer caregiver retired friend neighbour');
+/** The same, but also somebody's name or part of an organisation's. */
+const MAYBE_KIN = words('son nan partner parent parents child children family families carers guardian guardians nominee self myself himself herself '
+  + 'client clients participant participants patient person people member relative private');
+/** Say "organisation" even beside a word above: "Family Support Services". */
+const SURE_ORG = words('pty ltd limited inc incorporated association foundation council department government institute society services solutions '
+  + 'coordination hospital clinic clinics centre center university tafe');
+const LIKELY_ORG = words('trust agency authority alliance network group service support supports coordinator coordinators management managers consulting '
+  + 'consultants consultancy medical health healthcare care disability allied therapy therapies physio physiotherapy psychology practice practitioners school '
+  + 'college church mission provider providers company corporation enterprises partnership collective cooperative org organisation organization shop '
+  + 'connections pathways nursing community');
 const FREE_MAIL = /^(?:gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|icloud|me|mac|bigpond|optusnet|iinet|westnet|tpg|aol|proton|protonmail)$/;
+/** An answer to the question, not a name: "No company", "Plan managed". */
+const NOT_AN_ANSWER = /^\W*(?:no|not|none|nil|without)(?: an?| any)?(?: (?:service|company|organi[sz]ation|provider|agency|applicable|known|sure|one|yet))*\W*$|\b(?:agency|plan|self)[- ]managed\W*$/i;
 
 /**
  * Whether the company box names an organisation. It has to look like one: a
@@ -415,14 +422,27 @@ const FREE_MAIL = /^(?:gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|icl
  * proposing a relative costs more than leaving a coordinator for a person to add.
  */
 function namesOrganisation(company, email, ...people) {
-  const words = nameTokens(company);
-  if (words.some((w) => ORG_WORDS.has(w))) return !words.some((w) => w === 'self' || w === 'myself');
-  if (words.some((w) => KIN.has(w))) return false;
-  // Otherwise the referrer's own work address has to carry the same name.
-  const site = (email.split('@')[1] || '').split('.')[0];
+  const w = nameTokens(company);
+  if (NOT_AN_ANSWER.test(company) || w.some((x) => KIN.has(x))) {
+    if (!(w.includes('carer') && w.some((x) => SURE_ORG.has(x)))) return false;
+  }
+  if (w.some((x) => SURE_ORG.has(x))) return true;
+  const site = FREE_MAIL.test((email.split('@')[1] || '').split('.')[0]) ? '' : (email.split('@')[1] || '').split('.')[0].replace(/[^a-z0-9]/g, '');
+  // "Guardian Care" could be a person's description; the same name in their work address settles it.
+  if (w.some((x) => MAYBE_KIN.has(x))) return w.length > 1 && site === w.join('');
+  if (w.some((x) => LIKELY_ORG.has(x))) return true;
   const known = new Set(people.flatMap(nameTokens));
-  return site.length > 2 && !FREE_MAIL.test(site)
-    && words.some((w) => w.length > 2 && !known.has(w) && site.includes(w));
+  return site.length > 2 && w.some((x) => x.length > 2 && !known.has(x) && site.includes(x));
+}
+
+/** "Mum", "Pat (friend)", "The family"; but Son Tran and Nan Black are names. */
+function describedAsFamily(name) {
+  const alsoNames = ['friend', 'neighbour'];
+  if (nameTokens(name).some((x) => KIN.has(x) && !alsoNames.includes(x))) return true;
+  const says = (part) => nameTokens(part).some((x) => MAYBE_KIN.has(x) || alsoNames.includes(x));
+  const [first, ...rest] = String(name).split(/[(/]| [-–—] |,/);
+  const whole = nameTokens(first).filter((x) => !['the', 'of', 'my', 'his', 'her', 'their'].includes(x));
+  return rest.some(says) || (whole.length <= 1 && says(first));
 }
 
 /** Last word, or the part before the comma: "Tom Jones", "Jones, Tom". */
@@ -464,7 +484,7 @@ function referrersFromWaitlist(rows) {
     if (samePerson(person, r.contact_name) || (email && email === normEmail(r.contact_email))) {
       left.sameAsClient += 1; continue;
     }
-    if (person && nameTokens(person).some((w) => KIN.has(w))) { left.family += 1; continue; }
+    if (person && describedAsFamily(person)) { left.family += 1; continue; }
     if (!org || !namesOrganisation(org, email || '', person, r.contact_name)) { left.noOrganisation += 1; continue; }
     // One name is not enough to tell a relative from a stranger.
     if (person && (nameTokens(r.contact_name).length < 2 || fold(r.contact_name) === CLIENT_UNKNOWN)) { left.clientUnknown += 1; continue; }

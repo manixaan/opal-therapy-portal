@@ -122,7 +122,7 @@
     return total > shown ? 'Showing the newest ' + shown + ' of ' + total + '. The rest appear as you decide these.' : '';
   }
 
-  var api_ = { queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
+  var api_ = { isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api_;
   if (typeof document === 'undefined') return;
 
@@ -212,8 +212,9 @@
   };
 
   /** The next look must be at the new details, not the ones just refused. */
+  function isStale(e) { return !!(e.data && ['changed', 'not_found', 'already_decided'].indexOf(e.data.error) >= 0); }
   async function reloadIfChanged(e) {
-    if (e.data && e.data.error === 'changed') await load('review', LOADERS.review);
+    if (S.screen === 'review' && isStale(e)) await load('review', LOADERS.review);
   }
 
   async function refreshMeta() { S.meta = await api('/meta'); }
@@ -551,7 +552,7 @@
   }
 
   var WHY = { robots_disallowed: 'the site asks not to be read automatically', not_a_public_address: 'not a public website', address_not_found: 'address not found', timed_out: 'took too long',
-    could_not_save: 'read, but could not be saved', not_their_own_site: 'a directory or social site', page_too_large: 'page too large', not_a_web_page: 'not a web page', connection_failed: 'could not connect', too_many_redirects: 'too many redirects' };
+    same_website: 'the same website as another address in this run', could_not_save: 'read, but could not be saved', not_their_own_site: 'a directory or social site', page_too_large: 'page too large', not_a_web_page: 'not a web page', connection_failed: 'could not connect', too_many_redirects: 'too many redirects' };
   function runHtml(r) {
     var x = r.report || {}, lines = [];
     if (r.status === 'completed') {

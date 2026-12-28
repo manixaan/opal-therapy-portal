@@ -102,6 +102,21 @@ describe('in-house OT', () => {
     ['We do not provide occupational therapy, but we will from March.', 'mention'],
     ['Without in-house occupational therapy, people wait longer.', 'mention'],
     ['We do not think that we provide occupational therapy.', 'mention'],
+    ['We have no occupational therapists.', 'none'],
+    ['We do not provide occupational therapy, but we can help you find a provider.', 'none'],
+    ['We do not offer occupational therapy, so we refer people to other practices.', 'none'],
+    ['We have two occupational therapists, but do not provide in-house occupational therapy.', 'mention'],
+    ['We deliver mobile OT and do not offer in-house OT.', 'mention'],
+    ['We do not provide occupational therapy as a standalone service, but we link it with other supports.', 'mention'],
+    ['We do not provide occupational therapy and speech therapy in Broome, but we refer you to a local practice.', 'mention'],
+    ['We do not provide occupational therapy because our clinician is on leave, so we refer urgent requests.', 'mention'],
+    ['We cannot provide occupational therapy at this time, as we are full, so we recommend joining the list.', 'mention'],
+    ['We do not provide occupational therapy, but we partner with a practice that starts in March.', 'mention'],
+    ['We have strong relationships with occupational therapists.', 'mention'],
+    ['We have a network of occupational therapists.', 'mention'],
+    ['Our plan managers pay occupational therapists quickly.', 'mention'],
+    ['Our team will soon include an occupational therapist.', 'mention'],
+    ['Our occupational therapists can help if dressing is hard.', 'offered'],
     ['We do not provide occupational therapy or physiotherapy.', 'none'],
     ['We do not offer physiotherapy, speech therapy or occupational therapy services.', 'none'],
     ['We do not have an occupational therapist on staff.', 'none'],
@@ -142,6 +157,9 @@ describe('a street named after a town is not the town', () => {
     'Office: 9 Kununurra Way, Example.', 'Located on Derby Tce.',
     'We are based at Broome St Medical Centre, Cottesloe.', 'Our office is on the corner of Broome St and Eric St.', 'Located at Broome St Cottesloe.', 'Office: 12 Broome Mews, Joondalup.'])('%s', (s) => {
     expect(at(s)).toMatchObject({ office: [], coverage: [] });
+  });
+  test('a town followed by an ordinary word is still the town', () => {
+    expect(at('We are based in Broome close to Chinatown.').office).toEqual(['broome']);
   });
   test('the town itself still counts beside such a street', () => {
     expect(at('Our office is at 1 Derby Road, Broome.').office).toEqual(['broome']);
@@ -202,6 +220,24 @@ describe('a run', () => {
     const { candidates } = await d.runDiscovery({ brief: brief({ websites: Object.keys(site) }) }, { capabilities: caps(), readPage: reader(site) });
     expect(candidates.map((c) => c.proposed.website)).toEqual(Object.keys(site));
     expect(new Set(candidates.map((c) => c.siteKey)).size).toBe(2);
+  });
+  test('a website is known by where it ends up, and is read once', async () => {
+    const readPage = async () => ({ url: 'https://new.test/', html: page('<p>We provide support coordination.</p>'), lastModified: null });
+    const r = await d.runDiscovery({ brief: brief({ websites: ['https://janesmith.test/', 'https://new.test/'] }) }, { capabilities: caps(), readPage });
+    expect(r.candidates.map((c) => c.siteKey)).toEqual(['new.test']);
+    expect(r.report.redirects).toEqual([{ from: 'janesmith.test', to: 'new.test' }]);
+    expect(r.report.skipped).toEqual([{ site: 'new.test', reason: 'same_website' }]);
+  });
+  test('a line break inside a sentence does not end it', () => {
+    const p = d.parsePage('<p>We do not provide occupational therapy<br>reports for legal matters.</p>');
+    expect(d.classifyOt([{ ...p, url: 'u' }]).status).toBe('unknown');
+  });
+  test('matching many AI quotes on full-size pages stays quick', () => {
+    const pages4 = [1, 2, 3, 4].map((n) => ({ url: `u${n}`, text: 'We value kindness and respect. '.repeat(33000) }));
+    const facts = Array.from({ length: 12 }, (_, i) => ({ field: 'specialty', value: 'x', quote: `not on any page ${i}` }));
+    const t = process.hrtime.bigint();
+    d.applyAiFacts({ proposed: {}, evidence: [], notes: [] }, facts, pages4);
+    expect(Number(process.hrtime.bigint() - t) / 1e6).toBeLessThan(900);
   });
   test('a page that could not be read is mentioned to the reviewer', async () => {
     const site = { 'https://example.org': page('<p>We do not provide occupational therapy.</p><a href="/services">S</a>') };
@@ -276,6 +312,11 @@ describe('an AI claim needs a quote that says it', () => {
     ['We do not provide occupational therapy reports for legal matters.', 'reported_none', 'We do not provide occupational therapy'],
     ['If other providers say we do not offer occupational therapy, they are wrong.', 'reported_none', 'we do not offer occupational therapy'],
     ['We do not think that we provide occupational therapy.', 'offered', 'we provide occupational therapy'],
+    ['We leave OT home visits to other staff on Fridays.', 'reported_none', 'We leave OT home visits to other staff on Fridays.'],
+    ['Occupational therapy is outside our Broome service area.', 'reported_none', 'Occupational therapy is outside our Broome service area.'],
+    ['Occupational therapy is not part of our free plan.', 'reported_none', 'Occupational therapy is not part of our free plan.'],
+    ['Contact us about occupational therapy.', 'offered', 'Contact us about occupational therapy.'],
+    ['We pay occupational therapy invoices within two days.', 'offered', 'We pay occupational therapy invoices within two days.'],
     ['Occupational therapy is not part of this referral form.', 'reported_none', 'Occupational therapy is not part of this referral form.'],
   ])('a fragment is judged by its whole sentence: %s', (sentence, value, quote) => {
     const r = d.applyAiFacts({ proposed: { ot_status: 'unknown' }, evidence: [], notes: [] }, [{ field: 'ot_status', value, quote }], [{ url: 'u', text: sentence }]);

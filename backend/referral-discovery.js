@@ -199,7 +199,9 @@ function parsePage(html) {
   return { title, meta, links, text };
 }
 
-const sentencesOf = (text) => text.split(/\n|(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => s.length > 3 && s.length < 600);
+/** A lower-case line after an unfinished negative is the rest of it: "no OT<br>reports". */
+const REST_OF_NEGATIVE = /(\b(?:not|no|cannot)\b[^.!?:;\n]{0,200}|n['’]t\b[^.!?:;\n]{0,200})\n(?=[a-z])/gi;
+const sentencesOf = (text) => text.replace(REST_OF_NEGATIVE, (m, a, at) => (/[a-z]/.test(text[at + m.length] || '') ? `${a} ` : m)).split(/\n|(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => s.length > 3 && s.length < 600);
 
 // ── In-house OT ──────────────────────────────────────────────────────────────
 
@@ -225,21 +227,26 @@ const LEAD = '^(?:(?:please note|unfortunately|currently|at this (?:time|stage)|
 const WE = '(?:we|our (?:team|organisation|organization|practice|services?))';
 const SUBJECT = `(?:${WE}|(?<before>${WE}\\b[^.;:!?]{1,120}?),? (?:but|and)(?: we)?)(?: (?:also|currently|still))?`;
 const TAIL = '(?:,? (?:in-?\\s?house|ourselves|directly|internally|on (?:our )?(?:staff|team)|in our (?:own )?team|at (?:this|the) (?:time|stage|moment)|at present|currently|yet)){0,3}'
-  + '(?:[.!)]*$|,?(?: [–—-])? (?:so|but|because|as|and|however|though)\\b(?<after>[^?]*)$)';
+  + '(?:[.!)]*$|,?(?: [–—-])? (?:so|but|however|though),? (?<after>[^?]*)$)';
 const NONE = [
   `${LEAD}${SUBJECT} (?:(?:do|does) not|don['’]t|doesn['’]t|no longer|cannot|can['’]t|(?:are|is) (?:not able|unable) to) (?:(?:currently|directly|yet) ){0,2}(?:offer|provide|deliver|employ|have|supply|include) ${OT_ONLY}${TAIL}`,
   `${LEAD}(?:(?:we|there) (?:currently )?(?:have|are|is) )?no (?:in-?\\s?house|internal) ${OT}${SERVICE}${TAIL}`,
+  `${LEAD}we (?:currently )?have no (?:occupational therapists?|OTs?)${TAIL}`,
   `${LEAD}(?:our |in-?\\s?house )?${OT}${SERVICE} (?:is|are) not (?:currently )?(?:offered|provided|something we (?:offer|provide|do))${TAIL}`,
 ].map((p) => new RegExp(p, 'i'));
+const ANY_OT = new RegExp(OT, 'i');
 const SOMEONE_ELSE = /\b(?:if|unless|whether|when|where|many|some|most|few|others?|your|they|their|who|which|that)\b/i;
-/** What may follow "…, so": sending people elsewhere, and nothing about having it later or another way. */
-const SENDS_ELSEWHERE = /\b(?:refer|recommend|connect|link|introduce|partner|work with)\b/i;
-const NOT_QUITE_NONE = /\b(?:will|soon|except|until|unless|visit|come|coming|start|launch|our (?:own )?(?:occupational|ots?))\b/i;
+/** What may follow "…, but": we send you to somebody else, and nothing more. */
+const SENDS_ELSEWHERE = new RegExp('^(?:we |our team )?(?:(?:can|do|are happy to|often|regularly|happily) ){0,2}(?:'
+  + '(?:refer|recommend|connect|link|introduce) (?:you|people|clients|participants|families)'
+  + `|(?:(?:refer|recommend|connect|link|introduce|help) (?:you |people |clients |participants |families )?|partner |work )(?:to |with |find |out to )*(?:an? |the |other |another |external |local |trusted |independent |qualified ){0,3}(?:${OT}${SERVICE}|providers?|practices?|therapists?|organi[sz]ations?|others)`
+  + `)(?: (?:to|with|who can|who do) (?:an? |other |another |external |local |trusted |independent |qualified |help ?){0,3}(?:${OT}${SERVICE}|providers?|practices?|therapists?|organi[sz]ations?|others)?)?[.!)]*$`, 'i');
 function saysNone(s) {
   const m = NONE.map((re) => re.exec(s)).find(Boolean);
   if (!m) return false;
   const { before, after } = m.groups || {};
-  return !SOMEONE_ELSE.test(before || '') && (!after || (SENDS_ELSEWHERE.test(after) && !NOT_QUITE_NONE.test(after)));
+  // "We have two OTs, but do not provide in-house OT" has already said more than no.
+  return !SOMEONE_ELSE.test(before || '') && !ANY_OT.test(before || '') && (!after || SENDS_ELSEWHERE.test(after));
 }
 
 /** "No waitlist for OT" and "you don't need a referral for OT" are about access. */
@@ -247,22 +254,24 @@ const NEG_OTHER_SUBJECT = /wait|referral|gap|fee|cost|charge|appointment|need|re
 const POS_TEAM = new RegExp(`\\b(?:our|we have|we employ|in-?house|team of|experienced|qualified)\\b[^.;:!?]{0,40}${OT}`, 'i');
 const POS_VERB = new RegExp(`\\b(?:we|our team|our services|services)\\b[^.;:!?]{0,20}\\b(?:offer|provide|deliver|include)\\b[^.;:!?]{0,60}${OT}`, 'i');
 /** Coordinators arrange OT for people all day; that is not offering it. */
-const POS_BROKERED = /\b(connect|link|refer|find|engage|source|arrang|coordinat|liais|introduc|external|third.?part|partner|recommend|help you (?:access|choose)|other providers|such as|work(?:ing)? with|alongside|collaborat|report from)/i;
+const POS_BROKERED = /\b(connect|link|refer|find|engage|source|arrang|coordinat|liais|introduc|external|third.?part|partner|recommend|help you (?:access|choose)|other providers|such as|work(?:ing)? with|alongside|collaborat|report from|relationship|network|pay(?:s|ing|ments?)?\b|paid|invoic|claim)/i;
 
 /** "Our participants need occupational therapy" is not "our occupational therapists". */
 const POS_OTHER_SUBJECT = /\b(needs?|requir\w*|clients?|participants?|famil\w+|your|fund\w*|assess\w* by)\b/i;
 
 const NEGATED = /\b(?:no|not|never|without|cannot|unable|except|excluding)\b|n['’]t\b/i;
 /** Had it, wants it, or is not sure: none of these is having it. */
-const NOT_NOW = /\b(?:used to|formerly|previously|no longer|looking for|seeking|hiring|recruiting|hope to|plan(?:ning)? to|coming soon|if|whether)\b|\?/i;
+const NOT_NOW = /\b(?:used to|formerly|previously|no longer|looking for|seeking|hiring|recruiting|hope to|plan(?:ning)? to|soon|whether)\b|\?/i;
 
 /** @returns {'none'|'offered'|'mention'|null} what one sentence says about OT */
 function otInSentence(s) {
   if (!OT_MENTION.test(s)) return null;
+  if (saysNone(s) && !NEG_OTHER_SUBJECT.test(s)) return 'none';
   const neg = NEG_VERB.exec(s) || NEG_NOUN.exec(s) || NEG_AFTER.exec(s);
-  if (neg) return !NEG_OTHER_SUBJECT.test(neg[0]) && saysNone(s) ? 'none' : 'mention';
+  if (neg) return 'mention';
   const pos = POS_TEAM.exec(s) || POS_VERB.exec(s);
-  if (pos && !POS_BROKERED.test(s) && !POS_OTHER_SUBJECT.test(pos[0]) && !NEGATED.test(s.slice(0, pos.index + pos[0].length)) && !NOT_NOW.test(s)) return 'offered';
+  if (pos && !POS_BROKERED.test(s) && !POS_OTHER_SUBJECT.test(pos[0]) && !NEGATED.test(s.slice(0, pos.index + pos[0].length))
+    && !/\bif\b/i.test(s.slice(0, pos.index + pos[0].length)) && !NOT_NOW.test(s)) return 'offered';
   return 'mention';
 }
 
@@ -302,8 +311,8 @@ const REGION_PHRASES = {
 };
 /** "12 Broome Street" is in Highgate; "Derby Road" is in Shenton Park. */
 const TOWN = '(?:kununurra|halls creek|derby|broome|fitzroy crossing)';
-const TOWN_STREET = new RegExp(`\\b${TOWN}\\s+(?:st|street|road|rd|avenue|ave|highway|hwy|crescent|cres|terrace|tce|parade|pde|boulevard|blvd|lane|drive|mews|grove|court|close|loop|circuit|esplanade|promenade)\\b`
-  + `|\\d[a-z]?\\s+${TOWN}\\s+(?:dr|way|place|pl|ct|cl|ln|gr|cct|square|sq|rise|view|gardens|walk|link|bend|turn|retreat)\\b`, 'gi');
+const TOWN_STREET = new RegExp(`\\b${TOWN}\\s+(?:st|street|road|rd|avenue|ave|highway|hwy|crescent|cres|terrace|tce|parade|pde|boulevard|blvd|lane|drive|mews|grove|circuit|esplanade|promenade)\\b`
+  + `|\\d[a-z]?\\s+${TOWN}\\s+(?:dr|way|place|pl|court|ct|close|cl|loop|ln|gr|cct|square|sq|rise|view|gardens|walk|link|bend|turn|retreat)\\b`, 'gi');
 const namesRegion = (key, s) => REGION_PHRASES[key].test(s.replace(TOWN_STREET, ' '));
 
 const WA_CONTEXT = /\bWA\b|western australia|\bperth\b|kimberley/i;
@@ -475,13 +484,13 @@ const squash = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/[“”
  * An OT claim the rules could not read for themselves. It is judged on the whole
  * sentence the quote came from, never on the fragment the model chose.
  */
-const HANDED_ON = new RegExp(`${LEAD}we (?:leave|hand over) ${OT}[^.;:!?]{0,20} to (?:other|external|another|separate)\\b`
-  + `|${LEAD}${OT}${SERVICE} (?:is|are|falls?|sits?) (?:outside|beyond|not (?:part|one) of) (?:our|what we)\\b`, 'i');
+const HANDED_ON = new RegExp(`${LEAD}we (?:leave|hand over) ${OT}${SERVICE} to (?:other|external|another|separate) (?:practices?|providers?|therapists?|organi[sz]ations?|clinics?|professionals?)[.!]*$`
+  + `|${LEAD}${OT}${SERVICE} (?:is|are|falls?|sits?) (?:outside|beyond|not (?:part|one) of) (?:what we (?:do|offer|provide)|our (?:scope|services?|service offering))[.!]*$`, 'i');
 function aiOtSupported(value, sentence) {
   const ruled = otInSentence(sentence);
   if (value === 'reported_none') return ruled === 'none' || (HANDED_ON.test(sentence) && !NOT_NOW.test(sentence));
   if (ruled !== 'mention') return ruled === 'offered';
-  return /\b(?:we|our|us)\b/i.test(sentence) && !NEGATED.test(sentence) && !NOT_NOW.test(sentence)
+  return /\b(?:we|our team)\b[^.;:!?]{0,60}\b(?:offer|provide|deliver|employ|have|run|are|include)\b/i.test(sentence) && !/\bif\b/i.test(sentence) && !NEGATED.test(sentence) && !NOT_NOW.test(sentence)
     && !POS_BROKERED.test(sentence) && !POS_OTHER_SUBJECT.test(sentence) && !HANDED_ON.test(sentence);
 }
 
@@ -518,13 +527,14 @@ function applyAiFacts(candidate, facts, pages) {
   const c = { ...candidate, proposed: { ...candidate.proposed }, evidence: [...candidate.evidence], notes: [...candidate.notes] };
   let dropped = 0;
   const inWa = pages.some((p) => WA_CONTEXT.test(p.text));
+  const read = pages.map((p) => ({ page: p, sentences: sentencesOf(p.text).map((s) => [s, squash(s)]) }));
   for (const f of facts.slice(0, 12)) {
     const quote = squash(f?.quote);
     let page = null;
     let sentence = '';
-    for (const p of quote.length >= 8 ? pages : []) {
-      sentence = sentencesOf(p.text).find((s) => squash(s).includes(quote)) || '';
-      if (sentence) { page = p; break; }
+    for (const r of quote.length >= 8 ? read : []) {
+      sentence = r.sentences.find(([, s]) => s.includes(quote))?.[0] || '';
+      if (sentence) { page = r.page; break; }
     }
     if (!page || !AI_FIELDS.includes(f.field) || typeof f.value !== 'string') { dropped += 1; continue; }
     const cite = { field: f.field, quote: sentence.slice(0, 500), url: page.url, method: 'ai' };
@@ -608,7 +618,7 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
   const report = {
     search: { status: 'not_run', queries: [], found: 0, reason: null },
     ai: { status: 'not_run', reason: null },
-    sitesRead: 0, skipped: [], limitReached: false,
+    sitesRead: 0, skipped: [], redirects: [], limitReached: false,
   };
   if (!caps.website_reader.available) {
     report.search.reason = caps.website_reader.needs;
@@ -630,7 +640,7 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
     if (notOwnSite(url)) { skip(h, fromPlaces, 'not_their_own_site'); return; }
     if (sites.size >= LIMITS.sites) { report.limitReached = true; return; }
     hosts.add(h);
-    sites.set(key, { url, fromPlaces, page: path ? url : null });
+    sites.set(key, { url, fromPlaces, oneOfSeveral: !!path });
   };
   brief.websites.forEach((url) => addSite(url, false));
 
@@ -667,11 +677,21 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
   report.ai = aiOn ? { status: 'ok', reason: null } : { status: 'unavailable', reason: caps.ai_reader.needs };
 
   const candidates = [];
-  for (const [siteKey, { url, fromPlaces, page }] of sites) {
+  const readAlready = new Set();
+  for (const { url, fromPlaces, oneOfSeveral } of sites.values()) {
     try {
       const { pages, unread } = await readSite(url, readPage);
+      // Known by where it ended up, so an old address is not a second website.
+      const end = new URL(pages[0].url);
+      const typed = model.hostOf(url);
+      const host = model.hostOf(end.href);
+      const path = oneOfSeveral ? end.pathname.replace(/\/+$/, '') : '';
+      const siteKey = host + path;
+      if (typed !== host && !fromPlaces) report.redirects.push({ from: typed, to: host });
+      if (readAlready.has(siteKey)) { skip(host, fromPlaces, 'same_website'); continue; }
+      readAlready.add(siteKey);
       let candidate = buildCandidate({ pages, brief });
-      if (page) candidate.proposed.website = page;
+      if (path) candidate.proposed.website = end.origin + path;
       if (unread) candidate.notes.push(`${unread} other ${unread === 1 ? 'page' : 'pages'} could not be read, so something may be missing.`);
       // Taken before the AI adds to it, and without what the brief was looking
       // for: neither is a change in what the website says.

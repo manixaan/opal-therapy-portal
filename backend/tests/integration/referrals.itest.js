@@ -479,6 +479,49 @@ describe('discovery', () => {
     expect(rows[0].t).toContain('kept.org');
   });
 
+  test('erasing reaches the address that was typed, not only where it led', async () => {
+    jest.spyOn(discovery, 'runDiscovery').mockResolvedValue({ candidates: [found], report: { sitesRead: 1, skipped: [], redirects: [{ from: 'janesmith.test', to: 'example.org' }] } });
+    await owner.post(`${API}/discovery/runs`).send({ ...brief, websites: ['https://janesmith.test/'] }); await routes._lastRun;
+    const [c] = await pendingNow();
+    await owner.post(`${API}/candidates/${c.id}/reject`).send({ contentHash: c.content_hash });
+    expect((await db.pool.query('SELECT brief::text || report::text AS t FROM referral_discovery_runs')).rows[0].t).not.toMatch(/janesmith|example\.org/);
+  });
+  test('a site erased while a run is going is not written back when it ends', async () => {
+    await runWith([found]);
+    const [c] = await pendingNow();
+    let finish;
+    jest.spyOn(discovery, 'runDiscovery').mockReturnValue(new Promise((r) => { finish = r; }));
+    await owner.post(`${API}/discovery/runs`).send(brief);
+    await owner.post(`${API}/candidates/${c.id}/reject`).send({ contentHash: c.content_hash });
+    finish({ candidates: [], report: { sitesRead: 0, skipped: [{ site: 'example.org', reason: 'could_not_read' }, { site: 'kept.org', reason: 'x' }] } });
+    await routes._lastRun;
+    const { rows } = await db.pool.query('SELECT brief::text || report::text AS t FROM referral_discovery_runs');
+    expect(rows.map((r) => r.t).join()).not.toContain('example.org');
+    expect(rows.map((r) => r.t).join()).toContain('kept.org');
+  });
+  test('an organisation and its people can be deleted at the same moment', async () => {
+    await runWith([found]);
+    const ids = [];
+    for (let i = 0; i < 6; i += 1) {
+      const org = await create({ name: `Org ${i}`, website: `https://o${i}.test` });
+      ids.push(org.id);
+      for (const n of [1, 2, 3]) ids.push((await create({ kind: 'person', name: `Person ${i} ${n}`, parent_id: org.id, website: `https://p${i}${n}.test` })).id);
+    }
+    await db.pool.query('UPDATE referral_profiles SET archived_at = NOW()');
+    // Hold the run history so every deletion queues up behind it, then let go.
+    const conn = await db.pool.connect();
+    let statuses;
+    try {
+      await conn.query('BEGIN');
+      await conn.query('SELECT 1 FROM referral_discovery_runs FOR UPDATE');
+      const all = ids.map((id) => owner.delete(`${API}/profiles/${id}`).then((r) => r.status));
+      await new Promise((r) => { setTimeout(r, 400); });
+      await conn.query('COMMIT');
+      statuses = await Promise.all(all);
+    } finally { await conn.query('ROLLBACK').catch(() => {}); conn.release(); }
+    expect(new Set(statuses)).toEqual(new Set([200]));
+  });
+
   test('one run at a time, and a crash is recorded as failed', async () => {
     let fail; jest.spyOn(discovery, 'runDiscovery').mockReturnValue(new Promise((_, rej) => { fail = rej; }));
     const rs = await Promise.all([1, 2].map(() => owner.post(`${API}/discovery/runs`).send(brief)));

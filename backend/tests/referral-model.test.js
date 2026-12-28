@@ -141,13 +141,14 @@ test('looking again tomorrow at an unchanged page is not new content', () => {
 describe('waitlist referrers who are probably family stay on the waitlist', () => {
   const run = (o) => m.referrersFromWaitlist([{ contact_name: 'Tom Jones', referrer_name: 'Pat Brown', ...o }]);
   test.each(['Mother', 'N/A', 'n.a.', 'Self / family', 'Self-referred', 'none', 'Parent of Tom Jones', 'Tom\u2019s mum', 'Jones family', 'Pat Brown', '-', 'Mother in law', 'Family friend', 'Private', 'Family member', 'Primary carer', 'Legal guardian',
-    'Support person', 'Stay at home mum', 'Stepmother', 'Retired', 'Mary Brown', 'Mental health carer'])(
+    'Support person', 'Stay at home mum', 'Stepmother', 'Retired', 'Mary Brown', 'Mental health carer',
+    'Mum (school teacher)', 'Mother - works at Example Hospital', 'Retired school teacher', 'Church friend', 'Friend from school', 'Jones Family Trust', 'No company', 'No organisation', 'No service provider', 'Agency managed', 'Plan managed'])(
     'company "%s" is not an organisation', (referrer_company) => {
       const r = run({ referrer_company });
       expect(r.proposals).toEqual([]);
       expect(r.left.noOrganisation).toBe(1);
     });
-  test.each(['Example Coordination', 'Fictional Family Support Services', 'Carers Example Association', 'St Example Hospital', 'Fictional Care Pty Ltd'])('company "%s" is', (referrer_company) => {
+  test.each(['Example Coordination', 'Fictional Family Support Services', 'Carers Example Association', 'St Example Hospital', 'Fictional Care Pty Ltd', 'Example Support', 'Example Health', 'Example Allied Health', 'Example Care', 'Example Disability', 'Example Physio', 'Example Plan Managers', 'Support Coordinator', 'Local Area Coordinator', 'Example Disability Support', 'No Limits Support Services'])('company "%s" is', (referrer_company) => {
     expect(run({ referrer_company }).proposals).toHaveLength(1);
   });
   test.each([['Jones, Tom', 'Mary Jones'], ['Tom Jones', 'Jones, Mary'], ['Tom Smith-Jones', 'Mary Smith'], ['Tom Mu\u00f1oz', 'Mary Munoz'], ['JONES Tom', 'Mary Jones']])(
@@ -169,8 +170,15 @@ describe('waitlist referrers who are probably family stay on the waitlist', () =
     expect(run({ referrer_company: 'Zzyzx', referrer_email: 'pat@gmail.com' }).proposals).toEqual([]);
     expect(run({ referrer_company: 'Mother', referrer_email: 'pat@zzyzx.test' }).proposals).toEqual([]);
   });
-  test.each(['Mum', 'Pat (mother)', 'Pat Brown - carer'])('a referrer written as "%s" is family', (referrer_name) => {
+  test.each(['Mum', 'Pat (mother)', 'Pat Brown - carer', 'Client', 'Participant', 'The family', 'Pat (friend)', 'Son'])('a referrer written as "%s" is family', (referrer_name) => {
     expect(run({ referrer_name, referrer_company: 'Example Services' }).proposals).toEqual([]);
+  });
+  test.each(['Son Tran', 'Nan Black'])('"%s" is somebody’s name', (referrer_name) => {
+    expect(run({ referrer_name, referrer_company: 'Example Services' }).proposals).toHaveLength(1);
+  });
+  test('a family word in a company needs its own matching email', () => {
+    expect(run({ referrer_company: 'Guardian Care', referrer_email: 'pat@guardiancare.test' }).proposals).toHaveLength(1);
+    expect(run({ referrer_company: 'Guardian Care', referrer_email: 'pat@other.test' }).proposals).toEqual([]);
   });
   test('one name is not enough to check a client against', () => {
     expect(run({ contact_name: 'Tom', referrer_name: 'Mary Jones', referrer_company: 'Example Services' }).left.clientUnknown).toBe(1);

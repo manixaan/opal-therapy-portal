@@ -31,6 +31,8 @@ decides; nothing is merged automatically. Each accepted source is kept with its
 date, link and evidence. Nothing is written back to a source.
 
 Listing two pages of one website reads them as two branches.
+A website is known by the address it leads to, so an old address that redirects
+is the same website. Listing a new page of a rejected website raises that page.
 
 Rows from a list are "already seen" only when identical, so two people at one
 mailbox both reach Review. A website or Splose contact that has changed replaces
@@ -41,7 +43,8 @@ Attaching a source to a profile does not mark its other details as verified.
 
 Rejecting a candidate erases its details. An owner can permanently delete an
 archived contact, which also clears its sources and the candidates it came from.
-Both also remove that website from the discovery run history.
+Both also remove that website, and any typed address that led to it, from the
+discovery run history.
 What remains is the decision, an internal id and one-way fingerprints (for a
 website or Splose contact, its address or Splose id) so it is not raised again.
 Accepted sources are kept until then. Database backups follow their own schedule.

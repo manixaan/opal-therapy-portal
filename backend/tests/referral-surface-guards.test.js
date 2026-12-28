@@ -43,6 +43,11 @@ describe('the screen says what it knows', () => {
   });
 });
 
+test('an entry that has gone, or was decided elsewhere, leaves the screen too', () => {
+  for (const e of ['changed', 'not_found', 'already_decided']) expect(R.isStale({ data: { error: e } })).toBe(true);
+  expect(R.isStale({ data: { error: 'invalid' } })).toBe(false);
+  expect(R.isStale({})).toBe(false);
+});
 test('a decision refused as out of date reloads the queue on every path', () => {
   expect(JS.match(/await reloadIfChanged\(/g)).toHaveLength(3);
   expect(R.queueNotice(300, 412)).toBe('Showing the newest 300 of 412. The rest appear as you decide these.');
