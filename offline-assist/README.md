@@ -54,7 +54,7 @@ secure website from calling a program on the same Mac.
 | Portal can't confirm the off switch | It gives no answer, so the Mac's earlier permission is neither renewed nor removed |
 | Page is closed mid-answer | The AI stops |
 | Mac hasn't been online for 7 days | Pauses until it connects, so the off switch can't be avoided forever |
-| Mac is low on memory | Doesn't start. If memory runs short partway, it stops and frees the memory |
+| Mac is low on memory | Doesn't start. If memory becomes critical partway, or a warning lasts about 10 seconds, it stops and frees the memory. A brief warning while the model loads is allowed |
 | Setup breaks (Ollama closed, model missing or changed) | A daily reminder **while still online**, so it's fixed before the next outage |
 | Helper crashes | macOS restarts it. The log keeps the kind of error, never the text |
 | Setup check fails during an outage | Tried again every minute |

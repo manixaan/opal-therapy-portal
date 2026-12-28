@@ -234,6 +234,22 @@ test('memory becomes tight mid-answer: stopped, unloaded, usable again later', (
   assert.equal((await ask(REPHRASE)).status, 200);
 }));
 
+test('a memory warning that passes does not stop an answer; one that lasts does', () => rig(async ({ t, mock, tick, ask }) => {
+  await tick('up'); await tick('down');
+  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+  mock.state.fault = 'stall';
+  let ended = false;
+  const pending = ask(REPHRASE).then((r) => { ended = true; return r; });
+  await wait(100);
+  t.memory = { pressure: 2, freePercent: 30 };
+  await wait(45); // two or three readings, at one every 20 ms
+  t.memory = { pressure: 1, freePercent: 35 };
+  await wait(200);
+  assert.equal(ended, false);
+  t.memory = { pressure: 2, freePercent: 30 };
+  assert.equal((await pending).body.reason, 'memory_busy');
+}));
+
 test('Stop works, and a connection that returns mid-answer does not cut it off', () => rig(async ({ mock, tick, ask, call, base }) => {
   await tick('up'); await tick('down');
   mock.state.fault = 'stall';

@@ -22,6 +22,10 @@ a price or a source. If you are not sure, say so. Do not diagnose or decide on t
 const LIMITS = { ask: 4000, rephrase: 4000, case_note: 8000 };
 // One size for all three. Changing it between requests makes Ollama reload the model.
 const NUM_CTX = 8192;
+// Loading 6 GB makes macOS tidy other apps' memory, which can raise a warning for
+// a moment (seen on a 16 GB Air, 28 December 2026). Give way if it lasts this many
+// readings in a row. Critical, or unreadable, stops at once.
+const WARNINGS_ALLOWED = 5;
 const KEEP_ALIVE = '2m'; // then macOS gets the memory back
 
 class Assistant {
@@ -59,8 +63,12 @@ class Assistant {
       const tight = memoryProblem(await this.readMemory(), { loading });
       if (tight) throw new BenchError(tight);
 
+      let warnings = 0;
       watch = setInterval(async () => {
-        if (memoryProblem(await this.readMemory(), { loading: false })) controller.abort('memory_busy');
+        const memory = await this.readMemory();
+        if (!memoryProblem(memory, { loading: false })) { warnings = 0; return; }
+        warnings += 1;
+        if (memory.pressure !== 2 || warnings > WARNINGS_ALLOWED) controller.abort('memory_busy');
       }, this.watchMs);
 
       const w = WORKFLOWS[task];
