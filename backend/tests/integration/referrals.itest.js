@@ -623,7 +623,8 @@ describe('restricted, from Splose', () => {
     const before = (await db.pool.query('SELECT * FROM referral_profiles ORDER BY id')).rows;
     const res = await owner.get(`${API}/restricted/signals`);
     expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.body.profiles.map((p) => [p.name, p.openCase, p.reviewPrompt])).toEqual([['Sam Sample', false, false], ['Sample Plans', true, true]]);
+    // Name order follows the database's collation (Linux ignores the space), so compare in a fixed order.
+    expect(res.body.profiles.map((p) => [p.name, p.openCase, p.reviewPrompt]).sort((a, b) => (a[0] < b[0] ? -1 : 1))).toEqual([['Sam Sample', false, false], ['Sample Plans', true, true]]);
     expect(JSON.stringify(res.body)).not.toMatch(/Client|patient/);
     expect((await db.pool.query('SELECT * FROM referral_profiles ORDER BY id')).rows).toEqual(before);
     const logs = await db.pool.query("SELECT metadata::text FROM audit_logs WHERE action LIKE 'REFERRAL%'");
