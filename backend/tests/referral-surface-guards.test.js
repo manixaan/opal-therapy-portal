@@ -43,6 +43,12 @@ describe('the screen says what it knows', () => {
   });
 });
 
+test('a decision refused as out of date reloads the queue on every path', () => {
+  expect(JS.match(/await reloadIfChanged\(/g)).toHaveLength(3);
+  expect(R.queueNotice(300, 412)).toBe('Showing the newest 300 of 412. The rest appear as you decide these.');
+  expect(R.queueNotice(5, 5)).toBe('');
+});
+
 describe('private data stays put', () => {
   test('nothing is kept in browser storage', () => {
     expect(JS).not.toMatch(/localStorage|sessionStorage|indexedDB|SploseSync/);

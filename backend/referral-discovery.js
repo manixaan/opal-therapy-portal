@@ -209,26 +209,37 @@ const NEG_VERB = new RegExp(`\\b(?:(?:do|does) not|don['’]t|doesn['’]t|no lo
 const NEG_NOUN = new RegExp(`\\b(?:no|without(?: an?)?) (?:in-?\\s?house |internal |on-?\\s?site )${OT}`, 'i');
 const NEG_AFTER = new RegExp(`${OT}[^.;:!?]{0,30}\\b(?:is|are) not (?:currently )?(?:offered|provided|available|something we)`, 'i');
 /**
- * The patterns above only notice a negative. These say the negative is about OT
- * ITSELF: the verb's object is OT (alone or in a list of therapies) and the
- * thought ends there. "No OT vacancies", "no capacity for OT clients", "no home
- * visits for OT", "no OT reports" and "no OT in Broome" all go further, and are
- * left for a person to read.
+ * The patterns above only notice a negative. These read the WHOLE sentence, from
+ * its subject to its end, and accept only "we do not provide OT": this
+ * organisation, OT itself (alone or in a list of therapies), and nothing after
+ * it that narrows it to a place, a group, a time or a kind of work. Anything
+ * else is left for a person to read, because a wrong "no in-house OT" sends the
+ * practice to pitch an organisation that has its own.
  */
 const SERVICE = '(?: (?:services?|supports?))?';
 const ALLIED = '(?:physio(?:therapy|therapists?)?|speech (?:therapy|pathology)|psycholog(?:y|ists?)|allied health|nursing|counselling|behaviou?r support|podiatry|dietetics|exercise physiology)';
-const QUALIFIER = '(?:(?:any|an?|our own|in-?\\s?house|internal|direct|on-?\\s?site|qualified|dedicated) ){0,3}';
+const QUALIFIER = '(?:(?:any|an?|our own|in-?\\s?house|internal|qualified|dedicated) ){0,3}';
 const JOIN = '(?:,? (?:and|or|nor) |, )';
-const ENDS = "(?=\\s*(?:$|[.,;:!?)–—]|(?:in-?\\s?house|ourselves|directly|internally|on-?\\s?site|on (?:our )?(?:staff|team)|in our (?:own )?team|at (?:this|the) (?:time|stage|moment)|at present|currently(?=\\s*(?:$|[.,;]))|but|so|because|though|however)(?:$|[^a-z])))";
-const OT_ONLY = `${QUALIFIER}(?:${ALLIED}${SERVICE}${JOIN}){0,4}${QUALIFIER}${OT}${SERVICE}(?:${JOIN}${QUALIFIER}${ALLIED}${SERVICE}){0,4}${ENDS}`;
-const NONE_VERB = new RegExp(`\\b(?:(?:do|does) not|don['’]t|doesn['’]t|no longer|cannot|can['’]t|(?:are|is) (?:not able|unable) to)\\s+(?:(?:currently|directly|yet) ){0,2}(?:offer|provide|deliver|employ|have|supply|include)\\s+${OT_ONLY}`, 'i');
-const NONE_NOUN = new RegExp(`\\b(?:no|without(?: an?)?) (?:in-?\\s?house |internal |on-?\\s?site )${OT}${SERVICE}${ENDS}`, 'i');
-const NONE_AFTER = new RegExp(`^(?:please note,? )?(?:our |in-?\\s?house )?${OT}${SERVICE} (?:is|are) not (?:currently )?(?:offered|provided|something we (?:offer|provide|do))${ENDS}`, 'i');
-/** "If your provider does not offer OT" is not about this organisation. */
-const NONE_OTHERS = /\b(?:if|unless|whether|when|where|many|some|most|few|other|others|your|they|their|who|which)\b/i;
+const OT_ONLY = `${QUALIFIER}(?:${ALLIED}${SERVICE}${JOIN}){0,4}${QUALIFIER}${OT}${SERVICE}(?:${JOIN}${QUALIFIER}${ALLIED}${SERVICE}){0,4}`;
+const LEAD = '^(?:(?:please note|unfortunately|currently|at this (?:time|stage)|at present|that|and|but|so)[,:]? ){0,3}';
+const WE = '(?:we|our (?:team|organisation|organization|practice|services?))';
+const SUBJECT = `(?:${WE}|(?<before>${WE}\\b[^.;:!?]{1,120}?),? (?:but|and)(?: we)?)(?: (?:also|currently|still))?`;
+const TAIL = '(?:,? (?:in-?\\s?house|ourselves|directly|internally|on (?:our )?(?:staff|team)|in our (?:own )?team|at (?:this|the) (?:time|stage|moment)|at present|currently|yet)){0,3}'
+  + '(?:[.!)]*$|,?(?: [–—-])? (?:so|but|because|as|and|however|though)\\b(?<after>[^?]*)$)';
+const NONE = [
+  `${LEAD}${SUBJECT} (?:(?:do|does) not|don['’]t|doesn['’]t|no longer|cannot|can['’]t|(?:are|is) (?:not able|unable) to) (?:(?:currently|directly|yet) ){0,2}(?:offer|provide|deliver|employ|have|supply|include) ${OT_ONLY}${TAIL}`,
+  `${LEAD}(?:(?:we|there) (?:currently )?(?:have|are|is) )?no (?:in-?\\s?house|internal) ${OT}${SERVICE}${TAIL}`,
+  `${LEAD}(?:our |in-?\\s?house )?${OT}${SERVICE} (?:is|are) not (?:currently )?(?:offered|provided|something we (?:offer|provide|do))${TAIL}`,
+].map((p) => new RegExp(p, 'i'));
+const SOMEONE_ELSE = /\b(?:if|unless|whether|when|where|many|some|most|few|others?|your|they|their|who|which|that)\b/i;
+/** What may follow "…, so": sending people elsewhere, and nothing about having it later or another way. */
+const SENDS_ELSEWHERE = /\b(?:refer|recommend|connect|link|introduce|partner|work with)\b/i;
+const NOT_QUITE_NONE = /\b(?:will|soon|except|until|unless|visit|come|coming|start|launch|our (?:own )?(?:occupational|ots?))\b/i;
 function saysNone(s) {
-  const m = NONE_VERB.exec(s) || NONE_NOUN.exec(s) || NONE_AFTER.exec(s);
-  return !!m && !NONE_OTHERS.test(s.slice(0, m.index));
+  const m = NONE.map((re) => re.exec(s)).find(Boolean);
+  if (!m) return false;
+  const { before, after } = m.groups || {};
+  return !SOMEONE_ELSE.test(before || '') && (!after || (SENDS_ELSEWHERE.test(after) && !NOT_QUITE_NONE.test(after)));
 }
 
 /** "No waitlist for OT" and "you don't need a referral for OT" are about access. */
@@ -241,13 +252,17 @@ const POS_BROKERED = /\b(connect|link|refer|find|engage|source|arrang|coordinat|
 /** "Our participants need occupational therapy" is not "our occupational therapists". */
 const POS_OTHER_SUBJECT = /\b(needs?|requir\w*|clients?|participants?|famil\w+|your|fund\w*|assess\w* by)\b/i;
 
+const NEGATED = /\b(?:no|not|never|without|cannot|unable|except|excluding)\b|n['’]t\b/i;
+/** Had it, wants it, or is not sure: none of these is having it. */
+const NOT_NOW = /\b(?:used to|formerly|previously|no longer|looking for|seeking|hiring|recruiting|hope to|plan(?:ning)? to|coming soon|if|whether)\b|\?/i;
+
 /** @returns {'none'|'offered'|'mention'|null} what one sentence says about OT */
 function otInSentence(s) {
   if (!OT_MENTION.test(s)) return null;
   const neg = NEG_VERB.exec(s) || NEG_NOUN.exec(s) || NEG_AFTER.exec(s);
   if (neg) return !NEG_OTHER_SUBJECT.test(neg[0]) && saysNone(s) ? 'none' : 'mention';
   const pos = POS_TEAM.exec(s) || POS_VERB.exec(s);
-  if (pos && !POS_BROKERED.test(s) && !POS_OTHER_SUBJECT.test(pos[0])) return 'offered';
+  if (pos && !POS_BROKERED.test(s) && !POS_OTHER_SUBJECT.test(pos[0]) && !NEGATED.test(s.slice(0, pos.index + pos[0].length)) && !NOT_NOW.test(s)) return 'offered';
   return 'mention';
 }
 
@@ -287,8 +302,8 @@ const REGION_PHRASES = {
 };
 /** "12 Broome Street" is in Highgate; "Derby Road" is in Shenton Park. */
 const TOWN = '(?:kununurra|halls creek|derby|broome|fitzroy crossing)';
-const TOWN_STREET = new RegExp(`\\b${TOWN}\\s+(?:street|road|rd|avenue|ave|highway|hwy|crescent|cres|terrace|tce|parade|pde|boulevard|blvd|lane|drive)\\b`
-  + `|\\d[a-z]?\\s+${TOWN}\\s+(?:st|dr|way|place|pl|court|ct|close|cl|loop|ln)\\b|\\b${TOWN}\\s+st(?=\\s*(?:[,.]|$))`, 'gi');
+const TOWN_STREET = new RegExp(`\\b${TOWN}\\s+(?:st|street|road|rd|avenue|ave|highway|hwy|crescent|cres|terrace|tce|parade|pde|boulevard|blvd|lane|drive|mews|grove|court|close|loop|circuit|esplanade|promenade)\\b`
+  + `|\\d[a-z]?\\s+${TOWN}\\s+(?:dr|way|place|pl|ct|cl|ln|gr|cct|square|sq|rise|view|gardens|walk|link|bend|turn|retreat)\\b`, 'gi');
 const namesRegion = (key, s) => REGION_PHRASES[key].test(s.replace(TOWN_STREET, ' '));
 
 const WA_CONTEXT = /\bWA\b|western australia|\bperth\b|kimberley/i;
@@ -457,18 +472,17 @@ ot_status: "reported_none" only when a sentence says they have no in-house occup
 const squash = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /**
- * An OT claim the rules could not read for themselves. It needs a sentence, not
- * a heading; a negative the rules set aside as being about something else is
- * not the model's to reinstate.
+ * An OT claim the rules could not read for themselves. It is judged on the whole
+ * sentence the quote came from, never on the fragment the model chose.
  */
-const HANDED_ON = new RegExp(`\\b(?:leave|hand over)\\b[^.;:!?]{0,20}${OT}[^.;:!?]{0,20}\\bto (?:other|external|another|separate)`
-  + `|${OT}${SERVICE} (?:is|are|falls?|sits?) (?:outside|beyond|not (?:part|one) of)\\b`, 'i');
-function aiOtSupported(value, quote) {
-  const ruled = otInSentence(quote);
-  if (value === 'reported_none') return ruled === 'none' || HANDED_ON.test(quote);
+const HANDED_ON = new RegExp(`${LEAD}we (?:leave|hand over) ${OT}[^.;:!?]{0,20} to (?:other|external|another|separate)\\b`
+  + `|${LEAD}${OT}${SERVICE} (?:is|are|falls?|sits?) (?:outside|beyond|not (?:part|one) of) (?:our|what we)\\b`, 'i');
+function aiOtSupported(value, sentence) {
+  const ruled = otInSentence(sentence);
+  if (value === 'reported_none') return ruled === 'none' || (HANDED_ON.test(sentence) && !NOT_NOW.test(sentence));
   if (ruled !== 'mention') return ruled === 'offered';
-  return /\b(?:we|our|us)\b/i.test(quote) && !/\b(?:no|not|never|without|cannot)\b|n['’]t\b/i.test(quote)
-    && !POS_BROKERED.test(quote) && !POS_OTHER_SUBJECT.test(quote) && !HANDED_ON.test(quote);
+  return /\b(?:we|our|us)\b/i.test(sentence) && !NEGATED.test(sentence) && !NOT_NOW.test(sentence)
+    && !POS_BROKERED.test(sentence) && !POS_OTHER_SUBJECT.test(sentence) && !HANDED_ON.test(sentence);
 }
 
 const FILLER = new Set(['and', 'the', 'for', 'with', 'who', 'are', 'their', 'our', 'people', 'clients', 'participants', 'including', 'support', 'supports', 'services']);
@@ -503,14 +517,20 @@ async function readWithAi({ pages, userId, organisationId }) {
 function applyAiFacts(candidate, facts, pages) {
   const c = { ...candidate, proposed: { ...candidate.proposed }, evidence: [...candidate.evidence], notes: [...candidate.notes] };
   let dropped = 0;
+  const inWa = pages.some((p) => WA_CONTEXT.test(p.text));
   for (const f of facts.slice(0, 12)) {
     const quote = squash(f?.quote);
-    const page = quote.length >= 8 ? pages.find((p) => squash(p.text).includes(quote)) : null;
+    let page = null;
+    let sentence = '';
+    for (const p of quote.length >= 8 ? pages : []) {
+      sentence = sentencesOf(p.text).find((s) => squash(s).includes(quote)) || '';
+      if (sentence) { page = p; break; }
+    }
     if (!page || !AI_FIELDS.includes(f.field) || typeof f.value !== 'string') { dropped += 1; continue; }
-    const cite = { field: f.field, quote: f.quote.slice(0, 500), url: page.url, method: 'ai' };
+    const cite = { field: f.field, quote: sentence.slice(0, 500), url: page.url, method: 'ai' };
 
     if (f.field === 'coverage_regions') {
-      if (!model.REGION_KEYS.includes(f.value) || !namesRegion(f.value, f.quote)) { dropped += 1; continue; }
+      if (!model.REGION_KEYS.includes(f.value) || !namesRegion(f.value, sentence) || NOT_COVERED.test(sentence) || !inWa) { dropped += 1; continue; }
       const have = c.proposed.coverage_regions || [];
       if (!have.includes(f.value)) {
         c.proposed.coverage_regions = [...have, f.value];
@@ -518,14 +538,14 @@ function applyAiFacts(candidate, facts, pages) {
         c.notes = c.notes.filter((n) => !n.startsWith('No program region'));
       }
     } else if (f.field === 'ot_status') {
-      if (!['reported_none', 'offered'].includes(f.value) || !OT_MENTION.test(f.quote)) { dropped += 1; continue; }
-      if (!aiOtSupported(f.value, f.quote)) { dropped += 1; continue; }
+      if (!['reported_none', 'offered'].includes(f.value) || !OT_MENTION.test(sentence)) { dropped += 1; continue; }
+      if (!aiOtSupported(f.value, sentence)) { dropped += 1; continue; }
       if (c.proposed.ot_status === f.value) continue;
       c.evidence.push(cite);
       const rulesUndecided = candidate.proposed.ot_status === 'unknown' && !c.otDisputed
         && !candidate.notes.some((n) => n.startsWith('The site says different'));
       if (rulesUndecided && c.proposed.ot_status === 'unknown') {
-        Object.assign(c.proposed, { ot_status: f.value, ot_evidence: f.quote.slice(0, 2000), ot_source_url: page.url });
+        Object.assign(c.proposed, { ot_status: f.value, ot_evidence: sentence, ot_source_url: page.url });
         c.notes = c.notes.filter((n) => !/OT/.test(n));
         c.notes.push('The OT status was read by AI. Check the quote before accepting.');
       } else {
@@ -535,7 +555,7 @@ function applyAiFacts(candidate, facts, pages) {
         delete c.proposed.ot_source_url;
         c.notes.push('The sources disagree about in-house OT, so it is left as unknown.');
       }
-    } else if (f.field === 'branch' ? !quote.includes(squash(f.value)) || !squash(f.value) : !wordsInQuote(f.value, f.quote)) {
+    } else if (NEGATED.test(sentence) || (f.field === 'branch' ? !squash(f.value) || !squash(sentence).includes(squash(f.value)) : !wordsInQuote(f.value, sentence))) {
       dropped += 1;
     } else if (!c.proposed[f.field]) {
       const value = model.text(f.value, f.field === 'specialty' ? 300 : 200);
@@ -566,13 +586,14 @@ async function readSite(url, readPage) {
     if (u.origin !== origin || seen.has(key) || !USEFUL_PATH.test(u.pathname) || /\.(pdf|docx?|jpe?g|png|zip)$/i.test(u.pathname)) continue;
     seen.add(key); next.push(u.toString());
   }
+  let unread = 0;
   for (const u of next.slice(0, LIMITS.pagesPerSite - 1)) {
     try {
       const p = await readPage(u);
       if (new URL(p.url).origin === origin) pages.push({ ...parsePage(p.html), url: p.url, lastModified: p.lastModified });
-    } catch (_) { /* the home page already stands on its own */ }
+    } catch (_) { unread += 1; }
   }
-  return pages;
+  return { pages, unread };
 }
 
 /**
@@ -595,15 +616,21 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
   }
 
   const sites = new Map();
+  const hosts = new Set();
   // Google's terms: an address known only from Places is used to visit the
   // site and is not written down, so a skipped one is reported without it.
   const skip = (site, fromPlaces, reason) => report.skipped.push(fromPlaces ? { site: null, source: 'places', reason } : { site, reason });
   const addSite = (url, fromPlaces) => {
     const h = model.hostOf(url);
-    if (!h || sites.has(h)) return;
+    // Somebody who lists two pages of one website means two branches. A search
+    // result only says the website exists.
+    const path = fromPlaces ? '' : new URL(url).pathname.replace(/\/+$/, '');
+    const key = h + path;
+    if (!h || sites.has(key) || (fromPlaces && hosts.has(h))) return;
     if (notOwnSite(url)) { skip(h, fromPlaces, 'not_their_own_site'); return; }
     if (sites.size >= LIMITS.sites) { report.limitReached = true; return; }
-    sites.set(h, { url, fromPlaces });
+    hosts.add(h);
+    sites.set(key, { url, fromPlaces, page: path ? url : null });
   };
   brief.websites.forEach((url) => addSite(url, false));
 
@@ -640,10 +667,12 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
   report.ai = aiOn ? { status: 'ok', reason: null } : { status: 'unavailable', reason: caps.ai_reader.needs };
 
   const candidates = [];
-  for (const [host, { url, fromPlaces }] of sites) {
+  for (const [siteKey, { url, fromPlaces, page }] of sites) {
     try {
-      const pages = await readSite(url, readPage);
+      const { pages, unread } = await readSite(url, readPage);
       let candidate = buildCandidate({ pages, brief });
+      if (page) candidate.proposed.website = page;
+      if (unread) candidate.notes.push(`${unread} other ${unread === 1 ? 'page' : 'pages'} could not be read, so something may be missing.`);
       // Taken before the AI adds to it, and without what the brief was looking
       // for: neither is a change in what the website says.
       const { role_type: _, ...says } = candidate.proposed;
@@ -658,10 +687,10 @@ async function runDiscovery({ brief, userId, organisationId }, deps = {}) {
           report.ai = { status: 'failed', reason: `The AI gateway did not answer (${e.reason || 'provider_error'}). Fixed rules were used.` };
         }
       }
-      candidates.push({ ...candidate, contentHash });
+      candidates.push({ ...candidate, contentHash, siteKey, fromPlaces });
       report.sitesRead += 1;
     } catch (e) {
-      skip(host, fromPlaces, e.reason || 'could_not_read');
+      skip(model.hostOf(url), fromPlaces, e.reason || 'could_not_read');
     }
   }
   return { candidates, report };

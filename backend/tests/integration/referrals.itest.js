@@ -266,10 +266,10 @@ describe('review', () => {
   test('needs a person to say they checked, then keeps the source', async () => {
     const c = await queue();
     const url = `${API}/candidates/${c.id}/accept`;
-    expect((await owner.post(url).send({})).status).toBe(400);
-    const ok = await owner.post(url).send({ verified: true, fields: { coverage_regions: ['broome'] } });
+    expect((await owner.post(url).send({ contentHash: c.content_hash,})).status).toBe(400);
+    const ok = await owner.post(url).send({ contentHash: c.content_hash, verified: true, fields: { coverage_regions: ['broome'] } });
     expect(ok.status).toBe(200);
-    expect((await owner.post(url).send({ verified: true })).status).toBe(409);
+    expect((await owner.post(url).send({ contentHash: c.content_hash, verified: true })).status).toBe(409);
     const d = (await owner.get(`${API}/profiles/${ok.body.profileId}`)).body;
     expect(d.profile).toMatchObject({ coverage_regions: ['broome'], ot_status: 'unknown', views: ['prospect'] });
     expect(d.profile.last_verified_on).toBeTruthy();
@@ -281,8 +281,8 @@ describe('review', () => {
     const c = await queue({ specialty: 'Theirs' });
     expect(c.duplicates[0].id).toBe(p.id);
     const url = `${API}/candidates/${c.id}/accept`;
-    expect((await owner.post(url).send({ verified: true })).status).toBe(409);
-    expect((await owner.post(url).send({ verified: true, linkToProfileId: p.id, applyFields: ['business_phone'] })).status).toBe(200);
+    expect((await owner.post(url).send({ contentHash: c.content_hash, verified: true })).status).toBe(409);
+    expect((await owner.post(url).send({ contentHash: c.content_hash, verified: true, linkToProfileId: p.id, applyFields: ['business_phone'] })).status).toBe(200);
     const d = (await owner.get(`${API}/profiles/${p.id}`)).body;
     expect(d.profile).toMatchObject({ views: ['existing', 'prospect'], business_phone: '08 9000 1111', specialty: 'Mine' });
     expect(d.sources).toHaveLength(2);
@@ -291,14 +291,14 @@ describe('review', () => {
 
   test('something rejected is not raised again until its content changes', async () => {
     const c = await queue();
-    expect((await owner.post(`${API}/candidates/${c.id}/reject`).send({ note: 'No' })).status).toBe(200);
+    expect((await owner.post(`${API}/candidates/${c.id}/reject`).send({ contentHash: c.content_hash, note: 'No' })).status).toBe(200);
     expect(await queue()).toBeUndefined();
     expect(await queue({ specialty: 'Now something new' })).toBeTruthy();
   });
 
   test('two people accepting at once make one profile', async () => {
     const c = await queue();
-    const rs = await Promise.all([1, 2].map(() => owner.post(`${API}/candidates/${c.id}/accept`).send({ verified: true })));
+    const rs = await Promise.all([1, 2].map(() => owner.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true })));
     expect(rs.map((r) => r.status).sort()).toEqual([200, 409]);
     expect((await owner.get(`${API}/profiles`)).body.total).toBe(1);
   });
@@ -324,7 +324,7 @@ describe('nothing is dropped, and nothing private is kept', () => {
   test('a rejected person’s details are erased, and they are still not raised again', async () => {
     await list([people[0]]);
     const [c] = await pending();
-    expect((await owner.post(`${API}/candidates/${c.id}/reject`).send({ note: 'Ann is family' })).status).toBe(200);
+    expect((await owner.post(`${API}/candidates/${c.id}/reject`).send({ contentHash: c.content_hash, note: 'Ann is family' })).status).toBe(200);
     const row = (await db.pool.query('SELECT row_to_json(r)::text AS t FROM referral_candidates r')).rows[0].t;
     expect(row).not.toMatch(/Ann|First|intake|org\.test|family/i);
     expect((await pending('rejected'))[0].proposed).toEqual({});
@@ -333,7 +333,7 @@ describe('nothing is dropped, and nothing private is kept', () => {
   test('only the owner can delete a contact for good, only once archived, and no copy is left', async () => {
     await list([people[0]]);
     const [c] = await pending();
-    const { profileId } = (await owner.post(`${API}/candidates/${c.id}/accept`).send({ verified: true })).body;
+    const { profileId } = (await owner.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true })).body;
     const a = await agentFor('admin', ['referrals.view', 'referrals.manage']);
     const url = `${API}/profiles/${profileId}`;
     expect((await a.delete(url)).status).toBe(403);
@@ -352,16 +352,16 @@ describe('nothing is dropped, and nothing private is kept', () => {
     await list([{ organisation: 'Example Coordination', role: 'provider', website: 'https://old.test' }]);
     const [c] = await pending();
     const url = `${API}/candidates/${c.id}/accept`;
-    expect((await owner.post(url).send({ verified: true, linkToProfileId: p.id })).body.error).toBe('archived');
+    expect((await owner.post(url).send({ contentHash: c.content_hash, verified: true, linkToProfileId: p.id })).body.error).toBe('archived');
     expect(await pending()).toHaveLength(1);
     await owner.post(`${API}/profiles/${p.id}/restore`);
-    expect((await owner.post(url).send({ verified: true, linkToProfileId: p.id })).status).toBe(200);
+    expect((await owner.post(url).send({ contentHash: c.content_hash, verified: true, linkToProfileId: p.id })).status).toBe(200);
   });
   test('attaching a source does not claim the older details were checked again', async () => {
     const p = await create({ website: 'https://old.test', last_verified_on: '2024-01-01' });
     await list([{ organisation: 'Example Coordination', role: 'provider', website: 'https://old.test', phone: '08 9000 3333' }]);
     const [c] = await pending();
-    await owner.post(`${API}/candidates/${c.id}/accept`).send({ verified: true, linkToProfileId: p.id, applyFields: ['business_phone'] });
+    await owner.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true, linkToProfileId: p.id, applyFields: ['business_phone'] });
     expect((await owner.get(`${API}/profiles/${p.id}`)).body.profile).toMatchObject({ last_verified_on: '2024-01-01', business_phone: '08 9000 3333' });
   });
 });
@@ -403,6 +403,82 @@ describe('discovery', () => {
     expect(await run('New Name', 'b')).toMatchObject({ queued: 0, alreadySeen: 1 });
   });
 
+  const runWith = async (candidates) => {
+    jest.spyOn(discovery, 'runDiscovery').mockResolvedValue({ candidates, report: { sitesRead: candidates.length, skipped: [{ site: 'example.org', reason: 'x' }, { site: 'kept.org', reason: 'x' }] } });
+    await owner.post(`${API}/discovery/runs`).send(brief); await routes._lastRun;
+    return (await owner.get(`${API}/discovery/runs`)).body.runs[0];
+  };
+  const pendingNow = async () => (await owner.get(`${API}/candidates`)).body.candidates;
+
+  test('odd characters on one page neither fail the run nor lose the next find', async () => {
+    const odd = { ...found, evidence: [{ field: 'name', quote: 'a\u0000b\ud83d', url: 'https://example.org/' }], sourceUrl: `https://example.org/${'x'.repeat(1200)}` };
+    const next = { ...found, siteKey: 'next.org', proposed: { ...found.proposed, website: 'https://next.org', name: 'Next' } };
+    expect(await runWith([odd, next])).toMatchObject({ status: 'completed', report: { queued: 2 } });
+  });
+  test('one find that cannot be saved is reported and the rest carry on', async () => {
+    const bad = { ...found, sourceQuality: 'q'.repeat(99) };
+    const run = await runWith([bad, { ...found, siteKey: 'next.org' }]);
+    expect(run).toMatchObject({ status: 'completed', report: { queued: 1 } });
+    expect(run.report.skipped).toContainEqual({ site: 'example.org', reason: 'could_not_save' });
+  });
+  test('a refresh that overlaps a rejection does not bring the details back', async () => {
+    await runWith([found]);
+    const [c] = await pendingNow();
+    const conn = await db.pool.connect();
+    try {
+      await conn.query('BEGIN');
+      const { rows: [row] } = await conn.query('SELECT * FROM referral_candidates WHERE id = $1', [c.id]);
+      if (routes._lockKey) await routes._lockKey(conn, row.dedupe_key);
+      await conn.query("UPDATE referral_candidates SET state = 'rejected', decided_at = NOW(), proposed = '{}' WHERE id = $1", [c.id]);
+      const running = runWith([found]);
+      await new Promise((r) => { setTimeout(r, 400); });
+      await conn.query('COMMIT');
+      expect((await running).report).toMatchObject({ queued: 0, alreadySeen: 1 });
+    } finally { await conn.query('ROLLBACK').catch(() => {}); conn.release(); }
+    expect(await pendingNow()).toEqual([]);
+  });
+  test('accepting and rejecting wait for a refresh of the same find', async () => {
+    await runWith([found]);
+    const [c] = await pendingNow();
+    for (const act of ['reject', 'accept']) {
+      const conn = await db.pool.connect();
+      let settled = false;
+      try {
+        await conn.query('BEGIN');
+        await routes._lockKey(conn, 'web:example.org');
+        const p = owner.post(`${API}/candidates/${c.id}/${act}`).send({ verified: true, contentHash: 'stale' }).then((r) => { settled = true; return r; });
+        await new Promise((r) => { setTimeout(r, 300); });
+        expect([act, settled]).toEqual([act, false]);
+        await conn.query('COMMIT');
+        expect((await p).body.error).toBe('changed');
+      } finally { await conn.query('ROLLBACK').catch(() => {}); conn.release(); }
+    }
+  });
+  test('a decision must say which version it was made on', async () => {
+    await runWith([found]);
+    const [c] = await pendingNow();
+    for (const act of ['accept', 'reject']) expect((await owner.post(`${API}/candidates/${c.id}/${act}`).send({ verified: true })).status).toBe(409);
+  });
+  test('a site that goes back to what was already decided leaves nothing waiting', async () => {
+    const other = { ...found, contentHash: 'b'.repeat(64) };
+    const first = { ...found, contentHash: 'a'.repeat(64) };
+    await runWith([first]);
+    let [c] = await pendingNow();
+    await owner.post(`${API}/candidates/${c.id}/reject`).send({ contentHash: c.content_hash });
+    await runWith([other]);
+    expect(await pendingNow()).toHaveLength(1);
+    await runWith([first]);
+    expect(await pendingNow()).toEqual([]);
+  });
+  test('erasing a find also clears its address from the run history', async () => {
+    await runWith([found]);
+    const [c] = await pendingNow();
+    await owner.post(`${API}/candidates/${c.id}/reject`).send({ contentHash: c.content_hash });
+    const { rows } = await db.pool.query('SELECT brief::text || report::text AS t FROM referral_discovery_runs');
+    expect(rows[0].t).not.toContain('example.org');
+    expect(rows[0].t).toContain('kept.org');
+  });
+
   test('one run at a time, and a crash is recorded as failed', async () => {
     let fail; jest.spyOn(discovery, 'runDiscovery').mockReturnValue(new Promise((_, rej) => { fail = rej; }));
     const rs = await Promise.all([1, 2].map(() => owner.post(`${API}/discovery/runs`).send(brief)));
@@ -441,7 +517,7 @@ describe('referrers on the portal waitlist', () => {
     await entry({ name: 'Else Where', company: 'Other Practice' }, (await seedOrganisation('Elsewhere')).id);
     const before = (await db.pool.query('SELECT * FROM waitlist_entries ORDER BY id')).rows;
     expect((await owner.post(url)).body).toEqual({ rows: 8, queued: 2, alreadySeen: 0,
-      left: { noReferrer: 1, noOrganisation: 1, sameAsClient: 2, sameSurname: 1, clientUnknown: 0, unusable: 0 } });
+      left: { noReferrer: 1, noOrganisation: 1, sameAsClient: 2, sameSurname: 1, family: 0, clientUnknown: 0, unusable: 0 } });
     expect((await owner.post(url)).body).toMatchObject({ queued: 0, alreadySeen: 2 });
     const c = (await owner.get(`${API}/candidates`)).body.candidates;
     expect(c.map((x) => x.proposed.name).sort()).toEqual(['Example Hospital', 'Sam Sample']);
@@ -460,8 +536,8 @@ describe('referrers on the portal waitlist', () => {
     expect((await admin.post(url)).body.queued).toBe(1);
     const [c] = (await admin.get(`${API}/candidates`)).body.candidates;
     expect((await therapist.get(`${API}/candidates`)).status).toBe(403);
-    expect((await therapist.post(`${API}/candidates/${c.id}/accept`).send({ verified: true })).status).toBe(403);
-    const ok = await admin.post(`${API}/candidates/${c.id}/accept`).send({ verified: true, fields: { role_type: 'support_coordinator' } });
+    expect((await therapist.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true })).status).toBe(403);
+    const ok = await admin.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true, fields: { role_type: 'support_coordinator' } });
     expect((await owner.get(`${API}/profiles?view=waitlist`)).body.profiles[0]).toMatchObject({ id: ok.body.profileId, role_type: 'support_coordinator' });
   });
 });
@@ -474,14 +550,14 @@ describe('restricted, from Splose', () => {
     expect((await a.get(`${API}/candidates`)).body.candidates).toEqual([]);
     expect((await a.get(`${API}/meta`)).body.pendingCandidates).toBe(0);
     const [c] = (await owner.get(`${API}/candidates`)).body.candidates;
-    expect((await a.post(`${API}/candidates/${c.id}/accept`).send({ verified: true })).status).toBe(404);
+    expect((await a.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true })).status).toBe(404);
     const { rows } = await db.pool.query('SELECT proposed::text, evidence::text FROM referral_candidates');
     expect(JSON.stringify(rows)).not.toMatch(/Secret|A Parent/);
   });
 
   async function accepted() {
     await owner.post(`${API}/restricted/splose-contacts`);
-    for (const c of (await owner.get(`${API}/candidates`)).body.candidates) await owner.post(`${API}/candidates/${c.id}/accept`).send({ verified: true });
+    for (const c of (await owner.get(`${API}/candidates`)).body.candidates) await owner.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true });
   }
 
   test('a review prompt is a yes or no: no client, no count, nothing stored', async () => {

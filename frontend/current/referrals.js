@@ -118,7 +118,11 @@
     return (s.status === 'partial' ? 'Part of the search did not complete: ' : 'No search was completed: ') + (s.reason || '');
   }
 
-  var api_ = { zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
+  function queueNotice(shown, total) {
+    return total > shown ? 'Showing the newest ' + shown + ' of ' + total + '. The rest appear as you decide these.' : '';
+  }
+
+  var api_ = { queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api_;
   if (typeof document === 'undefined') return;
 
@@ -200,12 +204,17 @@
 
   var LOADERS = {
     list: loadList,
-    review: async function () { S.candidates = (await api('/candidates')).candidates; },
+    review: async function () { var r = await api('/candidates'); S.candidates = r.candidates; S.candidateTotal = r.total; },
     discover: loadRuns,
     import: async function () {},
     restricted: async function () {},
     access: async function () { S.access = await api('/permissions'); },
   };
+
+  /** The next look must be at the new details, not the ones just refused. */
+  async function reloadIfChanged(e) {
+    if (e.data && e.data.error === 'changed') await load('review', LOADERS.review);
+  }
 
   async function refreshMeta() { S.meta = await api('/meta'); }
 
@@ -453,6 +462,7 @@
         return;
       }
       dialogError(e.message);
+      await reloadIfChanged(e);
       var bad = e.data && e.data.errors && e.data.errors[0] && form.querySelector('[name="' + e.data.errors[0].field + '"]');
       if (bad) bad.focus();
       return;
@@ -473,7 +483,8 @@
   function reviewHtml() {
     if (!S.candidates) return '<div class="rf-empty">Loading…</div>';
     if (!S.candidates.length) return '<div class="rf-empty">Nothing is waiting for review.</div>';
-    return '<p class="rf-hint">Nothing here is in the program until you accept it. Rejecting removes the details.</p>' + S.candidates.map(function (c) {
+    return '<p class="rf-hint">Nothing here is in the program until you accept it. Rejecting removes the details.</p>'
+      + (queueNotice(S.candidates.length, S.candidateTotal) ? '<p class="rf-warn" role="status">' + esc(queueNotice(S.candidates.length, S.candidateTotal)) + '</p>' : '') + S.candidates.map(function (c) {
       var p = c.proposed;
       return '<article class="rf-card"><h3>' + esc(p.name) + '</h3><p class="rf-chips">' + (c.origin === 'splose' ? '<span class="rf-chip">Restricted: Splose</span>' : c.origin === 'waitlist' ? '<span class="rf-chip">From the waitlist</span>' : '')
         + '<span class="rf-chip">' + esc(S.meta.roleTypes[p.role_type] || 'Role not known') + '</span>' + otChip(p.ot_status || 'unknown') + '</p>'
@@ -540,7 +551,7 @@
   }
 
   var WHY = { robots_disallowed: 'the site asks not to be read automatically', not_a_public_address: 'not a public website', address_not_found: 'address not found', timed_out: 'took too long',
-    not_their_own_site: 'a directory or social site', page_too_large: 'page too large', not_a_web_page: 'not a web page', connection_failed: 'could not connect', too_many_redirects: 'too many redirects' };
+    could_not_save: 'read, but could not be saved', not_their_own_site: 'a directory or social site', page_too_large: 'page too large', not_a_web_page: 'not a web page', connection_failed: 'could not connect', too_many_redirects: 'too many redirects' };
   function runHtml(r) {
     var x = r.report || {}, lines = [];
     if (r.status === 'completed') {
@@ -560,7 +571,7 @@
   function waitlistHtml() {
     var r = S.waitlistResult;
     var why = { noReferrer: 'no referrer recorded', noOrganisation: 'no organisation, so may be family', sameAsClient: 'referrer and client are the same person',
-      sameSurname: 'referrer and client share a surname', clientUnknown: 'no client name to check against, so may be family', unusable: 'details could not be used' };
+      sameSurname: 'referrer and client share a surname', family: 'referrer is described as family or a carer', clientUnknown: 'no full client name to check against, so may be family', unusable: 'details could not be used' };
     return '<div class="rf-card"><h3>Referrers on the waitlist</h3><p>Send the people and organisations named as referrers on the Waitlist to Review. Clients stay on the Waitlist, and nothing there changes.</p>'
       + '<div class="rf-err" role="alert" id="rf-wl-err"></div>' + btn('waitlist-read', 'Read the waitlist')
       + (r ? '<p role="status"><b>' + r.queued + ' sent to Review.</b> ' + (r.alreadySeen ? r.alreadySeen + ' already seen. ' : '')
@@ -665,7 +676,7 @@
       var c = S.candidates.find(function (x) { return x.id === v; });
       try { await api('/candidates/' + v + '/reject', { method: 'POST', body: { contentHash: c && c.content_hash } }); await afterChange(); say('Rejected'); } catch (e) {
         toast('Could not reject', e.message, 'warn');
-        if (e.data && e.data.error === 'changed') await load('review', LOADERS.review);
+        await reloadIfChanged(e);
       }
     },
     'zones-on': async function () { try { S.zones = await api('/restricted/zones'); renderBody(); } catch (e) { toast('Could not show zones', e.message, 'warn'); } },
@@ -742,7 +753,7 @@
         try {
           await api('/candidates/' + form.dataset.c + '/accept', { method: 'POST', body: { verified: !!fd.get('verified'), contentHash: form.dataset.h, linkToProfileId: form.dataset.p, applyFields: fd.getAll('apply') } });
           closeDialog(); await afterChange();
-        } catch (x) { dialogError(x.message); }
+        } catch (x) { dialogError(x.message); await reloadIfChanged(x); }
       } else if (form.id === 'rf-brief') {
         saveBrief();
         try {

@@ -326,9 +326,9 @@ function priority(p, { regions = [], now = new Date() } = {}) {
  * branches a website, so only an identical row is "already seen", and anything
  * else reaches the reviewer. Holds no name or address.
  */
-function queueKey({ origin, proposed, sourceRef, contentHash: hash }) {
+function queueKey({ origin, proposed, sourceRef, siteKey, contentHash: hash }) {
   if (sourceRef) return `ref:${sourceRef}`.slice(0, 300);
-  if (origin === 'discovery') return `web:${hostOf(proposed.website)}`.slice(0, 300);
+  if (origin === 'discovery') return `web:${siteKey || hostOf(proposed.website)}`.slice(0, 300);
   return `row:${hash}`;
 }
 
@@ -397,17 +397,32 @@ function proposalFromRow(row, view) {
 
 const nameTokens = (v) => fold(v).replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter((w) => w.length > 1);
 
-/** Words that say who somebody is to the client, or that nothing was recorded. */
-const NOT_AN_ORGANISATION = new Set(('participant participants client clients patient self myself himself herself family families parent parents mother father '
-  + 'mum mom dad carer carers caregiver guardian guardians nominee sibling brother sister son daughter partner spouse husband wife child aunt uncle '
-  + 'aunty auntie cousin niece nephew nan nana grandma grandmother grandfather grandparent step foster friend neighbour relative in law of the to and or by for '
-  + 'his her their my own is na none nil no not applicable unknown tbc tba referred referral referrer private individual home personal').split(' '));
+/** Words for who somebody is to the client. Any one of them in a name is enough. */
+const KIN = new Set(('mum mom mummy mother dad daddy father parent parents son daughter brother sister sibling siblings spouse husband wife partner fiance fiancee '
+  + 'aunt aunty auntie uncle cousin niece nephew nan nana nanna grandma grandpa grandmother grandfather grandparent grandson granddaughter '
+  + 'stepmother stepmum stepfather stepdad stepson stepdaughter carer caregiver guardian nominee self myself himself herself retired').split(' '));
 
-/** "Mother", "N/A", "Tom's mum" and the person's own name are not organisations. */
-function namesOrganisation(company, ...people) {
+/** Words organisations have in their names and people do not. */
+const ORG_WORDS = new Set(('pty ltd limited inc incorporated association foundation trust council department government agency authority institute society '
+  + 'alliance network group services service solutions supports coordination coordinators management consulting consultants consultancy hospital clinic clinics '
+  + 'centre center medical healthcare therapy therapies psychology physiotherapy practice practitioners school college university tafe church mission '
+  + 'provider providers company corporation enterprises partnership collective cooperative co-op org organisation organization shop connections pathways').split(' '));
+const FREE_MAIL = /^(?:gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|icloud|me|mac|bigpond|optusnet|iinet|westnet|tpg|aol|proton|protonmail)$/;
+
+/**
+ * Whether the company box names an organisation. It has to look like one: a
+ * list of everything a family might write there would never be finished, and
+ * proposing a relative costs more than leaving a coordinator for a person to add.
+ */
+function namesOrganisation(company, email, ...people) {
+  const words = nameTokens(company);
+  if (words.some((w) => ORG_WORDS.has(w))) return !words.some((w) => w === 'self' || w === 'myself');
+  if (words.some((w) => KIN.has(w))) return false;
+  // Otherwise the referrer's own work address has to carry the same name.
+  const site = (email.split('@')[1] || '').split('.')[0];
   const known = new Set(people.flatMap(nameTokens));
-  if (/^\W*n\W*a\W*$/i.test(company)) return false;
-  return nameTokens(company).some((w) => !NOT_AN_ORGANISATION.has(w) && !known.has(w));
+  return site.length > 2 && !FREE_MAIL.test(site)
+    && words.some((w) => w.length > 2 && !known.has(w) && site.includes(w));
 }
 
 /** Last word, or the part before the comma: "Tom Jones", "Jones, Tom". */
@@ -440,7 +455,7 @@ const CLIENT_UNKNOWN = 'imported contact';
  */
 function referrersFromWaitlist(rows) {
   const proposals = new Map();
-  const left = { noReferrer: 0, noOrganisation: 0, sameAsClient: 0, sameSurname: 0, clientUnknown: 0, unusable: 0 };
+  const left = { noReferrer: 0, noOrganisation: 0, sameAsClient: 0, sameSurname: 0, family: 0, clientUnknown: 0, unusable: 0 };
   for (const r of rows) {
     const person = text(r.referrer_name, 200);
     const org = text(r.referrer_company, 200);
@@ -449,8 +464,10 @@ function referrersFromWaitlist(rows) {
     if (samePerson(person, r.contact_name) || (email && email === normEmail(r.contact_email))) {
       left.sameAsClient += 1; continue;
     }
-    if (!org || !namesOrganisation(org, person, r.contact_name)) { left.noOrganisation += 1; continue; }
-    if (person && (!nameTokens(r.contact_name).length || fold(r.contact_name) === CLIENT_UNKNOWN)) { left.clientUnknown += 1; continue; }
+    if (person && nameTokens(person).some((w) => KIN.has(w))) { left.family += 1; continue; }
+    if (!org || !namesOrganisation(org, email || '', person, r.contact_name)) { left.noOrganisation += 1; continue; }
+    // One name is not enough to tell a relative from a stranger.
+    if (person && (nameTokens(r.contact_name).length < 2 || fold(r.contact_name) === CLIENT_UNKNOWN)) { left.clientUnknown += 1; continue; }
     if (person && shareSurname(person, r.contact_name)) { left.sameSurname += 1; continue; }
     const { value, errors } = cleanProfile({
       kind: person ? 'person' : 'organisation', views: ['waitlist'], name: person || org,

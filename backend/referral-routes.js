@@ -86,6 +86,18 @@ async function inTransaction(fn) {
   } finally { client.release(); }
 }
 
+/** PostgreSQL refuses a NUL or half an emoji, and public pages contain both. */
+function storable(v) {
+  if (typeof v === 'string') return v.split('\0').join('').toWellFormed();
+  if (Array.isArray(v)) return v.map(storable);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, storable(x)]));
+  return v;
+}
+
+/** One find is refreshed or decided at a time; without this a refresh can put back what a rejection just erased. */
+const lockKey = (c, key) => c.query("SELECT pg_advisory_xact_lock(hashtext('referral_candidate'), hashtext($1))", [key]);
+router._lockKey = lockKey;
+
 const DATE_COLUMNS = ['ot_checked_on', 'next_action_due', 'last_verified_on', 'source_date'];
 /** DATE columns arrive as Date objects at UTC midnight; send calendar days. */
 function dates(row) {
@@ -324,13 +336,30 @@ for (const [verb, sql] of [['archive', 'CURRENT_TIMESTAMP'], ['restore', 'NULL']
 const ERASE = `proposed = '{}'::jsonb, evidence = '[]'::jsonb, source_label = 'Details removed', source_url = NULL,
   source_ref = NULL, source_date = NULL, decision_note = NULL`;
 
+/** The run history lists the websites that were typed in; forget these ones. */
+async function forgetSites(c, req, websites) {
+  const hosts = new Set(websites.map((w) => model.hostOf(w)).filter(Boolean));
+  if (!hosts.size) return;
+  const { rows } = await c.query(
+    'SELECT id, brief, report FROM referral_discovery_runs WHERE organisation_id IS NOT DISTINCT FROM $1 ORDER BY id FOR UPDATE', [orgOf(req)]);
+  for (const r of rows) {
+    const sites = (r.brief?.websites || []).filter((w) => !hosts.has(model.hostOf(w)));
+    const skipped = (r.report?.skipped || []).filter((s) => !hosts.has(s.site));
+    if (sites.length === (r.brief?.websites || []).length && skipped.length === (r.report?.skipped || []).length) continue;
+    await c.query('UPDATE referral_discovery_runs SET brief = $2, report = $3 WHERE id = $1',
+      [r.id, JSON.stringify({ ...r.brief, websites: sites }), r.report ? JSON.stringify({ ...r.report, skipped }) : null]);
+  }
+}
+
 /** For good, and every copy: the profile, its sources, and what it came from. */
 router.delete('/api/referrals/profiles/:id', ownerOnly, safe(async (req, res) => {
   const status = await inTransaction(async (c) => {
     const p = await loadProfile(c, req, req.params.id, 'FOR UPDATE');
     if (!p) return 404;
     if (!p.archived_at) return 409;
+    const { rows } = await c.query("SELECT proposed->>'website' AS w FROM referral_candidates WHERE accepted_profile_id = $1", [p.id]);
     await c.query(`UPDATE referral_candidates SET ${ERASE} WHERE accepted_profile_id = $1`, [p.id]);
+    await forgetSites(c, req, [p.website, ...rows.map((r) => r.w)]);
     await c.query('DELETE FROM referral_profiles WHERE id = $1', [p.id]);
     return 200;
   });
@@ -351,31 +380,41 @@ router.delete('/api/referrals/profiles/:id', ownerOnly, safe(async (req, res) =>
  * A newer read of a website or Splose contact replaces an unread older one.
  * @returns {'queued'|'updated'|'alreadySeen'}
  */
-async function queueCandidate(req, c) {
+async function queueCandidate(req, raw) {
+  const c = storable(raw);
   const hash = c.contentHash || model.contentHash(c.proposed, c.evidence);
   const key = model.queueKey({ ...c, contentHash: hash });
-  const { rows } = await pool.query(
-    `INSERT INTO referral_candidates
-       (organisation_id, run_id, origin, proposed, evidence, source_label, source_url, source_ref, source_date,
-        source_quality, collected_by, dedupe_key, content_hash)
-     SELECT $1::uuid,$2::uuid,$3::varchar,$4::jsonb,$5::jsonb,$6::varchar,$7::varchar,$8::varchar,$9::date,
-            $10::varchar,$11::uuid,$12::varchar,$13::varchar
-      WHERE $13::varchar IS DISTINCT FROM (
-        SELECT content_hash FROM referral_candidates
-         WHERE organisation_id IS NOT DISTINCT FROM $1::uuid AND origin = $3::varchar AND dedupe_key = $12::varchar AND state <> 'pending'
-         ORDER BY decided_at DESC LIMIT 1)
-     ON CONFLICT (COALESCE(organisation_id, '00000000-0000-0000-0000-000000000000'::uuid), origin, dedupe_key) WHERE state = 'pending'
-     DO UPDATE SET run_id = EXCLUDED.run_id, proposed = EXCLUDED.proposed, evidence = EXCLUDED.evidence,
-       source_label = EXCLUDED.source_label, source_url = EXCLUDED.source_url, source_date = EXCLUDED.source_date,
-       source_quality = EXCLUDED.source_quality, collected_by = EXCLUDED.collected_by, collected_at = CURRENT_TIMESTAMP,
-       content_hash = EXCLUDED.content_hash
-     WHERE referral_candidates.content_hash <> EXCLUDED.content_hash
-     RETURNING (xmax = 0) AS inserted`,
-    [orgOf(req), c.runId || null, c.origin, JSON.stringify({ ...c.proposed, notes: c.notes || [] }),
-      JSON.stringify(c.evidence || []), c.sourceLabel, c.sourceUrl || null, c.sourceRef || null, c.sourceDate || null,
-      c.sourceQuality, req.user.id, key, hash]);
-  if (!rows[0]) return 'alreadySeen';
-  return rows[0].inserted ? 'queued' : 'updated';
+  // A redirect address can be longer than the column; the website itself is not.
+  const sourceUrl = c.sourceUrl && c.sourceUrl.length > 1000 ? c.proposed.website : c.sourceUrl;
+  return inTransaction(async (client) => {
+    await lockKey(client, key);
+    const { rows } = await client.query(
+      `INSERT INTO referral_candidates
+         (organisation_id, run_id, origin, proposed, evidence, source_label, source_url, source_ref, source_date,
+          source_quality, collected_by, dedupe_key, content_hash)
+       SELECT $1::uuid,$2::uuid,$3::varchar,$4::jsonb,$5::jsonb,$6::varchar,$7::varchar,$8::varchar,$9::date,
+              $10::varchar,$11::uuid,$12::varchar,$13::varchar
+        WHERE $13::varchar IS DISTINCT FROM (
+          SELECT content_hash FROM referral_candidates
+           WHERE organisation_id IS NOT DISTINCT FROM $1::uuid AND origin = $3::varchar AND dedupe_key = $12::varchar AND state <> 'pending'
+           ORDER BY decided_at DESC LIMIT 1)
+       ON CONFLICT (COALESCE(organisation_id, '00000000-0000-0000-0000-000000000000'::uuid), origin, dedupe_key) WHERE state = 'pending'
+       DO UPDATE SET run_id = EXCLUDED.run_id, proposed = EXCLUDED.proposed, evidence = EXCLUDED.evidence,
+         source_label = EXCLUDED.source_label, source_url = EXCLUDED.source_url, source_date = EXCLUDED.source_date,
+         source_quality = EXCLUDED.source_quality, collected_by = EXCLUDED.collected_by, collected_at = CURRENT_TIMESTAMP,
+         content_hash = EXCLUDED.content_hash
+       WHERE referral_candidates.content_hash <> EXCLUDED.content_hash
+       RETURNING (xmax = 0) AS inserted`,
+      [orgOf(req), c.runId || null, c.origin, JSON.stringify({ ...c.proposed, notes: c.notes || [] }),
+        JSON.stringify(c.evidence || []), c.sourceLabel, sourceUrl || null, c.sourceRef || null, c.sourceDate || null,
+        c.sourceQuality, req.user.id, key, hash]);
+    if (rows[0]) return rows[0].inserted ? 'queued' : 'updated';
+    // Back to what was already decided: a different version still waiting is out of date.
+    await client.query(
+      `DELETE FROM referral_candidates WHERE organisation_id IS NOT DISTINCT FROM $1::uuid AND origin = $2 AND dedupe_key = $3
+          AND state = 'pending' AND content_hash <> $4`, [orgOf(req), c.origin, key, hash]);
+    return 'alreadySeen';
+  });
 }
 
 const visibleCandidates = 'organisation_id IS NOT DISTINCT FROM $1 AND origin <> ALL($2::text[])';
@@ -384,16 +423,19 @@ router.get('/api/referrals/candidates', manage, safe(async (req, res) => {
   const state = ['pending', 'accepted', 'rejected'].includes(req.query.state) ? req.query.state : 'pending';
   const { rows } = await pool.query(
     `SELECT id, run_id, origin, proposed, evidence, source_label, source_url, source_ref, source_date, source_quality,
-            content_hash, collected_at, state, decision_note, decided_at, accepted_profile_id
+            content_hash, collected_at, state, decision_note, decided_at, accepted_profile_id, COUNT(*) OVER()::int AS total
        FROM referral_candidates WHERE ${visibleCandidates} AND state = $3
       ORDER BY collected_at DESC LIMIT 300`, [orgOf(req), hiddenOrigins(req), state]);
   const profiles = await comparable(pool, req);
-  res.json({ candidates: rows.map(dates).map((c) => ({ ...c, duplicates: model.findDuplicates(c.proposed, profiles) })) });
+  res.json({ total: rows[0]?.total || 0, candidates: rows.map(({ total: _, ...r }) => dates(r)).map((c) => ({ ...c, duplicates: model.findDuplicates(c.proposed, profiles) })) });
 }));
 
 /** Lock one pending candidate the caller may see. */
 async function lockCandidate(c, req) {
   if (!isUuid(req.params.id)) return null;
+  const found = await c.query('SELECT dedupe_key FROM referral_candidates WHERE id = $1', [req.params.id]);
+  if (!found.rows[0]) return null;
+  await lockKey(c, found.rows[0].dedupe_key);
   const { rows } = await c.query(
     `SELECT * FROM referral_candidates WHERE ${visibleCandidates} AND id = $3 FOR UPDATE`,
     [orgOf(req), hiddenOrigins(req), req.params.id]);
@@ -401,8 +443,8 @@ async function lockCandidate(c, req) {
 }
 
 /** The reviewer sends back what they were shown; a newer read since is not it. */
-const CHANGED = { error: 'changed', message: 'This was read again and has changed since you opened it. Check the new details first.' };
-const changedSince = (cand, body) => body?.contentHash !== undefined && body.contentHash !== cand.content_hash;
+const CHANGED = { error: 'changed', message: 'This was read again and has changed since you opened it. Close this and check the new details first.' };
+const changedSince = (cand, body) => body?.contentHash !== cand.content_hash;
 
 /**
  * Accept, one of two ways:
@@ -477,6 +519,7 @@ router.post('/api/referrals/candidates/:id/reject', manage, safe(async (req, res
     if (!cand) return 404;
     if (cand.state !== 'pending') return 409;
     if (changedSince(cand, req.body)) return 'changed';
+    await forgetSites(c, req, [cand.proposed.website]);
     await c.query(
       `UPDATE referral_candidates SET state = 'rejected', decided_by = $2, decided_at = CURRENT_TIMESTAMP, ${ERASE}
         WHERE id = $1`, [cand.id, req.user.id]);
@@ -567,11 +610,17 @@ async function executeRun(req, runId, brief) {
     report.updated = 0;
     report.alreadySeen = 0;
     for (const c of candidates) {
-      report[await queueCandidate(req, { ...c, origin: 'discovery', runId })] += 1;
+      try {
+        report[await queueCandidate(req, { ...c, origin: 'discovery', runId })] += 1;
+      } catch (e) {
+        // One find that cannot be saved must not lose the ones after it.
+        log.error('referral find not saved', { error: e.message, runId });
+        report.skipped.push(c.fromPlaces ? { site: null, source: 'places', reason: 'could_not_save' } : { site: model.hostOf(c.proposed.website), reason: 'could_not_save' });
+      }
     }
     await pool.query(
       "UPDATE referral_discovery_runs SET status = 'completed', report = $2, finished_at = CURRENT_TIMESTAMP WHERE id = $1",
-      [runId, JSON.stringify(report)]);
+      [runId, JSON.stringify(storable(report))]);
   } catch (e) {
     log.error('referral discovery failed', { error: e.message, runId });
     await pool.query(

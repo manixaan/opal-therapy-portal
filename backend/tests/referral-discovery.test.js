@@ -90,6 +90,18 @@ describe('in-house OT', () => {
     ['We have no in-house OT vacancies.', 'mention'],
     ['If your provider does not offer occupational therapy, talk to us.', 'mention'],
     ['Many providers do not offer occupational therapy.', 'mention'],
+    ['Don\u2019t have an occupational therapist?', 'mention'],
+    ['Do not have an occupational therapist? Ours can help.', 'mention'],
+    ['We do not offer occupational therapy on site; our occupational therapists visit you at home.', 'mention'],
+    ['We do not have on-site occupational therapy, as our OTs come to you.', 'mention'],
+    ['Medicare does not provide occupational therapy.', 'mention'],
+    ['The plan management fee does not include occupational therapy.', 'mention'],
+    ['We do not provide occupational therapy directly to schools.', 'mention'],
+    ['We do not provide occupational therapy, speech therapy or physiotherapy in Broome.', 'mention'],
+    ['We do not provide occupational therapy, except in Perth.', 'mention'],
+    ['We do not provide occupational therapy, but we will from March.', 'mention'],
+    ['Without in-house occupational therapy, people wait longer.', 'mention'],
+    ['We do not think that we provide occupational therapy.', 'mention'],
     ['We do not provide occupational therapy or physiotherapy.', 'none'],
     ['We do not offer physiotherapy, speech therapy or occupational therapy services.', 'none'],
     ['We do not have an occupational therapist on staff.', 'none'],
@@ -127,14 +139,15 @@ describe('coverage', () => {
 describe('a street named after a town is not the town', () => {
   const at = (text) => d.namedRegions([{ url: 'u', text: `Western Australia\n${text}` }]);
   test.each(['Our office is located at 12 Broome Street, Highgate WA.', 'Visit us at 5 Derby Road, Shenton Park.', 'Our office is at 3 Broome St, Cottesloe.',
-    'Office: 9 Kununurra Way, Example.', 'Located on Derby Tce.'])('%s', (s) => {
+    'Office: 9 Kununurra Way, Example.', 'Located on Derby Tce.',
+    'We are based at Broome St Medical Centre, Cottesloe.', 'Our office is on the corner of Broome St and Eric St.', 'Located at Broome St Cottesloe.', 'Office: 12 Broome Mews, Joondalup.'])('%s', (s) => {
     expect(at(s)).toMatchObject({ office: [], coverage: [] });
   });
   test('the town itself still counts beside such a street', () => {
     expect(at('Our office is at 1 Derby Road, Broome.').office).toEqual(['broome']);
   });
   test('the AI reader is held to the same rule', () => {
-    const pg = [{ url: 'u', text: 'Our office is located at 12 Broome Street, Highgate.' }];
+    const pg = [{ url: 'u', text: 'Our office is located at 12 Broome Street, Highgate WA.' }];
     const r = d.applyAiFacts({ proposed: { ot_status: 'unknown' }, evidence: [], notes: [] }, [{ field: 'coverage_regions', value: 'broome', quote: pg[0].text }], pg);
     expect(r.proposed.coverage_regions).toBeUndefined();
   });
@@ -183,6 +196,17 @@ describe('a run', () => {
     expect(JSON.stringify(report)).not.toMatch(/fromplaces|facebook/);
     expect(report.skipped).toEqual(expect.arrayContaining([{ site: 'typed.org', reason: 'http_404' },
       { site: null, source: 'places', reason: 'http_404' }, { site: null, source: 'places', reason: 'not_their_own_site' }]));
+  });
+  test('two pages of one website that were both asked for are both read', async () => {
+    const site = { 'https://prov.test/broome': page('<p>WA. We support Broome.</p>'), 'https://prov.test/derby': page('<p>WA. We support Derby.</p>') };
+    const { candidates } = await d.runDiscovery({ brief: brief({ websites: Object.keys(site) }) }, { capabilities: caps(), readPage: reader(site) });
+    expect(candidates.map((c) => c.proposed.website)).toEqual(Object.keys(site));
+    expect(new Set(candidates.map((c) => c.siteKey)).size).toBe(2);
+  });
+  test('a page that could not be read is mentioned to the reviewer', async () => {
+    const site = { 'https://example.org': page('<p>We do not provide occupational therapy.</p><a href="/services">S</a>') };
+    const { candidates } = await d.runDiscovery({ brief: brief() }, { capabilities: caps(), readPage: reader(site) });
+    expect(candidates[0].notes.join(' ')).toMatch(/1 other page could not be read/);
   });
   test('what was looked for, and what the AI added, is not a change in the website', async () => {
     const both = { 'https://example.org': page('<p>We provide support coordination and plan management.</p><p>We focus on young adults.</p>') };
@@ -247,6 +271,27 @@ describe('an AI claim needs a quote that says it', () => {
     const r = read(fact);
     expect(r.proposed).toEqual({ ot_status: 'unknown' });
     expect(r.evidence).toEqual([]);
+  });
+  test.each([
+    ['We do not provide occupational therapy reports for legal matters.', 'reported_none', 'We do not provide occupational therapy'],
+    ['If other providers say we do not offer occupational therapy, they are wrong.', 'reported_none', 'we do not offer occupational therapy'],
+    ['We do not think that we provide occupational therapy.', 'offered', 'we provide occupational therapy'],
+    ['Occupational therapy is not part of this referral form.', 'reported_none', 'Occupational therapy is not part of this referral form.'],
+  ])('a fragment is judged by its whole sentence: %s', (sentence, value, quote) => {
+    const r = d.applyAiFacts({ proposed: { ot_status: 'unknown' }, evidence: [], notes: [] }, [{ field: 'ot_status', value, quote }], [{ url: 'u', text: sentence }]);
+    expect(r.proposed).toEqual({ ot_status: 'unknown' });
+  });
+  test('the whole sentence is what gets shown', () => {
+    const text = 'We leave OT to other practices.';
+    const r = d.applyAiFacts({ proposed: { ot_status: 'unknown' }, evidence: [], notes: [] }, [{ field: 'ot_status', value: 'reported_none', quote: 'leave OT to other practices' }], [{ url: 'u', text }]);
+    expect(r.proposed.ot_evidence).toBe(text);
+  });
+  test.each([
+    ['Perth WA\nWe no longer travel to Broome.', { field: 'coverage_regions', value: 'broome', quote: 'travel to Broome' }],
+    ['We serve Derby and Nottingham in England.', { field: 'coverage_regions', value: 'derby', quote: 'We serve Derby and Nottingham in England.' }],
+    ['We do not work with children.', { field: 'specialty', value: 'Children', quote: 'work with children' }],
+  ])('a negative or another country is not a fact: %s', (pageText, fact) => {
+    expect(d.applyAiFacts({ proposed: {}, evidence: [], notes: [] }, [fact], [{ url: 'u', text: pageText }]).proposed).toEqual({});
   });
   test('kept when the words are there', () => {
     expect(read({ field: 'specialty', value: 'Young adults', quote: 'We focus on young adults.' }).proposed.specialty).toBe('Young adults');
