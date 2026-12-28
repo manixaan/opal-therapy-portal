@@ -1174,7 +1174,7 @@ router.post('/api/invoicing/payers', safe(async (req, res) => {
 router.put('/api/invoicing/payers/:id', uuidParam('id'), safe(async (req, res) => {
   const { errors, values } = PD.validatePayer(req.body || {}, { partial: true });
   if (errors.length) return res.status(400).json({ error: errors.join('; ') });
-  const r = await Life.withTx(pool, async tx => {
+  const save = () => Life.withTx(pool, async tx => {
     await Life.holdRuns(tx, orgId(req));   // as a client save: a draft being made right now gets it too
     const out = await PD.updatePayer(tx, orgId(req), req.params.id, values, req.user.id);
     if (out.linkedUpdated) {
@@ -1185,6 +1185,11 @@ router.put('/api/invoicing/payers/:id', uuidParam('id'), safe(async (req, res) =
     }
     return out;
   });
+  let r;
+  for (let attempt = 1; ; attempt++) {
+    // Crossing an undo or a finalise of one of those drafts can deadlock: undone whole, so done again.
+    try { r = await save(); break; } catch (e) { if (!e || e.code !== '40P01' || attempt >= 3) throw e; }
+  }
   if (r.error === 'NOT_FOUND') return res.status(404).json({ error: 'Payer not found' });
   if (r.error === 'DUPLICATE') return res.status(409).json({ error: 'Another payer already has this name and type' });
   res.json({ payer: r.after, linkedProfilesUpdated: r.linkedUpdated });

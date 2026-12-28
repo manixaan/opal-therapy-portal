@@ -247,6 +247,7 @@ test('recording a day’s drives that meets another save head-on is done again, 
 
 // ── Second review (28 Dec 2026) ─────────────────────────────────────────────
 describe('second review', () => {
+  const PD = require('../../billing/payer-directory');
   const ready = async () => { await run(); const [old] = await invoices(); await q(`UPDATE invoices SET status = 'READY' WHERE id = $1`, [old.id]); return old; };
   const reissue = (invoiceId, pool) => Life.voidAndReissue({ pool, orgId: org.id, userId: user.id, invoiceId, reason: 'Synthetic' }).then(() => null, e => e);
 
@@ -274,6 +275,28 @@ describe('second review', () => {
     });
     test('and one being made at that moment', async () => {
       await link(); expect((await acrossTheCommit(edit)).status).toBe(200); expect((await invoices())[0].payer_email).toBe('new@pm.test');
+    });
+    test('archived, or saved as it was: a client’s own email and a recipient typed on the draft are left alone', async () => {
+      await link(); await q(`UPDATE billing_profiles SET payer_email = 'own@pm.test' WHERE client_id = 'k1'`); await run();
+      await q(`UPDATE invoices SET payer_name = 'Typed here'`);
+      for (const body of [{ archived: true }, { archived: false, email: 'old@pm.test' }]) {
+        expect((await agent.put(`/api/invoicing/payers/${payer.id}`).send(body)).status).toBe(200);
+        expect((await invoices())[0]).toMatchObject({ payer_name: 'Typed here', payer_email: 'own@pm.test' });
+        expect((await q(`SELECT payer_email FROM billing_profiles WHERE client_id = 'k1'`)).rows).toEqual([{ payer_email: 'own@pm.test' }]);
+      }
+    });
+    test('one detail changed: only that one reaches the clients', async () => {
+      await link(); await q(`UPDATE billing_profiles SET payer_email = 'own@pm.test' WHERE client_id = 'k1'`); await run();
+      expect((await agent.put(`/api/invoicing/payers/${payer.id}`).send({ reference: 'REF-2' })).status).toBe(200);
+      expect((await q(`SELECT payer_email, payer_reference FROM billing_profiles WHERE client_id = 'k1'`)).rows).toEqual([{ payer_email: 'own@pm.test', payer_reference: 'REF-2' }]);
+      expect((await invoices())[0].payer_email).toBe('own@pm.test');
+    });
+    test('meeting another save head-on: done again, once', async () => {
+      await link(); await run(); let left = 1;
+      const real = PD.updatePayer, spy = jest.spyOn(PD, 'updatePayer').mockImplementation(async (...a) => { const r = await real(...a); if (left-- > 0) throw Object.assign(new Error('deadlock detected'), { code: '40P01' }); return r; });
+      try { expect((await edit()).status).toBe(200); expect(spy).toHaveBeenCalledTimes(2); } finally { spy.mockRestore(); }
+      expect((await invoices())[0].payer_email).toBe('new@pm.test');
+      expect((await q(`SELECT 1 FROM billing_audit_events WHERE action = 'payer.updated'`)).rows).toHaveLength(1);
     });
     test('but never a finalised one', async () => {
       await link(); await ready(); await edit(); expect((await invoices())[0].payer_email).toBe('old@pm.test');
