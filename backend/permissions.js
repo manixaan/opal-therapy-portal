@@ -21,6 +21,10 @@
  * says nothing about whether they should read a candidate's salary
  * expectations. See INTERVIEW_PERMISSIONS below.
  *
+ * REFERRAL DELEGATION. The referrals.* permissions follow the same rule: no
+ * role holds them by default except owner. Client-derived referral data is not
+ * delegable at all. See REFERRAL_PERMISSIONS below.
+ *
  * IMPORTANT: Frontend role checks are UI-only conveniences.
  * These backend helpers are the authoritative enforcement layer.
  */
@@ -216,18 +220,43 @@ const INTERVIEW_PERMISSION_LABELS = {
   'interviews.view_all': 'See all interviews in the practice',
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+//  Referral program delegation
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The permissions the Owner may delegate for the referral program.
+ *
+ * What is absent matters most: there is no permission for the restricted side
+ * (Splose contacts, Opal-served zones, client-derived prompts). Splose contacts
+ * and dormant cases are owner-only by ROLE in routes.js, and a referral grant
+ * must not become a second way in.
+ */
+const REFERRAL_PERMISSIONS = [
+  'referrals.view',      // see people, organisations and their sources
+  'referrals.manage',    // add, edit, import, and decide the review queue
+  'referrals.discover',  // start a public-source discovery run
+];
+
+const REFERRAL_PERMISSION_LABELS = {
+  'referrals.view': 'See the referral program',
+  'referrals.manage': 'Edit profiles and review candidates',
+  'referrals.discover': 'Run public-source discovery',
+};
+
 /** Every permission string this file recognises — the grant allowlist. */
 const KNOWN_PERMISSIONS = new Set([
   ...Object.values(ROLE_PERMISSIONS).flat(),
   ...ONBOARDING_PERMISSIONS,
   ...INTERVIEW_PERMISSIONS,
+  ...REFERRAL_PERMISSIONS,
 ]);
 
 /**
  * Return the permissions array for a given role.
  * Also merges any custom per-user permissions stored in the DB.
  *
- * The owner holds every onboarding and interview permission implicitly — the
+ * The owner holds every onboarding, interview and referral permission implicitly — the
  * practice owner is the data controller and cannot lock themselves out of
  * their own records.
  *
@@ -237,7 +266,7 @@ const KNOWN_PERMISSIONS = new Set([
 function getPermissions(role, extraPerms = []) {
   const base = ROLE_PERMISSIONS[role] || [];
   const merged = role === 'owner'
-    ? [...base, ...ONBOARDING_PERMISSIONS, ...INTERVIEW_PERMISSIONS]
+    ? [...base, ...ONBOARDING_PERMISSIONS, ...INTERVIEW_PERMISSIONS, ...REFERRAL_PERMISSIONS]
     : base;
   if (!extraPerms || !extraPerms.length) return [...new Set(merged)];
   // Per-user grants must name a permission this file actually defines. An
@@ -557,6 +586,8 @@ module.exports = {
   INTERVIEW_PERMISSIONS,
   INTERVIEW_PERMISSION_GROUPS,
   INTERVIEW_PERMISSION_LABELS,
+  REFERRAL_PERMISSIONS,
+  REFERRAL_PERMISSION_LABELS,
   KNOWN_PERMISSIONS,
   PRE_EMPLOYEE_PATHS,
   isPreEmployeePath,

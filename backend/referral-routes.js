@@ -1,0 +1,675 @@
+'use strict';
+
+/**
+ * REFERRAL PROGRAM — API
+ *
+ * ── RBAC ───────────────────────────────────────────────────────────────────
+ *   referrals.view      see profiles, their sources, and priorities
+ *   referrals.manage    add and edit profiles, import a list, decide candidates
+ *   referrals.discover  start a public-source discovery run
+ *   role === 'owner'    all of the above, delegation, and everything under
+ *                       /api/referrals/restricted (Splose-derived). Restricted
+ *                       access is by ROLE because the Splose contact and
+ *                       dormant-case routes are owner-only by role too, and no
+ *                       referral grant may widen that.
+ *
+ * ── Rules every handler keeps ──────────────────────────────────────────────
+ *   - nothing becomes a profile until a person accepts it with `verified: true`
+ *   - a possible duplicate stops the save and is shown; nothing merges itself
+ *   - no route writes to Splose, a waitlist, or anyone's inbox
+ *   - client-derived results are returned to the Owner and never stored,
+ *     logged, or handed to discovery
+ *   - another organisation's record is a 404
+ */
+
+const express = require('express');
+
+const router = express.Router();
+const db = require('./database');
+const { pool } = require('./database');
+const {
+  requireAuth, requirePermission, requireRole, hasPermission, REFERRAL_PERMISSIONS, REFERRAL_PERMISSION_LABELS,
+} = require('./permissions');
+const log = require('./logger').createLogger('referrals');
+const model = require('./referral-model');
+const discovery = require('./referral-discovery');
+const spl = require('./referral-splose');
+const { normName } = require('./contact-matching');
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+const safe = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) => {
+  if (err.code === 'SPLOSE_UNAVAILABLE') {
+    return res.status(503).json({
+      error: 'splose_unavailable',
+      message: err.message === 'not_configured'
+        ? 'Splose is not connected on this environment. The owner connects it in Settings.'
+        : 'Splose could not be read just now. Nothing was changed.',
+    });
+  }
+  log.error('referral route error', { error: err.message, path: req.path });
+  if (!res.headersSent) res.status(500).json({ error: 'Internal error' });
+});
+
+const isUuid = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || ''));
+const orgOf = (req) => req.user?.organisation_id || null;
+const isOwner = (req) => req.user?.role === 'owner';
+const notFound = (res) => res.status(404).json({ error: 'not_found' });
+const invalid = (res, errors) => res.status(400).json({ error: 'invalid', message: errors[0].message, errors });
+
+const manage = requirePermission('referrals.manage');
+const discover = requirePermission('referrals.discover');
+const ownerOnly = (req, res, next) => (isOwner(req) ? next()
+  : res.status(403).json({ error: 'Forbidden', message: 'Only the practice owner can open this.' }));
+
+/** A candidate is only shown to a role that may open the place it came from. */
+const canReadWaitlist = (req) => ['owner', 'admin'].includes(req.user?.role);
+const hiddenOrigins = (req) => [...(isOwner(req) ? [] : ['splose']), ...(canReadWaitlist(req) ? [] : ['waitlist'])];
+
+/** Ids, counts and field names. Never a name, a quote or a search term. */
+const audit = (req, action, targetId, metadata) => db.logAuditEvent({
+  action, targetType: 'referral', targetId: targetId ? String(targetId) : null,
+  actorUserId: req.user?.id, organisationId: orgOf(req), ipAddress: req.ip, metadata: metadata || {},
+}).catch(() => {});
+
+async function inTransaction(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const out = await fn(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+}
+
+const DATE_COLUMNS = ['ot_checked_on', 'next_action_due', 'last_verified_on', 'source_date'];
+/** DATE columns arrive as Date objects at UTC midnight; send calendar days. */
+function dates(row) {
+  const out = { ...row };
+  for (const c of DATE_COLUMNS) if (c in out) out[c] = out[c] ? model.isoDate(out[c]) : null;
+  return out;
+}
+
+const PROFILE_COLUMNS = `p.id, p.kind, p.views, p.name, p.role_type, p.parent_id, p.affiliation, p.branch,
+  p.specialty, p.blurb, p.business_email, p.business_phone, p.website, p.office_regions, p.coverage_regions,
+  p.ot_status, p.ot_evidence, p.ot_source_url, p.ot_checked_on, p.status, p.next_action, p.next_action_due,
+  p.last_verified_on, p.version, p.archived_at, p.created_at, p.updated_at`;
+
+async function loadProfile(q, req, id, lock = '') {
+  if (!isUuid(id)) return null;
+  const { rows } = await q.query(
+    `SELECT ${PROFILE_COLUMNS} FROM referral_profiles p
+      WHERE p.id = $1 AND p.organisation_id IS NOT DISTINCT FROM $2 ${lock}`, [id, orgOf(req)]);
+  return rows[0] ? dates(rows[0]) : null;
+}
+
+/** Everything duplicate review compares, archived rows included. */
+async function comparable(q, req) {
+  const { rows } = await q.query(
+    `SELECT id, name, kind, branch, business_email, business_phone, website, archived_at
+       FROM referral_profiles WHERE organisation_id IS NOT DISTINCT FROM $1`, [orgOf(req)]);
+  return rows;
+}
+
+/** A person's organisation must be an organisation, in this practice's set. */
+async function parentProblem(q, req, value) {
+  if (!value.parent_id) return null;
+  const parent = await loadProfile(q, req, value.parent_id);
+  return parent && parent.kind === 'organisation' ? null
+    : [{ field: 'parent_id', message: 'Choose an organisation from the list.' }];
+}
+
+async function insertProfile(q, req, v) {
+  const cols = model.PROFILE_FIELDS;
+  const { rows } = await q.query(
+    `INSERT INTO referral_profiles (organisation_id, created_by, updated_by, ${cols.join(', ')})
+     VALUES ($1, $2, $2, ${cols.map((_, i) => `$${i + 3}`).join(', ')}) RETURNING id`,
+    [orgOf(req), req.user.id, ...cols.map((c) => v[c])]);
+  return rows[0].id;
+}
+
+async function updateProfile(q, req, id, v) {
+  const cols = model.PROFILE_FIELDS;
+  await q.query(
+    `UPDATE referral_profiles SET ${cols.map((c, i) => `${c} = $${i + 3}`).join(', ')},
+        updated_by = $2, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+    [id, req.user.id, ...cols.map((c) => v[c])]);
+}
+
+const addSource = (q, req, profileId, s) => q.query(
+  `INSERT INTO referral_profile_sources
+     (profile_id, candidate_id, origin, source_label, source_url, source_ref, source_date, source_quality,
+      evidence, collected_at, verified_by)
+   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10, CURRENT_TIMESTAMP),$11)`,
+  [profileId, s.id || null, s.origin, s.source_label, s.source_url || null, s.source_ref || null,
+    s.source_date || null, s.source_quality, JSON.stringify(s.evidence || []), s.collected_at || null, req.user.id]);
+
+// ── Guard: one choke point ───────────────────────────────────────────────────
+
+router.use('/api/referrals', requireAuth, requirePermission('referrals.view'));
+router.use('/api/referrals/restricted', ownerOnly);
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  VOCABULARY
+// ═════════════════════════════════════════════════════════════════════════════
+
+router.get('/api/referrals/meta', safe(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT COUNT(*)::int AS n FROM referral_candidates
+      WHERE organisation_id IS NOT DISTINCT FROM $1 AND state = 'pending' AND origin <> ALL($2::text[])`,
+    [orgOf(req), hiddenOrigins(req)]);
+  res.json({
+    regions: model.REGIONS.map(({ key, label }) => ({ key, label })).concat({ key: model.UNMAPPED, label: 'Unknown / unmapped' }),
+    views: model.VIEWS, roleTypes: model.ROLE_TYPES, statuses: model.STATUSES,
+    otStatuses: model.OT_STATUSES, sourceQuality: model.SOURCE_QUALITY,
+    avenues: Object.entries(discovery.AVENUES).map(([key, a]) => ({ key, label: a.label })),
+    limits: discovery.LIMITS,
+    pendingCandidates: hasPermission(req.user, 'referrals.manage') ? rows[0].n : null,
+    can: {
+      manage: hasPermission(req.user, 'referrals.manage') && req.user.role !== 'read_only',
+      discover: hasPermission(req.user, 'referrals.discover') && req.user.role !== 'read_only',
+      restricted: isOwner(req),
+    },
+    integrations: {
+      discovery: discovery.capabilities(),
+      waitlist: { available: canReadWaitlist(req) },
+      // Configured is all this can honestly say; opening the restricted view is the test.
+      splose: { configured: require('./splose-api').isConfigured() },
+    },
+  });
+}));
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  PROFILES
+// ═════════════════════════════════════════════════════════════════════════════
+
+const inKeys = (v, vocab) => (v && Object.prototype.hasOwnProperty.call(vocab, v) ? v : null);
+
+router.get('/api/referrals/profiles', safe(async (req, res) => {
+  const { value: regions, bad } = model.regionList(req.query.regions);
+  if (bad) return invalid(res, [{ field: 'regions', message: `Unknown region: ${bad}` }]);
+  const wantsUnmapped = String(req.query.regions || '').split(',').includes(model.UNMAPPED);
+  const basis = req.query.basis === 'office' ? 'office_regions' : 'coverage_regions';
+
+  const where = ['p.organisation_id IS NOT DISTINCT FROM $1', `p.archived_at IS ${req.query.archived === '1' ? 'NOT NULL' : 'NULL'}`];
+  const args = [orgOf(req)];
+  const add = (sql, v) => { args.push(v); where.push(sql.replace(/\?/g, `$${args.length}`)); };
+
+  for (const [key, vocab] of [['view', model.VIEWS], ['role', model.ROLE_TYPES], ['status', model.STATUSES], ['ot', model.OT_STATUSES]]) {
+    if (!req.query[key]) continue;
+    const v = inKeys(req.query[key], vocab);
+    if (!v) return invalid(res, [{ field: key, message: `Unknown ${key}.` }]);
+    add({ view: '? = ANY(p.views)', role: 'p.role_type = ?', status: 'p.status = ?', ot: 'p.ot_status = ?' }[key], v);
+  }
+  if (['person', 'organisation'].includes(req.query.kind)) add('p.kind = ?', req.query.kind);
+  if (req.query.due === '1') add('p.next_action_due <= ?::date', model.today());
+  const q = model.text(req.query.q, 100);
+  if (q) {
+    add(`(CONCAT_WS(' ', p.name, p.affiliation, p.branch, p.specialty, p.blurb, p.business_email,
+          p.business_phone, p.website, o.name) ILIKE ? ESCAPE '\\')`, `%${q.replace(/[\\%_]/g, '\\$&')}%`);
+  }
+  // Counted before the region filter, so the map shows every region's total.
+  const { rows: counted } = await pool.query(
+    `SELECT p.office_regions, p.coverage_regions FROM referral_profiles p
+       LEFT JOIN referral_profiles o ON o.id = p.parent_id WHERE ${where.join(' AND ')}`, args);
+  const regionCounts = Object.fromEntries([...model.REGION_KEYS, model.UNMAPPED].map((k) => [k, 0]));
+  for (const r of counted) {
+    if (!r[basis].length) regionCounts[model.UNMAPPED] += 1;
+    for (const k of r[basis]) regionCounts[k] += 1;
+  }
+
+  if (regions.length || wantsUnmapped) {
+    args.push(regions);
+    where.push(`(p.${basis} && $${args.length}::text[]${wantsUnmapped ? ` OR cardinality(p.${basis}) = 0` : ''})`);
+  }
+  const { rows } = await pool.query(
+    `SELECT ${PROFILE_COLUMNS}, o.name AS parent_name FROM referral_profiles p
+       LEFT JOIN referral_profiles o ON o.id = p.parent_id WHERE ${where.join(' AND ')}`, args);
+
+  const profiles = rows.map(dates).map((p) => ({ ...p, priority: model.priority(p, { regions }) }));
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  profiles.sort(req.query.sort === 'name' ? byName : (a, b) => b.priority.score - a.priority.score || byName(a, b));
+  const limit = 200;
+  const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  res.json({ profiles: profiles.slice(offset, offset + limit), total: profiles.length, offset, limit, regionCounts });
+}));
+
+router.get('/api/referrals/profiles/:id', safe(async (req, res) => {
+  const profile = await loadProfile(pool, req, req.params.id);
+  if (!profile) return notFound(res);
+  const { rows: sources } = await pool.query(
+    `SELECT s.id, s.origin, s.source_label, s.source_url, s.source_ref, s.source_date, s.source_quality,
+            s.evidence, s.collected_at, s.created_at, u.name AS verified_by_name
+       FROM referral_profile_sources s LEFT JOIN users u ON u.id = s.verified_by
+      WHERE s.profile_id = $1 ORDER BY s.created_at DESC`, [profile.id]);
+  const { rows: people } = await pool.query(
+    `SELECT id, name, role_type FROM referral_profiles
+      WHERE parent_id = $1 AND archived_at IS NULL ORDER BY name`, [profile.id]);
+  const parent = profile.parent_id ? await loadProfile(pool, req, profile.parent_id) : null;
+  res.json({
+    profile: { ...profile, parent_name: parent ? parent.name : null, priority: model.priority(profile) },
+    people,
+    // The Splose id is a key into the client system. Only the Owner has a use for it.
+    sources: sources.map(dates).map((s) => (isOwner(req) ? s : { ...s, source_ref: null })),
+    duplicates: model.findDuplicates(profile, await comparable(pool, req)),
+  });
+}));
+
+router.post('/api/referrals/profiles', manage, safe(async (req, res) => {
+  const { value, errors } = model.cleanProfile(req.body || {});
+  if (errors.length) return invalid(res, errors);
+  const parentErr = await parentProblem(pool, req, value);
+  if (parentErr) return invalid(res, parentErr);
+  const duplicates = model.findDuplicates(value, await comparable(pool, req));
+  if (duplicates.length && req.body.confirmDistinct !== true) {
+    return res.status(409).json({ error: 'possible_duplicate', message: 'This may already be in the program.', duplicates });
+  }
+  const id = await inTransaction(async (c) => {
+    const newId = await insertProfile(c, req, value);
+    await addSource(c, req, newId, {
+      origin: 'manual', source_quality: 'staff_entered',
+      source_label: model.text(req.body.source_label, 200) || 'Entered by staff',
+      source_url: model.webUrl(req.body.source_url), source_date: model.isoDate(req.body.source_date),
+    });
+    return newId;
+  });
+  await audit(req, 'REFERRAL_PROFILE_CREATED', id, { views: value.views, kind: value.kind, duplicatesDismissed: duplicates.length });
+  res.status(201).json({ profile: await loadProfile(pool, req, id) });
+}));
+
+router.patch('/api/referrals/profiles/:id', manage, safe(async (req, res) => {
+  const body = req.body || {};
+  const result = await inTransaction(async (c) => {
+    const current = await loadProfile(c, req, req.params.id, 'FOR UPDATE');
+    if (!current) return { missing: true };
+    if (body.version !== current.version) return { stale: true };
+    const changes = Object.fromEntries(model.PROFILE_FIELDS.filter((f) => f in body).map((f) => [f, body[f]]));
+    const { value, errors } = model.cleanProfile({ ...current, ...changes });
+    // An organisation with staff attached cannot quietly turn into a person.
+    if (value.kind === 'person' && current.kind === 'organisation') {
+      errors.push({ field: 'kind', message: 'Add the person as a new profile instead.' });
+    }
+    const all = errors.length ? errors : await parentProblem(c, req, value);
+    if (all) return { errors: all };
+    await updateProfile(c, req, current.id, value);
+    return { changed: model.PROFILE_FIELDS.filter((f) => JSON.stringify(value[f]) !== JSON.stringify(current[f])) };
+  });
+  if (result.missing) return notFound(res);
+  if (result.stale) return res.status(409).json({ error: 'stale', message: 'Somebody else changed this profile. Reopen it and try again.' });
+  if (result.errors) return invalid(res, result.errors);
+  await audit(req, 'REFERRAL_PROFILE_UPDATED', req.params.id, { fields: result.changed });
+  res.json({ profile: await loadProfile(pool, req, req.params.id) });
+}));
+
+for (const [verb, sql] of [['archive', 'CURRENT_TIMESTAMP'], ['restore', 'NULL']]) {
+  router.post(`/api/referrals/profiles/:id/${verb}`, manage, safe(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res);
+    const { rowCount } = await pool.query(
+      `UPDATE referral_profiles SET archived_at = ${sql}, version = version + 1, updated_by = $3, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2`, [req.params.id, orgOf(req), req.user.id]);
+    if (!rowCount) return notFound(res);
+    await audit(req, `REFERRAL_PROFILE_${verb.toUpperCase()}D`, req.params.id);
+    res.json({ ok: true });
+  }));
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  REVIEW QUEUE
+// ═════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Queue one proposal. Something already waiting, or already decided with the
+ * same content, is not raised again; something decided whose content has since
+ * CHANGED is, so a new OT statement on a known website reaches a person.
+ */
+async function queueCandidate(req, c) {
+  const key = model.dedupeKey(c.proposed, c.sourceRef);
+  const hash = model.contentHash(c.proposed, c.evidence);
+  const { rowCount } = await pool.query(
+    `INSERT INTO referral_candidates
+       (organisation_id, run_id, origin, proposed, evidence, source_label, source_url, source_ref, source_date,
+        source_quality, collected_by, dedupe_key, content_hash)
+     SELECT $1::uuid,$2::uuid,$3::varchar,$4::jsonb,$5::jsonb,$6::varchar,$7::varchar,$8::varchar,$9::date,
+            $10::varchar,$11::uuid,$12::varchar,$13::varchar
+      WHERE $13::varchar IS DISTINCT FROM (
+        SELECT content_hash FROM referral_candidates
+         WHERE organisation_id IS NOT DISTINCT FROM $1::uuid AND origin = $3::varchar AND dedupe_key = $12::varchar AND state <> 'pending'
+         ORDER BY decided_at DESC LIMIT 1)
+     ON CONFLICT DO NOTHING`,
+    [orgOf(req), c.runId || null, c.origin, JSON.stringify({ ...c.proposed, notes: c.notes || [] }),
+      JSON.stringify(c.evidence || []), c.sourceLabel, c.sourceUrl || null, c.sourceRef || null, c.sourceDate || null,
+      c.sourceQuality, req.user.id, key, hash]);
+  return rowCount === 1;
+}
+
+const visibleCandidates = 'organisation_id IS NOT DISTINCT FROM $1 AND origin <> ALL($2::text[])';
+
+router.get('/api/referrals/candidates', manage, safe(async (req, res) => {
+  const state = ['pending', 'accepted', 'rejected'].includes(req.query.state) ? req.query.state : 'pending';
+  const { rows } = await pool.query(
+    `SELECT id, run_id, origin, proposed, evidence, source_label, source_url, source_ref, source_date, source_quality,
+            collected_at, state, decision_note, decided_at, accepted_profile_id
+       FROM referral_candidates WHERE ${visibleCandidates} AND state = $3
+      ORDER BY collected_at DESC LIMIT 300`, [orgOf(req), hiddenOrigins(req), state]);
+  const profiles = await comparable(pool, req);
+  res.json({ candidates: rows.map(dates).map((c) => ({ ...c, duplicates: model.findDuplicates(c.proposed, profiles) })) });
+}));
+
+/** Lock one pending candidate the caller may see. */
+async function lockCandidate(c, req) {
+  if (!isUuid(req.params.id)) return null;
+  const { rows } = await c.query(
+    `SELECT * FROM referral_candidates WHERE ${visibleCandidates} AND id = $3 FOR UPDATE`,
+    [orgOf(req), hiddenOrigins(req), req.params.id]);
+  return rows[0] ? dates(rows[0]) : null;
+}
+
+/**
+ * Accept, one of two ways:
+ *   as a new profile      { verified: true, fields?, confirmDistinct? }
+ *   onto an existing one  { verified: true, linkToProfileId, applyFields? }
+ * Linking attaches the source and the view. It changes no existing value
+ * except the fields the reviewer names in applyFields.
+ */
+router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res) => {
+  const body = req.body || {};
+  if (body.verified !== true) {
+    return invalid(res, [{ field: 'verified', message: 'Confirm you have checked the source before accepting.' }]);
+  }
+  const out = await inTransaction(async (c) => {
+    const cand = await lockCandidate(c, req);
+    if (!cand) return { status: 404, body: { error: 'not_found' } };
+    if (cand.state !== 'pending') return { status: 409, body: { error: 'already_decided', message: 'This one has already been decided.' } };
+    const { notes, ...proposed } = cand.proposed;
+    const bad = (errors) => ({ status: 400, body: { error: 'invalid', message: errors[0].message, errors } });
+    let profileId;
+
+    if (body.linkToProfileId) {
+      const target = await loadProfile(c, req, body.linkToProfileId, 'FOR UPDATE');
+      if (!target) return { status: 404, body: { error: 'not_found' } };
+      const apply = (Array.isArray(body.applyFields) ? body.applyFields : [])
+        .filter((f) => f in proposed && !['kind', 'views', 'parent_id', 'status'].includes(f));
+      // An OT status travels with its evidence or not at all.
+      const fields = apply.includes('ot_status')
+        ? [...new Set([...apply, 'ot_evidence', 'ot_source_url', 'ot_checked_on'])]
+        : apply.filter((f) => !f.startsWith('ot_'));
+      const { value, errors } = model.cleanProfile({
+        ...target,
+        ...Object.fromEntries(fields.map((f) => [f, proposed[f] ?? null])),
+        views: [...new Set([...target.views, ...proposed.views])],
+        last_verified_on: model.today(),
+      });
+      if (errors.length) return bad(errors);
+      await updateProfile(c, req, target.id, value);
+      profileId = target.id;
+    } else {
+      const edits = Object.fromEntries(model.PROFILE_FIELDS.filter((f) => f in (body.fields || {})).map((f) => [f, body.fields[f]]));
+      const { value, errors } = model.cleanProfile({ ...proposed, ...edits, last_verified_on: model.today() });
+      const all = errors.length ? errors : await parentProblem(c, req, value);
+      if (all) return bad(all);
+      const duplicates = model.findDuplicates(value, await comparable(c, req));
+      if (duplicates.length && body.confirmDistinct !== true) {
+        return { status: 409, body: { error: 'possible_duplicate', message: 'This may already be in the program.', duplicates } };
+      }
+      profileId = await insertProfile(c, req, value);
+    }
+    await addSource(c, req, profileId, cand);
+    await c.query(
+      `UPDATE referral_candidates SET state = 'accepted', decided_by = $2, decided_at = CURRENT_TIMESTAMP, accepted_profile_id = $3
+        WHERE id = $1`, [cand.id, req.user.id, profileId]);
+    return { status: 200, body: { ok: true, profileId }, origin: cand.origin };
+  });
+  if (out.status === 200) {
+    await audit(req, 'REFERRAL_CANDIDATE_ACCEPTED', req.params.id, {
+      origin: out.origin, profileId: out.body.profileId, linked: !!body.linkToProfileId });
+  }
+  res.status(out.status).json(out.body);
+}));
+
+router.post('/api/referrals/candidates/:id/reject', manage, safe(async (req, res) => {
+  const note = model.text(req.body?.note, 500);
+  const out = await inTransaction(async (c) => {
+    const cand = await lockCandidate(c, req);
+    if (!cand) return 404;
+    if (cand.state !== 'pending') return 409;
+    await c.query(
+      `UPDATE referral_candidates SET state = 'rejected', decided_by = $2, decided_at = CURRENT_TIMESTAMP, decision_note = $3
+        WHERE id = $1`, [cand.id, req.user.id, note]);
+    return 200;
+  });
+  if (out === 404) return notFound(res);
+  if (out === 409) return res.status(409).json({ error: 'already_decided', message: 'This one has already been decided.' });
+  await audit(req, 'REFERRAL_CANDIDATE_REJECTED', req.params.id);
+  res.json({ ok: true });
+}));
+
+/**
+ * Referrers named on the portal's own waitlist → review queue. Read-only on
+ * the waitlist, and held to its own owner/admin rule. The queue keeps no
+ * waitlist row, area or date, so a contact cannot be traced to a client.
+ */
+router.post('/api/referrals/waitlist-referrers', requireRole('owner', 'admin'), manage, safe(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT contact_name, contact_email, referrer_name, referrer_company, referrer_email FROM waitlist_entries
+      WHERE organisation_id IS NOT DISTINCT FROM $1 AND deleted_at IS NULL ORDER BY created_at DESC`, [orgOf(req)]);
+  const { proposals, left } = model.referrersFromWaitlist(rows);
+  const result = { rows: rows.length, queued: 0, alreadySeen: 0, left };
+  for (const proposed of proposals) {
+    const queued = await queueCandidate(req, {
+      origin: 'waitlist', proposed, sourceLabel: 'Portal waitlist', sourceDate: model.today(), sourceQuality: 'practice_system',
+      notes: ['The waitlist does not record what this person does. Check their role, and that they are not family of a client.'],
+    });
+    if (queued) result.queued += 1; else result.alreadySeen += 1;
+  }
+  await audit(req, 'REFERRAL_WAITLIST_READ', null, result);
+  res.json(result);
+}));
+
+/**
+ * Staff-supplied list → review queue. The browser sends only the columns in
+ * IMPORT_FIELDS; anything else here is refused outright rather than ignored,
+ * so a participant column cannot arrive and be silently dropped after the fact.
+ */
+router.post('/api/referrals/import', manage, safe(async (req, res) => {
+  const { kind, rows, source_label: label, source_date: date } = req.body || {};
+  if (!['waitlist', 'list'].includes(kind)) return invalid(res, [{ field: 'kind', message: 'Choose what this list is.' }]);
+  const sourceLabel = model.text(label, 200);
+  const sourceDate = model.isoDate(date);
+  if (!sourceLabel) return invalid(res, [{ field: 'source_label', message: 'Say where this list came from.' }]);
+  if (!sourceDate || sourceDate > model.today()) return invalid(res, [{ field: 'source_date', message: 'Give the date of the list.' }]);
+  if (!Array.isArray(rows) || !rows.length || rows.length > 200) {
+    return invalid(res, [{ field: 'rows', message: 'Import between 1 and 200 rows at a time.' }]);
+  }
+  for (const r of rows) {
+    const extra = r && typeof r === 'object' && !Array.isArray(r) ? Object.keys(r).find((k) => !model.IMPORT_FIELDS.includes(k)) : 'row';
+    if (extra) return invalid(res, [{ field: 'rows', message: 'The list has a column that is not a business contact field. Nothing was imported.' }]);
+  }
+  const origin = kind === 'waitlist' ? 'waitlist_import' : 'list_import';
+  const result = { queued: 0, alreadySeen: 0, skipped: {} };
+  for (const row of rows) {
+    const { proposed, skip } = model.proposalFromRow(row, kind === 'waitlist' ? 'waitlist' : 'prospect');
+    if (skip) { result.skipped[skip] = (result.skipped[skip] || 0) + 1; continue; }
+    const queued = await queueCandidate(req, {
+      origin, proposed, sourceLabel, sourceQuality: 'staff_list',
+      sourceDate: model.isoDate(row.reached_out_on) || sourceDate,
+      notes: ['From a staff-supplied list. Office, coverage and OT are not known until somebody checks.'],
+    });
+    if (queued) result.queued += 1; else result.alreadySeen += 1;
+  }
+  await audit(req, 'REFERRAL_LIST_IMPORTED', null, { kind, rows: rows.length, ...result });
+  res.json(result);
+}));
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  DISCOVERY
+// ═════════════════════════════════════════════════════════════════════════════
+
+const STUCK_MINUTES = 30;
+
+router.get('/api/referrals/discovery/runs', discover, safe(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT id, brief, report, started_at, finished_at,
+            CASE WHEN status = 'running' AND started_at < NOW() - INTERVAL '${STUCK_MINUTES} minutes'
+                 THEN 'failed' ELSE status END AS status
+       FROM referral_discovery_runs WHERE organisation_id IS NOT DISTINCT FROM $1
+      ORDER BY started_at DESC LIMIT 20`, [orgOf(req)]);
+  res.json({ runs: rows, capabilities: discovery.capabilities() });
+}));
+
+async function executeRun(req, runId, brief) {
+  try {
+    const { candidates, report } = await discovery.runDiscovery({ brief, userId: req.user.id, organisationId: orgOf(req) });
+    report.queued = 0;
+    report.alreadySeen = 0;
+    for (const c of candidates) {
+      const queued = await queueCandidate(req, { ...c, origin: 'discovery', runId });
+      if (queued) report.queued += 1; else report.alreadySeen += 1;
+    }
+    await pool.query(
+      "UPDATE referral_discovery_runs SET status = 'completed', report = $2, finished_at = CURRENT_TIMESTAMP WHERE id = $1",
+      [runId, JSON.stringify(report)]);
+  } catch (e) {
+    log.error('referral discovery failed', { error: e.message, runId });
+    await pool.query(
+      "UPDATE referral_discovery_runs SET status = 'failed', finished_at = CURRENT_TIMESTAMP WHERE id = $1", [runId]).catch(() => {});
+  }
+}
+
+router.post('/api/referrals/discovery/runs', discover, safe(async (req, res) => {
+  const { value: brief, errors } = discovery.cleanBrief(req.body || {});
+  if (errors.length) return invalid(res, errors.map((message) => ({ field: 'brief', message })));
+  const caps = Object.fromEntries(discovery.capabilities().map((c) => [c.key, c]));
+  if (!caps.website_reader.available) {
+    return res.status(503).json({ error: 'discovery_unavailable', message: `Discovery is switched off here. Needed: ${caps.website_reader.needs}` });
+  }
+  if (!brief.websites.length && !caps.places_search.available) {
+    return res.status(503).json({ error: 'search_unavailable',
+      message: `Finding new websites is not available. Needed: ${caps.places_search.needs} You can still add websites to read.` });
+  }
+  // One at a time per practice: decided inside the insert, under a lock, so
+  // two clicks cannot both see "nothing running".
+  const run = await inTransaction(async (c) => {
+    await c.query("SELECT pg_advisory_xact_lock(hashtext('referral_discovery'), hashtext($1))", [orgOf(req) || '']);
+    const { rows } = await c.query(
+      `INSERT INTO referral_discovery_runs (organisation_id, brief, started_by)
+       SELECT $1::uuid, $2::jsonb, $3::uuid WHERE NOT EXISTS (
+         SELECT 1 FROM referral_discovery_runs WHERE organisation_id IS NOT DISTINCT FROM $1::uuid
+            AND status = 'running' AND started_at > NOW() - INTERVAL '${STUCK_MINUTES} minutes')
+       RETURNING id`, [orgOf(req), JSON.stringify(brief), req.user.id]);
+    return rows[0];
+  });
+  if (!run) return res.status(409).json({ error: 'already_running', message: 'A discovery run is already under way.' });
+  await audit(req, 'REFERRAL_DISCOVERY_STARTED', run.id, { regions: brief.regions, avenue: brief.avenue, websites: brief.websites.length });
+  res.status(202).json({ runId: run.id });
+  router._lastRun = executeRun(req, run.id, brief);
+}));
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  RESTRICTED — owner only, computed on request, never stored
+// ═════════════════════════════════════════════════════════════════════════════
+
+router.use('/api/referrals/restricted', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+router.get('/api/referrals/restricted/zones', safe(async (req, res) => {
+  const { rows } = await pool.query(
+    'SELECT locality, region FROM referral_locality_regions WHERE organisation_id IS NOT DISTINCT FROM $1 ORDER BY locality', [orgOf(req)]);
+  const zones = await spl.servedZones(new Map(rows.map((r) => [r.locality, r.region])));
+  await audit(req, 'REFERRAL_SERVED_ZONES_VIEWED');
+  res.json({ ...zones, assigned: rows });
+}));
+
+/** The Owner says which region a locality belongs to. Nothing is guessed. */
+router.put('/api/referrals/restricted/localities', safe(async (req, res) => {
+  const locality = normName(req.body?.locality).slice(0, 100);
+  const region = req.body?.region || null;
+  if (!locality) return invalid(res, [{ field: 'locality', message: 'Name the locality.' }]);
+  if (region && !model.REGION_KEYS.includes(region)) return invalid(res, [{ field: 'region', message: 'Unknown region.' }]);
+  await inTransaction(async (c) => {
+    await c.query('DELETE FROM referral_locality_regions WHERE organisation_id IS NOT DISTINCT FROM $1 AND locality = $2', [orgOf(req), locality]);
+    if (region) {
+      await c.query('INSERT INTO referral_locality_regions (organisation_id, locality, region, approved_by) VALUES ($1,$2,$3,$4)',
+        [orgOf(req), locality, region, req.user.id]);
+    }
+  });
+  await audit(req, 'REFERRAL_LOCALITY_ASSIGNED', null, { region });
+  res.json({ ok: true });
+}));
+
+router.post('/api/referrals/restricted/splose-contacts', safe(async (req, res) => {
+  const { complete, proposals, withheld } = await spl.businessContacts();
+  const result = { complete, withheld, queued: 0, alreadySeen: 0 };
+  for (const p of proposals) {
+    const queued = await queueCandidate(req, {
+      origin: 'splose', proposed: p.proposed, sourceRef: p.ref, sourceDate: model.today(),
+      sourceLabel: 'Splose contact', sourceQuality: 'practice_system',
+      notes: ['Splose holds this contact’s type, not what they do for a client. Check their role.'],
+    });
+    if (queued) result.queued += 1; else result.alreadySeen += 1;
+  }
+  await audit(req, 'REFERRAL_SPLOSE_CONTACTS_READ', null, result);
+  res.json(result);
+}));
+
+router.get('/api/referrals/restricted/signals', safe(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT p.id, p.name, s.source_ref FROM referral_profiles p
+       JOIN referral_profile_sources s ON s.profile_id = p.id AND s.origin = 'splose' AND s.source_ref IS NOT NULL
+      WHERE p.organisation_id IS NOT DISTINCT FROM $1 AND p.archived_at IS NULL ORDER BY p.name`, [orgOf(req)]);
+  if (!rows.length) return res.json({ complete: true, thresholdDays: spl.DORMANT_DAYS, checkedAt: null, profiles: [] });
+  const { signals, ...info } = await spl.relationshipSignals(rows.map((r) => r.source_ref));
+  await audit(req, 'REFERRAL_SIGNALS_VIEWED', null, { profiles: rows.length });
+  // A profile can carry two Splose contacts; any yes is a yes, any unknown beats a no.
+  const either = (a, b) => (a === true || b === true ? true : a === null || b === null ? null : false);
+  const merged = new Map();
+  for (const r of rows) {
+    const s = signals.get(String(r.source_ref));
+    const m = merged.get(r.id);
+    merged.set(r.id, m ? { ...m, openCase: either(m.openCase, s.openCase), reviewPrompt: either(m.reviewPrompt, s.reviewPrompt) }
+      : { id: r.id, name: r.name, ...s });
+  }
+  res.json({ ...info, profiles: [...merged.values()] });
+}));
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  DELEGATION — by role, so the power to grant is never itself granted
+// ═════════════════════════════════════════════════════════════════════════════
+
+router.get('/api/referrals/permissions', ownerOnly, safe(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT id, name, email, permissions FROM users
+      WHERE organisation_id IS NOT DISTINCT FROM $1 AND role = 'admin' AND is_active = TRUE ORDER BY name`, [orgOf(req)]);
+  res.json({
+    available: REFERRAL_PERMISSIONS, labels: REFERRAL_PERMISSION_LABELS,
+    users: rows.map((u) => ({ id: u.id, name: u.name, email: u.email,
+      granted: (Array.isArray(u.permissions) ? u.permissions : []).filter((p) => REFERRAL_PERMISSIONS.includes(p)) })),
+  });
+}));
+
+router.put('/api/referrals/permissions/:userId', ownerOnly, safe(async (req, res) => {
+  const requested = [...new Set(Array.isArray(req.body?.permissions) ? req.body.permissions : [])];
+  if (requested.some((p) => !REFERRAL_PERMISSIONS.includes(p))) {
+    return invalid(res, [{ field: 'permissions', message: 'Unknown permission.' }]);
+  }
+  if (requested.length && !requested.includes('referrals.view')) {
+    return invalid(res, [{ field: 'permissions', message: 'Editing or discovery needs “See the referral program” as well.' }]);
+  }
+  if (!isUuid(req.params.userId)) return notFound(res);
+  const { rows } = await pool.query(
+    'SELECT id, role, permissions FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2', [req.params.userId, orgOf(req)]);
+  if (!rows[0]) return notFound(res);
+  if (rows[0].role !== 'admin') {
+    return res.status(409).json({ error: 'role_not_delegable', message: 'The referral program can only be given to an administrator.' });
+  }
+  // This endpoint owns referrals.* and nothing else on the row.
+  const existing = Array.isArray(rows[0].permissions) ? rows[0].permissions : [];
+  await pool.query('UPDATE users SET permissions = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+    [rows[0].id, JSON.stringify([...existing.filter((p) => !REFERRAL_PERMISSIONS.includes(p)), ...requested])]);
+  await audit(req, 'REFERRAL_ACCESS_CHANGED', rows[0].id, {
+    granted: requested, revoked: existing.filter((p) => REFERRAL_PERMISSIONS.includes(p) && !requested.includes(p)) });
+  res.json({ ok: true, permissions: requested });
+}));
+
+module.exports = router;

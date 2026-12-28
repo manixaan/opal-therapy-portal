@@ -48,6 +48,7 @@ const ROUND_TRIP = [
   '#resources/detail/res-123',
   '#casenotes',
   '#interviews',
+  '#referrals',
   '#interviews/record/iv-abc-123',
   '#casenotes/draft-77',
   '#waitlist',

@@ -573,7 +573,7 @@ function toPatient(p) {
 
 async function getPatients() {
   const items = await fetchAllPages('/patients');
-  return items
+  const patients = items
     .filter(p => !p.archived && !p.deletedAt)
     .map(p => {
       const addr = extractPatientAddress(p);
@@ -608,6 +608,12 @@ async function getPatients() {
         },
       };
     });
+  // filter/map drop fetchAllPages' completeness flag; carry it across so a
+  // caller can tell a truncated list from a whole one.
+  Object.defineProperty(patients, '_fetchComplete', {
+    value: items._fetchComplete !== false, enumerable: false,
+  });
+  return patients;
 }
 
 /**

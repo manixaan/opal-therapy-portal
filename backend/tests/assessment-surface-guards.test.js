@@ -703,7 +703,8 @@ describe('changed assets are cache-busted', () => {
       // 15: the no-hash landing waits (bounded) for settings before lifting the cloak.
       // 16: '#resources/library/<folder-id>' — a Library folder is an address.
       // 19: '#waitlist[/mm1..mm7|/unzoned]' — the Waitlist zone is an address.
-      ['navigation.js', 19],
+      // 20: the Referrals tab joined KNOWN_TABS.
+      ['navigation.js', 20],
       // 1: waitlist.js/.css are new — the owner/admin Waitlist tab. A first
       // pin is still a pin.
       // 2: any file type on a row (PDF, Word, images, emails), quick view
@@ -844,6 +845,8 @@ describe('changed assets are cache-busted', () => {
       // (auto follows the clock), theme.css re-values the shell tokens.
       // css 5: month chips take the category colour by night too (14 Nov 2026).
       ['theme.js', 2], ['theme.css', 9],
+      // Referral program: first pins.
+      ['referrals.js', 1], ['referrals.css', 1],
     ]) {
       const ext = file.endsWith('.css') ? 'href' : 'src';
       expect(`${file}:${SHELL.includes(`${ext}="/${file}?v=${version}"`)}`).toBe(`${file}:true`);

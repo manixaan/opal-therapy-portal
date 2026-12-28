@@ -673,6 +673,11 @@ app.use('/', require('./assessments-routes'));
 // Recruitment data: deliberately unrelated to any clinical surface.
 app.use('/', require('./interview-routes'));
 
+// Referral program — business contacts, a human review queue and public-source
+// discovery. Every route requires `referrals.view`, which only the Owner holds
+// by default; /api/referrals/restricted/* (client-derived) is owner-only by role.
+app.use('/', require('./referral-routes'));
+
 // Accounting / Xero module (owner-only; every route enforces role server-side)
 const accountingRoutes = require('./accounting-routes');
 app.post('/api/accounting/webhooks/xero', accountingRoutes.xeroWebhookHandler);
