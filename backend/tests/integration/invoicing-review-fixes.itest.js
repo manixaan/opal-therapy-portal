@@ -137,8 +137,6 @@ describe('void & reissue when the replacement cannot be made', () => {
   });
 });
 
-describe('a payer saved while a run is saving the client’s first draft', () => {
-  const NEW = { payerType: 'PLAN_MANAGER', payerName: 'New Plan Manager', payerEmail: 'new@pm.test' };
   /** `save` starts at the run's commit; its own commit is held until the run has committed (unless it is waiting for the run). */
   async function acrossTheCommit(save) {
     let saving, atCommit = false, open; const opened = new Promise(r => { open = r; });
@@ -156,6 +154,8 @@ describe('a payer saved while a run is saving the client’s first draft', () =>
     try { await going; } finally { open(); }
     return saving;
   }
+describe('a payer saved while a run is saving the client’s first draft', () => {
+  const NEW = { payerType: 'PLAN_MANAGER', payerName: 'New Plan Manager', payerEmail: 'new@pm.test' };
   const put = () => agent.put('/api/invoicing/clients/k1').send(NEW).then(r => r);
 
   test('it reaches that draft, so the invoice cannot be finalised to the old payer', async () => {
@@ -243,4 +243,63 @@ test('recording a day’s drives that meets another save head-on is done again, 
   const r = await CTM.recordDays(pool, user.id, [{ date: day(0), legs: [{ ownerEventId: ev, side: 'before', origin: 'Base, Zone MM1', destination: 'Kim home, Zone MM1', minutes: 33, km: 8, source: 'google' }] }]);
   expect(r.body.results).toEqual([expect.objectContaining({ status: 200 })]); expect(tries).toBeGreaterThan(1);
   expect((await q(`SELECT minutes::float AS m FROM calendar_travel_legs WHERE user_id = $1`, [user.id])).rows).toEqual([{ m: 33 }]);
+});
+
+// ── Second review (28 Dec 2026) ─────────────────────────────────────────────
+describe('second review', () => {
+  const ready = async () => { await run(); const [old] = await invoices(); await q(`UPDATE invoices SET status = 'READY' WHERE id = $1`, [old.id]); return old; };
+  const reissue = (invoiceId, pool) => Life.voidAndReissue({ pool, orgId: org.id, userId: user.id, invoiceId, reason: 'Synthetic' }).then(() => null, e => e);
+
+  test('reissue saved, but with nothing for this client, as things kept changing: still told it is void', async () => {
+    const old = await ready(); await q(`UPDATE events SET is_deleted = TRUE`);
+    const e = await reissue(old.id, poolThat(/^COMMIT$/, changing, 99));
+    expect(e).toMatchObject({ status: 409, code: 'VOIDED_NOT_REISSUED' }); expect(e.message).toContain(`${old.invoice_number} is now void`);
+  });
+  test('an invoice longer than a run may be: told to make it in parts', async () => {
+    const old = await ready(); await q(`UPDATE invoices SET period_start = period_end - 119 WHERE id = $1`, [old.id]);
+    const e = await reissue(old.id, poolThat(/pg_advisory_xact_lock\(hashtext\('opal-invoicing/, changing, 99));
+    expect(e.message).toMatch(/is now void/); expect(e.message).toMatch(/up to three months at a time/);
+  });
+
+  describe('a payer edited in the directory', () => {
+    let payer;
+    const link = async () => {
+      ({ rows: [payer] } = await q(`INSERT INTO billing_payers (organisation_id, name, name_key, payer_type, email) VALUES ($1, 'Directory PM', 'directory pm', 'PLAN_MANAGER', 'old@pm.test') RETURNING *`, [org.id]));
+      expect((await agent.put('/api/invoicing/clients/k1').send({ payerId: payer.id })).status).toBe(200);
+    };
+    const edit = () => agent.put(`/api/invoicing/payers/${payer.id}`).send({ email: 'new@pm.test' }).then(r => r);
+    test('reaches the drafts of the clients linked to it, not only their profiles', async () => {
+      await link(); await run(); expect((await invoices())[0].payer_email).toBe('old@pm.test');
+      expect((await edit()).status).toBe(200); expect((await invoices())[0].payer_email).toBe('new@pm.test');
+    });
+    test('and one being made at that moment', async () => {
+      await link(); expect((await acrossTheCommit(edit)).status).toBe(200); expect((await invoices())[0].payer_email).toBe('new@pm.test');
+    });
+    test('but never a finalised one', async () => {
+      await link(); await ready(); await edit(); expect((await invoices())[0].payer_email).toBe('old@pm.test');
+    });
+  });
+
+  describe('the background pass', () => {
+    const at = (mins) => new Date(Date.now() + mins * 60000);
+    const tick = (mins, how) => RJ.liveDraftsTick({ pool: db.pool, now: at(mins), ...(how ? { run: how } : {}) });
+    const stop = async () => { throw new Gen.ChangedDuringRun(['calendar']); };
+    const ended = async (ago) => { await q(
+      `INSERT INTO events (user_id, title, start_time, end_time, location, event_type, status, client_id, client_name, organisation_id, custom_metadata)
+       VALUES ($1,'Kim Synthetic',(NOW() AT TIME ZONE 'UTC') + make_interval(mins => $3 - 30),(NOW() AT TIME ZONE 'UTC') + make_interval(mins => $3),'Kim home, Zone MM1','therapy','confirmed','k1','Kim Synthetic',$2,'{}')`, [user.id, org.id, ago]);
+      await q(`DELETE FROM invoicing_dirty_events`); };
+    beforeEach(async () => { await q(`DELETE FROM events`); await q(`UPDATE billing_settings SET auto_drafts_enabled = TRUE`); await tick(-20, async () => {}); });
+
+    test('a session that ends while an older one is on its last try gets its own full number', async () => {
+      await ended(-5); for (let n = 0; n < 4; n++) await tick(n, stop);
+      await ended(4); expect((await tick(5, stop)).length).toBe(1);
+      expect((await tick(6)).map(x => x.ok)).toEqual([true]); expect(await invoices()).toHaveLength(1);
+    });
+    test('a draft that was saved and then changed again is redone, though no longer marked out of date', async () => {
+      await ended(-5); await tick(0); await q(`UPDATE invoices SET is_stale = TRUE, stale_reason = 'Synthetic'`);
+      await tick(3, async (o) => { await Gen.runInvoicing(o); throw new Gen.ChangedDuringRun(['billing details']); });
+      expect((await q(`SELECT is_stale FROM invoices`)).rows).toEqual([{ is_stale: false }]);
+      expect((await tick(6)).map(x => x.ok)).toEqual([true]); expect(await tick(9)).toEqual([]);
+    });
+  });
 });

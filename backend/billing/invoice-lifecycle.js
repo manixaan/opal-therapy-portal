@@ -1300,6 +1300,15 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
   const { invoice: inv } = await voidInvoice({ pool, orgId, userId, invoiceId, reason });
   const Gen = require('./invoice-generation');
   let result, outOfDate = null;
+  const notMade = (e) => {
+    const why = e.code === 'CHANGED_DURING_RUN' ? 'the calendar or billing details kept changing'
+      : e.status && e.status < 500 ? String(e.message).replace(/[.\s]+$/, '') : 'something went wrong';
+    const from = ymd(inv.period_start), to = ymd(inv.period_end);
+    const long = (Date.parse(to) - Date.parse(from)) / 86400e3 > 90;   // a run takes at most three months
+    return err(409, `Invoice ${inv.invoice_number} is now void, but its new draft could not be made (${why}). `
+      + (inv.trip_id ? 'Open the trip and press Generate Trip Invoices to make it.'
+        : `To make it, open Complete invoicing, choose ${S.displayDate(from)} to ${S.displayDate(to)}${long ? ', up to three months at a time,' : ''} and press Prepare selected period.`), 'VOIDED_NOT_REISSUED');
+  };
   try {
     if (inv.trip_id) {
       result = await require('./trips').generateTripInvoices({ pool, orgId, userId, tripId: inv.trip_id });
@@ -1309,13 +1318,7 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
     }
   } catch (e) {
     if (!(e.status && e.status < 500)) log.error('reissue: the invoice was voided but its run failed', { invoiceId, error: e });
-    if (!e.summary) {
-      const why = e.code === 'CHANGED_DURING_RUN' ? 'the calendar or billing details kept changing'
-        : e.status && e.status < 500 ? String(e.message).replace(/[.\s]+$/, '') : 'something went wrong';
-      throw err(409, `Invoice ${inv.invoice_number} is now void, but its new draft could not be made (${why}). `
-        + (inv.trip_id ? 'Open the trip and press Generate Trip Invoices to make it.'
-          : `To make it, open Complete invoicing, choose ${S.displayDate(ymd(inv.period_start))} to ${S.displayDate(ymd(inv.period_end))} and press Prepare selected period.`), 'VOIDED_NOT_REISSUED');
-    }
+    if (!e.summary) throw notMade(e);
     outOfDate = e; result = e;   // saved, but edited again as it was: still the replacement, so link it, then say so
   }
   const { rows } = await pool.query(
@@ -1327,8 +1330,8 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
       invoiceId: rows[0].id, before: { voidedInvoice: inv.invoice_number }, after: { newInvoice: rows[0].invoice_number }, reason });
   }
   if (outOfDate) {
-    throw err(409, rows[0] ? `Invoice ${inv.invoice_number} is void and new draft ${rows[0].invoice_number} replaces it, but things were still changing as it was saved. Press Update from calendar on ${rows[0].invoice_number} before you finalise it.`
-      : outOfDate.status && outOfDate.status < 500 ? outOfDate.message : `Invoice ${inv.invoice_number} is void. Check the client’s drafts: they may be out of date.`, 'CHANGED_DURING_RUN');
+    if (!rows[0]) throw notMade(outOfDate);
+    throw err(409, `Invoice ${inv.invoice_number} is void and new draft ${rows[0].invoice_number} replaces it, but things were still changing as it was saved. Press Update from calendar on ${rows[0].invoice_number} before you finalise it.`, 'CHANGED_DURING_RUN');
   }
   return { voided: inv.invoice_number, reissued: rows[0] || null, summary: result.summary };
 }

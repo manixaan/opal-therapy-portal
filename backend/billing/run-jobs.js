@@ -175,7 +175,7 @@ const LIVE_EVERY_MS = Number(process.env.INVOICING_LIVE_EVERY_MS || 3 * 60 * 100
 const LIVE_LOOKBACK_DAYS = 60;          // older changes are left to the owner
 const liveMarks = new Map();            // orgId → Date of the last look
 const LIVE_TRIES = 5;                   // a pass that had to stop because things kept changing is tried again, this often in all
-const liveAgain = new Map();            // orgId → [{ userId, from, to, tries }] still to do
+const liveAgain = new Map();            // orgId → [{ userId | clientId, from, to, tries }] still to do
 const liveStatus = new Map();           // orgId → { at, ok, updated } — shown on the Invoicing tab
 
 /** When drafts last caught up by themselves, for "how do I know it is in sync". */
@@ -197,7 +197,7 @@ async function staleDrafts(q, orgId) {
   return rows.map(r => ({ invoiceId: r.id, version: r.v, clientId: String(r.client_id), from: r.from_date, to: r.to_date }));
 }
 const STALE_PER_PASS = 6;
-const staleTried = new Map();           // invoiceId → { version (updated_at), tries, again }: a draft a run cannot clear is not retried every pass
+const staleTried = new Map();           // invoiceId → updated_at already retried (a draft a run cannot clear is not retried every pass)
 
 /** What changed for one organisation since `since`: [{userId, from, to}]. Exposed for tests. */
 async function changedSince(q, orgId, since, now, tz) {
@@ -258,41 +258,41 @@ async function liveDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
     const changes = await changedSince(pool, orgId, since, now, r.tz);
     liveMarks.set(orgId, now);
     for (const a of liveAgain.get(orgId) || []) {
-      const c = changes.find(x => x.userId === a.userId);
-      if (c) Object.assign(c, { from: a.from < c.from ? a.from : c.from, to: a.to > c.to ? a.to : c.to, tries: a.tries });
+      const c = a.userId && changes.find(x => x.userId === a.userId);
+      if (c) Object.assign(c, { from: a.from < c.from ? a.from : c.from, to: a.to > c.to ? a.to : c.to });   // new work in it: its own full number of tries
       else changes.push(a);
     }
     liveAgain.delete(orgId);
+    const again = (c) => liveAgain.set(orgId, [...(liveAgain.get(orgId) || []), c]);
     let ok = true, updated = 0;
     for (const c of changes) {
       try {
-        await run({ pool, orgId, userId: null, from: c.from, to: c.to, practitionerIds: [c.userId], kind: 'NORMAL', now });
+        await run({ pool, orgId, userId: null, from: c.from, to: c.to, ...(c.clientId ? { clientIds: [c.clientId] } : { practitionerIds: [c.userId] }), kind: 'NORMAL', now });
         done.push({ orgId, ...c, ok: true }); updated++;
       } catch (e) {
         ok = false;
         console.error('invoicing live drafts failed:', e && e.message);
         done.push({ orgId, ...c, ok: false });
         const tries = (c.tries || 0) + 1;
-        if (e && e.code === 'CHANGED_DURING_RUN' && tries < LIVE_TRIES) liveAgain.set(orgId, [...(liveAgain.get(orgId) || []), { ...c, tries }]);
+        if (e && e.code === 'CHANGED_DURING_RUN' && tries < LIVE_TRIES) again({ ...c, tries });
       }
     }
     // Then anything still marked stale (timer, allocation, quick fix, client change),
     // a few per pass: a migration that marks every draft stale must not turn
     // one pass into dozens of back-to-back runs (4 Dec 2026).
-    let staleRuns = 0;
+    let staleRuns = changes.filter(c => c.clientId).length;
     for (const d of await staleDrafts(pool, orgId)) {
       if (staleRuns >= STALE_PER_PASS) break;
-      const tried = staleTried.get(d.invoiceId);
-      const tries = tried && tried.version === d.version ? tried.tries : 0;
-      if (tries && !(tried.again && tries < LIVE_TRIES)) continue;
-      staleTried.set(d.invoiceId, { version: d.version, tries: tries + 1, again: false });
+      if (staleTried.get(d.invoiceId) === d.version) continue;
+      staleTried.set(d.invoiceId, d.version);
       staleRuns++;
       try {
         await run({ pool, orgId, userId: null, from: d.from, to: d.to, clientIds: [d.clientId], kind: 'NORMAL', now });
         done.push({ orgId, ...d, ok: true }); updated++;
       } catch (e) {
         ok = false;
-        if (e && e.code === 'CHANGED_DURING_RUN') staleTried.get(d.invoiceId).again = true;
+        // By client and period: what was saved is no longer marked stale, though it may be out of date again.
+        if (e && e.code === 'CHANGED_DURING_RUN') again({ clientId: d.clientId, from: d.from, to: d.to, tries: 1 });
         console.error('invoicing live drafts (stale) failed:', e && e.message);
         done.push({ orgId, ...d, ok: false });
       }
