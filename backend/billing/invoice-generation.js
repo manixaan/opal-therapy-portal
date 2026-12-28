@@ -1963,7 +1963,7 @@ async function runInvoicing(given) {
     } catch (e) {
       // Two saves that each held what the other needed: the database undid this one whole, so it is safe to redo.
       if (e && e.code === '40P01' && attempt < RUN_ATTEMPTS) continue;
-      if (!(e instanceof ChangedDuringRun)) throw e;
+      if (!(e instanceof ChangedDuringRun)) throw saved ? Object.assign(e, { summary: saved }) : e;   // what an earlier try saved stands
       swept = swept || e.swept || null;
       console.warn(`invoicing: ${e.parts.join(', ')} changed during a run; ${attempt < RUN_ATTEMPTS ? 'working it out again' : 'gave up'}`);
       if (attempt >= RUN_ATTEMPTS) throw saved ? Object.assign(new ChangedDuringRun(e.parts, true), { summary: saved }) : e;

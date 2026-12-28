@@ -3677,7 +3677,8 @@
       fail(e.message || 'Something went wrong');
       if (btn.disabled) { btn.disabled = false; }
       // Renumbered on the way to Xero: the page shows the new number at once (audit D303).
-      if (e.code === 'XERO_NUMBER_RENUMBERED' && state.invoiceId) { if (busy && state.busyInvoice === busy) state.busyInvoice = null; closeModal(); refreshDetail(); }
+      // Void & reissue that voided but could not finish: the page shows it void, never as it was.
+      if ((e.code === 'XERO_NUMBER_RENUMBERED' || a === 'reissue') && state.invoiceId) { if (busy && state.busyInvoice === busy) state.busyInvoice = null; closeModal(); refreshDetail(); }
     } finally {
       if (busy && state.busyInvoice === busy) {
         state.busyInvoice = null;

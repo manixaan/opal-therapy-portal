@@ -1006,6 +1006,8 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
       payerAddress: chosen.address, payerReference: chosen.reference });
   }
   const { out, applied, dobChanged } = await Life.withTx(pool, async tx => {
+    // A run saving this client's first draft right now finishes first, so the new recipient reaches it.
+    await Life.holdRuns(tx, orgId(req));
     const before = await BP.getProfile(tx, orgId(req), clientId);
     const after = await saveClientProfile(tx, req, clientId, body, chosen);
     // A changed recipient or NDIS number reaches the client's open drafts in the

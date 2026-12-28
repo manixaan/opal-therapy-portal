@@ -59,6 +59,16 @@ async function withTx(pool, fn) {
   } finally { tx.release(); }
 }
 
+/**
+ * Wait for an invoicing run of this practice that is saving, and keep the next
+ * from saving until this transaction ends. For a change that must reach every
+ * open draft: a draft being made at that moment cannot be seen yet. Taken before
+ * anything else in the transaction, as a run does, so the two cannot deadlock.
+ */
+async function holdRuns(tx, orgId) {
+  await tx.query(`SELECT pg_advisory_xact_lock(hashtext('opal-invoicing:' || $1::text))`, [orgId]);
+}
+
 async function lockInvoice(tx, orgId, invoiceId) {
   const { rows: [inv] } = await tx.query(
     `SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2 FOR UPDATE`, [invoiceId, orgId]);
@@ -1283,7 +1293,8 @@ async function restoreVoided({ pool = defaultPool, orgId, userId, invoiceId, rea
 /**
  * Void & reissue: void the invoice (freeing its claims) and regenerate a new
  * draft from the same sources with today's calendar and profile data. The new
- * draft records which invoice it replaces.
+ * draft records which invoice it replaces. The void stands on its own: if the
+ * new draft cannot be made, the error says so and how to make it.
  */
 async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, reason }) {
   const { invoice: inv } = await voidInvoice({ pool, orgId, userId, invoiceId, reason });
@@ -1297,7 +1308,14 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
         from: ymd(inv.period_start), to: ymd(inv.period_end) });
     }
   } catch (e) {
-    if (!e.summary) throw e;
+    if (!(e.status && e.status < 500)) log.error('reissue: the invoice was voided but its run failed', { invoiceId, error: e });
+    if (!e.summary) {
+      const why = e.code === 'CHANGED_DURING_RUN' ? 'the calendar or billing details kept changing'
+        : e.status && e.status < 500 ? String(e.message).replace(/[.\s]+$/, '') : 'something went wrong';
+      throw err(409, `Invoice ${inv.invoice_number} is now void, but its new draft could not be made (${why}). `
+        + (inv.trip_id ? 'Open the trip and press Generate Trip Invoices to make it.'
+          : `To make it, open Complete invoicing, choose ${S.displayDate(ymd(inv.period_start))} to ${S.displayDate(ymd(inv.period_end))} and press Prepare selected period.`), 'VOIDED_NOT_REISSUED');
+    }
     outOfDate = e; result = e;   // saved, but edited again as it was: still the replacement, so link it, then say so
   }
   const { rows } = await pool.query(
@@ -1308,12 +1326,15 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
     await recordAudit(pool, { orgId, actorUserId: userId, action: 'invoice.reissued', entityType: 'invoice', entityId: rows[0].id,
       invoiceId: rows[0].id, before: { voidedInvoice: inv.invoice_number }, after: { newInvoice: rows[0].invoice_number }, reason });
   }
-  if (outOfDate) throw outOfDate;
+  if (outOfDate) {
+    throw err(409, rows[0] ? `Invoice ${inv.invoice_number} is void and new draft ${rows[0].invoice_number} replaces it, but things were still changing as it was saved. Press Update from calendar on ${rows[0].invoice_number} before you finalise it.`
+      : outOfDate.status && outOfDate.status < 500 ? outOfDate.message : `Invoice ${inv.invoice_number} is void. Check the client’s drafts: they may be out of date.`, 'CHANGED_DURING_RUN');
+  }
   return { voided: inv.invoice_number, reissued: rows[0] || null, summary: result.summary };
 }
 
 module.exports = {
-  voidAndReissue, ensureFinalPdf, NUMBER_ORDER, HELD_SQL, assertNotHeld, blockingItems,
+  holdRuns, voidAndReissue, ensureFinalPdf, NUMBER_ORDER, HELD_SQL, assertNotHeld, blockingItems,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, updateDraftHeaderTx, profileSnapshot, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
   voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided, stampSendDates, stampSendDatesTx, DUE_DAYS,

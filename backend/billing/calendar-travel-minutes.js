@@ -163,9 +163,10 @@ async function storedLegsOf(q, userId, date) {
 async function recordDays(pool, userId, days, now = new Date()) {
   if (!Array.isArray(days) || !days.length || days.length > MAX_DAYS) return { status: 400, body: { error: 'Send 1–7 days' } };
   const results = [];
-  for (const d of days) {
-    const v = validateDay(d, now);
-    if (!v.ok) { results.push({ date: d && d.date, status: 400, body: { error: v.error } }); continue; }
+  for (let i = 0, attempt = 1; i < days.length; i++, attempt = 1) for (;; attempt++) {
+    const d = days[i];
+    const v = validateDay(d, now);   // afresh each time: recordDay fills in its legs
+    if (!v.ok) { results.push({ date: d && d.date, status: 400, body: { error: v.error } }); break; }
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -175,9 +176,11 @@ async function recordDays(pool, userId, days, now = new Date()) {
       results.push(r);
     } catch (e) {
       await client.query('ROLLBACK').catch(() => {});
+      if (e.code === '40P01' && attempt < 3) continue;   // met an invoicing run fixing the same day: undone whole, so done again
       console.error('Calendar travel minutes error:', e.message);
       results.push({ date: v.date, status: 500, body: { error: 'Could not record travel minutes' } });
     } finally { client.release(); }
+    break;
   }
   return { status: 200, body: { results } };
 }
