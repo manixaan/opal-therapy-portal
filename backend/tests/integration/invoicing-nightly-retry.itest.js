@@ -282,14 +282,49 @@ describe('questions from the review', () => {
     expect((await settingsOf(org)).last_date).toBe(day(3));
   });
 
-  test('a missed Sunday is NOT covered by Monday night, so the message says what to do', async () => {
-    const org = await seedPractice('Sunday');
-    const sunday = new Date(Date.parse(`${day(6)}T15:45:00Z`)), monday = new Date(Date.parse(`${day(7)}T13:00:00Z`));
-    const spans = [];
-    await RJ.autoDraftsTick({ pool: db.pool, now: sunday, run: async () => { throw new Error('synthetic'); } });
-    expect((await settingsOf(org)).last_error).toMatch(/run last week, Monday to Sunday/);
-    await RJ.autoDraftsTick({ pool: db.pool, now: monday, run: async (o) => { spans.push([o.from, o.to]); return ok(); } });
-    expect(spans).toEqual([[day(7), day(7)]]);
+  describe('a missed Sunday is covered by the next night that works', () => {
+    const at = n => new Date(Date.parse(`${day(n)}T13:00:00Z`));
+    const fails = async () => { throw new Error('synthetic'); };
+    const spans = []; const run = async (o) => { spans.push([o.from, o.to]); return ok(); };
+    const tick = (n, how = run) => RJ.autoDraftsTick({ pool: db.pool, now: at(n), run: how });
+    beforeEach(() => { spans.length = 0; });
+
+    test('it failed until midnight', async () => {
+      const org = await seedPractice('Sunday');
+      await tick(5); await tick(6, fails);
+      expect((await settingsOf(org)).last_error).toMatch(/tried again automatically/);
+      await tick(7); await tick(8);
+      expect(spans).toEqual([[day(0), day(5)], [day(0), day(7)], [day(7), day(8)]]);
+      expect((await settingsOf(org)).last_error).toBeNull();
+    });
+    test('the portal was down, so nothing was even recorded; Monday failed too', async () => {
+      await seedPractice('Down');
+      await tick(5); await tick(7, fails); await tick(8);
+      expect(spans).toEqual([[day(0), day(5)], [day(0), day(8)]]);
+    });
+    test('the very first night here was the Sunday that failed: left to a person, and said so', async () => {
+      const org = await seedPractice('First');
+      await tick(6, fails);
+      expect((await settingsOf(org)).last_error).toMatch(/run last week, Monday to Sunday/);
+      await tick(7); expect(spans).toEqual([[day(7), day(7)]]);
+    });
+    test('nothing was missed, or it never ran before: this week only', async () => {
+      await seedPractice('Quiet');
+      await tick(6); await tick(7);
+      expect(spans).toEqual([[day(0), day(6)], [day(7), day(7)]]);
+      await seedPractice('New'); spans.length = 0;
+      await tick(9);
+      expect(spans).toEqual([[day(7), day(9)], [day(7), day(9)]]);
+    });
+    test('for real: last week is drafted on Monday, once', async () => {
+      const org = await seedPractice('Real');
+      await db.pool.query(`UPDATE billing_settings SET auto_drafts_last_date = $2 WHERE organisation_id = $1`, [org.id, day(-1)]);
+      expect((await RJ.autoDraftsTick({ pool: db.pool, now: at(7) }))[0]).toMatchObject({ ok: true });
+      const lines = await linesOf(org);
+      expect(lines.filter(l => l.component === 'SESSION').map(l => l.date)).toEqual([day(0), day(1)]);
+      await RJ.autoDraftsTick({ pool: db.pool, now: at(8) });
+      expect(await linesOf(org)).toEqual(lines);
+    });
   });
 
   test('one practice with an unusable time zone does not stop the others', async () => {

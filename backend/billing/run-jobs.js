@@ -175,10 +175,14 @@ async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
 async function nightlyRun({ pool, orgId, date, now, run }) {
   // Another instance may have finished it since the list was read.
   const { rows: [due] } = await pool.query(
-    `SELECT 1 FROM billing_settings WHERE organisation_id = $1 AND auto_drafts_enabled = TRUE
+    `SELECT to_char(auto_drafts_last_date, 'YYYY-MM-DD') AS last_date FROM billing_settings WHERE organisation_id = $1 AND auto_drafts_enabled = TRUE
         AND (auto_drafts_last_date IS NULL OR auto_drafts_last_date < $2::date)`, [orgId, date]);
   if (!due) return null;
-  const from = mondayOf(date);
+  // Monday to today. When last Sunday was never finished (a failure, a crash, the
+  // portal down), last week too: nothing else goes back for it. One week at most.
+  const monday = mondayOf(date), dayBefore = n => new Date(Date.parse(monday + 'T00:00:00Z') - n * 86400000).toISOString().slice(0, 10);
+  const missed = !!due.last_date && due.last_date < dayBefore(1);
+  const from = missed ? dayBefore(7) : monday;
   const to = date;
   try {
     const out = await run({ pool, orgId, userId: null, from, to, kind: 'NORMAL', now });
@@ -190,12 +194,12 @@ async function nightlyRun({ pool, orgId, date, now, run }) {
         invoicesUpdated: out && out.summary ? out.summary.invoicesUpdated : null,
         itemsNeedAttention: out && out.summary ? out.summary.itemsNeedAttention : null }), date]);
   } catch (e) {
-    // Retried until midnight. The next night starts from Monday again, so a
-    // Sunday that never finishes is not covered by it: say what to do instead.
-    const sunday = new Date(date + 'T00:00:00Z').getUTCDay() === 0;
+    // Retried until midnight, then the next night, which goes back for it — unless no
+    // night has ever finished here, when a lost Sunday is left to a person.
+    const lost = !due.last_date && new Date(date + 'T00:00:00Z').getUTCDay() === 0;
     await pool.query(`UPDATE billing_settings SET auto_drafts_last_error = $2 WHERE organisation_id = $1`,
       [orgId, 'The overnight drafts could not finish. They will be tried again automatically'
-        + (sunday ? ' until midnight. If this message is still here on Monday, run last week, Monday to Sunday, with "Complete invoicing".' : '.')]).catch(() => {});
+        + (lost ? ' until midnight. If this message is still here on Monday, run last week, Monday to Sunday, with "Complete invoicing".' : '.')]).catch(() => {});
     console.error('invoicing nightly drafts failed:', e && e.message);
     return { orgId, from, to, ok: false };
   }
