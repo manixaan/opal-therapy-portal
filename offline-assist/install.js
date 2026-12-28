@@ -30,8 +30,9 @@ const { parseArgs } = require('util');
 const ROOT = path.join(__dirname, '..');
 const LABEL = 'au.opaltherapy.opa-offline';
 // Used while running, or by this file, but never loaded with require().
-const EXTRA = ['offline-assist/install.js', 'offline-assist/page', 'offline-assist/lib/probe-child.js',
+const EXTRA = ['offline-assist/install.js', 'frontend/current/icons/assist-512.png', 'offline-assist/page', 'offline-assist/lib/probe-child.js',
   'local-ai-bench/mac-check.js', 'local-ai-bench/models.json', 'backend/node_modules/pdf-lib'];
+const APP_NAME = 'Opal Assist Anywhere';
 const DEFAULT_MODEL = 'gemma4:e4b-it-qat';
 
 class Stop extends Error {}
@@ -77,6 +78,27 @@ function installApp(home, digest) {
   fs.rmSync(old, { recursive: true, force: true });
   return app;
 }
+
+/**
+ * One icon for online and offline. The portal's sign-in page can't load without
+ * a connection, so people need a way in that doesn't start there. It only opens
+ * an address; the helper decides where that leads.
+ */
+function makeIcon(folder, port) {
+  const app = path.join(folder, `${APP_NAME}.app`);
+  const fresh = path.join(folder, `.${APP_NAME}.new.app`);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.rmSync(fresh, { recursive: true, force: true });
+  execFileSync('/usr/bin/osacompile', ['-o', fresh, '-e', `open location "http://127.0.0.1:${port}/open"`], { stdio: 'pipe' });
+  const resources = path.join(fresh, 'Contents', 'Resources');
+  fs.rmSync(path.join(resources, 'Assets.car'), { force: true }); // else macOS shows the plain script icon
+  execFileSync('/usr/bin/sips', ['-s', 'format', 'icns', path.join(ROOT, 'frontend/current/icons/assist-512.png'), '--out', path.join(resources, 'applet.icns')], { stdio: 'pipe' });
+  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', fresh], { stdio: 'pipe' }); // the icon changed it
+  fs.rmSync(app, { recursive: true, force: true });
+  fs.renameSync(fresh, app);
+  return app;
+}
+const iconFolder = () => path.join(os.homedir(), 'Applications');
 
 /** Ollama's cloud features must be off before the model is ever used. */
 function cloudOff(home) {
@@ -163,6 +185,8 @@ async function install({ portal, port, digest }) {
       await new Promise((r) => { setTimeout(r, 1000); });
     }
   }
+  makeIcon(iconFolder(), port);
+  say(`"${APP_NAME}" is in your Applications folder. It works online and offline`);
   let state = null;
   for (let i = 0; i < 30 && !(state && state.connection !== 'starting' && state.readyForOutage); i += 1) {
     await new Promise((r) => { setTimeout(r, 1000); });
@@ -170,7 +194,7 @@ async function install({ portal, port, digest }) {
   }
   if (!state) throw new Stop('The helper did not start. See ~/Library/Logs/opa-offline.log');
   say(state.readyForOutage ? 'running, and ready for the next outage' : `running, but not ready yet: ${state.setupProblem}`);
-  console.log(`\nLast step: sign in to ${portal}, then open http://127.0.0.1:${port}/connect in the same browser.`);
+  console.log(`\nLast step: while online, open "${APP_NAME}" and sign in. Then open it once more.`);
 }
 
 async function main(argv) {
@@ -179,6 +203,7 @@ async function main(argv) {
   if (command === 'uninstall') {
     stopAgent();
     fs.rmSync(agentFile(), { force: true });
+    fs.rmSync(path.join(iconFolder(), `${APP_NAME}.app`), { recursive: true, force: true });
     console.log('Stopped, and it will not start again. Unsent use records, Ollama and the model are still on this Mac.');
     return;
   }
@@ -202,4 +227,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).catch((e) => { console.error(`Stopped: ${e.message}`); process.exitCode = 1; });
 }
 
-module.exports = { parts, copyTo, installApp, cloudOff, writePackage };
+module.exports = { parts, copyTo, makeIcon, installApp, cloudOff, writePackage };

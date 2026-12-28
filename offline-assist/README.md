@@ -114,8 +114,14 @@ and downloads the model if it is missing.
 node install.js install --portal https://portal.example --approve <digest>
 ```
 
-Then sign in to the portal and open `http://127.0.0.1:4317/connect` in the same browser. Each browser
-needs that once.
+It also puts **Opal Assist Anywhere** in the person's Applications folder. Online, it opens Opal Assist
+and the usual sign-in. Offline, it opens Opa offline, which has no sign-in: the portal's can't load
+without a connection, and there is nothing behind the page to protect, as it holds no client records and
+saves nothing. The Mac's own login and FileVault are the lock. So a use record still can't show who was
+at the keyboard; see [Use records](#use-records).
+
+While online, open it, sign in, then open it once more. That connects the browser, so an open Assist tab
+can switch by itself. A different browser can be connected at `http://127.0.0.1:4317/connect`.
 
 For another Mac, make a folder to copy across, with a file to double-click:
 

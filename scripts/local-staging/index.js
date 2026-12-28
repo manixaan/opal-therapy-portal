@@ -169,6 +169,10 @@ function startFrontDoor() {
   });
   const front = http.createServer((req, res) => {
     const up = http.request({ host: '127.0.0.1', port: APP_PORT, method: req.method, path: req.url, headers: forwarded(req) }, (r) => {
+      // Safari drops Secure cookies over plain http, even from this machine, so
+      // nobody could sign in there. Chrome and Edge allow them.
+      const cookies = r.headers['set-cookie'];
+      if (OFFLINE_AI && cookies) r.headers['set-cookie'] = cookies.map((c) => c.replace(/;\s*Secure/gi, ''));
       res.writeHead(r.statusCode, r.headers);
       r.pipe(res);
     });

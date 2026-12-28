@@ -14,7 +14,7 @@ kept between runs.
 | `--ref main` | Run local commits. The default is `origin/main` as last fetched. Uncommitted edits are never included. |
 | `--env production` | Run with `NODE_ENV=production` instead of `staging`. |
 | `--reset` | Delete this copy's data and seed it again. |
-| `--offline-ai` | Allow Opa offline, and stop answering while Wi-Fi is off. Uses its own database, `opal_local_offline_demo`. See [`offline-assist/README.md`](../offline-assist/README.md). |
+| `--offline-ai` | Allow Opa offline, stop answering while Wi-Fi is off, and let Safari sign in. Uses its own database, `opal_local_offline_demo`. See [`offline-assist/README.md`](../offline-assist/README.md). |
 
 ## Sign-ins
 

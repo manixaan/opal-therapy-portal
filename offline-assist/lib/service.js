@@ -124,6 +124,16 @@ class Service {
   /** Opal Assist, told that this Mac has the helper. Carries nothing else. */
   assistUrl() { return `${this.portalUrl}/assist#opa-offline=ready`; }
 
+  /**
+   * Where the icon should lead: Opal Assist if the portal answers right now,
+   * else the page here. Asked fresh, as the last check may predate the drop.
+   * The page here still decides for itself whether it may answer.
+   */
+  async entrance() {
+    const { reading } = await this.prober.check();
+    return reading === 'up' ? this.assistUrl() : '/assist';
+  }
+
   /** Opal Assist says the portal is gone. Look now, but decide by the same rules. */
   hurry() {
     const now = this.now();
@@ -238,6 +248,10 @@ class Service {
       }
       // Opened once by the installer, so Opal Assist in this browser knows the helper is here.
       if (req.method === 'GET' && req.url === '/connect') { res.setHeader('location', this.assistUrl()); return send(302, 'text/plain', ''); }
+      if (req.method === 'GET' && req.url === '/open') {
+        this.entrance().catch(() => '/assist').then((to) => { res.setHeader('location', to); send(302, 'text/plain', ''); });
+        return undefined;
+      }
       if (req.method === 'GET' && req.url === '/api/state') return json(200, this.status());
       if (req.method !== 'POST' || !POSTS.includes(req.url)) return json(404, { reason: 'not_found' });
       if (req.headers.origin !== `http://${self}` || req.headers['content-type'] !== 'application/json') {

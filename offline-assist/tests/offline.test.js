@@ -897,6 +897,30 @@ test('Opal Assist: its own address for the page, and a way back that carries not
   assert.equal((await call('/assist?text=secret')).status, 404);
 }));
 
+test('the icon: Opal Assist when the portal answers now, else this page, which still decides for itself', () => rig(async ({ t, tick, call, ask, service }) => {
+  const open = async () => { const r = await call('/open'); return [r.status, r.headers.location]; };
+  await tick('up');
+  assert.deepEqual(await open(), [302, `${PORTAL}/assist#opa-offline=ready`]);
+  t.reading = 'down'; // since the last check
+  assert.deepEqual(await open(), [302, '/assist']);
+  assert.equal((await ask(REPHRASE)).body.reason, 'online');
+  t.reading = 'unknown';
+  assert.deepEqual(await open(), [302, '/assist']);
+  service.prober.check = async () => { throw new Error('x'); };
+  assert.deepEqual(await open(), [302, '/assist']);
+}));
+
+test('the icon opens one address and carries a valid signature', { skip: process.platform !== 'darwin' }, () => {
+  const { makeIcon } = require('../install');
+  const dir = tmp();
+  makeIcon(dir, 4317);
+  const app = makeIcon(dir, 4317); // again: replaced, not nested
+  assert.deepEqual(fs.readdirSync(dir), [path.basename(app)]);
+  execFileSync('/usr/bin/codesign', ['--verify', '--strict', app]);
+  assert.match(execFileSync('/usr/bin/osadecompile', [path.join(app, 'Contents/Resources/Scripts/main.scpt')], { encoding: 'utf8' }), /^open location "http:\/\/127\.0\.0\.1:4317\/open"\s*$/);
+  fs.rmSync(dir, { recursive: true });
+});
+
 test('a tab arriving makes it look sooner, but not decide sooner', () => rig(async ({ t, tick, call, service }) => {
   await tick('up');
   let checks = 0;
