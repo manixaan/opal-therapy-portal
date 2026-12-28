@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en-AU">
+<html lang="en-AU" translate="no">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,6 +14,7 @@
   </header>
   <p id="status" role="status" class="status">Checking the connection…</p>
   <section id="log" aria-live="polite" aria-label="Conversation"></section>
+  <p id="memory" class="foot" role="status" hidden></p>
   <form id="form">
     <fieldset>
       <legend class="sr">What do you need?</legend>
@@ -23,14 +24,18 @@
     </fieldset>
     <label id="date-row" hidden>Session date <input type="date" id="date"></label>
     <label class="sr" for="text">Your text</label>
-    <textarea id="text" rows="5" placeholder="Ask a question"></textarea>
+    <!-- Some browsers send text away to check or translate it, or keep it to
+         restore later. These ask them not to. An extension can ignore them. -->
+    <textarea id="text" rows="5" placeholder="Ask a question" spellcheck="false" autocomplete="off" autocorrect="off" writingsuggestions="false" data-gramm="false"></textarea>
     <div class="row">
       <span id="count"></span>
       <button type="button" id="stop" class="quiet" hidden>Stop</button>
       <button type="submit" id="send">Send</button>
     </div>
   </form>
-  <p class="foot">Nothing on this page is saved or sent to the portal. Closing or reloading it clears everything, so copy what you need.</p>
+  <p class="foot">What you type and what Opa writes is never saved or sent. Closing or reloading this page clears it, so copy what you need. The time and type of each request is recorded, and sent to the portal when it’s back.</p>
+  <p id="records" class="foot" hidden><span id="records-count"></span> <a id="records-send" target="_blank" rel="noopener noreferrer">Send now</a></p>
+  <p id="damaged" class="foot" hidden></p>
 </main>
 <script src="/app.js"></script>
 </body>

@@ -55,6 +55,27 @@ const median = (xs) => {
 };
 const round = (n) => (Number.isFinite(n) ? Math.round(n * 10) / 10 : null);
 
+/**
+ * Timings for each example separately. A short rewording and a long note take
+ * very different times, so an average across them describes neither, and heat
+ * can only be judged by comparing the same job early and late.
+ */
+function timings(results) {
+  const out = {};
+  for (const id of new Set(results.map((r) => r.fixture))) {
+    const runs = results.filter((r) => r.fixture === id).sort((a, b) => a.run - b.run);
+    const seconds = runs.map((r) => r.metrics.wallMs / 1000);
+    const rates = runs.map((r) => r.metrics.outputTokensPerSec).filter(Number.isFinite);
+    out[id] = {
+      runs: runs.length,
+      medianSeconds: round(median(seconds)),
+      slowestSeconds: round(Math.max(...seconds)),
+      lastSpeedPercentOfFirst: rates.length > 1 ? Math.round((rates[rates.length - 1] / rates[0]) * 100) : null,
+    };
+  }
+  return out;
+}
+
 async function runOne({ runtime, model, fixture, dir, stem }) {
   const w = wf.WORKFLOWS[fixture.workflow];
   const { text: raw, metrics } = await runtime.chat({
@@ -108,6 +129,7 @@ async function main(argv) {
       port: { type: 'string', default: '11434' },
       repeat: { type: 'string', default: '1' },
       only: { type: 'string' },
+      pack: { type: 'string', default: 'synthetic' },
       out: { type: 'string', default: path.join(__dirname, 'out') },
     },
   });
@@ -117,7 +139,8 @@ async function main(argv) {
   if (!['mock', 'ollama'].includes(o.runtime)) throw new BenchError('unknown_runtime');
   if (!Number.isInteger(repeat) || repeat < 1 || repeat > 50) throw new BenchError('invalid_repeat');
 
-  const pack = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'synthetic.json'), 'utf8'));
+  if (!['synthetic', 'quality'].includes(o.pack)) throw new BenchError('unknown_pack');
+  const pack = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', `${o.pack}.json`), 'utf8'));
   if (pack.synthetic !== true) throw new BenchError('fixtures_not_marked_synthetic');
   const fixtures = pack.fixtures.filter((f) => !o.only || f.id === o.only);
   if (!fixtures.length) throw new BenchError('no_such_fixture');
@@ -180,7 +203,8 @@ async function main(argv) {
             medianSeconds: round(median(good.map((r) => r.metrics.wallMs / 1000))),
             slowestSeconds: round(Math.max(...good.map((r) => r.metrics.wallMs / 1000))),
             medianOutputTokensPerSec: round(median(rates)),
-            firstVsLastOutputTokensPerSec: [round(rates[0]), round(rates[rates.length - 1])],
+            firstLoadSeconds: round(Math.max(...good.map((r) => r.metrics.loadMs || 0)) / 1000),
+            perExample: timings(good),
           }),
         },
         results: isMock ? results.map((r) => ({ ...r, metrics: undefined })) : results,
@@ -195,6 +219,8 @@ async function main(argv) {
     if (mock) await mock.close();
   }
 }
+
+module.exports = { timings };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => {

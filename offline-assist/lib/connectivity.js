@@ -23,14 +23,28 @@ class Connectivity {
     this.state = 'starting';
     this.since = null;
     this.lastAt = null;
+    // Just started or just woken. Wi-Fi takes a moment to join, so having no
+    // network yet is not an outage until it has lasted.
+    this.settling = true;
     this.streak = { kind: null, count: 0 };
   }
+
+  /** The latest reading: 'up', 'down', 'unknown', or null just after waking. */
+  get latest() { return this.streak.kind; }
+
+  /** True if the last reading is too old to act on: asleep, or checks stalled. */
+  stale(now) { return this.lastAt === null || Math.abs(now - this.lastAt) > this.options.sleepGapMs; }
 
   /** Record one reading. Returns the new state if it changed, else null. */
   observe(reading, now) {
     if (this.since === null) this.since = now;
-    // The lid was closed. Old readings say nothing about this network.
-    if (this.lastAt !== null && now - this.lastAt > this.options.sleepGapMs) this.streak = { kind: null, count: 0 };
+    // The lid was closed. Old readings say nothing about this network, so an
+    // old "offline" has to be earned again before anything opens.
+    if (this.lastAt !== null && this.stale(now)) {
+      this.streak = { kind: null, count: 0 };
+      this.settling = true;
+      if (this.state === 'offline') this.state = 'starting';
+    }
     this.lastAt = now;
 
     const kind = reading === 'no_link' ? 'down' : reading;
@@ -38,9 +52,10 @@ class Connectivity {
 
     const { downAfter, upAfter, unknownAfter } = this.options;
     let next = this.state;
-    if (kind === 'down' && (reading === 'no_link' || this.streak.count >= downAfter)) next = 'offline';
+    if (kind === 'down' && ((reading === 'no_link' && !this.settling) || this.streak.count >= downAfter)) next = 'offline';
     if (kind === 'up' && (this.state !== 'offline' || this.streak.count >= upAfter)) next = 'online';
     if (kind === 'unknown' && this.streak.count >= unknownAfter) next = 'unknown';
+    if (kind === 'up' || next === 'offline') this.settling = false;
     if (next === this.state) return null;
     this.state = next;
     this.since = now;

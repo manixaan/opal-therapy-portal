@@ -26,12 +26,12 @@ class Permission {
 
   record(allowed, now) {
     // Saved at most hourly unless the answer changed, to spare the disk.
-    const old = this.value;
-    this.value = { allowed, confirmedAt: now };
-    if (old && old.allowed === allowed && Math.abs(now - this.savedAt) < 3600000) return;
+    this.value = { allowed, confirmedAt: now }; // in force even if the save below fails
+    if (this.saved === allowed && Math.abs(now - this.savedAt) < 3600000) return;
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(this.value), { mode: 0o600 });
     fs.renameSync(`${this.file}.tmp`, this.file);
+    this.saved = allowed;
     this.savedAt = now;
   }
 

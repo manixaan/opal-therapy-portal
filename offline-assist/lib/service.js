@@ -4,24 +4,39 @@
  * OFFLINE OPA SERVICE — watches the connection, raises the alarm, and serves
  * a page on this Mac that works only while the portal cannot be reached.
  *
- * It never sends anything to the portal or to Bedrock, and it is not a
- * fallback for a refusal: if the portal answers at all, this stays closed.
+ * Nothing typed or answered is ever saved, or sent to the portal or Bedrock.
+ * It is not a fallback for a refusal: if the portal answers at all, this stays
+ * closed.
+ *
+ * The one thing that does travel is a use record (outbox.js). This process
+ * holds no portal credential and can open no outside connection, so it hands
+ * records to the clinician's own browser, which is signed in.
  */
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { Connectivity } = require('./connectivity');
+const { recent } = require('./assistant');
 
 const PAGE = path.join(__dirname, '..', 'page');
 const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/sync': ['sync.html', 'text/html; charset=utf-8'],
+  '/sync.js': ['sync.js', 'text/javascript; charset=utf-8'],
 };
 const MAX_BODY = 64 * 1024;
 const READY_CHECK_MS = 6 * 3600 * 1000;
+const NOT_READY_CHECK_MS = 60 * 1000; // Ollama may only have been slow to wake
 const NOT_READY_REMINDER_MS = 24 * 3600 * 1000;
+// If records are still waiting after a try (signed out, say), wait this long
+// before opening another tab.
+const SYNC_RETRY_MS = 4 * 3600 * 1000;
+const SYNC_MIN_GAP_MS = 5 * 60 * 1000; // even if the connection keeps dropping
+const POSTS = ['/api/ask', '/api/stop', '/api/sync/batch', '/api/sync/saved'];
 
 // Reasons safe to show. Anything else becomes a general failure.
 const STATUS = {
@@ -29,9 +44,18 @@ const STATUS = {
   empty_text: 400, text_too_long: 400, unknown_task: 400,
 };
 
+// Ended on purpose, as opposed to going wrong.
+const STOPPED = ['stopped', 'page_closed', 'switched_off_by_practice'];
+
+/** Time since, even if the Mac's clock has been put back in between. */
+const elapsed = (now, then) => Math.abs(now - then);
+
 class Service {
-  constructor({ prober, permission, assistant, notify, port, log = () => {}, now = Date.now, connectivity = new Connectivity() }) {
-    Object.assign(this, { prober, permission, assistant, notify, port, log, now, connectivity });
+  constructor({ prober, permission, assistant, outbox, portalUrl, openTab, notify, port, log = () => {}, now = Date.now, connectivity = new Connectivity() }) {
+    Object.assign(this, { prober, permission, assistant, outbox, portalUrl, openTab, notify, port, log, now, connectivity });
+    this.syncDue = false;
+    this.syncTriedAt = -Infinity;
+    this.handedOver = new Map(); // batch code → record ids, until confirmed
     this.setupProblem = 'not_checked';
     this.checkedAt = -Infinity;
     this.remindedAt = -Infinity;
@@ -44,7 +68,11 @@ class Service {
     const { state } = this.connectivity;
     if (state === 'online') return 'online';
     if (state !== 'offline') return 'unknown_connection';
-    return this.permission.problem(this.now()) || this.setupProblem;
+    return this.permission.problem(this.now()) || this.setupProblem
+      // "Offline" is only as good as the last check. If that check reached the
+      // portal, could not run, or was a while ago (just woken, or the checks
+      // stalled), the portal may be back: wait for a fresh answer.
+      || (this.connectivity.latest !== 'down' || this.connectivity.stale(this.now()) ? 'unknown_connection' : null);
   }
 
   status() {
@@ -57,46 +85,103 @@ class Service {
       // Shown while online, so a fault is found before the next outage.
       readyForOutage: (this.permission.problem(this.now()) || this.setupProblem) === null,
       setupProblem: this.permission.problem(this.now()) || this.setupProblem,
+      recordsWaiting: this.outbox.waiting,
+      recordsDamaged: this.outbox.damaged,
+      syncUrl: this.syncUrl(),
     };
   }
 
   async tick() {
     const { reading, policy } = await this.prober.check();
     const now = this.now();
-    if (typeof policy === 'boolean') this.permission.record(policy, now);
+    // First, and before anything that can fail: a full disk below must not
+    // stop this noticing that the portal is back.
     const changed = this.connectivity.observe(reading, now);
+    if (typeof policy === 'boolean') {
+      try { this.permission.record(policy, now); } catch (e) { this.log({ event: 'permission_not_saved', reason: e.code || e.name }); }
+      if (!policy) this.assistant.stop('switched_off_by_practice');
+    }
 
-    if (changed || now - this.checkedAt > READY_CHECK_MS) {
+    if (changed || elapsed(now, this.checkedAt) >= (this.setupProblem ? NOT_READY_CHECK_MS : READY_CHECK_MS)) {
       this.setupProblem = await this.assistant.problem();
       this.checkedAt = now;
     }
     if (changed) await this.onChange(changed);
     this.remind(now);
+    if (changed === 'online') this.syncDue = true;
+    this.sync(now);
     return changed;
+  }
+
+  syncUrl() { return `${this.portalUrl}/opa-offline-sync.html`; }
+
+  /**
+   * Open the hand-over page, in the background, when records are waiting and
+   * the portal is confirmed back. Not tied to permission: switching offline
+   * Opa off must not strand records of what was already done.
+   */
+  sync(now) {
+    if (this.connectivity.state !== 'online' || this.connectivity.latest !== 'up' || !this.outbox.waiting) return;
+    const gap = elapsed(now, this.syncTriedAt);
+    if (gap < SYNC_MIN_GAP_MS || !(this.syncDue || gap >= SYNC_RETRY_MS)) return;
+    this.syncDue = false;
+    this.syncTriedAt = now;
+    this.log({ event: 'sync_opened', waiting: this.outbox.waiting });
+    this.openTab(this.syncUrl());
+  }
+
+  /** The address that carries the next batch to the portal, or null if none. */
+  handOver(state) {
+    const records = this.outbox.next();
+    if (!records.length) return null;
+    const batch = crypto.randomUUID();
+    this.handedOver.set(batch, records.map((r) => r.id));
+    // Abandoned tabs leave codes behind. Their records are simply sent again.
+    if (this.handedOver.size > 20) this.handedOver.delete(this.handedOver.keys().next().value);
+    // After '#', so it is never part of a web request or a server's log.
+    return `${this.syncUrl()}#${new URLSearchParams({ state, batch, records: JSON.stringify(records) })}`;
+  }
+
+  /** Delete what the portal confirmed. Returns a reason if that did not happen. */
+  confirm(batch) {
+    const ids = this.handedOver.get(batch);
+    if (!ids) return 'unknown_batch'; // not issued by this run; they are sent again
+    this.handedOver.delete(batch);
+    this.outbox.remove(ids);
+    this.log({ event: 'records_sent', count: ids.length });
+    // Stop here if a copy would not delete, or the two pages would send it
+    // back and forth without end.
+    return ids.some((id) => this.outbox.ids.has(id)) ? 'not_removed' : null;
   }
 
   async onChange(state) {
     this.log({ event: 'connection', state });
+    // Settled first, whatever the practice's answer: a flag left over here
+    // would silence the next outage's alarm.
+    const back = state === 'online' && this.wasOffline;
+    if (back) this.wasOffline = false;
     // Silent if the practice has not turned this on: no alarms about a
     // feature nobody was given.
-    if (['never_authorised', 'switched_off_by_practice'].includes(this.permission.problem(this.now()))) return;
+    const silent = ['never_authorised', 'switched_off_by_practice'].includes(this.permission.problem(this.now()));
+    if (back) {
+      if (!silent) this.notify({ title: 'Opal Portal is back', body: 'Use Opa in the portal again. Copy anything you need from Opa offline.' });
+      // A reply already being written is allowed to finish. Then free the memory.
+      if (!this.assistant.busy) await this.assistant.unload();
+    }
+    if (silent) return;
     if (state === 'offline') {
+      if (this.wasOffline) return; // the same outage, confirmed again after sleep
       this.notify(this.blockedBy() === null
         ? { title: 'Opal Portal can’t be reached', body: `Opa offline is ready at http://127.0.0.1:${this.port}` }
         : { title: 'Opal Portal can’t be reached', body: 'Opa offline isn’t available on this Mac right now.' });
       this.wasOffline = true;
-    } else if (state === 'online' && this.wasOffline) {
-      this.wasOffline = false;
-      this.notify({ title: 'Opal Portal is back', body: 'Use Opa in the portal again. Copy anything you need from Opa offline.' });
-      // A reply already being written is allowed to finish. Then free the memory.
-      if (!this.assistant.busy) await this.assistant.unload();
     }
   }
 
   /** While online, say once a day that the safety net has a hole in it. */
   remind(now) {
     if (this.connectivity.state !== 'online' || !this.setupProblem) return;
-    if (this.permission.problem(now) || now - this.remindedAt < NOT_READY_REMINDER_MS) return;
+    if (this.permission.problem(now) || elapsed(now, this.remindedAt) < NOT_READY_REMINDER_MS) return;
     this.remindedAt = now;
     this.log({ event: 'not_ready', reason: this.setupProblem });
     this.notify({ title: 'Opa offline needs attention', body: 'It would not work if the internet dropped now. Please tell your administrator.' });
@@ -132,7 +217,7 @@ class Service {
         return send(200, type, fs.readFileSync(path.join(PAGE, file)));
       }
       if (req.method === 'GET' && req.url === '/api/state') return json(200, this.status());
-      if (req.method !== 'POST' || !['/api/ask', '/api/stop'].includes(req.url)) return json(404, { reason: 'not_found' });
+      if (req.method !== 'POST' || !POSTS.includes(req.url)) return json(404, { reason: 'not_found' });
       if (req.headers.origin !== `http://${self}` || req.headers['content-type'] !== 'application/json') {
         return json(403, { reason: 'forbidden' });
       }
@@ -145,25 +230,64 @@ class Service {
       req.on('end', async () => {
         const started = this.now();
         let task = 'invalid';
+        let recordId = null;
+        let outcome = 'failed';
+        // Hand the memory back if the portal returned while this was running.
+        const free = async () => { if (recordId && this.connectivity.state === 'online') await this.assistant.unload(); };
         try {
           if (tooBig) return json(400, { reason: 'text_too_long' });
           let body;
           try { body = JSON.parse(raw); } catch { return json(400, { reason: 'empty_text' }); }
+          if (req.url === '/api/sync/batch') {
+            if (this.connectivity.state !== 'online') return json(409, { reason: 'not_online' });
+            if (!body || typeof body.state !== 'string' || !body.state || body.state.length > 100) return json(400, { reason: 'bad_state' });
+            const next = this.handOver(body.state);
+            if (!next && this.outbox.waiting) return json(409, { reason: 'records_unreadable' });
+            return json(200, { next, damaged: this.outbox.damaged });
+          }
+          if (req.url === '/api/sync/saved') {
+            const problem = this.confirm(body && body.batch);
+            if (problem) return json(409, { reason: problem });
+            return json(200, { next: this.outbox.waiting ? this.syncUrl() : null, damaged: this.outbox.damaged });
+          }
           const blocked = this.blockedBy();
           if (blocked) return json(STATUS[blocked] || 503, { reason: blocked });
           if (['ask', 'rephrase', 'case_note'].includes(body && body.task)) task = body.task;
+          // Nobody is left to read the answer, so stop writing it. Only this
+          // request's own: a tab refused as busy must not stop the other one.
+          const mine = !this.assistant.busy;
+          res.on('close', () => { if (mine && !res.writableFinished) this.assistant.stop('page_closed'); });
           const result = await this.assistant.run({
             task: body.task, text: body.text, history: body.history,
             date: /^\d{2}\/\d{2}\/\d{4}$/.test(body.date) ? body.date : undefined,
+            onModel: () => {
+              // Checked again: the set-up checks take time, and the portal may
+              // have come back, or the practice said no, since the first look.
+              const late = this.blockedBy();
+              if (late) throw Object.assign(new Error(late), { reason: late });
+              try { recordId = this.outbox.begin(task, this.now()); } catch (e) {
+                this.log({ event: 'record_not_saved', reason: e.code || e.name });
+                throw Object.assign(new Error('record_not_saved'), { reason: 'record_not_saved' });
+              }
+            },
           });
+          outcome = 'answered';
           this.log({ event: 'answered', task, ms: this.now() - started });
-          if (this.connectivity.state === 'online') await this.assistant.unload();
-          return json(200, { result });
+          await free();
+          return json(200, { result, remembered: task === 'ask' ? recent(body.history).length / 2 : undefined });
         } catch (e) {
           // Reason codes only. Never the text, never the reply.
           const reason = typeof e.reason === 'string' ? e.reason.split(':')[0] : 'failed';
+          if (STOPPED.includes(reason)) outcome = 'stopped';
           this.log({ event: 'failed', task, reason, ms: this.now() - started });
+          await free();
           return json(STATUS[reason] || 503, { reason });
+        } finally {
+          if (recordId) {
+            this.outbox.finish(recordId, outcome);
+            // The portal came back while this was running: send this one too.
+            if (this.connectivity.state === 'online') this.syncDue = true;
+          }
         }
       });
       return undefined;

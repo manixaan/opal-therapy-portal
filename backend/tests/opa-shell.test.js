@@ -124,3 +124,78 @@ describe('the offline link', () => {
     ]) expect(opaOfflineUrl(offline, platform)).toBeNull();
   });
 });
+
+/**
+ * The page's own script, run in a browser stand-in. Offline Opa is offered
+ * only when the portal gives NO answer. Any answer, however unwelcome, stays
+ * with the ordinary Bedrock-backed Opa.
+ */
+describe('offline Opa never takes over from the portal', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const { JSDOM } = require('jsdom');
+  const SRC = fs.readFileSync(path.join(__dirname, '../../frontend/current/opa.js'), 'utf8');
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  const answer = (status, body) => async () => ({
+    ok: status < 400, status, headers: { get: () => 'application/json' }, json: async () => body,
+  });
+  const silence = async () => { throw new TypeError('Load failed'); };
+
+  /** Sends one message; returns what the panel shows and every address used. */
+  async function send({ offline, chat, health }) {
+    const dom = new JSDOM('<!DOCTYPE html><body></body>', { url: 'https://portal.example.test/', runScripts: 'outside-only' });
+    const { window } = dom;
+    const calls = [];
+    Object.defineProperty(window.navigator, 'platform', { value: 'MacIntel' });
+    window.fetch = (url, opts) => {
+      calls.push(url);
+      if (url === '/api/opa/config') return answer(200, { enabled: true, offline })();
+      if (url === '/health') return health();
+      if (url.startsWith('/api/opa/chat')) return chat();
+      return answer(200, {})();
+    };
+    window.eval(SRC);
+    if (!window.document.getElementById('opa-fab')) window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
+    await settle();
+    window.document.getElementById('opa-fab').click();
+    window.document.querySelector('#opa-input').value = 'Synthetic question';
+    window.document.querySelector('#opa-send').click();
+    await settle();
+    const link = window.document.querySelector('.opa-offline');
+    const result = { link: link && link.href, text: window.document.querySelector('#opa-body').textContent, calls };
+    window.close();
+    return result;
+  }
+  const ON = { enabled: true, port: 4317 };
+  const UP = answer(200, {});
+
+  test.each([
+    ['an ordinary answer', answer(200, { answer: 'From Bedrock.' }), /From Bedrock\./],
+    ['AI switched off', answer(200, { answer: 'Opa is switched off.' }), /switched off/],
+    ['a policy refusal', answer(403, {}), /couldn't retrieve/],
+    ['too many messages', answer(429, {}), /wait a moment/],
+    ['a Bedrock failure', answer(503, {}), /couldn't retrieve/],
+    ['an answer that broke off, with the portal still up', silence, /couldn't retrieve/],
+  ])('%s: no offline link', async (_name, chat, text) => {
+    const r = await send({ offline: ON, chat, health: UP });
+    expect(r.link).toBeNull();
+    expect(r.text).toMatch(text);
+  });
+
+  test('no answer from the portal at all: the link is offered, and carries nothing typed', async () => {
+    const r = await send({ offline: ON, chat: silence, health: silence });
+    expect(r.link).toBe('http://127.0.0.1:4317/');
+  });
+
+  test('switched off (the default): an outage looks exactly as it did before', async () => {
+    const r = await send({ offline: { enabled: false, port: null }, chat: silence, health: silence });
+    expect(r.link).toBeNull();
+    expect(r.text).toMatch(/couldn't retrieve/);
+    expect(r.calls).not.toContain('/health');
+  });
+
+  test('the page itself never calls the offline helper', async () => {
+    const r = await send({ offline: ON, chat: silence, health: silence });
+    expect(r.calls.every((u) => u.startsWith('/'))).toBe(true);
+  });
+});

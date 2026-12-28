@@ -26,9 +26,16 @@ nothing about how good or fast a real model is.
 
 ## On a real MacBook Air
 
-Steps 2 and 3 download software. **Get approval first.** The commands below have not been run on a Mac.
+Steps 2 and 3 download software. **Get approval first.** Apart from step 1, the commands below have not been
+run on a Mac.
 
-### 1. Record the hardware
+### 1. Check and record the hardware
+
+```bash
+node mac-check.js
+```
+
+It changes nothing. Sort out every **STOP** line before going on. For the record, also run:
 
 ```bash
 sysctl -n hw.model machdep.cpu.brand_string hw.memsize; sw_vers -productVersion; df -h /; fdesetup status; sysctl vm.swapusage
@@ -37,15 +44,19 @@ sysctl -n hw.model machdep.cpu.brand_string hw.memsize; sw_vers -productVersion;
 `hw.memsize` should be 17179869184 (16 GB). If it is 8589934592 (8 GB), stop: none of the listed
 models suits it. FileVault should be on.
 
-### 2. Install Ollama with its cloud features off
+### 2. Turn Ollama's cloud features off, then install it
 
-Install from <https://ollama.com/download> (macOS 14 or later). Before sending any prompt, create
-`~/.ollama/server.json` containing this, then quit and reopen Ollama. If the file already exists, add
-the setting to it instead of replacing it.
+Do this **before Ollama is installed**, so it never runs with cloud features on. The command creates the
+settings file only if there isn't one, then shows it:
 
-```json
-{ "disable_ollama_cloud": true }
+```bash
+mkdir -p ~/.ollama && { [ -e ~/.ollama/server.json ] || echo '{ "disable_ollama_cloud": true }' > ~/.ollama/server.json; }; cat ~/.ollama/server.json
 ```
+
+It must show `"disable_ollama_cloud": true`. If the file was already there without it, add the setting
+instead of replacing the file, and quit Ollama if it is running.
+
+Then install from <https://ollama.com/download> (macOS 14 or later) and open it.
 
 Do not sign in to an Ollama account. Do not set `OLLAMA_HOST`, `OLLAMA_ORIGINS` or `OLLAMA_DEBUG`.
 
@@ -71,6 +82,8 @@ node bench.js check --runtime ollama --model gemma4:e4b-it-qat
 ```bash
 node bench.js run --runtime ollama --model gemma4:e4b-it-qat --repeat 5
 ```
+
+Add `--pack quality` for 14 longer and harder invented cases.
 
 Run it twice: once with everything else closed, and once with Word, a browser and the portal open.
 The second is the one that matters. Stay on battery for one run, and do not use a cooling stand.
@@ -109,11 +122,11 @@ Those need approval too.
 
 | Question | Where |
 |---|---|
-| Seconds per job | `medianSeconds`, `slowestSeconds` in `results.json` |
+| Seconds per job | `medianSeconds`, `slowestSeconds` for each example, under `perExample` in `results.json` |
 | Wait before the first word | `ttftMs` per result |
 | Writing speed | `medianOutputTokensPerSec` |
-| Slows down as it heats up (Airs have no fan) | `firstVsLastOutputTokensPerSec`, with `--repeat 10` |
-| First use after a break | `loadMs` on the first result |
+| Slows down as it heats up (Airs have no fan) | `lastSpeedPercentOfFirst` under `perExample`, with `--repeat 10` |
+| First use after a break | `firstLoadSeconds` |
 | Fits in memory | `loaded`: `gpuBytes` should equal `sizeBytes`. `swapAfter` should be close to `swapBefore`. Memory pressure in Activity Monitor should stay green |
 | Accuracy | Automatic flags in `results.json`, then `review.md` filled in by a clinician |
 

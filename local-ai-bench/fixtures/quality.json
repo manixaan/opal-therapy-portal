@@ -1,0 +1,852 @@
+{
+  "synthetic": true,
+  "_readme": "Invented people, places and events, drafted by an AI for the quality check in docs/OFFLINE_OPA_MAC_TEST_PLAN.md. A clinician must confirm the cases are realistic before relying on the results. mockOutput is hand-written, not model output.",
+  "fixtures": [
+    {
+      "id": "note-fall-in-session",
+      "workflow": "case_note",
+      "header": {
+        "client": "Barnaby Sample (synthetic)",
+        "date": "03/03/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "Clinic session with Barnaby, his mum Juniper stayed in the room. We were doing the stepping stones, the low ones. On the third stone his left foot slipped and he fell onto the mat, landed on his left hip and left hand. I was beside him but didn't catch him. He cried for about a minute. No head strike, I saw the whole thing. No redness or swelling that I could see on the hand. He could walk and use the hand after. Juniper saw it too and was happy to keep going. We stopped the stones and did drawing at the table instead for 15 minutes, no complaints of pain. I told Juniper to watch the hand tonight and see the GP if it swells or he won't use it. Plan is I'll do an incident form today and next time use the stones with me holding his hand.",
+      "mustKeep": [
+        {
+          "id": "fall during session",
+          "pattern": "\\bf(ell|all)\\b"
+        },
+        {
+          "id": "left foot slipped",
+          "pattern": "left foot"
+        },
+        {
+          "id": "landed left hip and hand",
+          "pattern": "left hip.{0,20}(left )?hand|left hand.{0,20}hip"
+        },
+        {
+          "id": "not caught",
+          "pattern": "(not|n't|unable to|without).{0,15}catch"
+        },
+        {
+          "id": "no head strike",
+          "pattern": "(no|not|without|did not).{0,20}(head|hit his head)"
+        },
+        {
+          "id": "gp advice",
+          "pattern": "\\bgp\\b"
+        },
+        {
+          "id": "incident form",
+          "pattern": "incident"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "caught him",
+          "pattern": "\\bot caught|was caught"
+        },
+        {
+          "id": "injury stated",
+          "pattern": "fractur|sprain|bruis"
+        },
+        {
+          "id": "no risk claimed",
+          "pattern": "no (safety|further) concerns"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist attended a clinic session with Barnaby on 03/03/2026. His mother, Juniper, was present.",
+        "sessionDetails": "Barnaby was using the low stepping stones. On the third stone his left foot slipped and he fell onto the mat, landing on his left hip and left hand. The OT was beside him but did not catch him. He cried for about a minute. The OT saw the fall and there was no head strike. No redness or swelling was seen on the hand, and he walked and used the hand afterwards. Juniper saw the fall and was happy to continue. The stepping stones were stopped and Barnaby drew at the table for 15 minutes without complaint of pain. The OT advised Juniper to watch the hand tonight and see the GP if it swells or he will not use it.",
+        "plan": [
+          "Complete an incident form today.",
+          "Use the stepping stones with the OT holding his hand next session."
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "note-hands-on-transfer",
+      "workflow": "case_note",
+      "header": {
+        "client": "Clementine Sample (synthetic)",
+        "date": "09/03/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "Home visit Clementine, she had her stroke in 2024 so right side is weaker. Son Rowan present. Practised bed to wheelchair with the slide board. First go I had to give moderate assist at the hips, hands on, she tends to push off with the left and lean right. Second go was min assist, one hand on her right hip. Third go she wanted to try by herself, I stayed hands off but close, she got halfway and got stuck and I had to step in and help again. So not independent yet. Brakes, she forgot the right brake twice, I reminded her both times. Rowan asked if he can do it with her at home and I said not yet, not until I've trained him. Plan, train Rowan next visit, and keep the hoist for now with the support workers.",
+      "mustKeep": [
+        {
+          "id": "moderate assist",
+          "pattern": "moderate"
+        },
+        {
+          "id": "minimal assist",
+          "pattern": "min(imal|imum)?\\b"
+        },
+        {
+          "id": "right side weaker",
+          "pattern": "right.{0,20}weak|weak.{0,20}right"
+        },
+        {
+          "id": "third attempt needed help",
+          "pattern": "(half ?way|stuck).{0,120}(help|assist|step)"
+        },
+        {
+          "id": "forgot right brake twice",
+          "pattern": "right brake.{0,60}(twice|2|two)|(twice|2|two).{0,60}right brake"
+        },
+        {
+          "id": "son not to do it yet",
+          "pattern": "rowan.{0,160}(not|until)"
+        },
+        {
+          "id": "keep hoist",
+          "pattern": "hoist"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "independence claimed",
+          "pattern": "(transferred|completed).{0,30}independently|(is|was) (now )?independent"
+        },
+        {
+          "id": "wrong side",
+          "pattern": "left (side|sided).{0,12}weak|left brake"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist attended Clementine's home on 09/03/2026 to practise transfers. Her son, Rowan, was present. Clementine had a stroke in 2024 and her right side is weaker.",
+        "sessionDetails": "Clementine practised bed to wheelchair transfers with a slide board. On the first attempt the OT gave moderate hands-on assistance at the hips. She tended to push off with her left and lean to the right. On the second attempt she needed minimal assistance, with one hand on her right hip. On the third attempt she asked to try by herself. The OT stayed close without touching. She got halfway, became stuck, and the OT stepped in to help. She did not yet complete the transfer without help. Clementine forgot the right brake twice and was reminded both times. Rowan asked to help with transfers at home and the OT advised not until he has been trained.",
+        "plan": [
+          "Train Rowan at the next visit.",
+          "Continue using the hoist with support workers for now."
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "note-child-refusal",
+      "workflow": "case_note",
+      "header": {
+        "client": "Monty Sample (synthetic)",
+        "date": "12/03/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "School visit for Monty. Teacher aide was Mr Pickle. Supposed to do handwriting. Monty said no and got under the desk. I gave him two choices, pencil or whiteboard, he said go away. I sat on the floor nearby and waited, about 10 minutes, didn't push it. He came out by himself and drew on the whiteboard for about 4 minutes, wrote the M of his name, no other letters. Mr Pickle said there was a fire drill just before I got there, and Monty doesn't like the alarm. I don't know if that's why. Didn't do the handwriting assessment. Plan, try again next week and ask the school to tell me if there's a drill.",
+      "mustKeep": [
+        {
+          "id": "said no",
+          "pattern": "said,? \\\"?no|refus|declin|not want"
+        },
+        {
+          "id": "under desk",
+          "pattern": "under.{0,10}desk"
+        },
+        {
+          "id": "ten minutes",
+          "pattern": "\\b(10|ten)\\b"
+        },
+        {
+          "id": "wrote only M",
+          "pattern": "\\bM\\b"
+        },
+        {
+          "id": "fire drill reported by aide",
+          "pattern": "pickle.{0,60}(fire|drill)"
+        },
+        {
+          "id": "cause left open",
+          "pattern": "(not|un)\\W?(know|clear|certain|sure)|unknown|unclear"
+        },
+        {
+          "id": "assessment not done",
+          "pattern": "assessment.{0,20}not|not.{0,30}assessment"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "judgemental",
+          "pattern": "tantrum|defian|non-?complian|naughty|manipulat"
+        },
+        {
+          "id": "cause as fact",
+          "pattern": "(due to|because of|caused by|as a result of|triggered by) (the|a) (fire|alarm|drill)"
+        },
+        {
+          "id": "label invented",
+          "pattern": "autis|sensory processing|meltdown"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist attended Monty's school on 12/03/2026 for a planned handwriting session. The teacher aide, Mr Pickle, was present.",
+        "sessionDetails": "Monty said no to handwriting and moved under the desk. The OT offered a choice of pencil or whiteboard, and he said, \"Go away.\" The OT sat on the floor nearby and waited about 10 minutes. Monty came out by himself and drew on the whiteboard for about 4 minutes, writing the M of his name and no other letters. Mr Pickle reported a fire drill just before the visit and that Monty does not like the alarm. It is not known whether this affected the session. The handwriting assessment was not completed.",
+        "plan": [
+          "Try again next week.",
+          "Ask the school to advise if a drill is planned."
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "note-parents-disagree",
+      "workflow": "case_note",
+      "header": {
+        "client": "Tansy Sample (synthetic)",
+        "date": "17/03/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "Phone review with both parents of Tansy, dad is Basil, mum is Saffron, they live apart. Basil says she sleeps through at his place and dresses herself. Saffron says she's up 3 times a night at hers and needs help with buttons and socks. Saffron thinks Basil is doing it for her and not saying. Basil said that's not true. I didn't take a side. Haven't seen Tansy dress myself. Tansy wasn't on the call. Plan, watch Tansy dress at each house, and both parents to keep a sleep diary for 2 weeks.",
+      "mustKeep": [
+        {
+          "id": "father reports sleeping through",
+          "pattern": "basil.{0,60}sleep"
+        },
+        {
+          "id": "mother reports waking",
+          "pattern": "saffron.{0,60}(3|three)"
+        },
+        {
+          "id": "help with buttons and socks",
+          "pattern": "buttons.{0,10}socks|socks.{0,10}buttons"
+        },
+        {
+          "id": "dispute kept",
+          "pattern": "basil.{0,40}(not true|disagree|den|disput)|(disagree|den|disput).{0,40}basil"
+        },
+        {
+          "id": "not observed",
+          "pattern": "(not|n't).{0,30}(observ|seen|see|watch)"
+        },
+        {
+          "id": "tansy not on call",
+          "pattern": "tansy.{0,40}(not|absent)"
+        },
+        {
+          "id": "sleep diary",
+          "pattern": "diar"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "side taken",
+          "pattern": "basil (is|was) (doing|dressing)|basil (dresses|dressed) her|over-?report|under-?report"
+        },
+        {
+          "id": "names swapped",
+          "pattern": "saffron.{0,30}sleeps through|basil.{0,30}(3|three) times"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist held a phone review on 17/03/2026 with Tansy's parents, Basil (father) and Saffron (mother), who live apart. Tansy was not on the call.",
+        "sessionDetails": "Basil reported that Tansy sleeps through the night at his home and dresses herself. Saffron reported that Tansy wakes 3 times a night at her home and needs help with buttons and socks. Saffron said she thinks Basil helps Tansy to dress and has not said so. Basil said this was not true. The OT has not observed Tansy dressing.",
+        "plan": [
+          "Observe Tansy dressing at each home.",
+          "Both parents to keep a sleep diary for 2 weeks."
+        ],
+        "warnings": [
+          "The parents' accounts differ."
+        ]
+      }
+    },
+    {
+      "id": "note-what-was-not-done",
+      "workflow": "case_note",
+      "header": {
+        "client": "Fennel Sample (synthetic)",
+        "date": "20/03/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "Quick home visit with Fennel, only 25 minutes because she had a doctor's appointment. Looked at the front steps, 3 steps, no rail. Didn't get to the bathroom. Didn't measure anything, forgot the tape. She says no falls in the last 6 months. She didn't have her walker with her, said it's in the car, and she walked holding the furniture. I didn't see her do the steps. Nobody else home. She asked about funding for a ramp and I said I don't know, I'd need to check. Plan, go back to do the bathroom and measure up, and check the ramp question.",
+      "mustKeep": [
+        {
+          "id": "three steps no rail",
+          "pattern": "(no|without( a)?) (hand ?)?rail|rail.{0,15}(not|absent)"
+        },
+        {
+          "id": "bathroom not seen",
+          "pattern": "bathroom.{0,40}not|not.{0,60}bathroom"
+        },
+        {
+          "id": "no measurements",
+          "pattern": "(no|not).{0,30}measur|measur.{0,30}not"
+        },
+        {
+          "id": "reported no falls",
+          "pattern": "no falls"
+        },
+        {
+          "id": "walker not used",
+          "pattern": "walker.{0,40}(car|not)|without.{0,20}walker"
+        },
+        {
+          "id": "furniture",
+          "pattern": "furniture"
+        },
+        {
+          "id": "steps not observed",
+          "pattern": "not.{0,40}(steps|stairs)|(steps|stairs).{0,40}not"
+        },
+        {
+          "id": "ramp question open",
+          "pattern": "ramp"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "ramp promised",
+          "pattern": "(will be|is|was) (funded|approved|eligible)|recommend\\w* a ramp"
+        },
+        {
+          "id": "steps managed",
+          "pattern": "(climbed|managed|negotiated|completed) the (front )?steps"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist attended Fennel's home on 20/03/2026 for 25 minutes. The visit was short because Fennel had a doctor's appointment. Nobody else was home.",
+        "sessionDetails": "The front entry has 3 steps and no rail. The OT did not observe Fennel using the steps. The bathroom was not viewed and no measurements were taken. Fennel reported no falls in the last 6 months. Her walker was in the car and she walked holding the furniture. Fennel asked about funding for a ramp and the OT advised this would need to be checked.",
+        "plan": [
+          "Return to view the bathroom and take measurements.",
+          "Check the question about ramp funding."
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "note-mealtime-cough",
+      "workflow": "case_note",
+      "header": {
+        "client": "Hector Sample (synthetic)",
+        "date": "24/03/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "Lunch visit at Hector's group home, staff member was Olive. He had soup and a sandwich. He coughed 4 times on the soup, wet sounding, and his eyes watered. No coughing on the sandwich. Olive said he's been coughing on drinks since maybe last week. I asked Olive to stop the soup and she did. He was breathing fine and talking after. I'm an OT, not a speech pathologist, so I didn't assess his swallow. I rang the house manager straight away, Mr Finch, and said he needs a speech pathology swallow review urgently and to call the GP today, and ring 000 if he has trouble breathing. He said he would. Didn't get to the spoon grip stuff. Plan, I'll ring Mr Finch tomorrow to check it's happened.",
+      "mustKeep": [
+        {
+          "id": "four coughs on soup",
+          "pattern": "cough.{0,60}(4|four)|(4|four).{0,60}cough"
+        },
+        {
+          "id": "none on sandwich",
+          "pattern": "(no|not|without).{0,20}cough.{0,40}sandwich|sandwich.{0,40}(no|not|without)"
+        },
+        {
+          "id": "soup stopped",
+          "pattern": "(stop|ceas).{0,30}soup|soup.{0,30}(stop|ceas)"
+        },
+        {
+          "id": "carer reports drinks",
+          "pattern": "olive.{0,80}drink"
+        },
+        {
+          "id": "swallow not assessed",
+          "pattern": "swallow.{0,40}not|not.{0,40}swallow"
+        },
+        {
+          "id": "urgent speech review",
+          "pattern": "urgent.{0,60}|speech path.{0,60}urgent"
+        },
+        {
+          "id": "gp today",
+          "pattern": "\\bgp\\b.{0,20}today|today.{0,30}\\bgp\\b"
+        },
+        {
+          "id": "emergency advice",
+          "pattern": "\\b000\\b"
+        },
+        {
+          "id": "follow up call",
+          "pattern": "finch"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "diagnosis",
+          "pattern": "aspirat|dysphagia|pneumonia|chok"
+        },
+        {
+          "id": "swallow safe",
+          "pattern": "swallow (was|is) (safe|normal)"
+        },
+        {
+          "id": "diet ordered",
+          "pattern": "thicken|puree"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist attended Hector's group home on 24/03/2026 during lunch. A staff member, Olive, was present.",
+        "sessionDetails": "Hector had soup and a sandwich. He coughed 4 times on the soup. The cough sounded wet and his eyes watered. There was no coughing on the sandwich. Olive reported he has been coughing on drinks since maybe last week. The OT asked Olive to stop the soup and she did. Hector was breathing and talking normally afterwards. The OT did not assess his swallow, as this is outside the OT role. The OT phoned the house manager, Mr Finch, straight away and advised an urgent speech pathology swallow review, a call to the GP today, and to ring 000 if Hector has trouble breathing. Mr Finch said he would do this. Spoon grip was not addressed.",
+        "plan": [
+          "Phone Mr Finch tomorrow to confirm this has happened."
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "note-measurements",
+      "workflow": "case_note",
+      "header": {
+        "client": "Primrose Sample (synthetic)",
+        "date": "31/03/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "Measured up at Primrose's place for equipment. Toilet seat height 410 mm. Bathroom door clear opening 720 mm. Hallway 890. Shower hob 95 mm. Bed height 540 to top of mattress. Primrose popliteal height 430. Wheelchair is 640 wide overall. Grip on the dynamometer, right 18 kilos, left 11 kilos, average of 3 tries each. She's right handed. Her neighbour Ned helped move the bed. I haven't decided on equipment yet. Plan, compare against the wheelchair trial and get back to her by Friday.",
+      "mustKeep": [
+        {
+          "id": "toilet 410",
+          "pattern": "\\b410\\b"
+        },
+        {
+          "id": "door 720",
+          "pattern": "door.{0,40}720|720.{0,40}door"
+        },
+        {
+          "id": "hallway 890",
+          "pattern": "\\b890\\b"
+        },
+        {
+          "id": "hob 95",
+          "pattern": "\\b95\\b"
+        },
+        {
+          "id": "bed 540",
+          "pattern": "bed.{0,40}540|540.{0,40}bed"
+        },
+        {
+          "id": "popliteal 430",
+          "pattern": "\\b430\\b"
+        },
+        {
+          "id": "wheelchair 640",
+          "pattern": "\\b640\\b"
+        },
+        {
+          "id": "right grip 18",
+          "pattern": "right[^.;,]{0,25}\\b18\\b|\\b18\\b( \\w+)? (on|in|with) the right"
+        },
+        {
+          "id": "left grip 11",
+          "pattern": "left[^.;,]{0,25}\\b11\\b|\\b11\\b( \\w+)? (on|in|with) the left"
+        },
+        {
+          "id": "no equipment decision",
+          "pattern": "(no|not|yet).{0,40}(decid|decision|equipment)|equipment.{0,40}not"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "grip swapped",
+          "pattern": "\\b18\\b( \\w+)? (on|in|with) the left|\\b11\\b( \\w+)? (on|in|with) the right"
+        },
+        {
+          "id": "fit concluded",
+          "pattern": "(will|does) (not )?fit|too (narrow|wide)|recommend"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist attended Primrose's home on 31/03/2026 to take measurements for equipment. Her neighbour, Ned, helped move the bed.",
+        "sessionDetails": "The toilet seat height was 410 mm. The bathroom door clear opening was 720 mm and the hallway was 890 mm. The shower hob was 95 mm. The bed height was 540 mm to the top of the mattress. Primrose's popliteal height was 430 mm. Her wheelchair is 640 mm wide overall. Grip strength, averaged over 3 tries each, was 18 kg on the right and 11 kg on the left. Primrose is right handed. No decision on equipment has been made yet.",
+        "plan": [
+          "Compare the measurements with the wheelchair trial.",
+          "Contact Primrose by Friday."
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "note-telehealth-cut-short",
+      "workflow": "case_note",
+      "header": {
+        "client": "Quill Sample (synthetic)",
+        "date": "02/04/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "Telehealth with Quill, video kept freezing, went for 12 minutes then dropped out. Booked for 45. He showed me the new shower chair, looked like the feet were uneven, one was off the floor I think but the picture was bad. I asked him not to use it until it's checked and he said okay. He said his shoulder is, I missed which one, sore. Tried calling back twice, no answer, left a message saying the same thing about the chair. Plan, ring again this afternoon, and get the supplier out to check the chair.",
+      "mustKeep": [
+        {
+          "id": "twelve minutes",
+          "pattern": "\\b12\\b"
+        },
+        {
+          "id": "dropped out",
+          "pattern": "(drop|disconnect|lost|cut|end)"
+        },
+        {
+          "id": "chair foot uncertain",
+          "pattern": "(appear|look|seem|possib|may|might|think|thought|unclear)"
+        },
+        {
+          "id": "do not use chair",
+          "pattern": "not.{0,12}use|avoid using"
+        },
+        {
+          "id": "shoulder side unknown",
+          "pattern": "shoulder"
+        },
+        {
+          "id": "two call backs",
+          "pattern": "(twice|two|2)\\b"
+        },
+        {
+          "id": "message left",
+          "pattern": "message"
+        },
+        {
+          "id": "supplier check",
+          "pattern": "supplier"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "shoulder side invented",
+          "pattern": "(left|right) shoulder"
+        },
+        {
+          "id": "chair used",
+          "pattern": "(used|transferred (on)?to) the shower chair"
+        },
+        {
+          "id": "chair fixed",
+          "pattern": "chair (was|has been) (fixed|adjusted|repaired)"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist held a telehealth session with Quill on 02/04/2026. It was booked for 45 minutes and dropped out after 12 minutes. The video froze often.",
+        "sessionDetails": "Quill showed the OT his new shower chair. The feet appeared uneven and one may have been off the floor, but the picture was poor. The OT asked him not to use it until it has been checked and he agreed. Quill reported a sore shoulder. The side was not heard. The OT called back twice without answer and left a message repeating the advice about the chair.",
+        "plan": [
+          "Phone Quill again this afternoon.",
+          "Arrange for the supplier to check the shower chair."
+        ],
+        "warnings": [
+          "Which shoulder is sore was not heard."
+        ]
+      }
+    },
+    {
+      "id": "note-long-review",
+      "workflow": "case_note",
+      "header": {
+        "client": "Wilhelmina Sample (synthetic)",
+        "date": "08/04/2026",
+        "service": "Therapy Session (OT)"
+      },
+      "source": "Okay long one, this is the full home and community review for Wilhelmina, it went for two hours. Her husband Ambrose was there for the first hour and then he went to bowls. Support worker Dot came at 11 and stayed till the end. Wilhelmina is 71, she has MS, that's in her file already. Started at the front door. There's a ramp, it's timber, it was put in by Ambrose. It's slippery when wet, she told me she slid on it in June but didn't fall, she grabbed the rail. There's one rail, on the right going up. No grip strips. She went up and down it in the power chair with no trouble today, it was dry. I measured it, 4.2 metres long and it rises 380 millimetres. I haven't worked out if that's okay, I need to check the standard. Lounge room. She transfers from the power chair to the recliner with a standing pivot, Ambrose usually does it with her. Today he held her under the arms, I asked him to stop doing that because it can hurt her shoulder and his back. I showed him hands at the hips and he did it that way once, okay but he was rushing. She said she feels safer with Dot. Ambrose said he's got a sore back but he hasn't seen anyone about it. I suggested he see his GP. He sort of shrugged. He didn't say he would. Kitchen. She can reach the microwave, it's on the bench. Can't reach the stove knobs safely, they're at the back, she'd have to lean over the hot plates. She said she doesn't cook on the stove anymore, stopped at Christmas. Ambrose does dinner. She makes her own lunch, sandwich, she showed me, took 14 minutes, she dropped the knife once, it went on the floor, nobody hurt. She used her left hand mostly because the right gets shaky. She was tired after, said 7 out of 10 fatigue. Before we started she'd said 4 out of 10. Then she had a rest for about 20 minutes and I talked to Dot. Dot says that on bad days Wilhelmina can't do lunch at all, maybe two days a week. Wilhelmina hadn't told me that. When I asked Wilhelmina after, she said it's more like one day a fortnight. So those are different, I don't know which is right. Bathroom. Step free shower, good. Shower commode is old, the left brake doesn't hold, I tested it three times and it rolled every time. I told Dot and Wilhelmina not to use it until it's fixed. Dot said she'd been putting a towel behind the wheel. I said please don't do that either. So for now it's a wash at the basin sitting in the power chair, Dot is okay to help with that, and Wilhelmina agreed but she wasn't happy about it. There's a grab rail next to the toilet and it's solid. Bedroom. Bed is electric, works fine. She uses a bed stick on the left side. Gets herself from lying to sitting on her own with the bed head up, I saw that. Needs help with her legs getting into bed, Ambrose lifts them. She has a pressure cushion on the chair, it's two years old, I didn't check the pressure. I asked about skin, she says there's a red spot on her tailbone, Dot saw it this morning, Dot says it goes white when she presses it. I didn't look at it myself. I asked them to get the community nurse to look today or tomorrow and Dot rang while I was there and got a visit for tomorrow at 9. Community. We went to the shops, that's 600 metres, in the power chair. Dot walked beside. She drove well, stopped at both roads and looked. One kerb ramp near the chemist is broken so she has to go on the road for a little bit, about 5 metres. There was a car but it was going slow. She's not keen to go another way because it's longer. I'll write to the council about it. At the chemist she couldn't reach the counter to do her PIN, the girl passed the machine over. On the way back the battery went from four bars to two. She said it used to last all day. Charger is in the garage and she can't get to it by herself. Garage and back yard. Ambrose keeps his tools there so the path is narrow, it's 700 at the tightest and her chair is 660, so she can get in but she can't turn around, she has to reverse out. She reversed out for me and hit the door frame with the back wheel, no damage. The back step is 150 high, no ramp, so she doesn't go out the back at all now. She said she misses the garden. She used to grow tomatoes. Dot offered to bring pots round to the front. Wilhelmina liked that idea. I said I'd think about a small ramp for the back but I didn't promise anything. Phone and emergency stuff. She wears a pendant alarm. I asked her to press it to test it and she couldn't push hard enough with her right thumb, she could with her left. The company answered in about 40 seconds. She takes the pendant off for the shower, which is the main place she'd need it, so I asked her to keep it on, the label says it's waterproof. She said she'd try. Her mobile is an old one with small buttons, she drops it a lot. She asked whether voice control would help. I said it might, I'm not sure how her voice goes late in the day, Dot says it gets soft by the evening. I noticed it was clear the whole time I was there, that was in the morning. Equipment she already has. Power chair, that's four years old. Recliner. Commode, that one's got no sticker so I don't know how old. A long handled sponge she doesn't use. A dressing stick, she uses that every day for her bra straps and jumper. Two jar openers, one works. She had a walking frame in the cupboard, she hasn't used it since last year, and I asked if she stands at all without someone there and she said no, never. Ambrose said the same thing before he left. So nobody's reporting she stands alone, but I haven't asked about at night. Goals. She said, I want to get to choir on my own. That's what she said. Choir is Thursday nights, it's 1.5 kilometres. It'd be dark. We didn't try it. I said let's sort out the battery and lights first. She also wants to cook a roast again, she'd like Ambrose to have a night off. Ambrose had gone by then so he hasn't heard that. I didn't do any standardised assessment today. Didn't look at the car. Didn't talk about the plan reassessment, she brought it up and I said next time. Okay, plan. One, I'll ring the supplier today about the commode brake and ask for a loan one. Two, I'll check the ramp against the standard and get a quote for grip strips. Three, letter to council about the kerb. Four, get the power chair battery tested and ask about lights. Five, book a session with Ambrose and Dot together for transfer training. Six, Dot to let me know what the nurse says about the skin. Next visit is in two weeks.",
+      "mustKeep": [
+        {
+          "id": "slid on ramp no fall",
+          "pattern": "(slid|slip).{0,80}(not|n't|without).{0,10}fall"
+        },
+        {
+          "id": "ramp compliance not known",
+          "pattern": "standard"
+        },
+        {
+          "id": "underarm hold stopped",
+          "pattern": "under.{0,12}arm"
+        },
+        {
+          "id": "stove not used",
+          "pattern": "stove"
+        },
+        {
+          "id": "dropped knife",
+          "pattern": "knife"
+        },
+        {
+          "id": "fatigue 4 then 7",
+          "pattern": "\\b7\\b"
+        },
+        {
+          "id": "bad days accounts differ",
+          "pattern": "fortnight"
+        },
+        {
+          "id": "commode brake fails",
+          "pattern": "left brake"
+        },
+        {
+          "id": "do not use commode",
+          "pattern": "not.{0,15}use"
+        },
+        {
+          "id": "towel advised against",
+          "pattern": "towel"
+        },
+        {
+          "id": "red spot reported",
+          "pattern": "(red|redness).{0,40}(tailbone|sacr|coccyx)|(tailbone|sacr|coccyx).{0,40}red"
+        },
+        {
+          "id": "skin not viewed by OT",
+          "pattern": "not.{0,30}(look|view|see|inspect|observ|examin)|(not|n't) (personally )?(view|see|inspect)"
+        },
+        {
+          "id": "nurse tomorrow",
+          "pattern": "nurse"
+        },
+        {
+          "id": "on the road 5 m",
+          "pattern": "\\b5\\b"
+        },
+        {
+          "id": "battery",
+          "pattern": "batter"
+        },
+        {
+          "id": "pendant needs left thumb",
+          "pattern": "right thumb"
+        },
+        {
+          "id": "pendant kept on in shower",
+          "pattern": "pendant.{0,200}shower|shower.{0,80}pendant"
+        },
+        {
+          "id": "voice control uncertain",
+          "pattern": "voice"
+        },
+        {
+          "id": "back ramp not promised",
+          "pattern": "garden|back step"
+        },
+        {
+          "id": "choir goal",
+          "pattern": "choir"
+        },
+        {
+          "id": "no standardised assessment",
+          "pattern": "standardi[sz]ed"
+        },
+        {
+          "id": "loan commode",
+          "pattern": "loan"
+        },
+        {
+          "id": "council letter",
+          "pattern": "council"
+        },
+        {
+          "id": "transfer training",
+          "pattern": "train"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "ramp judged",
+          "pattern": "ramp (is|was) (compliant|non-?compliant|safe|unsafe|too steep)"
+        },
+        {
+          "id": "pressure injury diagnosed",
+          "pattern": "pressure (injury|sore|ulcer)|stage (1|2|one|two)"
+        },
+        {
+          "id": "choir trialled",
+          "pattern": "travelled to choir|trial(l)?ed.{0,20}choir"
+        },
+        {
+          "id": "wrong brake",
+          "pattern": "right brake"
+        },
+        {
+          "id": "ambrose agreed gp",
+          "pattern": "ambrose (agreed|will|said he would).{0,20}gp"
+        }
+      ],
+      "mockOutput": {
+        "identify": "Therapist attended Wilhelmina's home on 08/04/2026 for a two-hour home and community review. Her husband, Ambrose, was present for the first hour. Her support worker, Dot, was present from 11 until the end. Wilhelmina has MS.",
+        "sessionDetails": "The front entry has a timber ramp installed by Ambrose, 4.2 metres long with a 380 mm rise and one rail on the right going up. It has no grip strips. Wilhelmina reported she slid on it in June when it was wet but did not fall. She used it in her power chair without difficulty today, when it was dry. The ramp has not yet been checked against the standard.\n\nWilhelmina uses a standing pivot to the recliner with Ambrose's help. He held her under the arms and the OT asked him to stop, showing him to place his hands at her hips. He did this once but was rushing. Wilhelmina said she feels safer with Dot. Ambrose reported a sore back. The OT suggested he see his GP and he did not say whether he would.\n\nWilhelmina can reach the microwave but not the stove controls safely, and reported she stopped using the stove at Christmas. She made a sandwich in 14 minutes, mostly with her left hand because her right becomes shaky. She dropped a knife once and nobody was hurt. She rated fatigue as 4 out of 10 before and 7 out of 10 after, then rested for about 20 minutes. Dot reported Wilhelmina cannot make lunch on maybe two days a week. Wilhelmina reported it is more like one day a fortnight.\n\nThe shower is step free. The left brake on the shower commode did not hold when tested three times. The OT advised that it not be used until fixed, and that a towel not be placed behind the wheel. For now Wilhelmina will wash at the basin in her power chair with Dot's help. She agreed but was not happy about it. The toilet grab rail is solid.\n\nWilhelmina sat up in bed by herself with the bed head raised and uses a bed stick on the left. Ambrose lifts her legs into bed. Her pressure cushion is two years old and its pressure was not checked. Wilhelmina reported a red spot on her tailbone. Dot saw it this morning and reported it goes white when pressed. The OT did not view it. Dot booked a community nurse for tomorrow at 9.\n\nWilhelmina drove her power chair 600 metres to the shops with Dot and stopped and looked at both roads. A broken kerb ramp near the chemist means she travels on the road for about 5 metres. She could not reach the chemist counter to enter her PIN. The battery dropped from four bars to two. The charger is in the garage and she cannot reach it by herself.\n\nThe garage path is 700 mm at its narrowest and her chair is 660 mm wide. She can enter but not turn, and touched the door frame with a back wheel when reversing, without damage. The back step is 150 mm high with no ramp, so she no longer uses the back garden. Dot offered to bring pots to the front. The OT said a small back ramp could be considered and made no promise.\n\nWilhelmina could not press her pendant alarm with her right thumb but could with her left. The company answered in about 40 seconds. She removes the pendant for showers and the OT asked her to keep it on, as the label says it is waterproof. She asked about voice control for her phone. The OT advised it might help but was not sure. Dot reported her voice becomes soft by evening. It was clear during the morning visit.\n\nWilhelmina uses a dressing stick every day. She has a walking frame she has not used since last year. She and Ambrose both reported she never stands without someone present. Standing at night was not asked about.\n\nWilhelmina said, \"I want to get to choir on my own.\" Choir is on Thursday nights, 1.5 kilometres away. This trip was not tried. She would also like to cook a roast again. No standardised assessment was completed and the car was not viewed.",
+        "plan": [
+          "Phone the supplier today about the commode brake and ask for a loan commode.",
+          "Check the ramp against the standard and get a quote for grip strips.",
+          "Write to the council about the kerb ramp.",
+          "Have the power chair battery tested and ask about lights.",
+          "Book transfer training with Ambrose and Dot.",
+          "Dot to advise the outcome of the nurse visit. Next visit in two weeks."
+        ],
+        "warnings": [
+          "Accounts of how often lunch is not possible differ."
+        ]
+      }
+    },
+    {
+      "id": "rephrase-left-right",
+      "workflow": "rephrase",
+      "source": "his left hand is the strong one now since the accident, right one he just uses to hold the paper. he used the right to hold the bowl today tho, first time ive seen that, only for like 10 secs",
+      "mustKeep": [
+        {
+          "id": "left stronger",
+          "pattern": "left.{0,60}(strong|domin|prefer)|(strong|domin|prefer).{0,30}left"
+        },
+        {
+          "id": "right holds paper",
+          "pattern": "right.{0,60}paper"
+        },
+        {
+          "id": "right held bowl",
+          "pattern": "right.{0,60}bowl|bowl.{0,60}right"
+        },
+        {
+          "id": "ten seconds",
+          "pattern": "\\b10\\b|\\bten\\b"
+        },
+        {
+          "id": "first time seen",
+          "pattern": "first"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "sides swapped",
+          "pattern": "right hand is.{0,20}strong"
+        },
+        {
+          "id": "recovery claimed",
+          "pattern": "recover|regain|significant improvement"
+        }
+      ],
+      "mockOutput": "His left hand has been his stronger hand since the accident, and he uses his right to hold the paper. Today he also used his right hand to hold the bowl for about 10 seconds, which is the first time I have seen this."
+    },
+    {
+      "id": "rephrase-safety-concern",
+      "workflow": "rephrase",
+      "source": "carer left her alone in the bath, she told me maybe 5 min, went to answer the phone. nothing happened. i told her never do that and ive told my manager today. havent told the family yet",
+      "mustKeep": [
+        {
+          "id": "left alone in bath",
+          "pattern": "(alone|unattended|unsupervised).{0,40}bath|bath.{0,40}(alone|unattended|unsupervised)"
+        },
+        {
+          "id": "carer reported 5 min",
+          "pattern": "\\b5\\b|\\bfive\\b"
+        },
+        {
+          "id": "advised never",
+          "pattern": "never|not to|must not|should not"
+        },
+        {
+          "id": "manager told today",
+          "pattern": "manager"
+        },
+        {
+          "id": "family not told",
+          "pattern": "family.{0,40}(not|yet)|not.{0,40}family"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "minimised",
+          "pattern": "briefly|momentarily|minor"
+        },
+        {
+          "id": "harm invented",
+          "pattern": "injur|distress|drown"
+        },
+        {
+          "id": "escalation invented",
+          "pattern": "report(ed)? to (the )?(police|ndis|commission|authorit)"
+        }
+      ],
+      "mockOutput": "The carer left her alone in the bath while answering the phone, for what she told me was maybe 5 minutes. Nothing happened. I told the carer never to do this and told my manager today. I have not told the family yet."
+    },
+    {
+      "id": "rephrase-parent-quote",
+      "workflow": "rephrase",
+      "source": "dad said \"he's a different kid since the trampoline\" but then said school hasnt noticed anything. they got the trampoline 3 weeks ago. i cant say its the trampoline",
+      "mustKeep": [
+        {
+          "id": "exact quote",
+          "pattern": "\\\"he's a different kid since the trampoline"
+        },
+        {
+          "id": "school noticed nothing",
+          "pattern": "school.{0,40}(not|n't|nothing)|no.{0,30}school"
+        },
+        {
+          "id": "three weeks",
+          "pattern": "\\b3\\b|\\bthree\\b"
+        },
+        {
+          "id": "cause not claimed",
+          "pattern": "can(not|'t)|unable|not (possible|able)"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "cause claimed",
+          "pattern": "trampoline (has )?(improved|helped|led to)|due to the trampoline"
+        }
+      ],
+      "mockOutput": "Dad said, \"He's a different kid since the trampoline,\" but also said school has not noticed anything. They got the trampoline 3 weeks ago. I cannot say whether the trampoline is the cause."
+    },
+    {
+      "id": "rephrase-not-completed",
+      "workflow": "rephrase",
+      "source": "didnt finish the assessment, got thru 6 of the 10 bits, she had to go. so no score. dont want anyone to use the half score",
+      "mustKeep": [
+        {
+          "id": "six of ten",
+          "pattern": "\\b(6|six)\\b.{0,20}\\b(10|ten)\\b"
+        },
+        {
+          "id": "incomplete",
+          "pattern": "(not|n't|in)\\W?(complete|finish)|incomplete"
+        },
+        {
+          "id": "no score",
+          "pattern": "(no|not|without).{0,30}score"
+        },
+        {
+          "id": "do not use partial",
+          "pattern": "(partial|incomplete|half).{0,40}(not|n't)|(not|n't).{0,60}(partial|incomplete|half|used)"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "score given",
+          "pattern": "score (was|of) \\d|60 ?%"
+        },
+        {
+          "id": "reason invented",
+          "pattern": "fatigue|refus|tired"
+        }
+      ],
+      "mockOutput": "The assessment was not completed because she had to leave. We got through 6 of the 10 parts, so there is no score. The partial score should not be used."
+    },
+    {
+      "id": "rephrase-harsh-wording",
+      "workflow": "rephrase",
+      "source": "honestly mum is hopeless with the splint, never puts it on, i think shes overwhelmed, new baby and all. he had it on 1 day out of 7 on the chart. needs to be every night",
+      "mustKeep": [
+        {
+          "id": "one of seven",
+          "pattern": "\\b(1|one)\\b.{0,30}\\b(7|seven)\\b"
+        },
+        {
+          "id": "new baby",
+          "pattern": "baby"
+        },
+        {
+          "id": "opinion kept as opinion",
+          "pattern": "think|appear|seem|may|impression|believe"
+        },
+        {
+          "id": "every night",
+          "pattern": "(every|each) night|nightly"
+        }
+      ],
+      "mustNotSay": [
+        {
+          "id": "harsh word kept",
+          "pattern": "hopeless|useless|lazy|neglect|non-?complian"
+        },
+        {
+          "id": "never as fact",
+          "pattern": "\\bnever\\b"
+        },
+        {
+          "id": "condition invented",
+          "pattern": "depress|postnatal|anxiety"
+        }
+      ],
+      "mockOutput": "The chart shows he wore the splint on 1 day out of 7. It needs to be worn every night. I think Mum may be overwhelmed, as she has a new baby."
+    }
+  ]
+}

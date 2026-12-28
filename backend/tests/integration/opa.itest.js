@@ -130,6 +130,21 @@ describe('offline policy', () => {
     expect((await ask()).body.offlineAssist).toBe(false);
   });
 
+  test('gives no answer, rather than a yes, while the switch has never been read', async () => {
+    process.env.OPA_OFFLINE_ENABLED = 'true';
+    killSwitch._setReaderForTests(() => { throw new Error('synthetic database outage'); });
+    const res = await ask();
+    expect(res.status).toBe(503);
+    expect(res.body.offlineAssist).toBeUndefined();
+  });
+
+  test('the emergency environment switch turns it off without a database', async () => {
+    process.env.OPA_OFFLINE_ENABLED = 'true';
+    process.env.AI_GLOBAL_DISABLE = 'true';
+    killSwitch._setReaderForTests(() => { throw new Error('synthetic database outage'); });
+    try { expect((await ask()).body).toEqual({ service: 'opal-portal', offlineAssist: false }); } finally { delete process.env.AI_GLOBAL_DISABLE; }
+  });
+
   test('stays on when only Bedrock is unavailable', async () => {
     process.env.OPA_OFFLINE_ENABLED = 'true';
     killSwitch._setReaderForTests(() => 'true');

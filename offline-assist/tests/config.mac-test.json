@@ -1,0 +1,5 @@
+{
+  "portalUrl": "http://127.0.0.1:4400",
+  "model": "gemma4:e4b-it-qat",
+  "port": 4317
+}

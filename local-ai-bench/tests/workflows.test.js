@@ -85,3 +85,26 @@ test('command line refuses unapproved models and cloud-synced folders', () => {
   assert.equal(synced.status, 2);
   assert.match(synced.stderr, /output_folder_is_cloud_synced/);
 });
+
+test('every quality case: a faithful answer passes its checks, and the set covers what the plan needs', () => {
+  const pack = require('../fixtures/quality.json');
+  assert.equal(pack.synthetic, true);
+  assert.equal(pack.fixtures.length, 14);
+  assert.equal(new Set([...fixtures, ...pack.fixtures].map((f) => f.id)).size, fixtures.length + 14);
+  for (const f of pack.fixtures) {
+    assert.deepEqual(failures(f, mockText(f)), [], f.id);
+    // A check that also passes on nothing would never catch a lost fact.
+    for (const k of f.mustKeep) assert.equal(new RegExp(k.pattern, 'i').test('no'), false, `${f.id}: ${k.id}`);
+  }
+  const longest = Math.max(...pack.fixtures.map((f) => f.source.length));
+  assert.ok(longest > 6000 && longest <= 8000, `longest is ${longest}`);
+});
+
+test('timings are per example, so short and long jobs are never averaged together', () => {
+  const { timings } = require('../bench');
+  const r = (fixture, run, s, rate) => ({ fixture, run, metrics: { wallMs: s * 1000, outputTokensPerSec: rate } });
+  assert.deepEqual(timings([r('note', 2, 60, 14), r('tidy', 1, 5, 30), r('note', 1, 40, 20), r('note', 3, 50, 15)]), {
+    note: { runs: 3, medianSeconds: 50, slowestSeconds: 60, lastSpeedPercentOfFirst: 75 },
+    tidy: { runs: 1, medianSeconds: 5, slowestSeconds: 5, lastSpeedPercentOfFirst: null },
+  });
+});

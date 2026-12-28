@@ -292,7 +292,7 @@
     <div class="invite-card" id="invite-card"></div>
     <div id="role-badge-wrap"></div>
 
-    <form id="register-form" novalidate>
+    <form id="register-form" method="post" novalidate>
       <div class="field">
         <label for="reg-email">Email address</label>
         <input type="email" id="reg-email" readonly autocomplete="off" />
@@ -329,7 +329,7 @@
                autocomplete="new-password" required />
       </div>
 
-      <button type="submit" class="btn-primary" id="register-btn">
+      <button type="submit" class="btn-primary" id="register-btn" disabled>
         <span class="btn-label">Create account →</span>
         <span class="spinner"></span>
       </button>
@@ -493,6 +493,9 @@ document.getElementById('register-form').addEventListener('submit', async (e) =>
     setLoading(btn, false);
   }
 });
+// The button ships disabled (and the form as method="post") so that a submit
+// made before this script has run cannot put a password in the URL.
+document.getElementById('register-btn').disabled = false;
 
 // ── Password strength hints ───────────────────────────────────────────────────
 document.getElementById('reg-password').addEventListener('input', function () {

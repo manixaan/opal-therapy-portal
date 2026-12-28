@@ -159,7 +159,8 @@ Only one file (`local-ai-bench/lib/runtime.js`) talks to Ollama, so changing lat
 | Running cost | None per use; staff time per laptop | Per use |
 | Model quality | Smaller model, unproven here | Larger model, in use |
 | Speed | Likely tens of seconds per note, and slower when hot | Runs on servers; not measured here |
-| Safety filter, audit record, central off switch | **None** | All three |
+| Safety filter | **None** | Yes |
+| Audit record, central off switch | Offline Opa: yes, reaching the portal or the Mac the next time it is online. Test bench: none | Both, immediately |
 | Updates and security | Every laptop, by us | One place, mostly AWS and us |
 | Lost or stolen laptop | Drafts and logs may be on it | Not affected in the same way |
 | Consistency | Depends on each laptop | Same for everyone |

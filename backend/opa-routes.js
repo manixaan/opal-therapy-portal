@@ -65,7 +65,11 @@ const HISTORY_TURNS = 12;
  */
 router.get('/api/opa/offline-policy', async (req, res) => {
   const offlineAssist = offlineAssistConfig().enabled && await killSwitch.isGloballyEnabled();
-  res.set('Cache-Control', 'no-store').json({ service: 'opal-portal', offlineAssist });
+  res.set('Cache-Control', 'no-store');
+  // A yes lasts a laptop up to 7 days, so never give one on a guess. With no
+  // answer the laptop knows the portal is up, and keeps its earlier permission.
+  if (offlineAssist && !killSwitch.hasBeenRead()) return res.status(503).json({ service: 'opal-portal' });
+  return res.json({ service: 'opal-portal', offlineAssist });
 });
 
 // ── Gate ─────────────────────────────────────────────────────────────────────

@@ -140,7 +140,7 @@
       </a>
     </div>
 
-    <form id="form" hidden autocomplete="on" novalidate>
+    <form id="form" method="post" hidden autocomplete="on" novalidate>
       <h1 id="heading">Welcome to Opal Therapy</h1>
       <p class="lede" id="lede">
         Let’s get your onboarding started. First, choose a password for your account.
@@ -170,7 +170,7 @@
                autocomplete="new-password" minlength="8" maxlength="200" required />
       </div>
 
-      <button type="submit" class="btn" id="submit">Start my onboarding</button>
+      <button type="submit" class="btn" id="submit" disabled>Start my onboarding</button>
 
       <p class="lede" style="margin:22px 0 8px;font-weight:600;color:var(--ink);">
         What happens next
@@ -331,6 +331,9 @@
         }
         showError((res.data && res.data.error) || 'Something went wrong. Please try again.');
       });
+      // The button ships disabled (and the form as method="post") so that a submit
+      // made before this script has run cannot put a password in the URL.
+      $('submit').disabled = false;
 
       boot();
     })();

@@ -221,6 +221,13 @@ function invalidate() {
   _cachedAt = 0;
 }
 
+/**
+ * Whether the switch has been read at least once since boot. Until then
+ * isGloballyEnabled() answers from a default. That is fine for a call made now,
+ * behind other controls, but not for permission a laptop will keep for days.
+ */
+function hasBeenRead() { return _lastKnown !== null; }
+
 /** Full reset, including last known. For test isolation only. */
 function _setReaderForTests(fn) {
   _readerOverride = typeof fn === 'function' ? fn : null;
@@ -238,5 +245,6 @@ module.exports = {
   isGloballyEnabled,
   invalidate,
   envDisabled,
+  hasBeenRead,
   _setReaderForTests,
 };

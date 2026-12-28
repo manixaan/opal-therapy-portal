@@ -7,7 +7,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 -appl
 main { max-width: 720px; margin: 0 auto; padding: 24px 16px 40px; }
 header { display: flex; gap: 14px; align-items: center; }
 h1 { font-size: 22px; margin: 0; }
-header p, .foot { margin: 0; color: var(--muted); font-size: 14px; }
+header p, .foot { margin: 0 0 8px; color: var(--muted); font-size: 14px; }
 .pebble { width: 36px; height: 36px; flex: none; background: linear-gradient(135deg, #2aa792, #0f7c6c 58%, #cf7b57); border-radius: 58% 42% 52% 48% / 50% 58% 42% 50%; }
 .status { padding: 10px 14px; border-radius: 10px; background: var(--warnbg); color: var(--warn); }
 .status.ok { background: var(--soft); color: var(--ink); }
@@ -29,5 +29,6 @@ textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); bo
 #count { flex: 1; color: var(--muted); font-size: 13px; }
 button { font: inherit; padding: 8px 18px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent); color: var(--bg); cursor: pointer; }
 button.quiet, .msg button { background: transparent; color: var(--accent); padding: 5px 14px; }
+a { color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

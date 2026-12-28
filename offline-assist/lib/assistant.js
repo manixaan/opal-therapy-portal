@@ -40,7 +40,8 @@ class Assistant {
     } catch (e) { return e instanceof BenchError ? e.reason : 'setup_check_failed'; }
   }
 
-  async run({ task, text, date, history = [] }) {
+  /** `onModel` runs just before the model is asked. If it throws, it is not asked. */
+  async run({ task, text, date, history = [], onModel = () => {} }) {
     if (!Object.prototype.hasOwnProperty.call(LIMITS, task)) throw new BenchError('unknown_task');
     if (typeof text !== 'string' || !text.trim()) throw new BenchError('empty_text');
     if (text.length > LIMITS[task]) throw new BenchError('text_too_long');
@@ -66,6 +67,8 @@ class Assistant {
       const messages = w
         ? buildMessages(task, { source: text.trim(), header: { date: date || 'not stated', service: 'Therapy Session (OT)' } })
         : [{ role: 'system', content: ASK_PROMPT }, ...recent(history), { role: 'user', content: text.trim() }];
+      if (controller.signal.aborted) throw new BenchError(String(controller.signal.reason));
+      onModel();
       const { text: raw } = await this.runtime.chat({
         model: this.entry.tag,
         messages,
@@ -86,22 +89,28 @@ class Assistant {
     }
   }
 
-  stop() { if (this.abort) this.abort('stopped'); }
+  stop(reason = 'stopped') { if (this.abort) this.abort(reason); }
 
   async unload() { await this.runtime.unload(this.entry.tag).catch(() => {}); }
 }
 
-/** The last few turns, newest kept, within a budget that leaves room to answer. */
+/**
+ * The last few turns, newest kept, within a budget that leaves room to answer.
+ * Whole turns only: "Yes, always." without its question means something else.
+ */
 function recent(history) {
+  const all = Array.isArray(history) ? history : [];
+  const is = (m, role) => Boolean(m) && m.role === role && typeof m.content === 'string';
   const out = [];
   let budget = 8000;
-  for (const m of (Array.isArray(history) ? history : []).slice(-8).reverse()) {
-    if (!m || !['user', 'assistant'].includes(m.role) || typeof m.content !== 'string') break;
-    budget -= m.content.length;
+  for (let i = all.length - 2; i >= 0 && out.length < 8; i -= 2) {
+    const [q, a] = [all[i], all[i + 1]];
+    if (!is(q, 'user') || !is(a, 'assistant')) break;
+    budget -= q.content.length + a.content.length;
     if (budget < 0) break;
-    out.unshift({ role: m.role, content: m.content });
+    out.unshift({ role: 'user', content: q.content }, { role: 'assistant', content: a.content });
   }
   return out;
 }
 
-module.exports = { Assistant, LIMITS };
+module.exports = { Assistant, LIMITS, recent };

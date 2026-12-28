@@ -559,6 +559,7 @@ app.use('/', require('./splose-link-routes'));
 // Opal Assist — the practice-wide assistant (backend/assist/*). The model
 // only ever sees tokens: see assist-routes.js and assist-deidentify.js.
 app.use('/', require('./assist-routes'));
+app.use('/', require('./opa-offline-routes'));
 app.use('/', require('./store-search-routes'));
 
 // Interactive induction — per-user tutorial progress (module catalogue is

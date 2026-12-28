@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Opa offline records</title>
+<link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+<link rel="manifest" href="/site.webmanifest" />
+<meta name="theme-color" content="#0f7c6c" />
+<style>
+  body { margin: 0; background: #faf7f2; color: #1f2a28; font: 16px/1.5 "Plus Jakarta Sans", -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 520px; margin: 15vh auto 0; padding: 0 20px; }
+  h1 { font-size: 22px; }
+  a { color: #0f6e60; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Opa offline records</h1>
+  <p id="status" role="status">Checking for records on this Mac…</p>
+  <p><a id="next" hidden></a></p>
+</main>
+<script src="/opa-offline-sync.js?v=1"></script>
+<!-- After the script on purpose: a slow font site must not hold it up. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" />
+</body>
+</html>

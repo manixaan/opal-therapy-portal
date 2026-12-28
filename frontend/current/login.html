@@ -256,7 +256,7 @@
   <div class="info-box"  id="info-box"  role="status"></div>
   <div class="error-box" id="error-box" role="alert"></div>
 
-  <form id="login-form" novalidate>
+  <form id="login-form" method="post" novalidate>
     <div class="field">
       <label for="email">Email address</label>
       <input
@@ -281,7 +281,7 @@
       <a href="/forgot-password" class="forgot-link">Forgot password?</a>
     </div>
 
-    <button type="submit" class="btn-primary" id="login-btn">
+    <button type="submit" class="btn-primary" id="login-btn" disabled>
       <span class="btn-label">Sign in</span>
       <span class="spinner"></span>
     </button>
@@ -455,6 +455,9 @@
       btn.disabled = false;
     }
   });
+  // The button ships disabled (and the form as method="post") so that a submit
+  // made before this script has run cannot put a password in the URL.
+  document.getElementById('login-btn').disabled = false;
 
   function showError(msg) {
     const box = document.getElementById('error-box');

@@ -27,7 +27,7 @@ const ALL_TABLES = [
   // Opal Assist (migration 070) — turns before threads, threads before users.
   'assist_messages', 'assist_conversations',
   'induction_assistant_messages', 'induction_assistant_conversations',
-  'opa_messages', 'opa_conversations', 'opa_feature_knowledge',
+  'opa_messages', 'opa_conversations', 'opa_feature_knowledge', 'opa_offline_usage',
   // Splose draft-and-publish (migration 058) — both reference events/users.
   'splose_change_alerts', 'splose_sync_queue',
   'sync_log', 'conflicts', 'events',

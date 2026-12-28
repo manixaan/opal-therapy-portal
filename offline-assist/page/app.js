@@ -13,7 +13,8 @@
     unknown_connection: 'Checking the connection…',
     never_authorised: 'Opa offline hasn’t been turned on for this Mac yet. Connect to the internet once to check.',
     switched_off_by_practice: 'Your practice has turned Opa offline off.',
-    authorisation_expired: 'This Mac hasn’t connected for a week, so Opa offline is paused. Connect once to turn it back on.',
+    authorisation_expired: 'Opa offline is paused: this Mac hasn’t connected for a week, or its clock has changed. Connect once to turn it back on.',
+    record_not_saved: 'This Mac couldn’t save the record that AI was used, so Opa didn’t start. The disk may be full.',
     memory_busy: 'Your Mac is low on memory, so Opa stopped to keep it running well. Close an app or some browser tabs and try again.',
     busy: 'Opa is still working on the last one.',
     stopped: 'Stopped.',
@@ -28,6 +29,7 @@
   const why = (r) => WHY[r] || 'Opa offline isn’t working on this Mac right now. Please tell your administrator. (' + String(r).slice(0, 40) + ')';
 
   const history = []; // "Ask" turns only
+  let turns = 0;
   let usable = false;
   let working = false;
 
@@ -86,6 +88,13 @@
     const words = usable ? 'The portal can’t be reached. Opa offline is ready.' : why(s.reason);
     // Only on change, so a screen reader is not read the same line every time.
     if ($('status').textContent !== words) $('status').textContent = words;
+    const n = s.recordsWaiting || 0;
+    $('records').hidden = !n;
+    $('records-count').textContent = n + (n === 1 ? ' use record is' : ' use records are') + ' waiting to be sent.';
+    $('records-send').hidden = s.connection !== 'online';
+    if (s.syncUrl) $('records-send').href = s.syncUrl;
+    $('damaged').hidden = !s.recordsDamaged;
+    $('damaged').textContent = 'Some use records on this Mac are damaged or missing and can’t be sent. Please tell your administrator. (' + s.recordsDamaged + ')';
     refresh();
     setTimeout(poll, 3000);
   }
@@ -117,7 +126,19 @@
         const el = show(out, false, t === 'case_note');
         addCopy(el, out);
         if (t === 'case_note' && j.result.warnings.length) show('Points to check:\n' + j.result.warnings.map((w) => '- ' + w).join('\n'));
-        if (t === 'ask') history.push({ role: 'user', content: text }, { role: 'assistant', content: out });
+        if (t === 'ask') {
+          // Say so when it has lost track, or its answer looks better informed
+          // than it is.
+          $('memory').hidden = !(j.remembered < turns);
+          $('memory').textContent = j.remembered
+            ? 'Opa only had your last ' + (j.remembered === 1 ? 'question' : j.remembered + ' questions') + ' in mind for that answer. Repeat anything important from earlier.'
+            : 'Opa didn’t have any of your earlier questions in mind for that answer. Repeat anything important.';
+          turns += 1;
+          history.push({ role: 'user', content: text }, { role: 'assistant', content: out });
+          // The helper uses the last 8. Keeping them all made a long chat too
+          // big to send, and every further question was refused.
+          history.splice(0, history.length - 8);
+        }
       }
     } catch { reason = 'unreachable'; }
     working = false;

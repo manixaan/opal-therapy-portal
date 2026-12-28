@@ -19,6 +19,7 @@ const { Service } = require('./lib/service');
 const { Prober } = require('./lib/probe');
 const { Permission } = require('./lib/permission');
 const { Assistant } = require('./lib/assistant');
+const { Outbox } = require('./lib/outbox');
 
 const LABEL = 'au.opaltherapy.opa-offline';
 
@@ -39,6 +40,12 @@ function notify({ title, body }) {
   execFile('/usr/bin/osascript', ['-e',
     'on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"\nend run',
     title, body], { timeout: 5000 }, (e) => { if (e) console.log(JSON.stringify({ event: 'notification_failed' })); });
+}
+
+/** Open a page in the usual browser without taking over the screen. */
+function openTab(url) {
+  if (process.platform !== 'darwin') { console.log(`[open] ${url}`); return; }
+  execFile('/usr/bin/open', ['-g', url], { timeout: 5000 }, (e) => { if (e) console.log(JSON.stringify({ event: 'open_failed' })); });
 }
 
 function plist(configFile) {
@@ -64,6 +71,18 @@ ${args}
 </plist>`;
 }
 
+/**
+ * Node prints the text it was handling when it crashes on bad input, and the
+ * LaunchAgent keeps that output in a file. Log the kind of error and nothing
+ * else, then stop; macOS starts it again.
+ */
+function crashSafely(log) {
+  process.on('uncaughtException', (e) => {
+    log({ event: 'crashed', reason: String((e && (e.code || e.name)) || 'unknown') });
+    process.exit(1);
+  });
+}
+
 async function main([command, configFile]) {
   if (!['run', 'check', 'plist'].includes(command) || !configFile) throw new Error('usage: node opa-offline.js run|check|plist <config.json>');
   const config = readConfig(configFile);
@@ -82,13 +101,19 @@ async function main([command, configFile]) {
     return;
   }
 
+  const log = (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o }));
+  crashSafely(log);
+  const folder = path.dirname(path.resolve(configFile));
   const service = new Service({
     prober: new Prober(config.portalUrl),
-    permission: new Permission(path.join(path.dirname(path.resolve(configFile)), 'permission.json')),
+    permission: new Permission(path.join(folder, 'permission.json')),
     assistant,
+    outbox: new Outbox(path.join(folder, 'outbox'), { log }),
+    portalUrl: config.portalUrl,
+    openTab,
     notify,
     port: config.port,
-    log: (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o })),
+    log,
   });
   const port = await service.start();
   console.log(JSON.stringify({ at: new Date().toISOString(), event: 'started', port }));
@@ -99,4 +124,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).catch((e) => { console.error(`Stopped: ${e.message}`); process.exitCode = 2; });
 }
 
-module.exports = { readConfig, plist };
+module.exports = { readConfig, plist, crashSafely };
