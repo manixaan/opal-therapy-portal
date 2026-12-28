@@ -44,7 +44,7 @@ async function applyProfileToDrafts(tx, { orgId, userId, clientId, exceptInvoice
   if (!payer) missing.push('CLIENT_MISSING_PAYER');
   if (BP.ndisNumberRequired(p) && !p.ndis_number) missing.push('NDIS_NUMBER_MISSING');
   const { rows: drafts } = await tx.query(
-    `SELECT * FROM invoices WHERE organisation_id = $1 AND client_id = $2 AND status = ANY($3::text[]) FOR UPDATE`,
+    `SELECT * FROM invoices WHERE organisation_id = $1 AND client_id = $2 AND status = ANY($3::text[]) ORDER BY id FOR UPDATE`,
     [orgId, clientId, EDITABLE]);
   for (const inv of drafts) {
     if (exceptInvoiceId && inv.id === exceptInvoiceId) continue;   // the caller sets that one itself
