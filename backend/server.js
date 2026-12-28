@@ -816,6 +816,10 @@ server.listen(PORT, () => {
   // purged daily (rows, then the stored bytes nothing else still references).
   // Same in-process, single-instance pattern as the expiry sweep above.
   require('./resource-recycle-bin').startRecycleBinScheduler();
+
+  // Health alerts: failed overnight drafts, Splose sends, invoice updates and
+  // bursts of failed sign-ins reach a person (HEALTH_ALERT_EMAIL). Off with HEALTH_ALERTS=off.
+  require('./health-alerts').start();
 });
 
 // ===== BACKGROUND DELTA SYNC POLLER =====
