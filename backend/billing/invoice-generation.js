@@ -1966,7 +1966,7 @@ async function runInvoicing(given) {
       if (!(e instanceof ChangedDuringRun)) throw e;
       swept = swept || e.swept || null;
       console.warn(`invoicing: ${e.parts.join(', ')} changed during a run; ${attempt < RUN_ATTEMPTS ? 'working it out again' : 'gave up'}`);
-      if (attempt >= RUN_ATTEMPTS) throw saved ? new ChangedDuringRun(e.parts, true) : e;
+      if (attempt >= RUN_ATTEMPTS) throw saved ? Object.assign(new ChangedDuringRun(e.parts, true), { summary: saved }) : e;
       await new Promise(res => setTimeout(res, 150 * attempt)); // a drag or a burst of saves settles
     }
   }
@@ -2022,7 +2022,7 @@ function beforeStartResult(startsFrom, from, to) {
 async function freezeTravel(tx, opts, plan) {
   for (const d of plan.dayPlans || []) {
     if (!d.toFreeze) continue;
-    const stored = await require('./calendar-travel-minutes').freezeLegs(tx, d.userId, d.date, d.toFreeze, plan.now);
+    const stored = await require('./calendar-travel-minutes').freezeLegs(tx, d.userId, d.date, d.toFreeze, plan.now, plan.newLegs = plan.newLegs || []);
     if (!stored) continue;
     await recordAudit(tx, { orgId: opts.orgId, actorUserId: opts.userId || null, action: 'travel.day_frozen', entityType: 'travel_day',
       entityId: `${d.userId}|${d.date}`, after: { legs: d.toFreeze.map(l => ({ origin: l.origin, destination: l.destination, minutes: l.minutes, km: l.km })) },
@@ -2480,6 +2480,11 @@ async function saveRun(q, opts, plan) {
     // before this run is visible now, so nothing slips between the two (runInvoicing
     // works it out again). An edit after this is simply made after the run.
     const changedAtCommit = await changed(tx).catch(() => ['(could not be checked)']);
+    // A drive time typed in then: the older one this save fixed for the day must not
+    // outlive it. Undone, so working it out again bills (and fixes) what was typed.
+    if (changedAtCommit.includes('typed_routes') && (plan.newLegs || []).length) {
+      await require('./calendar-travel-minutes').unfreezeLegs(tx, plan.newLegs);
+    }
     summary.refinalised = await remakeFinalPdfs(q, orgId, userId, refinal);
     return { runId, summary, changedAtCommit };
   } catch (err) {

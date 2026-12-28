@@ -1288,12 +1288,17 @@ async function restoreVoided({ pool = defaultPool, orgId, userId, invoiceId, rea
 async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, reason }) {
   const { invoice: inv } = await voidInvoice({ pool, orgId, userId, invoiceId, reason });
   const Gen = require('./invoice-generation');
-  let result;
-  if (inv.trip_id) {
-    result = await require('./trips').generateTripInvoices({ pool, orgId, userId, tripId: inv.trip_id });
-  } else {
-    result = await Gen.runInvoicing({ pool, orgId, userId, kind: 'REISSUE', clientIds: [inv.client_id],
-      from: ymd(inv.period_start), to: ymd(inv.period_end) });
+  let result, outOfDate = null;
+  try {
+    if (inv.trip_id) {
+      result = await require('./trips').generateTripInvoices({ pool, orgId, userId, tripId: inv.trip_id });
+    } else {
+      result = await Gen.runInvoicing({ pool, orgId, userId, kind: 'REISSUE', clientIds: [inv.client_id],
+        from: ymd(inv.period_start), to: ymd(inv.period_end) });
+    }
+  } catch (e) {
+    if (!e.summary) throw e;
+    outOfDate = e; result = e;   // saved, but edited again as it was: still the replacement, so link it, then say so
   }
   const { rows } = await pool.query(
     `UPDATE invoices SET reissue_of_invoice_id = $2, updated_at = NOW()
@@ -1303,6 +1308,7 @@ async function voidAndReissue({ pool = defaultPool, orgId, userId, invoiceId, re
     await recordAudit(pool, { orgId, actorUserId: userId, action: 'invoice.reissued', entityType: 'invoice', entityId: rows[0].id,
       invoiceId: rows[0].id, before: { voidedInvoice: inv.invoice_number }, after: { newInvoice: rows[0].invoice_number }, reason });
   }
+  if (outOfDate) throw outOfDate;
   return { voided: inv.invoice_number, reissued: rows[0] || null, summary: result.summary };
 }
 

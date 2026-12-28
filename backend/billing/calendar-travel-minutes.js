@@ -226,9 +226,10 @@ async function loadFrozen(q, userId, from, to, now = new Date()) {
  * calendar read the same minutes. legs: [{ origin, destination, minutes, km,
  * ownerEventId, side }]. The kilometres are frozen with them (migration 125):
  * a leg the calendar recorded (minutes, no km) takes its km once and keeps
- * its minutes; a frozen km is never changed. Returns how many rows changed.
+ * its minutes; a frozen km is never changed. Returns how many rows changed;
+ * legs stored here for the first time go into `added` (unfreezeLegs).
  */
-async function freezeLegs(q, userId, date, legs, now = new Date()) {
+async function freezeLegs(q, userId, date, legs, now = new Date(), added = []) {
   if (!(date < perthDate(now))) return 0;              // on the day it is still live
   let n = 0;
   for (const l of legs) {
@@ -240,13 +241,23 @@ async function freezeLegs(q, userId, date, legs, now = new Date()) {
       `INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, owner_event_id, side, source, km)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'invoicing', $10)
        ON CONFLICT (user_id, local_date, origin_canon, destination_canon)
-       DO UPDATE SET km = EXCLUDED.km WHERE calendar_travel_legs.km IS NULL AND EXCLUDED.km IS NOT NULL`,
+       DO UPDATE SET km = EXCLUDED.km WHERE calendar_travel_legs.km IS NULL AND EXCLUDED.km IS NOT NULL
+       RETURNING (xmax = 0) AS is_new`,
       [userId, date, oc, dc, String(l.origin).slice(0, 300), String(l.destination).slice(0, 300), minutes,
         UUID_RE.test(String(l.ownerEventId || '')) ? l.ownerEventId : null, l.side === 'before' || l.side === 'after' ? l.side : null,
         km]);
     n += r.rowCount || 0;
+    if (r.rows && r.rows[0] && r.rows[0].is_new) added.push({ userId, date, oc, dc });
   }
   return n;
+}
+
+/** Undo what freezeLegs stored for the first time (`added`): a drive time was typed in as it was saved. */
+async function unfreezeLegs(q, added) {
+  for (const l of added) {
+    await q.query(`DELETE FROM calendar_travel_legs WHERE user_id = $1 AND local_date = $2 AND origin_canon = $3 AND destination_canon = $4 AND source = 'invoicing'`,
+      [l.userId, l.date, l.oc, l.dc]);
+  }
 }
 
 /**
@@ -272,4 +283,4 @@ function minutesFor(dayMap, origin, destination) {
   return Number.isInteger(v) && v > 0 ? v : null;
 }
 
-module.exports = { validateDay, recordDays, loadForDays, loadFrozen, freezeLegs, minutesFor, kmFor, plausible, perthDate };
+module.exports = { validateDay, recordDays, loadForDays, loadFrozen, freezeLegs, unfreezeLegs, minutesFor, kmFor, plausible, perthDate };

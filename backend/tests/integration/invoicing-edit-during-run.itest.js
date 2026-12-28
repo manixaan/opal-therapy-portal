@@ -175,6 +175,8 @@ describe('newer values another run has already saved', () => {
   });
 });
 
+const TYPED = () => q(`UPDATE travel_route_facts SET minutes = 25, provider = 'manual'`);
+
 describe('everything else a run reads', () => {
   test.each([
     ['a client’s payer', () => Profiles.upsertProfile(db.pool, org.id, 'k1', null, { payerName: 'New Plan Manager' }), async () => expect((await invoices())[0].payer_name).toBe('New Plan Manager')],
@@ -192,7 +194,7 @@ describe('everything else a run reads', () => {
 
   // Once a past day has been billed its travel is fixed, so these count until the first draft is saved.
   const TRAVEL_EDITS = [
-    ['a drive time typed in by hand', () => q(`UPDATE travel_route_facts SET minutes = 25, provider = 'manual'`), ['0.8333', '0.8333']],
+    ['a drive time typed in by hand', TYPED, ['0.8333', '0.8333']],
     ['a drive time the calendar records', () => q(`INSERT INTO calendar_travel_legs (user_id, local_date, origin_canon, destination_canon, origin, destination, minutes, side, source)
        VALUES ($1, $2, 'base, zone mm1', 'kim home, zone mm1', 'Base, Zone MM1', 'Kim home, Zone MM1', 16, 'before', 'calendar')
        ON CONFLICT (user_id, local_date, origin_canon, destination_canon) DO UPDATE SET minutes = 16, source = 'calendar'`, [user.id, day(0)]), ['0.4333', '0.3333']],
@@ -238,6 +240,20 @@ describe('an edit in the instant between the last look and the save', () => {
     await run(); await run({ pool: atCommit(edit) });
     expect(landed).toBe(true);
     await check(); await expectTrue();
+  });
+
+  test('a drive time typed in for a past day: billed, though the save had just fixed the older one', async () => {
+    await run({ pool: atCommit(TYPED) });
+    expect(landed).toBe(true); expect(await travel()).toEqual(['0.8333', '0.8333']);
+    await run(); expect(await travel()).toEqual(['0.8333', '0.8333']); await expectTrue();
+  });
+
+  test('voided and reissued while it keeps being edited: the saved replacement is still linked to the old invoice', async () => {
+    await run(); const [old] = await invoices(); let rate = 100;
+    await q(`UPDATE invoices SET status = 'READY' WHERE id = $1`, [old.id]);
+    await expect(require('../../billing/invoice-lifecycle').voidAndReissue({ pool: atCommit(() => q(`UPDATE billing_rate_rules SET session_hourly_rate = $1`, [++rate]), 99), orgId: org.id, userId: user.id, invoiceId: old.id, reason: 'Synthetic' }))
+      .rejects.toMatchObject({ code: 'CHANGED_DURING_RUN' });
+    expect((await q(`SELECT reissue_of_invoice_id AS r FROM invoices WHERE id <> $1`, [old.id])).rows).toEqual([{ r: old.id }]);
   });
 
   test('the settings, while the first draft takes its number from them: the change waits for the save, and the next run uses it', async () => {
