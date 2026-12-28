@@ -396,3 +396,6 @@ select:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .oa-offline-card span { flex: 1 1 320px; }
 .oa-offline-card a { text-decoration: none; }
 body.oa-offline #oa-send, body.oa-offline #oa-attach, body.oa-offline #oa-mic, body.oa-offline #oa-model, body.oa-offline #oa-hint { display: none; }
+
+/* Parts of a chat added on a Mac while the portal was away */
+.oa-offline-note { margin-top: 6px; font-size: 12px; opacity: .75; }

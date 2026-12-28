@@ -20,6 +20,8 @@ const { Prober } = require('./lib/probe');
 const { Permission } = require('./lib/permission');
 const { Assistant } = require('./lib/assistant');
 const { Outbox } = require('./lib/outbox');
+const { Chats } = require('./lib/chats');
+const { portalCall } = require('./lib/portal-call');
 
 const LABEL = 'au.opaltherapy.opa-offline';
 
@@ -117,6 +119,7 @@ async function main([command, configFile]) {
     permission: new Permission(path.join(folder, 'permission.json')),
     assistant,
     outbox: new Outbox(path.join(folder, 'outbox'), { log }),
+    chats: new Chats({ root: path.join(folder, 'chats'), keychain: require('./lib/keychain'), call: portalCall(config.portalUrl), portalUrl: config.portalUrl, notify, log }),
     portalUrl: config.portalUrl,
     openTab,
     notify,

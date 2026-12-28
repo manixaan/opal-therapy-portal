@@ -4,7 +4,8 @@
  * OFFLINE OPA SERVICE — watches the connection, raises the alarm, and serves
  * a page on this Mac that works only while the portal cannot be reached.
  *
- * Nothing typed or answered is ever saved, or sent to the portal or Bedrock.
+ * On the page without a PIN, nothing typed or answered is ever saved or sent.
+ * With a PIN, chats are kept encrypted and go back to the portal (chats.js).
  * It is not a fallback for a refusal: if the portal answers at all, this stays
  * closed.
  *
@@ -19,6 +20,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Connectivity } = require('./connectivity');
 const { recent } = require('./assistant');
+const { UUID } = require('./vault');
 
 const PAGE = path.join(__dirname, '..', 'page');
 const FILES = {
@@ -27,6 +29,9 @@ const FILES = {
   '/assist': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/chats': ['chats.html', 'text/html; charset=utf-8'],
+  '/chats.js': ['chats.js', 'text/javascript; charset=utf-8'],
+  '/chats.css': ['chats.css', 'text/css; charset=utf-8'],
   '/sync': ['sync.html', 'text/html; charset=utf-8'],
   '/sync.js': ['sync.js', 'text/javascript; charset=utf-8'],
 };
@@ -40,23 +45,34 @@ const SYNC_RETRY_MS = 4 * 3600 * 1000;
 const SYNC_MIN_GAP_MS = 5 * 60 * 1000; // even if the connection keeps dropping
 const HURRY_MS = 60 * 1000; // check often for this long after a tab arrives
 const HURRY_GAP_MS = 2000;
+const VAULT = '/api/vault/';
 const POSTS = ['/api/ask', '/api/stop', '/api/sync/batch', '/api/sync/saved'];
 
 // Reasons safe to show. Anything else becomes a general failure.
 const STATUS = {
   online: 409, unknown_connection: 409, busy: 429,
   empty_text: 400, text_too_long: 400, unknown_task: 400,
+  locked: 401, wrong_pin: 403, wait: 429, too_many: 410, expired: 410, no_copy: 404, not_found: 404,
+  pin_length: 400, pin_easy: 400, link_expired: 409, already_here: 409,
 };
 
 // Ended on purpose, as opposed to going wrong.
 const STOPPED = ['stopped', 'page_closed', 'switched_off_by_practice'];
 
+/** A drafted case note as plain text, for a chat. Its doubts stay with it. */
+function noteText(d) {
+  const out = ['Identify:', d.identify, '', 'Session details:', d.sessionDetails];
+  if (d.plan.length) out.push('', 'Plan:', ...d.plan.map((p) => `- ${p}`));
+  if (d.warnings && d.warnings.length) out.push('', 'Points to check:', ...d.warnings.map((w) => `- ${w}`));
+  return out.join('\n');
+}
+
 /** Time since, even if the Mac's clock has been put back in between. */
 const elapsed = (now, then) => Math.abs(now - then);
 
 class Service {
-  constructor({ prober, permission, assistant, outbox, portalUrl, openTab, notify, port, log = () => {}, now = Date.now, connectivity = new Connectivity() }) {
-    Object.assign(this, { prober, permission, assistant, outbox, portalUrl, openTab, notify, port, log, now, connectivity });
+  constructor({ prober, permission, assistant, outbox, chats = null, portalUrl, openTab, notify, port, log = () => {}, now = Date.now, connectivity = new Connectivity() }) {
+    Object.assign(this, { prober, permission, assistant, outbox, chats, portalUrl, openTab, notify, port, log, now, connectivity });
     this.syncDue = false;
     this.syncTriedAt = -Infinity;
     this.handedOver = new Map(); // batch code → record ids, until confirmed
@@ -94,6 +110,7 @@ class Service {
       recordsDamaged: this.outbox.damaged,
       syncUrl: this.syncUrl(),
       assistUrl: this.assistUrl(),
+      linkUrl: `${this.portalUrl}/opa-offline-link.html`,
     };
   }
 
@@ -116,6 +133,8 @@ class Service {
     this.remind(now);
     if (changed === 'online') this.syncDue = true;
     this.sync(now);
+    // Not waited for: a slow send must not delay noticing the next drop.
+    if (this.chats) this.chatsDone = this.chats.tick(this.connectivity.state === 'online' && this.connectivity.latest === 'up').catch((e) => this.log({ event: 'copy_tick_failed', reason: e.code || e.name }));
     return changed;
   }
 
@@ -242,7 +261,9 @@ class Service {
       // page elsewhere from posting here.
       if (req.headers.host !== self) return json(403, { reason: 'forbidden' });
       if (req.method === 'GET' && Object.prototype.hasOwnProperty.call(FILES, req.url)) {
-        const [file, type] = FILES[req.url];
+        const [usual, type] = FILES[req.url];
+        // Someone with a copy here is taken to it.
+        const file = req.url === '/assist' && this.chats && this.chats.any ? 'chats.html' : usual;
         if (req.url === '/assist') this.hurry();
         return send(200, type, fs.readFileSync(path.join(PAGE, file)));
       }
@@ -253,7 +274,9 @@ class Service {
         return undefined;
       }
       if (req.method === 'GET' && req.url === '/api/state') return json(200, this.status());
-      if (req.method !== 'POST' || !POSTS.includes(req.url)) return json(404, { reason: 'not_found' });
+      const vault = this.chats && req.url.startsWith(VAULT);
+      if (vault && req.method === 'GET' && req.url === `${VAULT}status`) return json(200, { ...this.status(), ...this.chats.status() });
+      if (req.method !== 'POST' || !(vault || POSTS.includes(req.url))) return json(404, { reason: 'not_found' });
       if (req.headers.origin !== `http://${self}` || req.headers['content-type'] !== 'application/json') {
         return json(403, { reason: 'forbidden' });
       }
@@ -267,6 +290,7 @@ class Service {
         const started = this.now();
         let task = 'invalid';
         let recordId = null;
+        let counted = false;
         let outcome = 'failed';
         // Hand the memory back if the portal returned while this was running.
         const free = async () => { if (recordId && this.connectivity.state === 'online') await this.assistant.unload(); };
@@ -286,6 +310,16 @@ class Service {
             if (problem) return json(409, { reason: problem });
             return json(200, { next: this.outbox.waiting ? this.syncUrl() : null, damaged: this.outbox.damaged });
           }
+          let open = null; let chat = null; let { history } = body || {};
+          if (vault) {
+            const name = req.url.slice(VAULT.length);
+            if (name !== 'ask') return json(200, await this.vaultCall(name, body || {}, req.headers['x-opa-session']));
+            open = this.chats.use(req.headers['x-opa-session']);
+            if (!open) return json(401, { reason: 'locked' });
+            if (typeof body.chatId !== 'string' || !UUID.test(body.chatId)) return json(404, { reason: 'not_found' });
+            chat = this.chats.view(open).chats.find((c) => c.id === body.chatId || c.alias === body.chatId) || null;
+            history = body.task === 'ask' && chat ? chat.messages.map((m) => ({ role: m.role, content: m.text })) : [];
+          }
           const blocked = this.blockedBy();
           if (blocked) return json(STATUS[blocked] || 503, { reason: blocked });
           if (['ask', 'rephrase', 'case_note'].includes(body && body.task)) task = body.task;
@@ -293,8 +327,9 @@ class Service {
           // request's own: a tab refused as busy must not stop the other one.
           const mine = !this.assistant.busy;
           res.on('close', () => { if (mine && !res.writableFinished) this.assistant.stop('page_closed'); });
+          if (open) { this.chats.answering += 1; counted = true; }
           const result = await this.assistant.run({
-            task: body.task, text: body.text, history: body.history,
+            task: body.task, text: body.text, history,
             date: /^\d{2}\/\d{2}\/\d{4}$/.test(body.date) ? body.date : undefined,
             onModel: () => {
               // Checked again: the set-up checks take time, and the portal may
@@ -310,15 +345,22 @@ class Service {
           outcome = 'answered';
           this.log({ event: 'answered', task, ms: this.now() - started });
           await free();
-          return json(200, { result, remembered: task === 'ask' ? recent(body.history).length / 2 : undefined });
+          const remembered = task === 'ask' ? recent(history).length / 2 : undefined;
+          if (!open) return json(200, { result, remembered });
+          const answer = task === 'case_note' ? noteText(result) : result;
+          // If it can't be saved, still hand it over, and say so.
+          let saved = true;
+          try { this.chats.add(open, { chat, chatId: body.chatId, task, text: body.text.trim(), answer }); } catch (e) { saved = false; this.log({ event: 'turn_not_saved', reason: e.reason || e.code || e.name }); }
+          return json(200, { answer, remembered, saved });
         } catch (e) {
           // Reason codes only. Never the text, never the reply.
           const reason = typeof e.reason === 'string' ? e.reason.split(':')[0] : 'failed';
           if (STOPPED.includes(reason)) outcome = 'stopped';
           this.log({ event: 'failed', task, reason, ms: this.now() - started });
           await free();
-          return json(STATUS[reason] || 503, { reason });
+          return json(STATUS[reason] || 503, { reason, left: e.left, waitMs: e.waitMs });
         } finally {
+          if (counted) this.chats.answering -= 1;
           if (recordId) {
             this.outbox.finish(recordId, outcome);
             // The portal came back while this was running: send this one too.
@@ -330,6 +372,35 @@ class Service {
     };
   }
 
+  /** Everything about the encrypted copy except asking the AI. */
+  async vaultCall(name, body, session) {
+    const { chats } = this;
+    const bad = (reason) => Object.assign(new Error(reason), { reason });
+    if (name === 'begin') {
+      if (this.connectivity.state !== 'online') throw bad('not_online');
+      if (typeof body.state !== 'string' || !body.state || body.state.length > 100) throw bad('link_expired');
+      return { next: chats.begin(body.state) };
+    }
+    if (name === 'create') { const s = await chats.create(body.id, body.pin); this.hurry(); return { session: s }; }
+    if (name === 'unlock') { const s = await chats.unlock(body.id, body.pin); this.hurry(); return { session: s }; }
+    if (name === 'forget') { await chats.forget(body.id); return {}; }
+    // Looking for news is not a sign that anyone is there.
+    const open = chats.use(session, !(name === 'chats' && body.quiet === true));
+    if (!open) throw bad('locked');
+    if (name === 'chats') return chats.view(open);
+    if (name === 'touch') return {};
+    if (name === 'lock') { chats.lock(); return {}; }
+    if (name === 'draft') {
+      const text = typeof body.text === 'string' ? body.text.slice(0, 20000) : '';
+      open.write('draft', text ? { text, task: String(body.task).slice(0, 20), chatId: String(body.chatId).slice(0, 40) } : null);
+      return {};
+    }
+    const list = (v) => (Array.isArray(v) ? v.filter((w) => typeof w === 'string').slice(0, 50) : []);
+    if (name === 'decide') { chats.decide(open, { turn: body.turn, hide: list(body.hide), keep: list(body.keep) }); this.hurry(); return {}; }
+    if (name === 'discard') { chats.discard(open, body.turn); return {}; }
+    throw bad('not_found');
+  }
+
   /** Resolves with the port in use. */
   start() {
     this.server = http.createServer((req, res) => this.handler()(req, res));
@@ -338,6 +409,7 @@ class Service {
       this.server.listen(this.port, '127.0.0.1', () => {
         this.port = this.server.address().port;
         this.loop();
+        if (this.chats) { this.watcher = setInterval(() => this.chats.watch(), 10000); this.watcher.unref(); }
         resolve(this.port);
       });
     });
@@ -346,6 +418,8 @@ class Service {
   async stop() {
     this.stopped = true;
     clearTimeout(this.timer);
+    clearInterval(this.watcher);
+    if (this.chats) this.chats.lock();
     this.assistant.stop();
     this.prober.stop();
     if (this.server) { this.server.closeAllConnections(); await new Promise((r) => { this.server.close(r); }); }

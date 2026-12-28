@@ -11,7 +11,7 @@
  * install    copies the helper into its own folder, so it does not depend on
  *            where this was run from, and starts it at every login
  * package    makes a folder to take to another Mac, with a file to double-click
- * uninstall  stops it. Unsent use records, Ollama and the model are kept
+ * uninstall  stops it and deletes any saved chats. Unsent use records, Ollama and the model are kept
  *
  * --approve is the practice's decision to allow one exact model, given as its
  * 64-character digest. It is written into the copy, never into the project. A
@@ -30,7 +30,7 @@ const { parseArgs } = require('util');
 const ROOT = path.join(__dirname, '..');
 const LABEL = 'au.opaltherapy.opa-offline';
 // Used while running, or by this file, but never loaded with require().
-const EXTRA = ['offline-assist/install.js', 'frontend/current/icons/assist-512.png', 'offline-assist/page', 'offline-assist/lib/probe-child.js',
+const EXTRA = ['offline-assist/install.js', 'frontend/current/icons/assist-512.png', 'offline-assist/page', 'offline-assist/lib/probe-child.js', 'offline-assist/lib/portal-child.js',
   'local-ai-bench/mac-check.js', 'local-ai-bench/models.json', 'backend/node_modules/pdf-lib'];
 const APP_NAME = 'Opal Assist Anywhere';
 const DEFAULT_MODEL = 'gemma4:e4b-it-qat';
@@ -140,9 +140,21 @@ const agentFile = () => path.join(os.homedir(), 'Library', 'LaunchAgents', `${LA
 const domain = () => `gui/${process.getuid()}`;
 function stopAgent() { try { launchctl('bootout', `${domain()}/${LABEL}`); } catch { /* was not running */ } }
 
-async function install({ portal, port, digest }) {
+const homeFolder = () => path.join(os.homedir(), 'Library', 'Application Support', 'OpaOffline');
+
+/** Delete every saved copy of chats, unless something in one was never sent. */
+async function removeCopies(home, { force = false, keychain = require('./lib/keychain') } = {}) {
+  const root = path.join(home, 'chats');
+  const ids = fs.existsSync(root) ? fs.readdirSync(root).filter((f) => /^[0-9a-f-]{36}$/.test(f)) : [];
+  const unsent = ids.reduce((n, id) => { try { return n + fs.readdirSync(path.join(root, id, 'turns')).length; } catch { return n; } }, 0);
+  if (unsent && !force) throw new Stop(`Saved chats on this Mac hold ${unsent} offline message(s) not yet sent. Open them while online first, or add --delete-unsent.`);
+  for (const id of ids) await keychain.remove(id).catch(() => {});
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
+async function install({ portal, port, digest, force }) {
   const say = (m) => console.log(`- ${m}`);
-  const home = path.join(os.homedir(), 'Library', 'Application Support', 'OpaOffline');
+  const home = homeFolder();
   if (!fs.existsSync('/Applications/Ollama.app')) {
     cloudOff(os.homedir());
     throw new Stop('Ollama is needed first. Its cloud features have been turned off ready for it. Install it from https://ollama.com/download, open it once, then run this again.');
@@ -165,11 +177,12 @@ async function install({ portal, port, digest }) {
   const next = `${config}.new`;
   fs.writeFileSync(next, JSON.stringify({ portalUrl: portal, model: DEFAULT_MODEL, port }, null, 2), { mode: 0o600 });
   readConfig(next); // refuses a bad address before anything is replaced
-  stopAgent();
-  const app = installApp(home, digest);
-  // Permission belongs to one portal. Another one must give its own.
+  // Permission, and any copy of chats, belong to one portal.
   let before = null;
   try { before = JSON.parse(fs.readFileSync(config, 'utf8')).portalUrl; } catch { /* first install */ }
+  if (before && before !== portal) await removeCopies(home, { force });
+  stopAgent();
+  const app = installApp(home, digest);
   if (before !== portal) fs.rmSync(path.join(home, 'permission.json'), { force: true });
   fs.renameSync(next, config);
   say('helper copied to its own folder');
@@ -199,8 +212,10 @@ async function install({ portal, port, digest }) {
 
 async function main(argv) {
   const [command, ...rest] = argv;
-  const { values: o } = parseArgs({ args: rest, options: { portal: { type: 'string' }, port: { type: 'string', default: '4317' }, approve: { type: 'string' }, out: { type: 'string' } } });
+  const { values: o } = parseArgs({ args: rest, options: { portal: { type: 'string' }, port: { type: 'string', default: '4317' }, approve: { type: 'string' }, out: { type: 'string' }, 'delete-unsent': { type: 'boolean' } } });
   if (command === 'uninstall') {
+    // Nothing would be left running to delete it after 7 days.
+    await removeCopies(homeFolder(), { force: o['delete-unsent'] });
     stopAgent();
     fs.rmSync(agentFile(), { force: true });
     fs.rmSync(path.join(iconFolder(), `${APP_NAME}.app`), { recursive: true, force: true });
@@ -220,11 +235,11 @@ async function main(argv) {
     return;
   }
   if (process.platform !== 'darwin') throw new Stop('This works on a Mac only.');
-  await install({ portal, port: Number(o.port), digest });
+  await install({ portal, port: Number(o.port), digest, force: o['delete-unsent'] });
 }
 
 if (require.main === module) {
   main(process.argv.slice(2)).catch((e) => { console.error(`Stopped: ${e.message}`); process.exitCode = 1; });
 }
 
-module.exports = { parts, copyTo, makeIcon, installApp, cloudOff, writePackage };
+module.exports = { removeCopies, parts, copyTo, makeIcon, installApp, cloudOff, writePackage };

@@ -107,6 +107,7 @@ function buildEnv(commit) {
     // Cloud AI stays unreachable: nothing is configured and the network is blocked.
     AI_GLOBAL_DISABLE: OFFLINE_AI ? 'false' : 'true',
     OPA_OFFLINE_ENABLED: OFFLINE_AI ? 'true' : 'false',
+    OPA_OFFLINE_CHATS_ENABLED: OFFLINE_AI ? 'true' : 'false',
     ...Object.fromEntries(off.map((k) => [k, 'false'])),
   };
 }
@@ -146,6 +147,25 @@ function prepareDatabase(env) {
     cwd: path.join(APP, 'backend'), env: { ...env, ...extra }, stdio: ['ignore', 'ignore', 'inherit'],
   });
   node(['migrate.js', 'up']);
+  seed(env, exists, node);
+  if (OFFLINE_AI) seedChats(env);
+}
+
+/** Cloud AI is unreachable here, so the chats to take offline have to be made. Invented text. */
+function seedChats(env) {
+  psql(DB, `
+    WITH who AS (SELECT id, email FROM users WHERE email IN ('ann.demo@opal-demo.test', 'ben.demo@opal-demo.test')
+        AND NOT EXISTS (SELECT 1 FROM assist_conversations c WHERE c.user_id = users.id)),
+      chats(n, title, q, a) AS (VALUES
+        (1, 'Wording a goal about dressing', 'Help me word a goal about getting dressed with less help in the mornings.', 'You could write: "To get dressed for the day with set-up help only, on five mornings a week, by the end of the plan." It names the activity, the level of help, how often and by when.'),
+        (2, 'Ideas for a kitchen session', 'Give me three ideas for a first kitchen session.', '1. Make a cold drink, to see how they sequence steps.\n2. Unpack a small shopping bag, to look at reach and lifting.\n3. Make toast, to look at safety with heat.')),
+      made AS (INSERT INTO assist_conversations (user_id, title) SELECT who.id, chats.title FROM who, chats RETURNING id, title)
+    INSERT INTO assist_messages (conversation_id, role, content, created_at)
+    SELECT made.id, r.role, CASE r.role WHEN 'user' THEN chats.q ELSE chats.a END, NOW() - INTERVAL '1 hour'
+      FROM made JOIN chats USING (title), (VALUES (1, 'user'), (2, 'assistant')) r(o, role) ORDER BY made.id, r.o`, env);
+}
+
+function seed(env, exists, node) {
   // The marker is written last, so an interrupted seed is never mistaken for a full one.
   if (psql(DB, `SELECT to_regclass('local_staging_seeded') IS NOT NULL`, env) === 't') return;
   if (exists && psql(DB, 'SELECT COUNT(*) FROM users', env) !== '0') {

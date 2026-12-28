@@ -173,7 +173,7 @@ router.post('/api/assist-offline/copy', fromMac, safe(async (req, res) => {
   }
   await audit(req, 'assist.offline_copied', 'assist_offline_device', req.device.id, { chats: chats.length });
   return res.json(reply('active', {
-    name: req.user.display_name || req.user.name || 'You',
+    owner: req.user.id, name: req.user.display_name || req.user.name || 'You',
     chats, existing: all.map((c) => c.id), clientsUnavailable: !clients && all.some((c) => c.client_ref),
   }));
 }));

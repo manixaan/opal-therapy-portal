@@ -66,6 +66,30 @@ process checks the portal and is never given any text. Logs hold times, task typ
 Ollama is a third program with its own network access; use the network test in step 5 of the
 [test bench guide](../local-ai-bench/README.md).
 
+## Saved chats, with a PIN
+
+Optional, one person at a time, and off unless the portal has `OPA_OFFLINE_CHATS_ENABLED=true` as well as
+`OPA_OFFLINE_ENABLED=true`. The person chooses **Save chats for offline use** in Opal Assist, then a PIN.
+
+- **Copied:** their own last 50 Assist chats (up to 100 messages each), every 5 minutes while online. Client chats are copied only for
+  clients they may see that day. No client files, calendar or case notes.
+- **Offline:** they open the copy with the PIN, read, and carry on with the offline AI. Each question and answer is saved,
+  encrypted, before it is shown.
+- **Back online:** while the copy is open, what was written joins the same chats, placed by time and marked "Written offline".
+  Names are hidden first. A word that may be a name waits for the person to decide. Nothing is overwritten or filed.
+- **Locked** after 5 quiet minutes. **Deleted** after 10 wrong PINs, 7 days without the portal, an unlink, a changed password,
+  "sign out everywhere", or the account being suspended or made read-only. Unsent writing goes with it.
+
+How it is protected (`lib/vault.js`): the key needs both the PIN and a random secret in the Mac user's Keychain, so a copied
+disk is not enough. The portal secret that fetches chats is under the same lock, and the portal stores only its hash. After a restart
+nothing is fetched until the PIN is entered once.
+
+What this does **not** stop: a program already running as that Mac user while the copy is open. FileVault, a screen lock and
+one Mac login per person still matter.
+
+Codes for people named offline start at 101 (`[STAFF_101]`). Phone numbers and similar details show as codes in the portal
+afterwards; they stay readable in the Mac's copy.
+
 ## Use records
 
 Each time the model is asked, the Mac saves one record: a random id, the time to the minute, the task

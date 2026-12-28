@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en-AU" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Opal Assist offline</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/chats.css">
+</head>
+<body>
+<div id="door" class="door">
+  <span class="pebble" aria-hidden="true"></span>
+  <h1 id="door-title">Your saved chats</h1>
+  <p id="door-status" class="status" role="status">Checking the connection…</p>
+  <p id="removed" class="status" hidden></p>
+  <form id="pin-form" hidden>
+    <label id="who-row" hidden>Whose chats? <select id="who"></select></label>
+    <label for="pin" id="pin-label">PIN</label>
+    <input id="pin" type="password" autocomplete="off" minlength="6" maxlength="100">
+    <div id="again-row" hidden><label for="again">PIN again</label><input id="again" type="password" autocomplete="off" maxlength="100"></div>
+    <p id="pin-help" class="foot" hidden>At least 6 characters. Numbers are fine, but longer is safer. It can’t be recovered if you forget it.</p>
+    <p id="pin-error" class="error" role="alert"></p>
+    <button type="submit" id="pin-go">Open</button>
+  </form>
+  <p id="no-copy" hidden>There are no saved chats on this Mac yet. You can set them up while you’re online.</p>
+  <p class="links"><a id="set-up" hidden>Set up saved chats</a> <a id="to-assist" hidden>Go to Opal Assist</a> <a href="/">Use the offline AI without saved chats</a> <button type="button" id="forgot" class="quiet" hidden>Forgot PIN</button></p>
+  <div id="forget" class="status" hidden>
+    <p id="forget-text"></p>
+    <button type="button" id="forget-yes">Delete the saved copy</button> <button type="button" id="forget-no" class="quiet">Cancel</button>
+  </div>
+</div>
+
+<div id="room" class="room" hidden>
+  <aside>
+    <div class="side-top"><strong id="me"></strong><button type="button" id="lock" class="quiet">Lock</button></div>
+    <button type="button" id="new">New chat</button>
+    <nav id="list" aria-label="Chats"></nav>
+    <p class="foot" id="copied"></p>
+  </aside>
+  <main>
+    <p id="status" class="status" role="status"></p>
+    <section id="attention" hidden></section>
+    <h1 id="title"></h1>
+    <section id="log" aria-live="polite" aria-label="Conversation"></section>
+    <p id="memory" class="foot" role="status" hidden></p>
+    <form id="form">
+      <fieldset>
+        <legend class="sr">What do you need?</legend>
+        <label><input type="radio" name="task" value="ask" checked><span>Ask</span></label>
+        <label><input type="radio" name="task" value="rephrase"><span>Rephrase</span></label>
+        <label><input type="radio" name="task" value="case_note"><span>Draft a case note</span></label>
+      </fieldset>
+      <label id="date-row" hidden>Session date <input type="date" id="date"></label>
+      <label class="sr" for="text">Your text</label>
+      <textarea id="text" rows="4" spellcheck="false" autocomplete="off" autocorrect="off" writingsuggestions="false" data-gramm="false"></textarea>
+      <div class="row"><span id="count"></span><button type="button" id="stop" class="quiet" hidden>Stop</button><button type="submit" id="send">Send</button></div>
+    </form>
+    <p class="foot">A smaller AI than online Opal Assist, so check its work. Chats here are encrypted on this Mac and are added to Opal Assist when the portal is back.</p>
+  </main>
+</div>
+<script src="/chats.js"></script>
+</body>
+</html>

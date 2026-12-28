@@ -316,14 +316,15 @@
       return;
     }
     stack.innerHTML = S.messages.map(function (m, i) {
-      if (m.role === 'user') return '<div class="oa-msg user"><div class="oa-bubble">' + renderTokens(m.text) + '</div></div>';
+      var offline = m.offline ? '<div class="oa-offline-note">Written offline' + (m.role === 'user' ? '' : ' by the smaller AI. Check before you use it') + '</div>' : '';
+      if (m.role === 'user') return '<div class="oa-msg user"><div class="oa-bubble">' + renderTokens(m.text) + offline + '</div></div>';
       if (m.doc && !m.live) return '<div class="oa-msg assistant doc"><img class="oa-avatar" src="/icons/opal-assist.svg?v=3" alt=""><div class="oa-doc-host" data-doc="' + i + '"></div></div>';
       var body = m.live && !m.text ? '<div class="oa-thinking">' + (m.format && m.format !== 'chat' ? 'Opal Assist is writing it up' : 'Opal Assist is thinking') + '</div>' : renderTokens(m.text);
       // The reply being written wears the thinking mark: the same seeds, breathing faster.
       var avatar = m.live ? '/icons/opal-assist-thinking.svg?v=1' : '/icons/opal-assist.svg?v=3';
       var tools = (!m.live && !m.error) ? '<div class="oa-tools"><button class="oa-btn ghost sm" type="button" data-copy="' + i + '">Copy</button>'
         + (S.surface !== 'web' ? '<button class="oa-btn ghost sm" type="button" data-insert="' + i + '">Insert into document</button>' : '') + '</div>' : '';
-      return '<div class="oa-msg assistant' + (m.error ? ' error' : '') + '"><img class="oa-avatar" src="' + avatar + '" alt=""><div><div class="oa-bubble">' + body + '</div>' + tools + '</div></div>';
+      return '<div class="oa-msg assistant' + (m.error ? ' error' : '') + '"><img class="oa-avatar" src="' + avatar + '" alt=""><div><div class="oa-bubble">' + body + offline + '</div>' + tools + '</div></div>';
     }).join('');
     Array.prototype.forEach.call(stack.querySelectorAll('.oa-doc-host'), function (host) { host.appendChild(editorFor(S.messages[+host.dataset.doc]).el); });
     updateContext();
@@ -631,10 +632,13 @@
       S.conversationId = id; loadMap(id);
       var ref = d.conversation.client_ref || null;
       S.client = ref ? (S.clients.filter(function (c) { return c.ref === ref; })[0] || { ref: ref, name: '' }) : null;
+      // Parts written offline used codes this browser has never seen.
+      S.names = Object.assign({}, d.offlineNames, S.names);
+      (d.offlineKnown || []).forEach(function (k) { if (!S.known.some(function (x) { return x.token === k.token; })) S.known.push(k); });
       pinClientName(); saveMap(); renderClientChip(); renderSidebar();
       S.title = d.conversation.title || 'Chat'; $('oa-title').textContent = S.title;
       editors = {};
-      S.messages = d.messages.map(function (m) { return { role: m.role, text: m.content, id: m.id, kind: m.kind, doc: m.document || null }; });
+      S.messages = d.messages.map(function (m) { return { role: m.role, text: m.content, id: m.id, kind: m.kind, doc: m.document || null, offline: !!m.written_offline_at }; });
       S.review = null; renderReview(); renderStack(); loadThreads();
     });
   }
@@ -867,6 +871,7 @@
         if (!c) return;
         S.enabled = !!c.enabled;
         OFFLINE.configure(c.offline);
+        $('oa-saved-chats').hidden = !(c.offlineChats && S.surface === 'web' && /^Mac/i.test(navigator.platform || '') && !(navigator.maxTouchPoints > 1));
         S.historyTurns = c.historyTurns || 16;
         S.maxMessageChars = c.maxMessageChars || 0;
         S.maxAttachmentChars = c.maxAttachmentChars || 0;
