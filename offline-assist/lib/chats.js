@@ -270,7 +270,7 @@ class Chats {
           // Discarded or changed in the meantime: leave that as it is.
           if (vault.turnIds().includes(t.id)) vault.addTurn({ ...t, sent: r.json.chatId || t.chatId, sentAt: this.now(), names: r.json.names || {} });
           sent += 1;
-        } else if (result === 'review') this.answers.set(t.id, { kind: 'review', words: r.json.words, preview: r.json.preview, listMissing: r.json.listMissing });
+        } else if (result === 'review') this.answers.set(t.id, { kind: 'review', words: r.json.words, preview: r.json.preview, listMissing: r.json.listMissing, notFound: r.json.notFound, before: t.decision });
         else this.answers.set(t.id, { kind: result === 'later' ? 'later' : 'refused' });
       }
       if (sent) this.log({ event: 'offline_turns_sent', count: sent });

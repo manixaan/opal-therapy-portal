@@ -76,7 +76,8 @@ Optional, one person at a time, and off unless the portal has `OPA_OFFLINE_CHATS
 - **Offline:** they open the copy with the PIN, read, and carry on with the offline AI. Each question and answer is saved,
   encrypted, before it is shown.
 - **Back online:** while the copy is open, what was written joins the same chats, placed by time and marked "Written offline".
-  Names are hidden first. A word that may be a name waits for the person to decide. Nothing is overwritten or filed.
+  Names are hidden first, and the person sees each message as it will be stored and presses Send, as they do online.
+  Nothing is overwritten or filed.
 - **Locked** after 5 quiet minutes. **Deleted** after 10 wrong PINs, 7 days without the portal, an unlink, a changed password,
   "sign out everywhere", or the account being suspended or made read-only. Unsent writing goes with it.
 

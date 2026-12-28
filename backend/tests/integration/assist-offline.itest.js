@@ -34,7 +34,7 @@ async function link(user) {
   expect(r.status).toBe(200);
   return { id, call: (path, body = {}) => request(app).post(BASE + path).set('authorization', `Bearer ${id}.${secret}`).send(body) };
 }
-const turn = (o = {}) => ({ id: crypto.randomUUID(), chatId: crypto.randomUUID(), at: new Date(Date.now() - 60000).toISOString(), text: 'How do I word a goal?', answer: 'Keep it short.', ...o });
+const turn = (o = {}) => ({ id: crypto.randomUUID(), chatId: crypto.randomUUID(), at: new Date(Date.now() - 60000).toISOString(), text: 'How do I word a goal?', answer: 'Keep it short.', reviewed: true, ...o });
 async function chat(user, { ref = null, messages = [['user', 'Hello'], ['assistant', 'Hi']], minutesAgo = 10 } = {}) {
   const { rows } = await db.pool.query(`INSERT INTO assist_conversations (user_id, title, client_ref) VALUES ($1, 'A chat', $2) RETURNING id`, [user.id, ref]);
   for (const [role, content] of messages) await db.pool.query(`INSERT INTO assist_messages (conversation_id, role, content, created_at) VALUES ($1, $2, $3, NOW() - ($4 || ' minutes')::interval)`, [rows[0].id, role, content, String(minutesAgo)]);
@@ -221,7 +221,7 @@ describe('names', () => {
 
   test('a possible name waits for the person; hiding or keeping it is respected', async () => {
     const mac = await link(me);
-    const t = turn({ text: 'Spoke with Bronwyn about the ramp.', answer: 'Bronwyn agreed.' });
+    const t = turn({ text: 'Spoke with Bronwyn about the ramp.', answer: 'Bronwyn agreed.', reviewed: false });
     const asked = (await mac.call('/additions', t)).body;
     expect(asked.result).toBe('review');
     expect(asked.words.map((w) => w.word)).toEqual(['Bronwyn']);
@@ -232,10 +232,21 @@ describe('names', () => {
     expect((await mac.call('/additions', turn({ chatId: t.chatId, text: 'Then Gwendolyn rang.', reviewed: true, confirmedNames: ['Gwendolyn'] }))).body.names).toEqual({ PERSON_102: 'Gwendolyn' });
   });
 
+  test('nothing is stored unseen, even with nothing to ask; a name typed to hide must be found', async () => {
+    const mac = await link(me);
+    const t = turn({ text: 'Bronwyn said mornings are hard.', reviewed: false });
+    // The checker does not notice a name that opens a sentence. The person can.
+    expect((await mac.call('/additions', t)).body).toMatchObject({ result: 'review', words: [], preview: [t.text, t.answer] });
+    expect((await mac.call('/additions', { ...t, reviewed: true, confirmedNames: ['Gwendolyn'] })).body).toMatchObject({ result: 'review', notFound: ['Gwendolyn'] });
+    expect(await all('SELECT 1 FROM assist_messages')).toHaveLength(0);
+    expect((await mac.call('/additions', { ...t, reviewed: true, confirmedNames: ['Bronwyn'] })).body.result).toBe('saved');
+    expect((await all('SELECT content FROM assist_messages ORDER BY id'))[0].content).toBe('[PERSON_101] said mornings are hard.');
+  });
+
   test('client list missing: always asks. Client name not known: waits, stores nothing', async () => {
     const mac = await link(me); const id = await chat(me, { ref: CLIENT });
     people(true);
-    expect((await mac.call('/additions', turn())).body).toMatchObject({ result: 'review', listMissing: true });
+    expect((await mac.call('/additions', turn({ reviewed: false }))).body).toMatchObject({ result: 'review', listMissing: true });
     directory._setCacheForTests({ entries: [], partial: false });
     expect((await mac.call('/additions', turn({ chatId: id }))).body.result).toBe('later');
     expect(await all('SELECT 1 FROM assist_messages')).toHaveLength(2);

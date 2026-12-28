@@ -19,3 +19,5 @@
 .card .pick { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .card .pick b { min-width: 110px; }
 @media (max-width: 720px) { .room { grid-template-columns: 1fr; } .room aside { height: auto; max-height: 40vh; position: static; border-right: 0; border-bottom: 1px solid var(--line); } }
+.card .more { display: block; margin: 8px 0; }
+.card .more input { display: block; width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin-top: 4px; }

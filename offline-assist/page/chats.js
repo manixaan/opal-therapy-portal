@@ -170,8 +170,8 @@
     if (asking) $('log').append(message({ role: 'user', text: asking, at: null }), el('div', 'The offline AI is working. The first answer can take a minute.', 'msg'));
     $('attention').hidden = !data.attention.length;
     // Leave it alone while someone is choosing.
-    const key = data.attention.map((a) => a.turn + a.kind).join();
-    if ($('attention').dataset.key !== key || !$('attention').children.length) { $('attention').dataset.key = key; $('attention').replaceChildren(...data.attention.map(card)); }
+    const key = data.attention.map((a) => a.turn + a.kind + (a.notFound || '')).join();
+    if ($('attention').dataset.key !== key || !$('attention').children.length) { $('attention').dataset.key = key; $('attention').replaceChildren(...data.attention.map(card)); sendAll(); }
     if (jump && $('log').lastElementChild) $('log').lastElementChild.scrollIntoView({ block: 'nearest' });
   }
 
@@ -206,25 +206,43 @@
       return d;
     }
     d.append(el('strong', 'Check before this is sent'));
-    d.append(el('p', a.listMissing ? 'The client list couldn’t be loaded, so names may not have been hidden. Read it carefully.' : 'Is any of these a person’s name? Names are hidden before anything is stored in Opal Assist.'));
+    d.append(el('p', 'This is exactly what Opal Assist will store. Codes in [brackets] stand in for names.' + (a.listMissing ? ' The client list couldn’t be loaded, so names may not have been hidden. Read it carefully.' : '')));
+    if ((a.notFound || []).length) d.append(el('p', 'Not found in the text: ' + a.notFound.join(', ') + '. Check the spelling.', 'error'));
+    d.append(el('blockquote', (a.preview || []).join('\n\n')));
+    if ((a.words || []).length) d.append(el('p', 'Is any of these a person’s name?'));
     const picks = (a.words || []).map((w) => {
       const row = el('div', null, 'pick'); row.append(el('b', w.word));
       const radios = [['hide', 'A name: hide it'], ['keep', 'Not a name']].map(([value, label]) => {
         const l = el('label'); const i = document.createElement('input'); i.type = 'radio'; i.name = a.turn + w.word; i.value = value;
-        i.addEventListener('change', () => { go.disabled = picks.some((p) => !p.value()); });
+        i.addEventListener('change', ready);
         l.append(i, ' ' + label); row.append(l); return i;
       });
       return { word: w.word, row, value: () => (radios.find((r) => r.checked) || {}).value };
     });
-    const go = el('button', 'Send'); go.type = 'button'; go.disabled = picks.length > 0;
-    go.addEventListener('click', async () => {
-      go.disabled = true;
-      await call('decide', { turn: a.turn, hide: picks.filter((p) => p.value() === 'hide').map((p) => p.word), keep: picks.filter((p) => p.value() === 'keep').map((p) => p.word) });
-      await reload();
-    });
+    const more = document.createElement('input'); more.type = 'text'; more.autocomplete = 'off'; more.spellcheck = false;
+    more.value = ((a.before && a.before.confirmedNames) || []).filter((n) => !(a.notFound || []).includes(n) && !picks.some((p) => p.word === n)).join(', ');
+    const label = el('label', 'Any other names to hide? Separate them with commas.', 'more'); label.append(more);
+    const go = el('button', 'Send'); go.type = 'button';
+    d.isReady = () => picks.every((p) => p.value());
+    d.send = () => {
+      const by = (v) => picks.filter((p) => p.value() === v).map((p) => p.word);
+      return call('decide', { turn: a.turn, hide: by('hide').concat(more.value.split(',').map((n) => n.trim()).filter(Boolean)), keep: by('keep') });
+    };
+    go.addEventListener('click', async () => { go.disabled = true; await d.send(); await reload(); });
+    function ready() { go.disabled = !d.isReady(); const all = $('send-all'); if (all) all.disabled = ![...$('attention').children].every((c) => !c.isReady || c.isReady()); }
+    go.disabled = !d.isReady();
     const row = el('div', null, 'row'); row.append(go, discard);
-    d.append(...picks.map((p) => p.row), el('blockquote', (a.preview || []).join('\n\n')), row);
+    d.append(...picks.map((p) => p.row), label, row);
     return d;
+  }
+
+  /** Several to check: read them all, then one press. */
+  function sendAll() {
+    const cards = [...$('attention').children].filter((c) => c.send);
+    if (cards.length < 2) return;
+    const b = el('button', 'Send all ' + cards.length); b.type = 'button'; b.id = 'send-all'; b.disabled = !cards.every((c) => c.isReady());
+    b.addEventListener('click', async () => { b.disabled = true; for (const c of cards) await c.send(); await reload(); });
+    $('attention').append(b);
   }
 
   async function reload(quiet) {

@@ -5,8 +5,9 @@
  *
  * Online, the person's browser runs the check and holds the names. Offline
  * there was no check, so it happens here, before anything is stored: the same
- * check(), then the same assertClean() guard. Words that might be a name are
- * put to the person, exactly as the review card does online.
+ * check(), then the same assertClean() guard. As online, the person always sees
+ * what will be stored and agrees first: the check can miss a name it has never
+ * met, such as one that opens a sentence.
  *
  * NEW TOKENS START AT 101. A browser tab that was open all along has its own
  * list of who [STAFF_1] is, and cannot know what was added here. Numbering
@@ -48,7 +49,7 @@ function renumber(result, { typed, known, taken }) {
  * @param known     [{token, ref, role}] this chat already uses
  * @param taken     Set of every token already in the chat
  * @returns {{ status: 'clean', texts, known, names, hiddenCount }}
- *        | {{ status: 'review', words, preview, listMissing }}
+ *        | {{ status: 'review', words, preview, listMissing, notFound }}
  *        | {{ status: 'refused' }}
  */
 async function hideNames({ texts, known, taken, confirmedNames = [], ignoredWords = [], reviewed = false }) {
@@ -65,8 +66,11 @@ async function hideNames({ texts, known, taken, confirmedNames = [], ignoredWord
     if (r.directoryPartial) listMissing = true;
     out.push(r.text);
   }
-  if (!reviewed && (words.size || listMissing)) {
-    return { status: 'review', words: [...words].map(([word, reason]) => ({ word, reason })), preview: out, listMissing };
+  // A name they asked to hide that was not found (a typing slip, say) must not pass quietly.
+  const hidden = Object.values(names).map((n) => n.toLowerCase());
+  const notFound = reviewed ? confirmedNames.filter((n) => !hidden.some((h) => h === n.trim().toLowerCase()) && !known.some((k) => k.name === n)) : [];
+  if (!reviewed || notFound.length) {
+    return { status: 'review', words: [...words].map(([word, reason]) => ({ word, reason })), preview: out, listMissing, notFound };
   }
   for (const text of out) if (await deid.assertClean({ text, known: current })) return { status: 'refused' };
   return { status: 'clean', texts: out, known: current, names, hiddenCount };

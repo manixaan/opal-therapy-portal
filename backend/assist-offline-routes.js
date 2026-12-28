@@ -182,7 +182,7 @@ const words = (list) => (Array.isArray(list) ? list.filter((w) => typeof w === '
 
 /**
  * result  saved     stored, or was already
- *         review    the person must say whether these words are names
+ *         review    the person must see this and agree first
  *         later     a check could not be made just now
  *         refused   it can't be made safe to store
  */
@@ -232,7 +232,7 @@ router.post('/api/assist-offline/additions', fromMac, safe(async (req, res) => {
     });
     if (r.status !== 'clean') {
       await client.query('ROLLBACK');
-      return answer(r.status, r.status === 'review' ? { words: r.words, preview: r.preview, listMissing: r.listMissing } : {});
+      return answer(r.status, r.status === 'review' ? { words: r.words, preview: r.preview, listMissing: r.listMissing, notFound: r.notFound } : {});
     }
 
     const receipt = await client.query('INSERT INTO assist_offline_turns (user_id, id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [me, b.id]);
