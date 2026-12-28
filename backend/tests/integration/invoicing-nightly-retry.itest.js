@@ -214,7 +214,8 @@ describe('two instances', () => {
 
 describe('questions from the review', () => {
   // Same database, but only `max` connections and a short wait, like a busy portal.
-  const smallPool = (max) => { const { Pool } = require('pg'); const p = new Pool({ ...db.pool.options, max, connectionTimeoutMillis: 300 }); p.on('error', () => {}); return p; };
+  // pg hides the password from a spread; without it a server that asks for one refuses.
+  const smallPool = (max) => { const { Pool } = require('pg'); const p = new Pool({ ...db.pool.options, password: db.pool.options.password, max, connectionTimeoutMillis: 300 }); p.on('error', () => {}); return p; };
 
   test('the lock is lost and another instance really runs beside it: one invoice, same lines', async () => {
     const control = await seedPractice('Control');
