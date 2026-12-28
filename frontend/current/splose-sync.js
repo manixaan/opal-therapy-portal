@@ -788,7 +788,12 @@
   }
 
   function discardChange(id) {
-    confirmDialog('Drop this change from the Splose queue? The calendar keeps what you did; Splose simply will not hear about it.', { title: 'Discard change', ok: 'Discard', danger: true })
+    var c = S.pending.find(function (x) { return x.id === id; });
+    confirmDialog(c && c.maybeInSplose && c.action === 'cancel'
+      ? 'This booking was sent to Splose once and the answer was lost, so Splose may still hold it. If you discard the cancellation, look in Splose and cancel it there if it should not stand.'
+      : c && c.maybeInSplose
+      ? 'This was sent to Splose once and the answer was lost, so the appointment may already be there. Sending it again checks first and does not book it twice. If you discard it, look in Splose and remove it there if it should not stand.'
+      : 'Drop this change from the Splose queue? The calendar keeps what you did; Splose simply will not hear about it.', { title: 'Discard change', ok: 'Discard', danger: true })
       .then(function (yes) {
         if (!yes) return;
         return fetchJson('/api/splose-sync/pending/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (r) {
@@ -965,20 +970,26 @@
       ? 'From ' + fmtPerth(d.from && d.from.start) + ' to <b>' + esc(fmtPerth(d.to && d.to.start)) + '</b>'
       : fmtPerth(d.start || (d.from && d.from.start));
     var unlinked = a.kind === 'unlinked';
+    var twice = a.kind === 'created' && !!d.duplicateOf;       // booked twice: only the extra one can go
+    var gone = a.kind === 'created' && !twice && !!d.cancelledHere;   // sent from here, then cancelled here
     b.innerHTML =
       '<div class="sa-backdrop"></div><div class="sa-card">' +
-      '<div class="sa-eyebrow">' + (unlinked ? 'Out of step with Splose' : 'Change made in Splose') + '</div>' +
-      '<h2 id="splose-alert-title">' + esc(a.title || 'A client appointment') + ' ' + esc(KIND_TEXT[a.kind] || 'changed in Splose') + '</h2>' +
+      '<div class="sa-eyebrow">' + (unlinked || twice || gone ? 'Out of step with Splose' : 'Change made in Splose') + '</div>' +
+      '<h2 id="splose-alert-title">' + esc(a.title || 'A client appointment') + ' ' + esc(twice ? 'is in Splose twice' : gone ? 'is still in Splose' : KIND_TEXT[a.kind] || 'changed in Splose') + '</h2>' +
       '<div class="sa-when">' + when + (d.reason ? ' · reason: ' + esc(d.reason) : '') + '</div>' +
       (unlinked
         ? '<p class="sa-rule">This booking exists only in the portal: nothing is queued for it and Splose has no appointment. Should it be written to Splose?</p>'
+        : twice ? '<p class="sa-rule">' + (d.likely ? 'Splose holds two appointments for this client at this time.' : 'Two sends of this booking reached Splose.') + ' The portal is linked to appointment ' + esc(d.duplicateOf) + '; appointment ' + esc(a.sploseAppointmentId) + ' is the extra one. Please cancel the extra one in Splose.</p>'
+        : gone ? '<p class="sa-rule">A booking for this client at this time was cancelled in the portal after being sent to Splose. Appointment ' + esc(a.sploseAppointmentId) + ' looks like that one. Please check it in Splose, and cancel it there if it is.</p>'
         : '<p class="sa-rule">Bookings are made and changed in the portal, not in Splose. The portal only found this out by checking. Was this change meant to happen?</p>') +
       '<div class="sa-actions">' +
-        '<button type="button" class="btn" data-verdict="invalid">' + (unlinked ? 'Leave it portal-only' : 'No — it was a mistake') + '</button>' +
-        '<button type="button" class="btn primary" data-verdict="valid">' + (unlinked ? 'Queue it for Splose' : 'Yes — apply it to the calendar') + '</button>' +
+        '<button type="button" class="btn" data-verdict="invalid">' + (unlinked ? 'Leave it portal-only' : twice ? 'Got it — I will cancel the extra one' : gone ? 'Got it — I will check it in Splose' : 'No — it was a mistake') + '</button>' +
+        (twice || gone ? '' : '<button type="button" class="btn primary" data-verdict="valid">' + (unlinked ? 'Queue it for Splose' : 'Yes — apply it to the calendar') + '</button>') +
       '</div>' +
       '<div class="sa-foot">' + (unlinked
         ? 'Queue: it joins the changes waiting to be written and syncs like any booking (a service may need choosing). Leave: it stays a portal-only block and is not asked about again.'
+        : twice ? 'The extra one is not brought into the calendar, so it is not billed here. If it really is a second session, book it in the portal.'
+        : gone ? 'It is not brought back into the calendar, so it is not billed here.'
         : 'Yes: the portal and Outlook are updated to match Splose. No: the portal keeps its own copy, the owner is told, and the correction is made in Splose.') + '</div>' +
       '</div>';
     b.hidden = false;
@@ -1024,7 +1035,7 @@
           .then(function () { if (timer) clearTimeout(timer); });
       });
     });
-    var first = b.querySelector('[data-verdict=valid]');
+    var first = b.querySelector('[data-verdict=valid]') || b.querySelector('[data-verdict]');
     if (first) first.focus();
   }
 

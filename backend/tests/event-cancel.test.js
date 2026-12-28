@@ -60,7 +60,7 @@ function fakeDeps({ queueRows = [], draftOn = true, outlookFails = false, lostRa
       getUser: async () => ({ id: 'u1' }),
       logAuditEvent: async (a) => { calls.audit.push(a); },
     },
-    draftSync: { enqueueChange: async (_db, row) => { calls.enqueued.push(row); return { id: 'q1' }; } },
+    draftSync: { mayNeedCancel: require('../splose-draft-sync').mayNeedCancel, enqueueChange: async (_db, row) => { calls.enqueued.push(row); return { id: 'q1' }; } },
     flags: { isSploseDraftSyncEnabled: () => draftOn },
     prefs: { effectiveOrNull: async () => ({}), allowsLinked: () => true },
     outlook: { updateOutlookEvent: async (_t, id, fields) => { if (outlookFails) throw new Error('x'); calls.outlook.push({ id, fields }); } },
@@ -94,8 +94,9 @@ describe('cancelEvent', () => {
   });
 
   test('OWNERCAL-D1-1 the cancel UPDATE is a claim: it only matches a row not already cancelled or deleted', async () => {
-    const d = fakeDeps();
-    await C.cancelEvent({ ev: EV, actorId: 'u1', now: new Date('2026-12-02T01:00:00Z') }, d);
+    // Not in Splose yet, so whether to queue a cancel is looked up in the queue.
+    const d = fakeDeps({ queueRows: [{ id: 'q9', status: 'pending', payload: {} }] });
+    await C.cancelEvent({ ev: { ...EV, splose_id: null }, actorId: 'u1', now: new Date('2026-12-02T01:00:00Z') }, d);
     const upd = d.calls.sql.find(c => /SET status = 'cancelled'/.test(c.sql));
     expect(upd.sql).toMatch(/<> 'cancelled'/);
     expect(upd.sql).toMatch(/is_deleted IS NOT TRUE/);

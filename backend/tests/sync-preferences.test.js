@@ -207,6 +207,10 @@ describe('alertDecision() — the Splose watcher', () => {
   });
   test('Splose → portal off, or before its date → not recorded', () => {
     expect(prefs.alertDecision(r([user('splose_to_portal', { enabled: false })]), created('2026-11-10T01:00:00Z'))).toBe('drop');
+    // About a booking the portal sent itself (in Splose twice, or cancelled here and still there): always said.
+    for (const own of [{ duplicateOf: '7001' }, { cancelledHere: true }]) {
+      expect(prefs.alertDecision(r([user('splose_to_portal', { enabled: false })]), { kind: 'created', details: { start: '2026-11-10T01:00:00Z', ...own } })).toBe('keep');
+    }
     expect(prefs.alertDecision(r([user('splose_to_portal', { sync_from: '2026-12-01' })]), created('2026-11-10T01:00:00Z'))).toBe('drop');
   });
   test('Splose → portal automatic → brought in without asking', () => {
