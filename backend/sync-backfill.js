@@ -390,7 +390,19 @@ function createBackfill(deps) {
       opts.withNames === false ? null : names(),
     ]);
     const held = await sploseHeld(appointments.map(a => String(a.id)));
-    return { ...base, complete, practitioner, items: planFromSplose({ appointments, locals, heldIds: held, names: nm }), _ctx: { appointments } };
+    const items = planFromSplose({ appointments, locals, heldIds: held, names: nm });
+    // One the portal sent itself is not offered as new: a person looks at it first.
+    for (const it of items) {
+      if (it.action !== 'create') continue;
+      const own = await draftSync.ownAppointment(db.pool, userId, appointments.find(a => String(a.id) === it.remote.id));
+      if (!own) continue;
+      it.action = 'review';
+      if (own.link) {
+        const { rows: [r] } = await db.pool.query(`SELECT id, title, start_time, end_time, client_id, client_name, splose_id FROM events WHERE id = $1`, [own.eventId]);
+        if (r) it.candidates = [localView(r)];
+      }
+    }
+    return { ...base, complete, practitioner, items, _ctx: { appointments } };
   }
 
   /** Public view of a plan: no context, plus the default ticks. */
@@ -465,6 +477,7 @@ function createBackfill(deps) {
       return null;
     }
     const a = plan._ctx.appointments.find(x => String(x.id) === item.remote.id);
+    if (await draftSync.ownAppointment(db.pool, userId, a)) throw Object.assign(new Error('Sent from the portal'), { code: 'sent_from_portal' });
     return importSplose(userId, a, item.remote.patientName || null);
   }
 
@@ -511,17 +524,12 @@ function createBackfill(deps) {
           AND start_time >= ($2::timestamptz AT TIME ZONE 'UTC') - interval '1 day'
           AND start_time <  ($2::timestamptz AT TIME ZONE 'UTC') + interval '1 day'`,
       [userId, iso(appt.start)]);
-    const [item] = planFromSplose({ appointments: [appt], locals, heldIds: new Set() });
+    let [item] = planFromSplose({ appointments: [appt], locals, heldIds: new Set() });
+    // One the portal sent itself is never a new booking, wherever its session is now.
+    const own = await draftSync.ownAppointment(db.pool, userId, appt);
+    if (own && !own.link) return { outcome: 'ask' };
+    if (own) item = { action: 'link', local: { id: own.eventId } };
     if (!item || item.action === 'review') return { outcome: 'ask' };
-    if (item.action !== 'link') {
-      // This client is already booked here at this very time under another Splose
-      // number: more likely booked twice than two sessions. A person decides, or it would be billed twice.
-      const { rows } = await db.pool.query(
-        `SELECT 1 FROM events WHERE user_id = $1 AND client_id = ANY($2::text[]) AND splose_id IS NOT NULL AND is_deleted IS NOT TRUE
-            AND LOWER(COALESCE(status, '')) <> 'cancelled' AND start_time = ($3::timestamptz AT TIME ZONE 'UTC') LIMIT 1`,
-        [userId, (appt.patients || []).map(p => String(p.patientId)), iso(appt.start)]);
-      if (rows.length) return { outcome: 'ask' };
-    }
     if (item.action === 'link') {
       const r = await db.pool.query(
         `UPDATE events SET splose_id = $2, last_synced_to_splose = NOW(), updated_at = NOW()

@@ -97,6 +97,7 @@ function summariseError(err) {
   if (err.code === 'CANCELLATION_REASON_REQUIRED') return 'Choose a cancellation reason';
   if (err.code === 'ACTIVITY_MANUAL') return String(err.message).slice(0, 200);
   if (err.code === 'ACTIVITIES_DISABLED') return String(err.message).slice(0, 200);
+  if (err.code === 'CLAIM_LOST') return 'Sending was interrupted, so this was not sent. Send it again';
   const status = err.response && err.response.status;
   if (status === 429) return 'Splose asked us to slow down (rate limit)';
   if (status === 401 || status === 403) return 'Splose rejected the practice API key';
@@ -190,7 +191,7 @@ function detectExternalChanges({ localEvents, sploseAppointments, pendingEventId
     if (isNaN(created) || nowMs - created > recentHours * 3600000) continue;
     alerts.push({ kind: 'created', sploseAppointmentId: String(a.id), eventId: null, userId: null,
       practitionerId: a.practitionerId, fingerprint: 'created:' + a.start + '/' + a.end,
-      details: { start: a.start, end: a.end, serviceId: a.serviceId, locationId: a.locationId,
+      details: { start: a.start, end: a.end, serviceId: a.serviceId, locationId: a.locationId, createdAt: a.createdAt,
         patientId: ((a.patients || [])[0] || {}).patientId || null } });
   }
   return alerts;
@@ -232,6 +233,69 @@ function detectUnlinked({ localEvents, pendingEventIds }) {
     }));
 }
 
+// ── Whose appointment is it? ─────────────────────────────────────────────────
+
+const LANDS_WITHIN_MS = 60 * 60000;   // far longer than any send can take; a later one was booked by somebody
+
+/**
+ * An appointment in Splose the portal does not know by number: is it one of ours?
+ *   { eventId, link: true }          a booking here sent it and never heard back
+ *   { eventId, cancelledHere: true } the same, but the booking has since gone here
+ *   { eventId, mine: true }          a report copy, or a booking kept out of Splose
+ *   … waiting: true                  and a change still queued here will take it up or cancel it
+ *   { eventId, duplicateOf }         that booking already has another appointment there
+ *   null                             somebody made it in Splose
+ * Taking one of ours for a new booking would bill the session twice.
+ * `appt`: { id, start, end, serviceId?, createdAt?, patients | patientId }.
+ */
+async function ownAppointment(q, userId, appt, { isLive = () => true } = {}) {
+  const patients = (appt.patients ? appt.patients.map(p => p.patientId) : [appt.patientId]).filter(x => x != null).map(String);
+  if (!userId || !patients.length || !appt.start || !appt.end) return null;
+  const { rows } = await q.query(
+    `SELECT q.payload, q.action, q.status, e.id, e.splose_id, e.splose_sync_ignored_at, (e.is_deleted IS TRUE OR LOWER(COALESCE(e.status, '')) = 'cancelled') AS gone
+       FROM splose_sync_queue q JOIN events e ON e.id = q.event_id
+      WHERE q.user_id = $1 AND q.status <> 'done' AND q.payload->>'patientId' = ANY($2::text[])
+        AND jsonb_array_length(COALESCE(q.payload->'_sends', '[]'::jsonb)) > 0
+      ORDER BY q.created_at DESC`, [userId, patients]);
+  const made = appt.createdAt ? new Date(appt.createdAt).getTime() : NaN;
+  const hit = rows.find(r => r.payload._sends.some(s => {
+    const at = s.at ? new Date(s.at).getTime() : NaN;
+    return minutesApart(s.start, appt.start) < 1 && minutesApart(s.end, appt.end) < 1
+      && (s.serviceId == null || appt.serviceId == null || String(s.serviceId) === String(appt.serviceId))
+      && (isNaN(made) || isNaN(at) || (made >= at - 5 * 60000 && made <= at + LANDS_WITHIN_MS));
+  }));
+  if (hit) {
+    const live = ['pending', 'publishing', 'failed'].includes(hit.status);
+    if (hit.payload.target === 'activity') return { eventId: hit.id, mine: true, waiting: live };
+    if (hit.splose_id && String(hit.splose_id) === String(appt.id)) return null;
+    if (hit.splose_id && !hit.gone) return { eventId: hit.id, duplicateOf: String(hit.splose_id) };
+    if (hit.gone) return { eventId: hit.id, cancelledHere: true, waiting: live && hit.action === 'cancel' };
+    return hit.splose_sync_ignored_at ? { eventId: hit.id, mine: true } : { eventId: hit.id, link: true };
+  }
+  // Same therapist, client and start as a session already linked to another appointment that still stands.
+  const { rows: twins } = await q.query(
+    `SELECT id, splose_id FROM events
+      WHERE user_id = $1 AND client_id = ANY($2::text[]) AND splose_id IS NOT NULL AND splose_id <> $4 AND is_deleted IS NOT TRUE
+        AND LOWER(COALESCE(status, '')) <> 'cancelled' AND start_time = ($3::timestamptz AT TIME ZONE 'UTC')`,
+    [userId, patients, new Date(appt.start).toISOString(), String(appt.id)]);
+  const twin = twins.find(t => isLive(String(t.splose_id)));
+  return twin ? { eventId: twin.id, duplicateOf: String(twin.splose_id) } : null;
+}
+
+/**
+ * Does cancelling or deleting this booking leave anything to cancel in Splose?
+ * Yes when it is linked, still queued, or its last change was discarded after
+ * a send whose answer never came (Splose may hold it).
+ */
+async function mayNeedCancel(db, eventId, sploseId) {
+  if (sploseId) return true;
+  const { rows: [last] } = await db.pool.query(
+    `SELECT status, payload FROM splose_sync_queue WHERE event_id = $1 AND COALESCE(payload->>'target', '') <> 'activity'
+      ORDER BY (status IN ('pending', 'publishing', 'failed')) DESC, created_at DESC, updated_at DESC LIMIT 1`, [eventId]);
+  if (!last) return false;
+  return ['pending', 'publishing', 'failed'].includes(last.status) || (last.status === 'discarded' && ((last.payload || {})._sends || []).length > 0);
+}
+
 // ── Queue ────────────────────────────────────────────────────────────────────
 
 /**
@@ -271,14 +335,17 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload: 
       [existing.id, JSON.stringify(later), JSON.stringify(was)]);
     return r.rows[0] || enqueueChange(db, { userId, createdBy, eventId, action, payload });
   }
-  if (!existing && action === 'create') {
+  if (!existing && (action === 'create' || action === 'cancel')) {
     // The last one for this booking was dropped by a person after an unclear
     // answer: Splose may still hold it, so this one looks there before sending.
     const { rows: [last] } = await db.pool.query(
       `SELECT status, payload FROM splose_sync_queue
         WHERE event_id = $1 AND COALESCE(payload->>'target', '') = $2 AND ($2 <> 'activity' OR payload->>'patientId' = $3)
         ORDER BY created_at DESC, updated_at DESC LIMIT 1`, [eventId, isActivity ? 'activity' : '', String(payload.patientId)]);
-    if (last && last.status === 'discarded' && ((last.payload || {})._sends || []).length) payload._sends = last.payload._sends;
+    if (last && last.status === 'discarded' && ((last.payload || {})._sends || []).length) {
+      if (action === 'create') payload._sends = last.payload._sends;
+      else return insertRow({ action, payload: { ...last.payload, ...payload, _sends: last.payload._sends } });
+    }
   }
   const merged = coalesceChange(existing, { action, payload });
   if (merged === 'discard') {
@@ -302,24 +369,38 @@ async function enqueueChange(db, { userId, createdBy, eventId, action, payload: 
     );
     return r.rows[0] || enqueueChange(db, { userId, createdBy, eventId, action, payload });
   }
-  const r = await db.pool.query(
-    `INSERT INTO splose_sync_queue (user_id, created_by, event_id, action, payload)
-     VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING *`,
-    [userId, createdBy || userId, eventId, merged.action, JSON.stringify(merged.payload)]
-  );
-  return r.rows[0];
+  return insertRow(merged);
+
+  async function insertRow(change) {
+    const r = await db.pool.query(
+      `INSERT INTO splose_sync_queue (user_id, created_by, event_id, action, payload)
+       VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING *`,
+      [userId, createdBy || userId, eventId, change.action, JSON.stringify(change.payload)]
+    );
+    return r.rows[0];
+  }
 }
 
 // A send holds its row for one booking's few calls (15 s each at most); far longer means its process is gone.
 const INTERRUPTED_AFTER_MINUTES = 10;
 
 /**
+ * Splose cannot refuse a second or an outdated write, so the portal must never
+ * have two of them under way for one change. Whoever is about to write holds
+ * this lock on the change until Splose has answered (createPublisher `write`).
+ * The database lets go of it when that process dies, not when it is only slow.
+ * Not a row lock: the calendar may still be edited while a send is under way.
+ */
+const SEND_LOCK_SQL = `pg_try_advisory_xact_lock(hashtextextended('splose-send:' || $1::text, 0))`;
+
+/**
  * Rows left 'publishing' by a restart or a crash go back to the review list as
  * failed, with any change made meanwhile folded in. Database only: nothing is
  * sent to Splose here. Sending one again checks Splose first (findSent).
+ * One whose sender is frozen but alive is left alone (`waiting`): it may yet send.
  */
 async function recoverInterrupted(db, { olderThanMinutes = INTERRUPTED_AFTER_MINUTES } = {}) {
-  let recovered = 0;
+  let recovered = 0, waiting = 0;
   const c = await db.pool.connect();
   try {
     await c.query('BEGIN');
@@ -328,6 +409,8 @@ async function recoverInterrupted(db, { olderThanMinutes = INTERRUPTED_AFTER_MIN
         WHERE status = 'publishing' AND updated_at < NOW() - make_interval(mins => $1)
         ORDER BY updated_at LIMIT 200 FOR UPDATE SKIP LOCKED`, [olderThanMinutes]);
     for (const row of rows) {
+      const { rows: [lock] } = await c.query(`SELECT ${SEND_LOCK_SQL} AS free`, [row.id]);
+      if (!lock.free) { waiting++; continue; }
       const p = row.payload || {};
       // Claimed by a version that kept no record of what it sent: it may have been.
       if (row.action === 'create' && !p._sends && p.target !== 'activity') {
@@ -346,7 +429,7 @@ async function recoverInterrupted(db, { olderThanMinutes = INTERRUPTED_AFTER_MIN
     await c.query('ROLLBACK').catch(() => {});
     throw err;
   } finally { c.release(); }
-  return { recovered };
+  return { recovered, waiting };
 }
 
 /** Live queue rows for a user (pending, publishing, failed), oldest first. */
@@ -369,6 +452,10 @@ async function listPending(db, userId) {
 const DEFAULT_GAP_MS = 1500;   // ~40 calls/min, leaving headroom for the pollers
 const RETRY_429_MS   = 5000;
 const MAX_ATTEMPTS   = 3;
+// After an unanswered send, how long "Splose does not have it" is not yet believed.
+const SETTLE_MS      = 3 * 60000;
+// A check of the lock is good for this long; a process that stood still for longer looks again.
+const LOCK_CHECK_GOOD_MS = 2000;
 
 function createPublisher(deps) {
   const {
@@ -377,6 +464,7 @@ function createPublisher(deps) {
     sleep = (ms) => new Promise(r => setTimeout(r, ms)),
     log = () => {},
     onRequeued = null,   // (userId): a change made during a send is now waiting
+    settleMs = SETTLE_MS,
   } = deps;
 
   const running = new Map();   // userId → { batchId, total, done, startedAt }
@@ -430,6 +518,67 @@ function createPublisher(deps) {
 
   function unsure(msg) { const e = new Error(msg); e.code = 'SPLOSE_UNSURE'; throw e; }
 
+  /** Nothing found for these sends: believe it only once a slow one would have landed. */
+  function settled(sends) {
+    if (sends.some(x => x.at && Date.now() - new Date(x.at).getTime() < settleMs)) {
+      unsure('Splose did not answer the last send and may still be saving it, so nothing more was sent. Try again in a few minutes');
+    }
+    return null;
+  }
+
+  function claimLost() { const e = new Error('Another run took over this change'); e.code = 'CLAIM_LOST'; return e; }
+
+  /**
+   * Every write to Splose goes through here, one at a time per change. The lock
+   * is held on its own connection until the answer is in, and the claim is read
+   * again under it. `call` gets a check that splose-api.js runs immediately
+   * before the request leaves: a process that was frozen, or cut off from the
+   * database (so somebody else may have taken over), stops there. `note` (a
+   * create's) writes down the time before every look, so "sent at" is never
+   * older than the request, however long the process stood still first.
+   */
+  async function write(row, call, note = null) {
+    let c;
+    try { c = await db.pool.connect(); } catch (_) { throw claimLost(); }   // nothing has gone
+    let lost = false;
+    const onError = () => { lost = true; };
+    if (c.on) { c.on('error', onError); c.on('end', onError); }
+    // Read on the lock's own connection, so an answer means the lock is still held. Undone at
+    // once, so a frozen send holds up nothing but its own change (no table lock for a migration to wait on).
+    const stillMine = async () => {
+      let r;
+      try {
+        await c.query('SAVEPOINT look');
+        r = await c.query(`SELECT 1 FROM splose_sync_queue WHERE id = $1 AND status = 'publishing' AND attempts = $2`, [row.id, row.attempts]);
+        await c.query('ROLLBACK TO SAVEPOINT look');
+      } catch (_) { throw claimLost(); }
+      if (r.rowCount === 0) throw claimLost();
+      return performance.now();
+    };
+    try {
+      let lock;
+      try {
+        await c.query('BEGIN');
+        ({ rows: [lock] } = await c.query(`SELECT ${SEND_LOCK_SQL} AS free`, [row.id]));
+      } catch (_) { throw claimLost(); }
+      if (lock && lock.free === false) throw claimLost();
+      for (let look = 1; ; look++) {
+        if (note) await note();
+        const at = await stillMine();
+        const beforeSend = () => {
+          if (lost) throw claimLost();
+          if (performance.now() - at > LOCK_CHECK_GOOD_MS) { const e = claimLost(); e.stoodStill = true; throw e; }
+        };
+        try { return await call({ beforeSend }); }
+        catch (err) { if (!err.stoodStill || look >= 3) throw err; }   // only slow: look again, then send
+      }
+    } finally {
+      await c.query('ROLLBACK').catch(() => { lost = true; });
+      if (c.off) { c.off('error', onError); c.off('end', onError); }
+      c.release(lost);
+    }
+  }
+
   /** The copy an earlier, unanswered send left in Splose, or null. Two alike, or a partial read → a person decides. */
   async function findCopy(row, practitionerId, sends) {
     if (typeof sploseApi.getAppointments !== 'function') return null;
@@ -440,13 +589,13 @@ function createPublisher(deps) {
     const like = all.filter(a => a && !isCancelledAppointment(a) && String(a.practitionerId) === String(practitionerId)
       && (a.patients || []).some(x => String(x.patientId) === String(row.payload.patientId))
       && sends.some(x => String(x.serviceId) === String(a.serviceId) && a.start && a.end && minutesApart(a.start, x.start) < 1 && minutesApart(a.end, x.end) < 1));
-    if (!like.length) return null;
+    if (!like.length) return settled(sends);
     const ids = like.map(a => String(a.id));
     const { rows } = await db.pool.query(`SELECT splose_id FROM events WHERE splose_id = ANY($1::text[])`, [ids]);
     const known = new Set([...rows.map(r => String(r.splose_id)), ...await require('./splose-activity-sync').copyAppointmentIds(db.pool, ids)]);
     const free = like.filter(a => !known.has(String(a.id)));
     if (free.length > 1) unsure('Splose may already have this work, so nothing was sent. Check Splose, then discard this change');
-    return free[0] || null;
+    return free[0] || settled(sends);
   }
 
   /**
@@ -482,7 +631,8 @@ function createPublisher(deps) {
     if (row.action === 'cancel') {
       if (!copyId || (await readLive(copyId)).gone) return { sploseId: copyId, activity: true, removed: true, alreadyGone: true };
       try {
-        await sploseApi.cancelAppointment(copyId, p.reasonId || await defaultReasonId(), p.cancelNote || 'Cancelled from the Opal portal');
+        const reasonId = p.reasonId || await defaultReasonId();
+        await write(row, (o) => sploseApi.cancelAppointment(copyId, reasonId, p.cancelNote || 'Cancelled from the Opal portal', o));
       } catch (err) {
         const st = err.response && err.response.status;
         if (st !== 409 && st !== 404) throw err;   // already cancelled, or no longer there: done
@@ -493,7 +643,7 @@ function createPublisher(deps) {
       const { live, gone } = await readLive(copyId);
       if (!gone) {
         const same = live && live.start && live.end && minutesApart(live.start, p.start) < 1 && minutesApart(live.end, p.end) < 1;
-        if (!same) await sploseApi.updateAppointment(copyId, { start: p.start, end: p.end });
+        if (!same) await write(row, (o) => sploseApi.updateAppointment(copyId, { start: p.start, end: p.end }, o));
         return { sploseId: copyId, activity: true, as: A.COPY_AS };
       }
       // Removed in Splose, but the portal's work stands: book it there again.
@@ -514,7 +664,7 @@ function createPublisher(deps) {
     const sends = (p._sends || []).length ? p._sends : row._triedBefore ? [{ start: p.start, end: p.end, serviceId }] : [];
     const sent = sends.length ? await findCopy(row, practitionerId, sends) : null;
     if (sent) {
-      if (minutesApart(sent.start, p.start) >= 1 || minutesApart(sent.end, p.end) >= 1) await sploseApi.updateAppointment(String(sent.id), { start: p.start, end: p.end });
+      if (minutesApart(sent.start, p.start) >= 1 || minutesApart(sent.end, p.end) >= 1) await write(row, (o) => sploseApi.updateAppointment(String(sent.id), { start: p.start, end: p.end }, o));
       return { sploseId: String(sent.id), activity: true, adopted: true, as: A.COPY_AS };
     }
     const locationId = p.locationId || await defaultLocationId();
@@ -554,7 +704,7 @@ function createPublisher(deps) {
 
     const maybe = all.filter(a => (a.patients || []).some(x => String(x.patientId) === String(p.patientId))
       && (!practitionerId || !a.practitionerId || String(a.practitionerId) === String(practitionerId)));
-    if (!maybe.length) return null;
+    if (!maybe.length) return settled(sends);
     const ids = maybe.map(a => String(a.id));
     const { rows: held } = await db.pool.query(`SELECT splose_id FROM events WHERE splose_id = ANY($1::text[]) AND id <> $2`, [ids, row.event_id]);
     const owned = new Set([...held.map(h => String(h.splose_id)), ...await require('./splose-activity-sync').copyAppointmentIds(db.pool, ids)]);
@@ -566,7 +716,7 @@ function createPublisher(deps) {
       return { a, sent, since, owned: owned.has(String(a.id)), cancelled: isCancelledAppointment(a),
         certain: !!sent && (since || !sent.at || !a.createdAt) && String(sent.serviceId) === String(a.serviceId) };
     }).filter(f => (f.owned ? f.sent && f.since : f.cancelled ? f.sent && f.since : f.sent || f.since));
-    if (!found.length) return null;
+    if (!found.length) return settled(sends);
     const [f] = found;
     if (found.length > 1 || !f.certain || f.owned || (f.cancelled && row.action !== 'cancel')) {
       unsure('Splose may already have this appointment, so nothing was sent. Check Splose, then link it or discard this change');
@@ -579,17 +729,17 @@ function createPublisher(deps) {
     const r = await db.pool.query(
       `UPDATE splose_sync_queue SET payload = jsonb_set(payload, '{_sends}', $2::jsonb), updated_at = NOW()
         WHERE id = $1 AND status = 'publishing' AND attempts = $3`, [row.id, JSON.stringify(sends), row.attempts]);
-    if (r && r.rowCount === 0) { const e = new Error('Another run took over this change'); e.code = 'CLAIM_LOST'; throw e; }
+    if (r && r.rowCount === 0) throw claimLost();
     row.payload._sends = sends;
   }
 
   /** createAppointment, remembered before it goes and forgotten only if Splose clearly refuses it. */
   async function sendCreate(row, data) {
     const before = row.payload._sends || [];
-    await saveSends(row, [...before, { start: data.start, end: data.end, serviceId: data.serviceId, at: new Date().toISOString() }]);
-    try { return await sploseApi.createAppointment(data); }
+    const note = () => saveSends(row, [...before, { start: data.start, end: data.end, serviceId: data.serviceId, at: new Date().toISOString() }]);
+    try { return await write(row, (o) => sploseApi.createAppointment(data, o), note); }
     catch (err) {
-      if (clearlyRefused(err)) await saveSends(row, before);
+      if (clearlyRefused(err) || err.code === 'CLAIM_LOST') await saveSends(row, before);   // it did not go
       throw err;
     }
   }
@@ -610,7 +760,7 @@ function createPublisher(deps) {
           if (sent) {
             // Already there: take it, and bring it to the time it has here now.
             if (minutesApart(sent.appt.start, start) >= 1 || minutesApart(sent.appt.end, end) >= 1) {
-              await sploseApi.updateAppointment(sent.id, { start, end });
+              await write(row, (o) => sploseApi.updateAppointment(sent.id, { start, end }, o));
             }
             return { sploseId: sent.id, adopted: true };
           }
@@ -649,17 +799,17 @@ function createPublisher(deps) {
           if (live && live.start && live.end && minutesApart(live.start, p.start || event.start_time) < 1 && minutesApart(live.end, p.end || event.end_time) < 1) {
             return { sploseId: String(sploseId), unchanged: true }; // already where we want it
           }
-          await sploseApi.updateAppointment(sploseId, {
+          await write(row, (o) => sploseApi.updateAppointment(sploseId, {
             start: p.start || event.start_time, end: p.end || event.end_time,
             ...(p.note !== undefined ? { note: p.note } : {}),
             ...(p.serviceId ? { serviceId: p.serviceId } : {}),
-          });
+          }, o));
           return { sploseId: String(sploseId) };
         }
         if (row.action === 'cancel') {
           const reasonId = p.reasonId || await defaultReasonId();
           try {
-            await sploseApi.cancelAppointment(sploseId, reasonId, p.cancelNote || 'Cancelled from the Opal portal');
+            await write(row, (o) => sploseApi.cancelAppointment(sploseId, reasonId, p.cancelNote || 'Cancelled from the Opal portal', o));
           } catch (err) {
             const st = err.response && err.response.status;
             // 409: Splose already holds it cancelled. 404: Splose no longer has
@@ -979,8 +1129,18 @@ function createWatcher(deps) {
 
       let inserted = 0;
       const notify = new Map();
+      const standing = new Set((appts || []).filter(a => !isCancelledAppointment(a)).map(a => String(a.id)));
+      const byId = new Map((appts || []).map(a => [String(a.id), a]));
       for (const a of alerts) {
         const userId = a.userId || await userForPractitioner(a.practitionerId);
+        if (a.kind === 'created' && userId) {
+          const own = await ownAppointment(db.pool, userId, byId.get(a.sploseAppointmentId), { isLive: id => standing.has(id) });
+          if (own && own.waiting) continue;   // the queued change takes it up or cancels it; looked at again next time
+          if (own && (own.duplicateOf || own.cancelledHere)) {
+            a.eventId = own.eventId;
+            a.details = { ...a.details, ...(own.duplicateOf ? { duplicateOf: own.duplicateOf, likely: true } : { cancelledHere: true }) };
+          }
+        }
         let verdict = 'keep';
         if (decideAlert) {
           // Unreadable settings must not silence a warning: fall back to asking.
@@ -1166,6 +1326,8 @@ module.exports = {
   isCancelledAppointment,
   enqueueChange,
   recoverInterrupted,
+  ownAppointment,
+  mayNeedCancel,
   listPending,
   createPublisher,
   createWatcher,

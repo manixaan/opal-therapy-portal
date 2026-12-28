@@ -199,7 +199,7 @@ describe('publishing a copy', () => {
     expect(mockSplose.createSupportActivity).not.toHaveBeenCalled();
     expect(mockSplose.createAppointment).toHaveBeenCalledTimes(1);
     expect(mockSplose.createAppointment).toHaveBeenCalledWith(expect.objectContaining({
-      start: START, end: END, serviceId: 5001, patientId: 41, practitionerId: '88167', locationId: 9456, caseId: 300 }));
+      start: START, end: END, serviceId: 5001, patientId: 41, practitionerId: '88167', locationId: 9456, caseId: 300 }), expect.objectContaining({ beforeSend: expect.any(Function) }));
     const ev = (await db.pool.query(`SELECT splose_id, client_id FROM events WHERE id = $1`, [id])).rows[0];
     expect(ev).toEqual({ splose_id: null, client_id: null });
     expect((await metaOf(id)).sploseActivities).toEqual({ 41: COPY });
@@ -253,7 +253,7 @@ describe('publishing a copy', () => {
 
     await agent.patch(`/api/outlook/events/${id}`).send({ startTime: NEW_START, endTime: NEW_END });
     await publish(agent);
-    expect(mockSplose.updateAppointment).toHaveBeenCalledWith('7001', { start: NEW_START, end: NEW_END });
+    expect(mockSplose.updateAppointment).toHaveBeenCalledWith('7001', { start: NEW_START, end: NEW_END }, expect.objectContaining({ beforeSend: expect.any(Function) }));
     expect((await metaOf(id)).sploseActivities).toEqual({ 41: { ...COPY, start: NEW_START, end: NEW_END } });
   });
 
@@ -282,7 +282,7 @@ describe('publishing a copy', () => {
     const row = (await agent.get('/api/splose-sync/pending')).body.changes.find(c => c.action === 'cancel');
     expect(row).toMatchObject({ byHand: false, status: 'pending', clientName: 'Casey L', inSplose: { start: START, end: END } });
     await publish(agent);
-    expect(mockSplose.cancelAppointment).toHaveBeenCalledWith('7001', 57066, expect.any(String));
+    expect(mockSplose.cancelAppointment).toHaveBeenCalledWith('7001', 57066, expect.any(String), expect.objectContaining({ beforeSend: expect.any(Function) }));
     expect((await metaOf(b)).sploseActivities).toEqual({});
   });
 });
@@ -423,6 +423,15 @@ describe('gates, idempotency, failure and retry', () => {
     mockSplose.createAppointment.mockRejectedValueOnce(Object.assign(new Error('Bad gateway'), { response: { status: 502 } }));
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
+    // A 502 may still have booked it: pressing Send at once waits rather than books again.
+    await agent.post('/api/splose-sync/publish').send({});
+    await waitForIdle(agent);
+    expect(mockSplose.createAppointment).toHaveBeenCalledTimes(1);
+    expect((await queueFor(id))[0].status).toBe('failed');
+    // Four minutes on, and still not in Splose: it is created, once.
+    await db.pool.query(`UPDATE splose_sync_queue SET payload = jsonb_set(payload, '{_sends}',
+      (SELECT jsonb_agg(x || jsonb_build_object('at', to_char((x->>'at')::timestamptz AT TIME ZONE 'UTC' - interval '4 minutes', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) FROM jsonb_array_elements(payload->'_sends') x))
+      WHERE event_id = $1`, [id]);
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
     expect(mockSplose.createAppointment).toHaveBeenCalledTimes(2);
@@ -510,8 +519,8 @@ describe('sending copies switched off (the default): held, never lost', () => {
     await agent.post('/api/splose-sync/publish').send({});
     await waitForIdle(agent);
     expect(mockSplose.createAppointment).toHaveBeenCalledTimes(2);
-    expect(mockSplose.updateAppointment).toHaveBeenCalledWith('7101', expect.anything());
-    expect(mockSplose.cancelAppointment).toHaveBeenCalledWith('7102', 57066, expect.anything());
+    expect(mockSplose.updateAppointment).toHaveBeenCalledWith('7101', expect.anything(), expect.objectContaining({ beforeSend: expect.any(Function) }));
+    expect(mockSplose.cancelAppointment).toHaveBeenCalledWith('7102', 57066, expect.anything(), expect.objectContaining({ beforeSend: expect.any(Function) }));
     expect((await queueFor(ev.fresh))[0].status).toBe('done');
   });
 

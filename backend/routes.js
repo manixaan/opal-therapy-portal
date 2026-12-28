@@ -3216,10 +3216,7 @@ async function deleteEventCore(req, dbId, { dryRun = false, noCascade = false, r
     if (flagsDraft().isSploseDraftSyncEnabled()
         && require('./sync-preferences').allowsLinked(delPrefs, 'portal_to_splose', { manual: true })) {
       try {
-        const live = await db.pool.query(
-          `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','publishing','failed')
-             AND COALESCE(payload->>'target', '') <> 'activity' LIMIT 1`, [dbId]);
-        if (sploseLinkedId || live.rows.length) {
+        if (await draftSync.mayNeedCancel(db, dbId, sploseLinkedId)) {
           const qrow = await draftSync.enqueueChange(db, {
             userId: calUserId, createdBy: actorId, eventId: dbId, action: 'cancel',
             payload: { reasonId: reasonId ? Number(reasonId) : null, summary: title,

@@ -146,9 +146,7 @@ async function cancelEvent({ ev, actorId, body = {}, now = new Date(), ip = null
   let sploseQueued = false;
   if (d.flags.isSploseDraftSyncEnabled() && d.prefs.allowsLinked(prefs, 'portal_to_splose', { manual: true })) {
     try {
-      const live = await d.db.pool.query(
-        `SELECT id FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','publishing','failed') LIMIT 1`, [ev.id]);
-      if (ev.splose_id || live.rows.length) {
+      if (await d.draftSync.mayNeedCancel(d.db, ev.id, ev.splose_id)) {
         const qrow = await d.draftSync.enqueueChange(d.db, {
           userId: ev.user_id, createdBy: actorId, eventId: ev.id, action: 'cancel',
           payload: { reasonId: record.reasonId, summary: ev.title,

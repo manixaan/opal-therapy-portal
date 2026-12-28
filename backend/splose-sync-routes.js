@@ -328,8 +328,41 @@ router.post('/api/splose-sync/alerts/:id/ack', safe(async (req, res) => {
   );
   const alert = found.rows[0];
   if (!alert) return res.status(404).json({ error: 'No such open alert' });
-  if (alert.details && alert.details.duplicateOf && verdict === 'valid') {
-    return res.status(409).json({ error: 'This is a second copy of a booking already in the portal. Cancel it in Splose instead.', code: 'duplicate' });
+  if (alert.kind === 'created' && verdict === 'valid') {
+    // Looked at again now: the booking may have changed since the alert was raised.
+    const d = alert.details || {};
+    const look = (more) => draftSync.ownAppointment(db.pool, alert.user_id, { ...d, ...more, id: alert.splose_appointment_id });
+    let own = await look() || {};
+    if (own.eventId) {
+      // Ask Splose before refusing: when this one was made, and whether the other still stands.
+      let is, other;
+      try {
+        is = await inSplose(alert.splose_appointment_id);
+        if (is && is.createdAt && !d.createdAt) own = await look({ createdAt: is.createdAt }) || {};
+        other = own.duplicateOf ? await inSplose(own.duplicateOf) : null;
+      } catch (_) {
+        return res.status(503).json({ error: 'Splose could not be read, so nothing was changed. Try again.', code: 'splose_unreadable' });
+      }
+      if (own.duplicateOf && !other) {
+        if (!is) return res.status(409).json({ error: 'Splose no longer has this appointment. Nothing was changed.', code: 'splose_cancelled' });
+        const moved = await takeRebooked(alert, own, userId);
+        if (!moved) return res.status(409).json({ error: 'This booking changed while you were looking. Refresh and try again.', code: 'event_changed' });
+        await db.logAuditEvent({ actorUserId: userId, action: 'splose_external_change_valid', targetType: 'splose_change_alerts', targetId: alert.id,
+          metadata: { kind: alert.kind, sploseAppointmentId: alert.splose_appointment_id, rebooked: own.duplicateOf, applied: true }, organisationId: req.user.organisation_id || null }).catch(() => {});
+        return res.json({ ok: true, verdict, applied: { kind: 'created', changed: true, eventId: own.eventId, rebooked: true } });
+      }
+    }
+    if (d.duplicateOf || own.duplicateOf) {
+      return res.status(409).json({ error: 'This client is already booked in the portal at this time under another Splose number. Cancel the extra one in Splose. If it really is a second session, book it in the portal.', code: 'duplicate' });
+    }
+    if (own.mine) {
+      return res.status(409).json({ error: own.waiting
+        ? 'This is the portal’s own copy of a report or other work, not a new booking. Press Sync Splose and it will be matched.'
+        : 'The portal sent this one itself, so it is not a new booking. If it is not wanted in Splose, cancel it there.', code: 'own_booking' });
+    }
+    if (d.cancelledHere || own.cancelledHere) {
+      return res.status(409).json({ error: 'The portal sent this one itself and it is no longer wanted there. Cancel it in Splose.', code: 'own_booking' });
+    }
   }
   // Splose → portal switched off for this calendar: a "booked in Splose"
   // alert can no longer bring the appointment in.
@@ -650,6 +683,37 @@ async function outlookTokenFor(userId) {
 }
 
 /** Bring the portal (and Outlook, best effort) into line with a valid Splose-side change. */
+/** An appointment as Splose has it now, or null when it is cancelled or gone. */
+async function inSplose(id) {
+  try {
+    const a = await sploseApi.getAppointment(id);
+    return a && !draftSync.isCancelledAppointment(a) ? a : null;
+  } catch (err) {
+    if (err.response && err.response.status === 404) return null;
+    throw err;
+  }
+}
+
+/** The session's old appointment was cancelled in Splose and booked again there: it takes the new number. */
+async function takeRebooked(alert, own, actorUserId) {
+  const c = await db.pool.connect();
+  try {
+    await c.query('BEGIN');
+    const r = await c.query(
+      `UPDATE events SET splose_id = $3, last_synced_to_splose = NOW(), updated_at = NOW()
+        WHERE id = $1 AND splose_id = $2 AND is_deleted IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM events o WHERE o.splose_id = $3)`,
+      [own.eventId, own.duplicateOf, alert.splose_appointment_id]);
+    if (!r.rowCount) { await c.query('ROLLBACK'); return false; }
+    // What was said about the old number no longer says anything about this session.
+    await c.query(
+      `UPDATE splose_change_alerts SET acknowledged_at = NOW(), acknowledged_by = $3, verdict = 'valid', note = 'Booked again in Splose; the session now follows the new appointment'
+        WHERE acknowledged_at IS NULL AND (id = $1 OR (event_id = $2 AND splose_appointment_id = $4))`, [alert.id, own.eventId, actorUserId, own.duplicateOf]);
+    await c.query('COMMIT');
+    return true;
+  } catch (err) { await c.query('ROLLBACK').catch(() => {}); throw err; }
+  finally { c.release(); }
+}
+
 async function applyExternalChange(alert, userId) {
   const d = alert.details || {};
   if (alert.kind === 'cancelled' || alert.kind === 'deleted') {
@@ -704,6 +768,12 @@ async function applyExternalChange(alert, userId) {
     // already knows the appointment; never insert a second copy.
     const exists = await db.pool.query(`SELECT id, is_deleted FROM events WHERE splose_id = $1 ORDER BY is_deleted NULLS FIRST, updated_at DESC LIMIT 1`, [alert.splose_appointment_id]);
     if (exists.rows.length) return { kind: 'created', changed: false, eventId: exists.rows[0].id, alreadyCancelled: exists.rows[0].is_deleted === true };
+    // Sent from here, answer lost: it is that booking's appointment, not another session.
+    const own = await draftSync.ownAppointment(db.pool, userId, { ...d, id: alert.splose_appointment_id });
+    if (own && own.link) {
+      const l = await db.pool.query(`UPDATE events SET splose_id = $2, last_synced_to_splose = NOW(), updated_at = NOW() WHERE id = $1 AND splose_id IS NULL RETURNING id`, [own.eventId, alert.splose_appointment_id]);
+      return { kind: 'created', changed: l.rows.length > 0, eventId: own.eventId, linked: true };
+    }
     if ((await require('./splose-activity-sync').copyAppointmentIds(db.pool, [String(alert.splose_appointment_id)])).size) return { kind: 'created', changed: false };
     const r = await db.pool.query(
       `INSERT INTO events (user_id, title, start_time, end_time, event_type, splose_id, client_id, source, sync_status, last_modified_by, last_synced_to_splose)

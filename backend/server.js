@@ -1160,7 +1160,10 @@ require('./splose-credentials').apply().then((conn) => {
     }, 12000);
     // Changes left half-sent by a restart go back to the review list (database only).
     const recover = () => require('./splose-draft-sync').recoverInterrupted(db)
-      .then((r) => { if (r.recovered) console.warn(`⚠️  Splose: ${r.recovered} interrupted change(s) returned to the review list`); })
+      .then((r) => {
+        if (r.recovered) console.warn(`⚠️  Splose: ${r.recovered} interrupted change(s) returned to the review list`);
+        if (r.waiting) console.warn(`⚠️  Splose: ${r.waiting} change(s) still held by a send that has not finished after 10 minutes. If this repeats, restart the app`);
+      })
       .catch((e) => console.error('Splose interrupted-change check failed:', e.message));
     setTimeout(recover, 15000);
     setInterval(recover, 5 * 60 * 1000);

@@ -47,7 +47,7 @@ async function book({ start = START, end = END, sploseId = null } = {}) {
 const enqueue = (eventId, action, payload = {}) => S.enqueueChange(db, { userId: user.id, eventId, action, payload });
 const queueCreate = (eventId, extra = {}) => enqueue(eventId, 'create', { start: START, end: END, patientId: 41, serviceId: 5, ...extra });
 const move = (eventId, start = LATER, end = LATER_END) => enqueue(eventId, 'update', { start, end });
-const publisher = () => S.createPublisher({ db, sploseApi: api, gapMs: 0, sleep: async () => {} });
+const publisher = () => S.createPublisher({ db, sploseApi: api, gapMs: 0, sleep: async () => {}, settleMs: 0 });
 const publish = () => publisher().publish(user.id);
 const rowsOf = async (eventId) => (await db.pool.query(`SELECT * FROM splose_sync_queue WHERE event_id = $1 ORDER BY created_at, id`, [eventId])).rows;
 const liveRow = async (eventId) => (await rowsOf(eventId)).find(r => ['pending', 'publishing', 'failed'].includes(r.status)) || null;
@@ -66,6 +66,11 @@ async function killDuring(key, how) {
   if (first !== 'seen') throw new Error(`child ended early (${first}): ${err}`);
   child.kill('SIGKILL');
   expect(await ended).toBe('SIGKILL');
+  // The database notices the dead connection, and lets its send lock go, a moment later.
+  for (let i = 0; i < 100; i++) {
+    if (!(await db.pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction'`)).rows.length) break;
+    await new Promise(r => setTimeout(r, 20));
+  }
 }
 const restart = async () => { await age(); return S.recoverInterrupted(db); };
 
@@ -80,7 +85,7 @@ describe('the process is killed while sending', () => {
     expect(splose.state.appointments).toHaveLength(inSplose);
     expect((await liveRow(ev.id)).status).toBe('publishing');
 
-    expect(await restart()).toEqual({ recovered: 1 });
+    expect(await restart()).toEqual({ recovered: 1, waiting: 0 });
     expect(await liveRow(ev.id)).toMatchObject({ status: 'failed', error: expect.stringMatching(/interrupted/i) });
     expect(splose.state.appointments).toHaveLength(inSplose); // recovery itself never writes to Splose
 
@@ -277,7 +282,7 @@ describe('more than one worker', () => {
   test('a send still under way is not taken for a dead one; two recoveries together act once', async () => {
     const ev = await book(); await queueCreate(ev.id);
     await killDuring(POST, 'hang');
-    expect(await S.recoverInterrupted(db)).toEqual({ recovered: 0 });
+    expect(await S.recoverInterrupted(db)).toEqual({ recovered: 0, waiting: 0 });
     await age();
     const both = await Promise.all([S.recoverInterrupted(db), S.recoverInterrupted(db)]);
     expect(both.reduce((n, r) => n + r.recovered, 0)).toBe(1);
@@ -288,7 +293,11 @@ describe('more than one worker', () => {
     let release; splose.onNext(POST, { wait: new Promise(r => { release = r; }) });
     const seen = splose.seen(POST), slow = publish();
     await seen;
-    await restart();
+    // Holding the send lock it cannot be overtaken; it is once its database connection has gone too.
+    expect(await restart()).toEqual({ recovered: 0, waiting: 1 });
+    await db.pool.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'idle in transaction'`);
+    await new Promise(r => setTimeout(r, 100));
+    expect(await restart()).toEqual({ recovered: 1, waiting: 0 });
     release(); await slow;
     expect(await sploseIdOf(ev.id)).toBe('7001');
     expect((await liveRow(ev.id)).status).toBe('failed'); // recovery owns the row now

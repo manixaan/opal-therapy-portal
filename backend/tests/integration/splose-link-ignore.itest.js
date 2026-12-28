@@ -226,7 +226,7 @@ describe('link', () => {
     expect((await agent.post('/api/splose-sync/publish').send({})).status).toBe(202);
     const st = await waitForIdle(agent);
     expect(st.lastRun).toMatchObject({ total: 1, failed: 0 });
-    expect(mockSplose.updateAppointment).toHaveBeenCalledWith('7001', expect.objectContaining({ start: '2026-09-14T03:00:00.000Z' }));
+    expect(mockSplose.updateAppointment).toHaveBeenCalledWith('7001', expect.objectContaining({ start: '2026-09-14T03:00:00.000Z' }), expect.objectContaining({ beforeSend: expect.any(Function) }));
     expect(mockSplose.createAppointment).not.toHaveBeenCalled();
 
     // Deleting it queues a cancel against the same id.

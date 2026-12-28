@@ -27,7 +27,12 @@ test('already answered (404) closes the dialog instead of showing an error', () 
 
 test('a booking sent twice: names the extra one, and offers no way to bring it into the calendar', () => {
   expect(body).toMatch(/twice = a\.kind === 'created' && !!d\.duplicateOf/);
-  expect(body).toMatch(/twice \? '' : '<button[^\n]*data-verdict="valid"/);
+  expect(body).toMatch(/twice \|\| gone \? '' : '<button[^\n]*data-verdict="valid"/);
+});
+
+test('a booking cancelled here that is still in Splose: says so, and is not offered back', () => {
+  expect(body).toMatch(/gone = a\.kind === 'created' && !twice && !!d\.cancelledHere/);
+  expect(body).toMatch(/is still in Splose/);
 });
 
 test('a poll does not queue the alert that is already on screen', () => {

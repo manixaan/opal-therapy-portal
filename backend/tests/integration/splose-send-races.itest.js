@@ -6,8 +6,10 @@
  *   - a person discarding (or ignoring) a booking Splose may already hold
  *   - an unclear answer for a report / non-face-to-face copy
  *   - somebody changing the appointment in Splose before the portal looks
- * Splose takes no idempotency key, so a true tie can still book twice; then it
- * must be reported, never imported as a second session or left unsaid.
+ * The send lock (splose-late-send.itest.js) stops the first of these unless the
+ * request is already on its way when the sender loses the database. Splose takes
+ * no idempotency key, so that can still book twice; then it must be reported,
+ * never imported as a second session or left unsaid.
  *
  * Real Postgres, the real splose-api.js, a fake Splose on 127.0.0.1. Synthetic people only.
  */
@@ -59,7 +61,7 @@ async function book(extra = {}) {
 }
 const enqueue = (eventId, action, payload = {}) => S.enqueueChange(db, { userId: user.id, eventId, action, payload });
 const queueCreate = (eventId, extra = {}) => enqueue(eventId, 'create', { start: START, end: END, patientId: 41, serviceId: 5, ...extra });
-const publisher = (over = {}) => S.createPublisher({ db, sploseApi: { ...api, ...over }, gapMs: 0, sleep: async () => {} });
+const publisher = (over = {}) => S.createPublisher({ db, sploseApi: { ...api, ...over }, gapMs: 0, sleep: async () => {}, settleMs: 0 });
 const publish = (over) => publisher(over).publish(user.id);
 const liveRow = async (id) => (await q(`SELECT * FROM splose_sync_queue WHERE event_id = $1 AND status IN ('pending','publishing','failed')`, [id])).rows[0] || null;
 const sploseIdOf = async (id) => (await q(`SELECT splose_id FROM events WHERE id = $1`, [id])).rows[0].splose_id;
@@ -68,11 +70,14 @@ const times = (a) => [new Date(a.start).toISOString(), new Date(a.end).toISOStri
 const restart = async () => { await q(`UPDATE splose_sync_queue SET updated_at = NOW() - interval '11 minutes' WHERE status = 'publishing'`); return S.recoverInterrupted(db); };
 const gate = () => { let open, reached; const opened = new Promise(r => { open = r; }), at = new Promise(r => { reached = r; }); return { open, reached, opened, at }; };
 
-/** The first worker has written down what it will send, then freezes on the doorstep for over ten minutes. */
+/** The first worker is past its last check, loses the database (so its lock), and its request arrives over ten minutes late. */
 async function frozen() {
   const g = gate();
   const done = publish({ createAppointment: async (d) => { g.reached(); await g.opened; return api.createAppointment(d); } });
-  await g.at; await restart();
+  await g.at;
+  await q(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'idle in transaction'`);
+  await new Promise(r => setTimeout(r, 100));
+  await restart();
   return { go: async () => { g.open(); await done; } };
 }
 /** The watcher as server.js runs it, with Splose → portal on automatic. */

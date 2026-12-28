@@ -968,23 +968,26 @@
       ? 'From ' + fmtPerth(d.from && d.from.start) + ' to <b>' + esc(fmtPerth(d.to && d.to.start)) + '</b>'
       : fmtPerth(d.start || (d.from && d.from.start));
     var unlinked = a.kind === 'unlinked';
-    var twice = a.kind === 'created' && !!d.duplicateOf;   // the portal sent it twice: only the extra one can go
+    var twice = a.kind === 'created' && !!d.duplicateOf;       // booked twice: only the extra one can go
+    var gone = a.kind === 'created' && !twice && !!d.cancelledHere;   // sent from here, then cancelled here
     b.innerHTML =
       '<div class="sa-backdrop"></div><div class="sa-card">' +
-      '<div class="sa-eyebrow">' + (unlinked || twice ? 'Out of step with Splose' : 'Change made in Splose') + '</div>' +
-      '<h2 id="splose-alert-title">' + esc(a.title || 'A client appointment') + ' ' + esc(twice ? 'is in Splose twice' : KIND_TEXT[a.kind] || 'changed in Splose') + '</h2>' +
+      '<div class="sa-eyebrow">' + (unlinked || twice || gone ? 'Out of step with Splose' : 'Change made in Splose') + '</div>' +
+      '<h2 id="splose-alert-title">' + esc(a.title || 'A client appointment') + ' ' + esc(twice ? 'is in Splose twice' : gone ? 'is still in Splose' : KIND_TEXT[a.kind] || 'changed in Splose') + '</h2>' +
       '<div class="sa-when">' + when + (d.reason ? ' · reason: ' + esc(d.reason) : '') + '</div>' +
       (unlinked
         ? '<p class="sa-rule">This booking exists only in the portal: nothing is queued for it and Splose has no appointment. Should it be written to Splose?</p>'
-        : twice ? '<p class="sa-rule">Two sends of this booking reached Splose. The portal is linked to appointment ' + esc(d.duplicateOf) + '; appointment ' + esc(a.sploseAppointmentId) + ' is the extra one. Please cancel the extra one in Splose.</p>'
+        : twice ? '<p class="sa-rule">' + (d.likely ? 'Splose holds two appointments for this client at this time.' : 'Two sends of this booking reached Splose.') + ' The portal is linked to appointment ' + esc(d.duplicateOf) + '; appointment ' + esc(a.sploseAppointmentId) + ' is the extra one. Please cancel the extra one in Splose.</p>'
+        : gone ? '<p class="sa-rule">This booking was cancelled in the portal, but an earlier send had already reached Splose (appointment ' + esc(a.sploseAppointmentId) + '). Please cancel it in Splose.</p>'
         : '<p class="sa-rule">Bookings are made and changed in the portal, not in Splose. The portal only found this out by checking. Was this change meant to happen?</p>') +
       '<div class="sa-actions">' +
-        '<button type="button" class="btn" data-verdict="invalid">' + (unlinked ? 'Leave it portal-only' : twice ? 'Got it — I will cancel the extra one' : 'No — it was a mistake') + '</button>' +
-        (twice ? '' : '<button type="button" class="btn primary" data-verdict="valid">' + (unlinked ? 'Queue it for Splose' : 'Yes — apply it to the calendar') + '</button>') +
+        '<button type="button" class="btn" data-verdict="invalid">' + (unlinked ? 'Leave it portal-only' : twice ? 'Got it — I will cancel the extra one' : gone ? 'Got it — I will cancel it in Splose' : 'No — it was a mistake') + '</button>' +
+        (twice || gone ? '' : '<button type="button" class="btn primary" data-verdict="valid">' + (unlinked ? 'Queue it for Splose' : 'Yes — apply it to the calendar') + '</button>') +
       '</div>' +
       '<div class="sa-foot">' + (unlinked
         ? 'Queue: it joins the changes waiting to be written and syncs like any booking (a service may need choosing). Leave: it stays a portal-only block and is not asked about again.'
-        : twice ? 'The extra one is not brought into the calendar, so it is not billed here.'
+        : twice ? 'The extra one is not brought into the calendar, so it is not billed here. If it really is a second session, book it in the portal.'
+        : gone ? 'It is not brought back into the calendar, so it is not billed here.'
         : 'Yes: the portal and Outlook are updated to match Splose. No: the portal keeps its own copy, the owner is told, and the correction is made in Splose.') + '</div>' +
       '</div>';
     b.hidden = false;
