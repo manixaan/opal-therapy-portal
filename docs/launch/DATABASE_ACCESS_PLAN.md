@@ -27,8 +27,8 @@ Antony runs these. Claude is blocked from Azure in this project. Replace nothing
 1. Write down the current `DB_USER` value from the web app's *Environment variables*. That is the way back.
 2. Allow your own computer under the database's *Networking*, temporarily.
 3. Make a new password and save it in the key vault as a **new** secret, `db-app-password`. Leave `db-password` alone.
-4. Run `db-app-login.sql` as the administrator. The last two rows must both say `t`.
-5. In *Environment variables*, set `DB_USER` to `opal_app` and point `DB_PASSWORD` at the new secret. Saving restarts the portal.
+4. **Stop** the web app, then run `db-app-login.sql` as the administrator. The last two rows must both say `t`.
+5. In *Environment variables*, set `DB_USER` to `opal_app` and point `DB_PASSWORD` at the new secret. Then **start** the web app.
 6. Open `/ready`. It must say `"database":"ok"` and `"migrations":"ok"`. Sign in, open the calendar, move an event and put it back.
 7. Remove your computer's temporary network rule.
 

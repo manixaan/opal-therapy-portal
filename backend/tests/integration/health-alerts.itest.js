@@ -91,11 +91,11 @@ test('an invoice that gave up following the calendar is announced', async () => 
   expect(await go()).toEqual([{ alert: 'invoice_updates', count: 1, emailed: true }]);
 });
 
-test('failed sign-ins: 20 in 15 minutes is ordinary, 21 is not, older ones do not count', async () => {
-  await failedLogins(20); await failedLogins(50, '20 minutes');
+test('failed sign-ins: 7 in 15 minutes is ordinary, 8 is not, older ones do not count', async () => {
+  await failedLogins(7); await failedLogins(50, '20 minutes');
   expect(await go()).toEqual([]);
   await failedLogins(1);
-  expect(await go()).toEqual([{ alert: 'failed_sign_ins', count: 21, emailed: true }]);
+  expect(await go()).toEqual([{ alert: 'failed_sign_ins', count: 8, emailed: true }]);
 });
 
 test('one email a day per problem, again the next day, across restarts', async () => {
@@ -114,6 +114,33 @@ test('an email that could not be sent is tried again, and its reason is not logg
   expect(JSON.stringify(logged)).not.toContain('secret detail');
   failSend = false;
   expect(await go()).toEqual([{ alert: 'failed_sign_ins', count: 30, emailed: true }]);
+});
+
+test('an email that failed is still sent after the problem has passed, and logged once', async () => {
+  await failedLogins(30); failSend = true;
+  await go(); await go();
+  expect(tracked).toHaveLength(1);
+  await db.pool.query(`DELETE FROM audit_logs WHERE action = 'login_failed'`);
+  failSend = false;
+  await go(); await go();
+  expect(alerts()).toHaveLength(1);
+});
+
+test('a database that refuses writes does not cause an email every five minutes', async () => {
+  await failedLogins(30);
+  await db.pool.query(`CREATE FUNCTION ha_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'read-only'; END $$`);
+  await db.pool.query(`CREATE TRIGGER ha_refuse BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION ha_refuse()`);
+  const solo = { env: { HEALTH_ALERT_EMAIL: 'full@opal.test' } };
+  try { await go(solo); await go(solo); await go(solo); } finally { await db.pool.query('DROP FUNCTION ha_refuse() CASCADE'); }
+  expect(sent).toHaveLength(2);                 // "alerts are on" and the alert, once each
+  HA._forget();
+});
+
+test('Splose: a "do it by hand" reminder is not a failure', async () => {
+  await sploseRow('failed', '1 hour');
+  await db.pool.query(`UPDATE splose_sync_queue SET payload = '{"target":"activity","sploseActivityId":"5"}'`);
+  await db.pool.query('DELETE FROM invoicing_dirty_events');
+  expect(await go()).toEqual([]);
 });
 
 test('no address: logged and sent to monitoring once a day; an address added later still gets it', async () => {

@@ -315,7 +315,7 @@ Insights with a redacting telemetry processor, correlation IDs.
 **Two halves, both off until someone gives an address:**
 
 - `backend/health-alerts.js` runs inside the portal every 5 minutes: failed overnight
-  drafts, stuck Splose sends, invoice updates that gave up, more than 20 failed
+  drafts, stuck Splose sends, invoice updates that gave up, more than 7 failed
   sign-ins in 15 minutes. It emails `HEALTH_ALERT_EMAIL` (comma-separated) at most once
   a day per problem. `HEALTH_ALERTS=off` stops it.
 - `deploy/health-alerts-azure.sh` makes the Azure rules for what the portal cannot say

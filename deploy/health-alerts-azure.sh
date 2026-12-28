@@ -40,7 +40,7 @@ rule() { # name, resource, condition, window, severity, what it means
 rule "$APP-not-ready"      "$APP_ID" "avg HealthCheckStatus < 100" 5m  1 "The portal or its database is not answering."
 rule "$APP-errors"         "$APP_ID" "total Http5xx > 5"           15m 2 "More than 5 server errors in 15 minutes."
 rule "$APP-db-cpu"         "$PG_ID"  "avg cpu_percent > 80"        15m 2 "The database has been busy for 15 minutes."
-rule "$APP-db-storage"     "$PG_ID"  "avg storage_percent > 80"    15m 2 "The database is running out of space."
+rule "$APP-db-storage"     "$PG_ID"  "avg storage_percent > 65"    15m 2 "The database is running out of space. It refuses changes at about 84%."
 rule "$APP-db-connections" "$PG_ID"  "max active_connections > 30" 5m  2 "The database is close to its connection limit."
 
 az webapp config appsettings set -g "$RG" -n "$APP" --settings HEALTH_ALERT_EMAIL="$EMAIL" -o none

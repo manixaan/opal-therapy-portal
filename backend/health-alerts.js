@@ -24,7 +24,9 @@
  */
 
 const REPEAT_HOURS = 24;
-const FAILED_SIGN_INS = 20;             // more than this in 15 minutes
+// More than this in 15 minutes. Sign-in refuses (and does not record) more than
+// 10 tries per address or per email, so one guesser never shows more than about 10.
+const FAILED_SIGN_INS = 7;
 const EVERY_MS = 5 * 60 * 1000;
 
 const count = async (q, sql, params) => Number((await q.query(sql, params)).rows[0].n);
@@ -57,12 +59,14 @@ const CHECKS = {
     advice: 'Open the Sync tab, look at the changes marked as failed, and check them in Splose before sending again.',
     find: (q, now) => count(q,
       `SELECT COUNT(*) AS n FROM splose_sync_queue
-        WHERE (status = 'failed' AND updated_at > $1::timestamptz - INTERVAL '24 hours')
+        WHERE (status = 'failed' AND updated_at > $1::timestamptz - INTERVAL '24 hours'
+               -- "do this one in Splose by hand": raised on purpose, not a failure
+               AND NOT (COALESCE(payload->>'target', '') = 'activity' AND COALESCE(payload->>'sploseActivityId', '') <> ''))
            OR (status = 'publishing' AND updated_at < $1::timestamptz - INTERVAL '30 minutes')`, [now]),
   },
   invoice_updates: {
     title: 'Some invoices stopped following the calendar',
-    advice: 'Open Invoicing and press "Complete invoicing" for the weeks you changed recently.',
+    advice: 'Open Invoicing and press "Complete invoicing" for the weeks you changed recently. This message can repeat for up to a week after that; if the invoices look right, you can ignore it.',
     find: (q, now) => count(q,
       `SELECT COUNT(*) AS n FROM invoicing_dirty_events
         WHERE attempts >= 5 AND changed_at > $1::timestamptz - INTERVAL '7 days'`, [now]),
@@ -97,6 +101,16 @@ async function email(send, to, title, lines) {
   return !!(r && r.sent);
 }
 
+// Emails that went out but could not be written down (a full database refuses
+// writes): remembered here, so they are not sent again every five minutes.
+const sentUnrecorded = new Map();
+const recordSent = async (q, key, metadata) => {
+  sentUnrecorded.set(key, Date.now());
+  await record(q, key, metadata);
+  sentUnrecorded.delete(key);
+};
+const sentLately = (key) => Date.now() - (sentUnrecorded.get(key) || 0) < REPEAT_HOURS * 3600000;
+
 /**
  * One look. Returns the problems announced this time. `send`, `track` and `log`
  * are passed in by tests. A check that cannot run is itself logged, never thrown.
@@ -122,33 +136,43 @@ async function tick({ pool, now = new Date(), send, track, log, env = process.en
       if (to.length) {
         const key = `alerts_on:${to.map((a) => a.toLowerCase()).sort().join(',')}`.slice(0, 255);
         const told = await count(c, `SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'health_alert' AND target_id = $1`, [key]);
-        if (!told) {
+        if (!told && !sentLately(key)) {
           try {
             if (await email(doSend, to, 'health alerts are on', [
               'This address will now get an email if overnight invoice drafts, sends to Splose or invoice updates fail, or if there is an unusual number of failed sign-ins.',
-              'Nothing is wrong. This message only shows that alerts can reach you.'])) await record(c, key, { emailed: true });
+              'Nothing is wrong. This message only shows that alerts can reach you.'])) await recordSent(c, key, { emailed: true });
           } catch (e) { out.error('health alert email could not be sent', { code: e && e.code }); }
         }
       }
       for (const [key, check] of Object.entries(CHECKS)) {
         try {
-          const n = await check.find(c, now);
-          if (!n) continue;
+          // A problem whose email failed is still owed, even once it has passed.
+          const { rows: [owed] } = to.length ? await c.query(
+            `SELECT id, metadata->>'count' AS n FROM audit_logs a WHERE action = 'health_alert' AND target_id = $1
+                AND metadata->>'owed' = 'true' AND created_at > LOCALTIMESTAMP - INTERVAL '3 days'
+                AND NOT EXISTS (SELECT 1 FROM audit_logs b WHERE b.action = 'health_alert' AND b.target_id = $1
+                                   AND b.metadata->>'emailed' = 'true' AND b.created_at >= a.created_at)
+              ORDER BY created_at DESC LIMIT 1`, [key]) : { rows: [] };
+          const n = (await check.find(c, now)) || Number((owed && owed.n) || 0);
+          if (!n || sentLately(key)) continue;
           // Already announced today — by email, if there is anyone to email.
           const recent = await count(c,
             `SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'health_alert' AND target_id = $1
                 AND created_at > LOCALTIMESTAMP - make_interval(hours => $2) AND (NOT $3::boolean OR metadata->>'emailed' = 'true')`,
             [key, REPEAT_HOURS, to.length > 0]);
           if (recent) continue;
-          out.error(`health alert: ${check.title}`, { alert: key, count: n });
-          doTrack('health.alert', { alert: key, count: n });
+          if (!owed) {
+            out.error(`health alert: ${check.title}`, { alert: key, count: n });
+            doTrack('health.alert', { alert: key, count: n });
+          }
           let emailed = false;
           if (to.length) {
             try { emailed = await email(doSend, to, check.title, [`${check.title} (${n}).`, check.advice, 'You will get at most one email a day about this while it lasts.']); }
             catch (e) { out.error('health alert email could not be sent', { alert: key, code: e && e.code }); }
           }
-          // Not recorded when the email failed: the next look tries again.
-          if (emailed || !to.length) await record(c, key, { count: n, emailed });
+          if (emailed) await recordSent(c, key, { count: n, emailed });
+          else if (!to.length) await record(c, key, { count: n, emailed });
+          else if (!owed) await record(c, key, { count: n, emailed, owed: true });   // the next look tries again
           announced.push({ alert: key, count: n, emailed });
         } catch (e) {
           out.error('health check could not run', { alert: key, code: e && e.code });
@@ -166,7 +190,7 @@ async function tick({ pool, now = new Date(), send, track, log, env = process.en
 
 /** Started once from server.js. HEALTH_ALERTS=off stops it. */
 function start() {
-  if (String(process.env.HEALTH_ALERTS || '').toLowerCase() === 'off') return;
+  if (process.env.NODE_ENV === 'test' || String(process.env.HEALTH_ALERTS || '').toLowerCase() === 'off') return;
   let busy = false;
   const run = async () => {
     if (busy) return;
@@ -178,4 +202,4 @@ function start() {
   setInterval(run, EVERY_MS).unref();
 }
 
-module.exports = { tick, start, recipients, localDate, CHECKS };
+module.exports = { tick, start, recipients, localDate, CHECKS, _forget: () => sentUnrecorded.clear() };

@@ -13,6 +13,8 @@
 -- ═══════════════════════════════════════════════════════════════════════════
 \set ON_ERROR_STOP on
 BEGIN;
+-- Each table is locked for a moment. Stop the portal first; give up rather than hang.
+SET LOCAL lock_timeout = '10s';
 
 SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'opal_app') AS make_login \gset
 \if :make_login
