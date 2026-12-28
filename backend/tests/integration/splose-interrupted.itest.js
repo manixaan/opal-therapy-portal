@@ -137,12 +137,12 @@ describe('Splose saved it but the answer was lost', () => {
     expect(times(splose.state.appointments[0])).toEqual([LATER, LATER_END]);
   });
 
-  test('cancelled in the portal before it is sent again: the one Splose has is cancelled, not forgotten', async () => {
+  test('cancelled in the portal before it is sent again: the one Splose has is not forgotten — a person is asked, by its number', async () => {
     const ev = await book(); await queueCreate(ev.id);
     splose.onNext(POST, 'save+drop'); await publish();
     await enqueue(ev.id, 'cancel');
-    expect(await publish()).toMatchObject({ failed: 0 });
-    expect(splose.live()).toHaveLength(0);
+    expect(await publish()).toMatchObject({ failed: 1 });
+    expect((await liveRow(ev.id)).error).toMatch(/7001/); expect(splose.state.cancels).toBe(0);
     expect(splose.state.appointments).toHaveLength(1);
   });
 
@@ -180,11 +180,13 @@ describe('Splose saved it but the answer was lost', () => {
     expect(splose.state.appointments).toHaveLength(1);
   });
 
-  test('found and cancelled: the booking keeps its Splose number, so un-cancelling knows it was there', async () => {
+  test('cancelled in Splose by the person: the waiting cancellation finishes, and the booking takes no number it was never told', async () => {
     const ev = await book(); await queueCreate(ev.id);
     splose.onNext(POST, 'save+drop'); await publish();
     await enqueue(ev.id, 'cancel'); await publish();
-    expect(await sploseIdOf(ev.id)).toBe('7001');
+    splose.state.appointments[0].appointmentPatients[0].status = 'Cancelled';
+    expect(await publish()).toMatchObject({ failed: 0 });
+    expect(await sploseIdOf(ev.id)).toBeNull(); expect(await liveRow(ev.id)).toBeNull();
   });
 
   test('Splose saved it but the portal could not record that: nothing is half-recorded or sent twice', async () => {

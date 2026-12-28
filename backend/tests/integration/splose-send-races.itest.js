@@ -264,10 +264,10 @@ describe('a report copy whose answer was unclear', () => {
     expect(await publish()).toMatchObject({ failed: 0 });
     expect(splose.state.appointments).toHaveLength(1); expect(times(splose.state.appointments[0])).toEqual([LATER, LATER_END]);
   });
-  test('removed first: the one in Splose is cancelled, not forgotten', async () => {
+  test('removed first: the one in Splose is not forgotten — a person is asked, by its number', async () => {
     const ev = await lostCopy(); await copy(ev.id, 'cancel');
-    expect(await publish()).toMatchObject({ failed: 0 });
-    expect(splose.live()).toHaveLength(0);
+    expect(await publish()).toMatchObject({ failed: 1 });
+    expect((await liveRow(ev.id)).error).toMatch(/7001/); expect(splose.state.cancels).toBe(0);
   });
   test('removed first, and it never arrived: nothing to cancel', async () => {
     const ev = await book({ report: true }); await copy(ev.id);

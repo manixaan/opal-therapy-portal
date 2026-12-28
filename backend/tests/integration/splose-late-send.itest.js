@@ -90,6 +90,8 @@ const backfill = () => require('../../sync-backfill').createBackfill({ db, splos
 const watch = ({ auto = true } = {}) => S.createWatcher({ db, sploseApi: api, now: () => new Date('2026-09-07T00:00:00Z'), recentHours: 1e6,
   decideAlert: async (a) => (auto && a.kind === 'created' ? 'auto' : 'keep'), autoApply: (a, u) => backfill().autoImport(u, a.sploseAppointmentId) }).run();
 
+const cancelInSplose = (id) => { splose.state.appointments.find(a => String(a.id) === id).appointmentPatients.forEach(p => { p.status = 'Cancelled'; }); };
+
 describe('a send that wakes after the ten-minute recovery', () => {
   test('while it is frozen nobody else may send its booking; once awake it lands once', async () => {
     const ev = await book(); await queueCreate(ev.id);
@@ -208,8 +210,8 @@ describe('an answer lost while Splose may still be saving it', () => {
     const ev = await lost(); await enqueue(ev.id, 'cancel');
     expect(await real()).toMatchObject({ failed: 1 });
     splose.add({ start: START, end: END, patientId: 41 });
-    expect(await real()).toMatchObject({ failed: 0 });
-    expect(splose.live()).toHaveLength(0);
+    expect(await real()).toMatchObject({ failed: 1 });          // it landed: a person is asked, by its number
+    expect((await liveRow(ev.id)).error).toMatch(/7001/); expect(splose.state.cancels).toBe(0);
   });
   test('a few minutes on and still not there: it is sent', async () => {
     const ev = await lost(); await sentAgo(ev.id, 5);
@@ -319,7 +321,6 @@ describe('automatic import never makes a second session of a booking the portal 
 
 describe('answering “booked in Splose” for one that looks like the portal’s', () => {
   const yes = (a) => agent.post(`/api/splose-sync/alerts/${a.id}/ack`).send({ verdict: 'valid' });
-  const cancelInSplose = (id) => { splose.state.appointments.find(a => String(a.id) === id).appointmentPatients.forEach(p => { p.status = 'Cancelled'; }); };
   const linked = async () => { const ev = await book(); await queueCreate(ev.id); await publish(); await q(`UPDATE events SET last_synced_to_splose = NOW() - interval '1 day'`); return ev; };
   const lost = async () => { const ev = await book(); await queueCreate(ev.id); splose.onNext(POST, 'save+drop'); await publish(); return ev; };
 
@@ -359,15 +360,15 @@ describe('answering “booked in Splose” for one that looks like the portal’
     const r = await yes((await openAlerts())[0]);
     expect([r.status, r.body.code]).toEqual([409, 'own_booking']); expect(r.body.error).not.toMatch(/no longer wanted/);
   });
-  test('its cancel is already waiting here: nobody is asked to cancel it too', async () => {
+  test('its cancel is waiting here: a person is asked to check it in Splose, as the portal will not cancel on a likeness', async () => {
     const ev = await lost(); await enqueue(ev.id, 'cancel');
     await q(`UPDATE events SET is_deleted = TRUE WHERE id = $1`, [ev.id]); await watch({ auto: false });
-    expect(await openAlerts()).toEqual([]);
-    expect(await publish()).toMatchObject({ failed: 0 }); expect(splose.live()).toHaveLength(0);
+    expect((await openAlerts()).map(a => [a.splose_appointment_id, a.details.cancelledHere])).toEqual([['7001', true]]);
+    expect(await publish()).toMatchObject({ failed: 1 }); expect(splose.state.cancels).toBe(0);
   });
 });
 
-describe('discarded, then cancelled or deleted here: what may be in Splose is cancelled too', () => {
+describe('discarded, then cancelled or deleted here: what may be in Splose is not forgotten', () => {
   const lostAndDiscarded = async (how = 'save+drop') => { const ev = await book(); await queueCreate(ev.id); splose.onNext(POST, how); await publish(); await agent.delete(`/api/splose-sync/pending/${(await liveRow(ev.id)).id}`); return ev; };
   const HOW = {
     cancelled: async (ev) => { const r = await require('../../event-cancel').cancelEvent({ ev: await eventOf(ev.id), actorId: user.id, body: { reasonId: 66 } }); expect(r.status).toBe(200); },
@@ -376,9 +377,10 @@ describe('discarded, then cancelled or deleted here: what may be in Splose is ca
   test.each(Object.keys(HOW))('%s', async (how) => {
     const ev = await lostAndDiscarded(); await HOW[how](ev);
     expect(await liveRow(ev.id)).toMatchObject({ action: 'cancel' });
-    expect(await publish()).toMatchObject({ failed: 0 });
-    expect(splose.live()).toHaveLength(0);
+    expect(await publish()).toMatchObject({ failed: 1 }); expect((await liveRow(ev.id)).error).toMatch(/7001/);
+    expect(splose.state.cancels).toBe(0);
     await watch(); expect(await sessions()).toBe(0);
+    cancelInSplose('7001'); expect(await publish()).toMatchObject({ failed: 0 }); expect(await liveRow(ev.id)).toBeNull();
   });
   test.each(Object.keys(HOW))('%s, but it was clearly refused in Splose: nothing is queued', async (how) => {
     const ev = await lostAndDiscarded({ status: 422 }); await HOW[how](ev);

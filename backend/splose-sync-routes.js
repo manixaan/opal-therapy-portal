@@ -309,6 +309,8 @@ router.get('/api/splose-sync/alerts', safe(async (req, res) => {
   })) });
 }));
 
+const SPLOSE_UNREADABLE = { error: 'Splose could not be read, so nothing was changed. Try again.', code: 'splose_unreadable' };
+
 /**
  * Acknowledge an alert. verdict 'valid' applies the Splose-side change to the
  * portal's copy (and best-effort to Outlook); 'invalid' records it for the
@@ -341,10 +343,10 @@ router.post('/api/splose-sync/alerts/:id/ack', safe(async (req, res) => {
         if (is && is.createdAt && !d.createdAt) own = await look({ createdAt: is.createdAt }) || {};
         other = own.duplicateOf ? await inSplose(own.duplicateOf) : null;
       } catch (_) {
-        return res.status(503).json({ error: 'Splose could not be read, so nothing was changed. Try again.', code: 'splose_unreadable' });
+        return res.status(503).json(SPLOSE_UNREADABLE);
       }
+      if (!is) return res.status(409).json({ error: 'Splose no longer has this appointment. Nothing was changed.', code: 'splose_cancelled' });
       if (own.duplicateOf && !other) {
-        if (!is) return res.status(409).json({ error: 'Splose no longer has this appointment. Nothing was changed.', code: 'splose_cancelled' });
         const moved = await takeRebooked(alert, own, userId);
         if (!moved) return res.status(409).json({ error: 'This booking changed while you were looking. Refresh and try again.', code: 'event_changed' });
         await db.logAuditEvent({ actorUserId: userId, action: 'splose_external_change_valid', targetType: 'splose_change_alerts', targetId: alert.id,
@@ -361,7 +363,7 @@ router.post('/api/splose-sync/alerts/:id/ack', safe(async (req, res) => {
         : 'The portal sent this one itself, so it is not a new booking. If it is not wanted in Splose, cancel it there.', code: 'own_booking' });
     }
     if (d.cancelledHere || own.cancelledHere) {
-      return res.status(409).json({ error: 'The portal sent this one itself and it is no longer wanted there. Cancel it in Splose.', code: 'own_booking' });
+      return res.status(409).json({ error: 'This looks like a booking the portal sent and then cancelled. If it is, cancel it in Splose. If it is a new booking, make it in the portal.', code: 'own_booking' });
     }
   }
   // Splose → portal switched off for this calendar: a "booked in Splose"
@@ -375,7 +377,8 @@ router.post('/api/splose-sync/alerts/:id/ack', safe(async (req, res) => {
 
   let applied = null;
   if (verdict === 'valid') {
-    applied = await applyExternalChange(alert, alert.user_id || userId);
+    try { applied = await applyExternalChange(alert, alert.user_id || userId, userId); }
+    catch (err) { if (err.code === 'splose_unreadable') return res.status(503).json(SPLOSE_UNREADABLE); throw err; }
   }
   await db.pool.query(
     `UPDATE splose_change_alerts SET acknowledged_at = NOW(), acknowledged_by = $2, verdict = $3, note = $4 WHERE id = $1`,
@@ -714,17 +717,39 @@ async function takeRebooked(alert, own, actorUserId) {
   finally { c.release(); }
 }
 
-async function applyExternalChange(alert, userId) {
+/**
+ * The session's appointment is gone from Splose. If the watcher had found a
+ * second one there for the same session and it still stands, the session
+ * follows that one: removing it would leave the client booked in Splose with
+ * nothing here to bill. Cancelling that one too then removes the session.
+ */
+async function followTheOther(alert, actorUserId) {
+  const { rows } = await db.pool.query(
+    `SELECT a.* FROM splose_change_alerts a JOIN events e ON e.id = a.event_id AND e.splose_id = $2 AND e.is_deleted IS NOT TRUE
+      WHERE a.event_id = $1 AND a.kind = 'created' AND a.details->>'duplicateOf' = $2 ORDER BY a.detected_at DESC`, [alert.event_id, String(alert.splose_appointment_id)]);
+  for (const other of rows) {
+    let is;
+    try { is = await inSplose(other.splose_appointment_id); }
+    catch (_) { throw Object.assign(new Error('Splose could not be read'), { code: 'splose_unreadable' }); }
+    if (is && await takeRebooked(other, { eventId: alert.event_id, duplicateOf: String(alert.splose_appointment_id) }, actorUserId)) return other.splose_appointment_id;
+  }
+  return null;
+}
+
+async function applyExternalChange(alert, userId, actorUserId = userId) {
   const d = alert.details || {};
   if (alert.kind === 'cancelled' || alert.kind === 'deleted') {
     if (!alert.event_id) return { kind: alert.kind, changed: false };
+    const now = await followTheOther(alert, actorUserId);
+    if (now) return { kind: alert.kind, changed: true, eventId: alert.event_id, rebooked: true, sploseAppointmentId: now };
     const r = await db.pool.query(
       `UPDATE events SET is_deleted = TRUE, deleted_at = NOW(), last_modified_by = 'splose', updated_at = NOW()
-        WHERE id = $1 AND (is_deleted IS NULL OR is_deleted = FALSE) RETURNING outlook_id`,
-      [alert.event_id]
+        WHERE id = $1 AND (is_deleted IS NULL OR is_deleted = FALSE) AND COALESCE(splose_id, $2) = $2 RETURNING outlook_id`,
+      [alert.event_id, String(alert.splose_appointment_id)]   // not a session that has since moved on to another appointment
     );
     // A queued change for a now-cancelled appointment has nothing left to do.
-    await db.pool.query(`UPDATE splose_sync_queue SET status = 'discarded', updated_at = NOW() WHERE event_id = $1 AND status IN ('pending','failed')`, [alert.event_id]);
+    await db.pool.query(`UPDATE splose_sync_queue SET status = 'discarded', updated_at = NOW() WHERE event_id = $1 AND status IN ('pending','failed')
+      AND EXISTS (SELECT 1 FROM events e WHERE e.id = $1 AND e.is_deleted IS TRUE)`, [alert.event_id]);
     const outlookId = r.rows[0] && r.rows[0].outlook_id;
     let outlook = false;
     if (outlookId && flags.isOutlookWriteEnabled()) {

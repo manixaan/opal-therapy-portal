@@ -133,7 +133,9 @@ async function copyAppointmentIds(q, ids) {
       WHERE e.custom_metadata ? 'sploseActivities'
         AND a.value->>'as' = 'appointment' AND a.value->>'id' = ANY($1::text[])
      UNION SELECT splose_appointment_id FROM splose_change_alerts
-      WHERE kind = 'created' AND fingerprint = 'duplicate' AND splose_appointment_id = ANY($1::text[])`, [ids.map(String)]);
+      WHERE kind = 'created' AND fingerprint = 'duplicate' AND splose_appointment_id = ANY($1::text[])
+        -- not once a session has taken it as its own appointment
+        AND NOT EXISTS (SELECT 1 FROM events h WHERE h.splose_id = splose_change_alerts.splose_appointment_id AND h.is_deleted IS NOT TRUE)`, [ids.map(String)]);
   return new Set(((r && r.rows) || []).map(x => x.copy_id).filter(Boolean).map(String));
 }
 

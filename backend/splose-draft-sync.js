@@ -60,9 +60,9 @@ function withoutBookkeeping(payload) {
   return rest;
 }
 
-/** Was this create sent with no clear answer, so Splose may hold it already? */
+/** Was this booking sent with no clear answer, so Splose may hold it (or, on a cancel, still hold it)? */
 function maybeInSplose(row) {
-  return !!row && row.action === 'create' && (((row.payload || {})._sends) || []).length > 0;
+  return !!row && (row.action === 'create' || row.action === 'cancel') && !row.splose_id && (((row.payload || {})._sends) || []).length > 0;
 }
 
 /** What a row becomes once the change made while it was being sent is folded in. */
@@ -80,10 +80,15 @@ function clearlyRefused(err) {
 
 const ACTION_ORDER = { cancel: 0, update: 1, create: 2 };
 
-/** Cancels first (free the slots), then moves, then creates; each by start. */
+/**
+ * Cancels first (free the slots), then moves, then creates; each by start.
+ * Last, a cancel with no Splose number: it only looks for what was left there,
+ * and a new booking for the same time takes its own appointment first.
+ */
 function planPublish(rows) {
+  const order = (r) => (r.action === 'cancel' && maybeInSplose(r) ? 8 : ACTION_ORDER[r.action] ?? 9);
   return [...rows].sort((a, b) => {
-    const oa = ACTION_ORDER[a.action] ?? 9, ob = ACTION_ORDER[b.action] ?? 9;
+    const oa = order(a), ob = order(b);
     if (oa !== ob) return oa - ob;
     const sa = (a.payload && a.payload.start) || '', sb = (b.payload && b.payload.start) || '';
     return sa < sb ? -1 : sa > sb ? 1 : 0;
@@ -237,12 +242,20 @@ function detectUnlinked({ localEvents, pendingEventIds }) {
 
 const LANDS_WITHIN_MS = 60 * 60000;   // far longer than any send can take; a later one was booked by somebody
 
+/** Could this send have made that appointment, by when it was made (5 minutes' grace for the two clocks)? null = not known. */
+function madeBySend(s, appt) {
+  const at = s.at ? new Date(s.at).getTime() : NaN, made = appt.createdAt ? new Date(appt.createdAt).getTime() : NaN;
+  if (isNaN(at) || isNaN(made)) return null;
+  return made >= at - 5 * 60000 && made <= at + LANDS_WITHIN_MS;
+}
+const sameTimes = (s, appt) => !!(appt.start && appt.end) && minutesApart(s.start, appt.start) < 1 && minutesApart(s.end, appt.end) < 1;
+
 /**
  * An appointment in Splose the portal does not know by number: is it one of ours?
  *   { eventId, link: true }          a booking here sent it and never heard back
- *   { eventId, cancelledHere: true } the same, but the booking has since gone here
+ *   { eventId, cancelledHere: true } the same, but the booking has since gone here (a person cancels it in Splose)
  *   { eventId, mine: true }          a report copy, or a booking kept out of Splose
- *   … waiting: true                  and a change still queued here will take it up or cancel it
+ *   … waiting: true                  and a change still queued here will take it up
  *   { eventId, duplicateOf }         that booking already has another appointment there
  *   null                             somebody made it in Splose
  * Taking one of ours for a new booking would bill the session twice.
@@ -257,19 +270,16 @@ async function ownAppointment(q, userId, appt, { isLive = () => true } = {}) {
       WHERE q.user_id = $1 AND q.status <> 'done' AND q.payload->>'patientId' = ANY($2::text[])
         AND jsonb_array_length(COALESCE(q.payload->'_sends', '[]'::jsonb)) > 0
       ORDER BY q.created_at DESC`, [userId, patients]);
-  const made = appt.createdAt ? new Date(appt.createdAt).getTime() : NaN;
-  const hit = rows.find(r => r.payload._sends.some(s => {
-    const at = s.at ? new Date(s.at).getTime() : NaN;
-    return minutesApart(s.start, appt.start) < 1 && minutesApart(s.end, appt.end) < 1
-      && (s.serviceId == null || appt.serviceId == null || String(s.serviceId) === String(appt.serviceId))
-      && (isNaN(made) || isNaN(at) || (made >= at - 5 * 60000 && made <= at + LANDS_WITHIN_MS));
-  }));
+  const hit = rows.find(r => r.payload._sends.some(s => sameTimes(s, appt) && madeBySend(s, appt) !== false
+    && (s.serviceId == null || appt.serviceId == null || String(s.serviceId) === String(appt.serviceId))));
   if (hit) {
     const live = ['pending', 'publishing', 'failed'].includes(hit.status);
-    if (hit.payload.target === 'activity') return { eventId: hit.id, mine: true, waiting: live };
+    if (hit.payload.target === 'activity') {
+      return hit.action === 'cancel' ? { eventId: hit.id, mine: true, cancelledHere: true } : { eventId: hit.id, mine: true, waiting: live };
+    }
     if (hit.splose_id && String(hit.splose_id) === String(appt.id)) return null;
     if (hit.splose_id && !hit.gone) return { eventId: hit.id, duplicateOf: String(hit.splose_id) };
-    if (hit.gone) return { eventId: hit.id, cancelledHere: true, waiting: live && hit.action === 'cancel' };
+    if (hit.gone) return { eventId: hit.id, cancelledHere: true };
     return hit.splose_sync_ignored_at ? { eventId: hit.id, mine: true } : { eventId: hit.id, link: true };
   }
   // Same therapist, client and start as a session already linked to another appointment that still stands.
@@ -594,8 +604,38 @@ function createPublisher(deps) {
     const { rows } = await db.pool.query(`SELECT splose_id FROM events WHERE splose_id = ANY($1::text[])`, [ids]);
     const known = new Set([...rows.map(r => String(r.splose_id)), ...await require('./splose-activity-sync').copyAppointmentIds(db.pool, ids)]);
     const free = like.filter(a => !known.has(String(a.id)));
-    if (free.length > 1) unsure('Splose may already have this work, so nothing was sent. Check Splose, then discard this change');
+    if (free.length > 1 || (free[0] && !sends.some(x => madeBySend(x, free[0]) !== false))) unsure('Splose may already have this work, so nothing was sent. Check Splose, then discard this change');
     return free[0] || settled(sends);
+  }
+
+  /**
+   * A cancel for a booking whose number the portal never learned: is anything of
+   * it left in Splose? Returns when there is not. When there may be, a person
+   * decides — it is never cancelled from here, because all there is to go by is
+   * the client and time, and a booking made since can have the same.
+   */
+  async function nothingLeftOf(row, practitionerId, sends) {
+    if (typeof sploseApi.getAppointments !== 'function') unsure('Splose could not be read, so this could not be checked. Try again');
+    const ms = sends.map(x => new Date(x.start).getTime());
+    const day = (t) => new Date(t).toISOString().slice(0, 10);
+    const all = await sploseApi.getAppointments(day(Math.min(...ms) - 86400000), day(Math.max(...ms) + 86400000), null, { fresh: true });
+    if (!all || all._fetchComplete === false) unsure('Splose could not be read in full, so this could not be checked. Try again');
+    // Made in the hour after one of the sends (it may have been moved there since); by its time only when it is not known when it was made.
+    const maybe = all.filter(a => a && !isCancelledAppointment(a) && (a.patients || []).some(x => String(x.patientId) === String(row.payload.patientId))
+      && (!practitionerId || !a.practitionerId || String(a.practitionerId) === String(practitionerId))
+      && sends.some(x => madeBySend(x, a) ?? sameTimes(x, a)));
+    const ids = maybe.map(a => String(a.id));
+    const { rows } = ids.length ? await db.pool.query(`SELECT splose_id FROM events WHERE splose_id = ANY($1::text[])`, [ids]) : { rows: [] };
+    const known = new Set([...rows.map(r => String(r.splose_id)), ...await require('./splose-activity-sync').copyAppointmentIds(db.pool, ids)]);
+    const left = maybe.filter(a => !known.has(String(a.id)));
+    if (!left.length) { settled(sends); return; }
+    for (const a of left) {
+      const own = await ownAppointment(db.pool, row.user_id, a);
+      if (own && own.link && String(own.eventId) !== String(row.event_id)) {
+        unsure('Another booking for this client at this time is still on its way to Splose. Send that one first, then sync this again');
+      }
+    }
+    unsure(`Splose has appointment ${left.slice(0, 3).map(a => a.id).join(' and ')} for this client, which may be this booking. Check: if it is, cancel it in Splose and sync again; if not, discard this change`);
   }
 
   /**
@@ -625,10 +665,8 @@ function createPublisher(deps) {
     let copyId = p.sploseAppointmentId || (A.isAppointmentCopy(held) ? String(held.id) : null);
 
     const practitionerId = p.practitionerId || await practitionerFor(row.user_id);
-    if (row.action === 'cancel' && !copyId && (p._sends || []).length) {
-      copyId = ((await findCopy(row, practitionerId, p._sends)) || {}).id || null;   // sent once, never confirmed
-    }
     if (row.action === 'cancel') {
+      if (!copyId && (p._sends || []).length) await nothingLeftOf(row, practitionerId, p._sends);   // sent once, never confirmed
       if (!copyId || (await readLive(copyId)).gone) return { sploseId: copyId, activity: true, removed: true, alreadyGone: true };
       try {
         const reasonId = p.reasonId || await defaultReasonId();
@@ -714,11 +752,11 @@ function createPublisher(deps) {
       // Made after one of our sends (5 minutes' grace for the two clocks).
       const since = sends.some(x => x.at && a.createdAt && new Date(a.createdAt).getTime() >= new Date(x.at).getTime() - 5 * 60000);
       return { a, sent, since, owned: owned.has(String(a.id)), cancelled: isCancelledAppointment(a),
-        certain: !!sent && (since || !sent.at || !a.createdAt) && String(sent.serviceId) === String(a.serviceId) };
+        certain: !!sent && sends.some(x => sameTimes(x, a) && madeBySend(x, a) !== false) && String(sent.serviceId) === String(a.serviceId) };
     }).filter(f => (f.owned ? f.sent && f.since : f.cancelled ? f.sent && f.since : f.sent || f.since));
     if (!found.length) return settled(sends);
     const [f] = found;
-    if (found.length > 1 || !f.certain || f.owned || (f.cancelled && row.action !== 'cancel')) {
+    if (found.length > 1 || !f.certain || f.owned || f.cancelled) {
       unsure('Splose may already have this appointment, so nothing was sent. Check Splose, then link it or discard this change');
     }
     return { id: String(f.a.id), appt: f.a };
@@ -774,11 +812,10 @@ function createPublisher(deps) {
           });
           return { sploseId: String(appt.id) };
         }
-        let sploseId = event.splose_id || row.splose_appointment_id;
+        const sploseId = event.splose_id || row.splose_appointment_id;
         if (!sploseId && row.action === 'cancel' && (p._sends || []).length) {
-          const sent = await findSent(row, p.practitionerId || await practitionerFor(row.user_id));
-          if (!sent) return { sploseId: null, alreadyGone: true };   // it never arrived: nothing to cancel
-          sploseId = sent.id;
+          await nothingLeftOf(row, p.practitionerId || await practitionerFor(row.user_id), p._sends);
+          return { sploseId: null, alreadyGone: true };
         }
         if (!sploseId) { const e = new Error('This appointment has not been created in Splose yet'); e.code = 'NOT_IN_SPLOSE'; throw e; }
         // Check before write: what does Splose hold right now? A cancelled or
@@ -792,7 +829,7 @@ function createPublisher(deps) {
         if (gone) {
           if (row.action === 'cancel') return { sploseId: String(sploseId), alreadyGone: true };
           const e = new Error('Splose had already cancelled this appointment, so the move was dropped and the portal copy was cancelled to match');
-          e.code = 'SPLOSE_GONE'; throw e;
+          e.code = 'SPLOSE_GONE'; e.sploseId = String(sploseId); throw e;
         }
         // A create whose booking was linked to Splose meanwhile is only a time to check.
         if (row.action === 'update' || row.action === 'create') {
@@ -889,6 +926,31 @@ function createPublisher(deps) {
     } finally { c.release(); }
     if (queued && onRequeued) { try { onRequeued(row.user_id); } catch (_) { /* it waits for the next Sync */ } }
     return true;
+  }
+
+  /**
+   * Splose says appointment `goneId` is gone: drop the queued change and cancel
+   * the portal copy — but only while that is still the session's appointment and
+   * no other one stands for it there. Otherwise false, nothing is removed, and
+   * `err` says why.
+   */
+  async function cancelWithSplose(row, err, goneId) {
+    let removed = false;
+    await finish(row, async (q) => {
+      const r = await q.query(
+        `UPDATE events SET is_deleted = TRUE, deleted_at = NOW(), last_modified_by = 'splose', updated_at = NOW()
+          WHERE id = $1 AND COALESCE(splose_id, $2) = $2 AND NOT EXISTS (
+            SELECT 1 FROM splose_change_alerts a WHERE a.event_id = events.id AND a.kind = 'created' AND a.details->>'duplicateOf' = $2
+               AND NOT EXISTS (SELECT 1 FROM events o WHERE o.splose_id = a.splose_appointment_id))`, [row.event_id, goneId]);
+      removed = r.rowCount > 0;
+      if (removed) await q.query(`UPDATE splose_sync_queue SET status = 'discarded', error = $2, updated_at = NOW() WHERE id = $1`, [row.id, err.message]);
+    });
+    if (removed) return true;
+    const { rows: [e] } = await db.pool.query(`SELECT splose_id FROM events WHERE id = $1`, [row.event_id]);
+    err.message = e && String(e.splose_id) === goneId
+      ? 'Splose cancelled this appointment but may hold a second one for the same session. Answer the “cancelled in Splose” question first, then sync again'
+      : 'This session was linked to another Splose appointment while this was being sent. Sync again';
+    return false;
   }
 
   /**
@@ -997,17 +1059,8 @@ function createPublisher(deps) {
           ).catch(() => {});
           state.results.push({ id: row.id, ok: true, action: row.action, sploseId });
         } catch (err) {
-          if (err.code === 'SPLOSE_GONE') {
-            // Reconcile rather than fail: Splose is the record, and it says the
-            // appointment is gone. Drop the queued change and cancel the portal copy.
-            await db.pool.query(
-              `UPDATE splose_sync_queue SET status = 'discarded', error = $2, updated_at = NOW() WHERE id = $1 AND status = 'publishing' AND attempts = $3`,
-              [row.id, err.message, row.attempts]
-            );
-            await db.pool.query(
-              `UPDATE events SET is_deleted = TRUE, deleted_at = NOW(), last_modified_by = 'splose', updated_at = NOW() WHERE id = $1`,
-              [row.event_id]
-            );
+          // Reconcile rather than fail: Splose is the record, and it says the appointment is gone.
+          if (err.code === 'SPLOSE_GONE' && await cancelWithSplose(row, err, err.sploseId)) {
             if (typeof deps.onLocalCancelled === 'function') { try { await deps.onLocalCancelled(row.event_id, userId); } catch (_) { /* best effort */ } }
             await db.pool.query(
               `INSERT INTO sync_log (event_id, action, source, target, status, error_message) VALUES ($1, 'deleted', 'splose', 'app', 'success', $2)`,
@@ -1135,7 +1188,7 @@ function createWatcher(deps) {
         const userId = a.userId || await userForPractitioner(a.practitionerId);
         if (a.kind === 'created' && userId) {
           const own = await ownAppointment(db.pool, userId, byId.get(a.sploseAppointmentId), { isLive: id => standing.has(id) });
-          if (own && own.waiting) continue;   // the queued change takes it up or cancels it; looked at again next time
+          if (own && own.waiting) continue;   // the queued change takes it up; looked at again next time
           if (own && (own.duplicateOf || own.cancelledHere)) {
             a.eventId = own.eventId;
             a.details = { ...a.details, ...(own.duplicateOf ? { duplicateOf: own.duplicateOf, likely: true } : { cancelledHere: true }) };
