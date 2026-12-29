@@ -19,12 +19,26 @@
 .rf-btn[disabled] { opacity: .55; cursor: default; }
 .rf-root :focus-visible, .rf-dialog :focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
-.rf-tabs { display: flex; flex-wrap: wrap; gap: var(--space-4); border-bottom: 1px solid var(--border); margin-bottom: var(--space-4); }
-.rf-tabs button { font: inherit; font-weight: 600; background: none; border: 0; border-bottom: 2px solid transparent; padding: var(--space-2) 0; color: var(--ink-soft); cursor: pointer; }
-.rf-tabs button[aria-current] { color: var(--accent-deep); border-color: var(--accent); }
-.rf-seg { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
-.rf-seg button { font: inherit; font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--ink); cursor: pointer; }
-.rf-seg button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-deep); }
+
+.rf-head-actions { display: flex; gap: var(--space-2); }
+.rf-menu { position: relative; }
+.rf-menu > summary { list-style: none; display: inline-flex; align-items: center; }
+.rf-menu > summary::-webkit-details-marker { display: none; }
+.rf-menu > summary::after { content: ''; width: 6px; height: 6px; margin: -3px 0 0 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.rf-menu > div { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; display: grid; min-width: 250px; padding: var(--space-2); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
+.rf-menu .rf-btn.is-link { padding: 8px 10px; border-radius: var(--radius-sm); }
+.rf-menu .rf-btn.is-link:hover { background: var(--border-soft); text-decoration: none; }
+.rf-waiting > summary, .rf-more > summary { cursor: pointer; font-weight: 700; }
+.rf-waiting > summary { font-size: 16px; }
+.rf-waiting .rf-card { background: none; }
+.rf-more { margin-bottom: var(--space-4); }
+.rf-more > summary { font-size: 13px; color: var(--ink-soft); margin-bottom: var(--space-3); }
+.rf-find-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.rf-links { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--space-3); margin: var(--space-3) 0; padding: 0; }
+.rf-links a.rf-btn { display: inline-flex; align-items: center; text-decoration: none; margin-bottom: 4px; }
+.rf-chrome { margin: 0; }
+.rf-steps { padding-left: 20px; }
+.rf-steps li { margin-bottom: var(--space-2); }
 
 .rf-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
 .rf-filters input[type=search] { flex: 1 1 240px; }
@@ -34,7 +48,6 @@
 .rf-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; min-height: 28px; }
 
 .rf-regions, .rf-card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-4); margin-bottom: var(--space-4); }
-.rf-regions > summary { font-weight: 700; cursor: pointer; }
 .rf-region-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(220px, 1fr); gap: var(--space-5); margin-top: var(--space-3); }
 .rf-map { width: 100%; height: auto; display: block; max-height: 400px; }
 .rf-land { fill: var(--border-soft); stroke: var(--border); stroke-width: 1.5; stroke-linejoin: round; }

@@ -653,6 +653,26 @@ describe('plan managers Invoicing already holds', () => {
   });
 });
 
+describe('the Chrome button', () => {
+  const url = `${API}/chrome-button.zip`;
+  test('goes only to somebody who can add contacts', async () => {
+    expect((await request(app).get(url)).status).toBe(401);
+    expect((await (await agentFor('admin', ['referrals.view'])).get(url)).status).toBe(403);
+    expect((await (await agentFor('therapist')).get(url)).status).toBe(403);
+    const ok = await owner.get(url).buffer(true).parse((res, cb) => { const b = []; res.on('data', (d) => b.push(d)); res.on('end', () => cb(null, Buffer.concat(b))); });
+    expect([ok.status, ok.headers['content-type'], ok.body.slice(0, 2).toString()]).toEqual([200, 'application/zip', 'PK']);
+  });
+  test('what it sends is a contact the portal accepts', async () => {
+    const r = await owner.post(`${API}/profiles`).send({ kind: 'organisation', views: ['prospect'], parent_id: null, name: 'Redgum Support Coordination', role_type: 'support_coordinator',
+      business_phone: '08 9000 1111', business_email: 'hello@redgum.example.test', website: 'https://redgum.example.test/', blurb: 'Notes', next_action: null, coverage_regions: ['broome'],
+      last_verified_on: '2026-01-05', source_label: 'Website: Redgum', source_url: 'https://redgum.example.test/about', source_date: '2026-01-05',
+      ot_status: 'offered', ot_evidence: 'We have an occupational therapist.', ot_source_url: 'https://redgum.example.test/about', ot_checked_on: '2026-01-05', confirmDistinct: false });
+    expect(r.status).toBe(201);
+    expect((await owner.get(`${API}/profiles/${r.body.profile.id}`)).body.sources[0]).toMatchObject({ source_label: 'Website: Redgum', source_url: 'https://redgum.example.test/about', source_date: '2026-01-05' });
+    expect((await owner.get(`${API}/profiles?q=redgum.example.test`)).body.total).toBe(1);
+  });
+});
+
 describe('adding several at once', () => {
   const url = `${API}/candidates/accept-many`;
   const list = (rows) => owner.post(`${API}/import`).send({ kind: 'list', source_label: 'Sample list', source_date: '2026-01-05', rows });

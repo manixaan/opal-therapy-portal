@@ -15,19 +15,42 @@ Code: `backend/referral-*.js`, `frontend/current/referrals.js`, migrations
 | `referrals.view` | See and filter the list |
 | `referrals.manage` | Add, edit, archive, import, review |
 | `referrals.discover` | Run discovery |
-| Practice owner | All of these, plus the Restricted and Access screens |
+| Practice owner | All of these, plus **Splose checks** and **Who can use this page** |
 
-Only the owner has these by default. The owner grants them per person on the
-Access screen, to administrators only. A grant stops working the moment
+Only the owner has these by default. The owner grants them per person in
+**Who can use this page**, to administrators only. A grant stops working the moment
 somebody is no longer an administrator, and a role change removes it. Making
 them an administrator again does not bring it back.
+
+## One page
+
+What is waiting to be checked, links for finding new contacts, search and the
+list are on one page. **More** holds the occasional jobs: finding contacts Opal
+already has, importing a list, reading websites, and the two owner-only screens.
+
+The links open Google, Google Maps and NDIS pages in a new tab. Their words come
+from fixed lists of types and areas, so nothing about a client can be sent. The
+NDIS register searches business names only and across Australia. NDIS's own
+Provider Finder was out of service on 29 December 2026, so it is not linked.
+
+## The Chrome button
+
+`backend/referral-extension/` is a Chrome extension. **Chrome button** on the page
+downloads it, already pointed at the portal it came from (`APP_BASE_URL`) and no
+other. On a company's website it reads the page once, when pressed, and offers the
+company, phone, email, website, role, areas and OT wording to check and save.
+
+It holds no password or key. It saves through the person's own signed-in portal
+page, so permission and duplicate checks are the portal's. Areas and OT are never
+ticked for them. It refuses Splose, email and similar pages. It is installed by
+hand; a Chrome Web Store listing needs the owner's developer account.
 
 ## Starting from nothing
 
 The list starts empty. Until it holds a contact, the page shows **Find contacts**
 instead of filters. It reads, in order, Splose, the plan managers in Invoicing and
-the Waitlist, skips any the person may not open, and sends what it finds to
-Review. Nothing is added by looking. The same button is under **Import a list**.
+the Waitlist, skips any the person may not open, and lists what it
+finds to be checked. Nothing is added by looking. The same button is under **More**.
 
 To try it with made-up data: `backend/scripts/seed-referrals-demo.js`.
 
@@ -44,7 +67,7 @@ A website is known by the address it leads to, so an old address that redirects
 is the same website. Listing a new page of a rejected website raises that page.
 
 Rows from a list are "already seen" only when identical, so two people at one
-mailbox both reach Review. A website or Splose contact that has changed replaces
+mailbox both wait to be checked. A website or Splose contact that has changed replaces
 its own unread entry, and a decision made on the older version is refused.
 Attaching a source to a profile does not mark its other details as verified.
 
@@ -69,7 +92,7 @@ priority, and contacts with an OT, or unknown, stay in the list.
 ## From the waitlist
 
 **Import a list → Read the waitlist** sends the *referrers* on the portal's
-Waitlist to Review: referrer name, company and email only. It needs
+From the Waitlist: referrer name, company and email only. It needs
 `referrals.manage` and the Waitlist's own owner/admin role. Client details are
 used once, in memory, to leave out a referrer who is the client or shares their
 surname, or whose name says they are family ("Pat (mother)"). A referrer is also
@@ -136,7 +159,7 @@ address.
 | `ENABLE_REFERRAL_DISCOVERY=true` | Discovery off in staging and production | Set the flag; allow outbound web access |
 | `GOOGLE_MAPS_API_KEY` | Staff must paste websites | Key with Places API (New); `websiteUri` is a higher-priced field |
 | AI gateway | Rules only | The existing approved Bedrock configuration |
-| Splose connection | Restricted screen unavailable | The owner connects it in Settings, then an owner check of contact types and case contacts against live data |
+| Splose connection | Splose checks unavailable | The owner connects it in Settings, then an owner check of contact types and case contacts against live data |
 
 No live run of Splose, Google Places, the AI model or a public website has been
 done. Tests use fictional data.
@@ -144,7 +167,7 @@ done. Tests use fictional data.
 ## Rollout
 
 1. Staging: deploy code, run migration 130, restart, check `/ready`.
-2. Owner: open Restricted, compare a few contacts with Splose, assign localities.
+2. Owner: open **Splose checks**, compare a few contacts with Splose, assign localities.
 3. Owner: grant access to the chosen staff.
 4. Turn discovery on in staging, run one brief with a few pasted websites, and
    compare every candidate with its page before adding the Places key.

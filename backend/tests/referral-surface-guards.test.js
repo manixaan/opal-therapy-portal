@@ -54,6 +54,30 @@ test('a decision refused as out of date reloads the queue on every path', () => 
   expect(R.queueNotice(5, 5)).toBe('');
 });
 
+describe('one page', () => {
+  test('there is no tab strip, and every other screen leads back', () => {
+    expect(JS).not.toMatch(/rf-tabs|'review'/);
+    expect(JS).toContain("btn('screen', '← Back to referrals'");
+    const list = JS.slice(JS.indexOf('  function listHtml'), JS.indexOf('  function regionPanel'));
+    expect(list).toContain("return waitingHtml() + linksHtml() + '<div class=\"rf-filters\">'");
+  });
+  test('search links carry fixed words only, in the page’s own order', () => {
+    const links = R.linkSet({ key: 'support_coordinator', search: 'NDIS support coordination' }, 'Broome WA');
+    expect(links.map((l) => l.label)).toEqual(['Search Google', 'Search Google Maps', 'NDIS provider register', 'NDIS coordinator offices', 'NDIS guide']);
+    expect(links[0].url).toBe('https://www.google.com/search?q=NDIS%20support%20coordination%20Broome%20WA');
+    expect(links[2].url).toContain('title=support%20coordination&');
+    expect(links[2].url).toMatch(/field_registration_status_value=Approved$/);
+    const school = R.linkSet({ key: 'education', search: 'education support school' }, null);
+    expect(school[0].hint).toBe('education support school Western Australia');
+    expect(school[2].url).not.toContain('?');
+    for (const l of [...links, ...school]) expect(new URL(l.url).protocol).toBe('https:');
+  });
+  test('a contact is looked up by company, and a name cannot add to the address', () => {
+    expect(R.lookupLinks({ kind: 'organisation', name: 'A&B = Co' })[0].url).toContain('?title=A%26B%20%3D%20Co&field');
+    expect(R.lookupLinks({ kind: 'person', name: 'Sam Sample' }).map((l) => l.label)).toEqual(['Google']);
+  });
+});
+
 describe('a list with nobody in it', () => {
   test('offers a way to fill it instead of filters and a map', () => {
     const list = JS.slice(JS.indexOf('  function listHtml'), JS.indexOf('  function regionPanel'));
@@ -68,7 +92,7 @@ describe('a list with nobody in it', () => {
     expect(R.fillLine({ queued: 1, left: { noReferrer: 4, family: 1, sameSurname: 1 } })).toBe('1 found, 2 left out as possibly private or incomplete');
     expect(R.addedLine({ accepted: 1, left: {} })).toBe('1 contact added.');
     expect(R.addedLine({ accepted: 2, left: { possible_duplicate: 1, invalid: 1 } }))
-      .toBe('2 contacts added. 1 not added: may already be in the list, so compare them below. 1 not added: details need fixing first.');
+      .toBe('2 contacts added. 1 not added: may already be in the list, so compare them. 1 not added: details need fixing first.');
   });
 });
 

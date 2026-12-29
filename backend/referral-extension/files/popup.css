@@ -1,0 +1,28 @@
+:root { --ink: #241f1a; --soft: #665e55; --line: #e4ddd3; --bg: #faf6f0; --panel: #fff; --accent: #38796a; --accent-ink: #2a5f53; --on: #fff; --warn: #fdf1d8; --ok: #e3f1ec; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { --ink: #f3eee7; --soft: #b8afa4; --line: #46403a; --bg: #1d1b18; --panel: #292622; --accent: #2f7d6d; --accent-ink: #7cc8b7; --warn: #4a3b1c; --ok: #1f3f37; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { width: 380px; margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+header { display: flex; align-items: baseline; justify-content: space-between; padding: 12px 16px 0; }
+h1 { font-size: 17px; margin: 0; }
+#where, .hint { font-size: 12.5px; color: var(--soft); }
+main { padding: 8px 16px 16px; }
+p { margin: 8px 0; }
+label, legend { display: block; font-size: 12.5px; font-weight: 600; margin: 10px 0 3px; padding: 0; }
+fieldset { border: 0; margin: 12px 0 0; padding: 0; }
+legend { margin-top: 0; }
+fieldset .hint { margin: 2px 0 4px; }
+input:not([type=checkbox]), select, textarea { width: 100%; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; }
+textarea { resize: vertical; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.check { display: inline-flex; gap: 6px; align-items: flex-start; font-weight: 400; font-size: 13px; margin: 4px 12px 4px 0; }
+.box { border-radius: 8px; padding: 9px 11px; margin: 10px 0; background: var(--warn); }
+.box.ok { background: var(--ok); }
+.box:empty { display: none; }
+.box p:first-child { margin-top: 0; } .box p:last-child { margin-bottom: 0; }
+button { font: inherit; font-weight: 600; border-radius: 8px; padding: 8px 14px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+button.main { width: 100%; margin-top: 12px; background: var(--accent); border-color: var(--accent); color: var(--on); }
+#save { position: sticky; bottom: 10px; box-shadow: 0 0 0 10px var(--bg); }
+button.link { border: 0; background: none; padding: 2px 0; color: var(--accent-ink); text-align: left; }
+button[disabled] { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+summary { cursor: pointer; font-size: 12.5px; color: var(--soft); }

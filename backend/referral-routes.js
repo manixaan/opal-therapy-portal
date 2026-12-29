@@ -181,10 +181,10 @@ router.get('/api/referrals/meta', safe(async (req, res) => {
        FROM referral_profiles WHERE organisation_id IS NOT DISTINCT FROM $1`, [orgOf(req)]);
   res.json({
     contacts: held[0],
-    regions: model.REGIONS.map(({ key, label }) => ({ key, label })).concat({ key: model.UNMAPPED, label: 'Unknown / unmapped' }),
+    regions: model.REGIONS.map(({ key, label, search }) => ({ key, label, search })).concat({ key: model.UNMAPPED, label: 'Unknown / unmapped' }),
     views: model.VIEWS, roleTypes: model.ROLE_TYPES, statuses: model.STATUSES,
     otStatuses: model.OT_STATUSES, sourceQuality: model.SOURCE_QUALITY,
-    avenues: Object.entries(discovery.AVENUES).map(([key, a]) => ({ key, label: a.label })),
+    avenues: Object.entries(discovery.AVENUES).map(([key, a]) => ({ key, label: a.label, search: a.search })),
     limits: discovery.LIMITS,
     pendingCandidates: hasPermission(req.user, 'referrals.manage') ? rows[0].n : null,
     can: {
@@ -675,6 +675,21 @@ router.post('/api/referrals/import', manage, safe(async (req, res) => {
   }
   await audit(req, 'REFERRAL_LIST_IMPORTED', null, { kind, rows: rows.length, ...result });
   res.json(result);
+}));
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  CHROME BUTTON
+// ═════════════════════════════════════════════════════════════════════════════
+
+/**
+ * The Chrome extension, pointed at this portal and no other. It holds no key:
+ * it saves through the person's own signed-in portal page, so every rule in
+ * this file still decides.
+ */
+router.get('/api/referrals/chrome-button.zip', manage, safe(async (req, res) => {
+  const zip = await require('./referral-extension/build').buildZip();
+  res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="save-to-opal.zip"', 'Cache-Control': 'no-store' });
+  res.send(zip);
 }));
 
 // ═════════════════════════════════════════════════════════════════════════════
