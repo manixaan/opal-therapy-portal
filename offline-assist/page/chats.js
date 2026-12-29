@@ -283,7 +283,7 @@
     saveDraft();
     await reload();
     if (!r.saved) $('log').append(message({ role: 'assistant', text: r.answer }), el('div', 'This answer couldn’t be saved on this Mac. Copy it now if you need it. Your text is still in the box.', 'msg'));
-    $('memory').hidden = !(t === 'ask' && r.remembered < before);
+    $('memory').hidden = !((r.task || t) === 'ask' && r.remembered < before);
     $('memory').textContent = r.remembered ? 'For that answer the offline AI only had the last ' + (r.remembered === 1 ? 'question' : r.remembered + ' questions') + ' in mind.' : 'The offline AI didn’t have the earlier parts of this chat in mind for that answer.';
     if ($('log').lastElementChild) $('log').lastElementChild.scrollIntoView({ block: 'nearest' });
     refresh();

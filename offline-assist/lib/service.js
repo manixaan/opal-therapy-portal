@@ -20,6 +20,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Connectivity } = require('./connectivity');
 const { recent } = require('./assistant');
+const { looksLikeSessionNotes } = require('../../backend/assist/session-notes');
 const { UUID } = require('./vault');
 
 const PAGE = path.join(__dirname, '..', 'page');
@@ -325,13 +326,16 @@ class Service {
           const blocked = this.blockedBy();
           if (blocked) return json(STATUS[blocked] || 503, { reason: blocked });
           if (['ask', 'rephrase', 'case_note'].includes(body && body.task)) task = body.task;
+          // Session notes typed under Ask come back as a case note, as they do online.
+          const found = task === 'ask' && looksLikeSessionNotes(body.text);
+          if (found) task = 'case_note';
           // Nobody is left to read the answer, so stop writing it. Only this
           // request's own: a tab refused as busy must not stop the other one.
           const mine = !this.assistant.busy;
           res.on('close', () => { if (mine && !res.writableFinished) this.assistant.stop('page_closed'); });
           if (open) { this.chats.answering += 1; counted = true; }
           const result = await this.assistant.run({
-            task: body.task, text: body.text, history,
+            task: found ? task : body.task, text: body.text, history,
             date: /^\d{2}\/\d{2}\/\d{4}$/.test(body.date) ? body.date : undefined,
             onModel: () => {
               // Checked again: the set-up checks take time, and the portal may
@@ -348,12 +352,12 @@ class Service {
           this.log({ event: 'answered', task, ms: this.now() - started });
           await free();
           const remembered = task === 'ask' ? recent(history).length / 2 : undefined;
-          if (!open) return json(200, { result, remembered });
+          if (!open) return json(200, { result, remembered, task });
           const answer = task === 'case_note' ? noteText(result) : result;
           // If it can't be saved, still hand it over, and say so.
           let saved = true;
           try { this.chats.add(open, { chat, chatId: body.chatId, task, text: body.text.trim(), answer }); } catch (e) { saved = false; this.log({ event: 'turn_not_saved', reason: e.reason || e.code || e.name }); }
-          return json(200, { answer, remembered, saved });
+          return json(200, { answer, remembered, saved, task });
         } catch (e) {
           // Reason codes only. Never the text, never the reply.
           const reason = typeof e.reason === 'string' ? e.reason.split(':')[0] : 'failed';

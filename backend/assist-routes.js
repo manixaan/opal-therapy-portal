@@ -50,6 +50,7 @@ const directory = require('./assist/identity-directory');
 const caseload = require('./splose-caseload');
 const documents = require('./assist/assist-document');
 const reports = require('./assist/report-kinds');
+const { looksLikeSessionNotes } = require('./assist/session-notes');
 const { toRichText, plainTextStream } = require('./assist/plain-text');
 const { offlineAssistConfig, offlineChatsConfig } = require('./opa-offline-config');
 const { namesFor } = require('./assist/offline-chats');
@@ -420,6 +421,7 @@ async function prepare(req, res) {
   const format = report ? documents.FORMATS.document : (documents.FORMATS[body.format] || (surface === 'web' ? documents.FORMATS.auto : null));
   let system = buildSystemPrompt({ user: req.user, surface, selection, clientChat: !!clientRef });
   if (format) system += '\n\n' + documents.formatInstruction(format);
+  if (format === documents.FORMATS.auto && looksLikeSessionNotes([message, selection].filter(Boolean).join('\n'))) system += '\n\n' + documents.SESSION_NOTES_CUE;
   if (report) system += '\n\n' + reports.reportInstruction(report);
   const hiddenCount = Number.isInteger(body.hiddenCount) && body.hiddenCount >= 0 ? Math.min(body.hiddenCount, 10000) : 0;
   return { message, selection, conversation, history, surface, system, hiddenCount, clientRef, format, known, report };

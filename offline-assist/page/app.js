@@ -139,12 +139,14 @@
       const j = await r.json();
       if (!r.ok) reason = j.reason;
       else {
-        const out = t === 'case_note' ? noteText(j.result) : j.result;
+        // Notes typed under Ask come back as a case note.
+        const note = (j.task || t) === 'case_note';
+        const out = note ? noteText(j.result) : j.result;
         waiting.remove();
-        const el = show(out, false, t === 'case_note');
+        const el = show(out, false, note);
         addCopy(el, out);
-        if (t === 'case_note' && j.result.warnings.length) show('Points to check:\n' + j.result.warnings.map((w) => '- ' + w).join('\n'));
-        if (t === 'ask') {
+        if (note && j.result.warnings.length) show('Points to check:\n' + j.result.warnings.map((w) => '- ' + w).join('\n'));
+        if (t === 'ask' && !note) {
           // Say so when it has lost track, or its answer looks better informed
           // than it is.
           $('memory').hidden = !(j.remembered < turns);

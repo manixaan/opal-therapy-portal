@@ -56,7 +56,7 @@ function formatInstruction(format) {
   }
   if (format === FORMATS.auto) {
     return 'CHOOSE THE SHAPE OF YOUR REPLY\nDecide from what the staff member asks:\n'
-      + '1. They want a CASE NOTE (session note, progress note, clinical note) written, rewritten, tidied or reformatted: reply with ONLY a JSON document whose "kind" is "casenote". ' + CASE_NOTE_RULES + '\n'
+      + '1. They want a CASE NOTE (session note, progress note, clinical note) written, rewritten, tidied or reformatted, or the message pastes rough session notes (who was seen, what was done, what was said) without saying what they want: reply with ONLY a JSON document whose "kind" is "casenote". ' + CASE_NOTE_RULES + '\n'
       + '2. They want any other piece of WRITING produced or changed (rephrase, rewrite, reword, shorten, expand, tidy, proofread or draft an email, letter, report section, summary, paragraph or similar): reply with ONLY a JSON document whose "kind" is "document". ' + DOCUMENT_RULES + '\n'
       + '3. Anything else (a question, an explanation, advice, a plan, ideas, conversation): reply normally, following the FORMAT rule above. Never wrap an ordinary answer in JSON.\n'
       + 'A JSON reply overrides the FORMAT rule and must start with "{" as its very first character. '
@@ -64,6 +64,10 @@ function formatInstruction(format) {
   }
   return 'THIS REPLY IS A DOCUMENT\nThe staff member wants writing rephrased, rewritten or drafted — an email, a letter, a report section or similar. It overrides the FORMAT rule above. ' + DOCUMENT_RULES + '\n' + SHAPE;
 }
+
+/** Added when a message reads as session notes (session-notes.js). */
+const SESSION_NOTES_CUE = 'THIS MESSAGE READS LIKE SESSION NOTES\nUnless it clearly asks for something else, reply with the CASE NOTE document (shape 1), under Identify, Session details and Plan. '
+  + 'Do not ask first, and do not answer in chat.';
 
 const clean = (s, max) => String(s == null ? '' : s).replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').trim().slice(0, max);
 const canonicalHeading = (s) => {
@@ -185,6 +189,6 @@ function documentStrings(doc) {
 }
 
 module.exports = {
-  FORMATS, CASE_NOTE_HEADINGS, MAX_BLOCK_CHARS,
+  FORMATS, SESSION_NOTES_CUE, CASE_NOTE_HEADINGS, MAX_BLOCK_CHARS,
   formatInstruction, validateDocument, parseDocument, looksLikeDocument, documentToText, documentStrings,
 };
