@@ -114,6 +114,13 @@ function isWhodasAssessmentEnabled() {
   return process.env.ENABLE_WHODAS_ASSESSMENT === 'true';
 }
 
+/**
+ * Referral discovery: the server reading public web pages, and (when a Maps key
+ * and an AI model are configured) paid lookups. Same fail-safe rule as the
+ * write flags: off in staging and production until somebody turns it on.
+ */
+function isReferralDiscoveryEnabled() { return resolveFlag('ENABLE_REFERRAL_DISCOVERY'); }
+
 /** Sanitised snapshot for diagnostics/boot logs. */
 function featureFlagState() {
   return {
@@ -126,6 +133,7 @@ function featureFlagState() {
     sploseActivities: isSploseActivitiesEnabled(),
     sploseCopySend: isSploseCopySendEnabled(),
     whodasAssessment: isWhodasAssessmentEnabled(),
+    referralDiscovery: isReferralDiscoveryEnabled(),
   };
 }
 
@@ -150,6 +158,7 @@ module.exports = {
   isSploseActivitiesEnabled,
   isSploseCopySendEnabled,
   isWhodasAssessmentEnabled,
+  isReferralDiscoveryEnabled,
   featureFlagState,
   featureDisabledError,
 };

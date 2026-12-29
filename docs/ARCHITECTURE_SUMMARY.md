@@ -1,3 +1,5 @@
+> **History.** This describes an early plan, not the portal as it is. See [ARCHITECTURE_CURRENT.md](ARCHITECTURE_CURRENT.md).
+
 # Architecture Summary — One-Page Overview
 
 **Build Timeline:** 3 weeks (May 10–31, 2026)  

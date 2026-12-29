@@ -293,6 +293,34 @@ const AI_POLICIES = {
     auditCategory: 'credential_extraction',
   },
 
+  /**
+   * Reading an organisation's OWN PUBLIC WEBSITE and pointing at the sentences
+   * that say what it does, where it works and whether it offers OT.
+   *
+   * PUBLIC, and only PUBLIC. That is the control, not a relaxation: the
+   * feature is not permitted internal or clinical input, so handing it a
+   * client, waitlist or staff record is a policy denial. The module that calls
+   * it cannot import the Splose or profile modules either (referral-discovery
+   * tests). It still runs in Australia because the approved models do.
+   *
+   * ASSISTANT_RESPONSE. Nothing it returns is a fact until a person accepts
+   * the candidate, and any answer whose quote is not word-for-word on the page
+   * is discarded before anybody sees it.
+   */
+  referral_public_discovery: {
+    classification: classification.PUBLIC,
+    allowedClassifications: [classification.PUBLIC],
+    outputTypes: [outputTypes.ASSISTANT_RESPONSE],
+    defaultOutputType: outputTypes.ASSISTANT_RESPONSE,
+    allowedProviders: [registry.PROVIDER_BEDROCK, registry.PROVIDER_MOCK],
+    allowedModels: ['clinical_standard', 'mock'],
+    defaultModel: 'clinical_standard',
+    region: 'australia',
+    mayReceiveClinicalData: false,
+    auditCategory: 'referral_discovery',
+    deidentification: { exempt: 'reads an organisation\'s own published web page, whose business contact details are the point; public input only, never client, waitlist or staff data' },
+  },
+
 };
 
 /** Recognised guardrailInputScope values; absent means 'full'. */

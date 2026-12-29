@@ -380,7 +380,7 @@
       <label for="s1-role-title">Job title <span class="optional">(optional)</span></label>
       <input type="text" id="s1-role-title" placeholder="e.g. Occupational Therapist" />
     </div>
-    <div class="field">
+    <div class="field" id="s1-phone-field">
       <label for="s1-phone">Phone <span class="optional">(optional)</span></label>
       <input type="tel" id="s1-phone" placeholder="+61 4xx xxx xxx" />
     </div>
@@ -776,7 +776,10 @@ function populateStep1() {
     `<div class="role-badge ${role}">${icons[role]} ${labels[role]}</div>`;
   document.getElementById('s1-email').value        = USER.email || '';
   document.getElementById('s1-display-name').value = USER.therapistProfile?.displayName || USER.name || '';
-  document.getElementById('s1-role-title').value   = USER.therapistProfile?.roleTitle || '';
+  document.getElementById('s1-role-title').value   = USER.therapistProfile?.roleTitle || USER.roleTitle || '';
+  // Already given at registration: don't ask twice (it can be changed later in My Profile).
+  document.getElementById('s1-phone').value = USER.phone || '';
+  document.getElementById('s1-phone-field').style.display = USER.phone ? 'none' : '';
   if (role === 'owner') {
     document.getElementById('treating-toggle-wrap').style.display = 'block';
     document.getElementById('s1-is-treating').checked = !!USER.isTreatingTherapist;

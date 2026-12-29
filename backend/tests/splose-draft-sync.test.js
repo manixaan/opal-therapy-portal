@@ -143,8 +143,11 @@ describe('createPublisher — paced, ordered, one failure never stops the run', 
     return {
       updates,
       pool: {
+        async connect() { return { query: this.query, release() {} }; },
         query: async (sql, params) => {
           if (/FROM splose_sync_queue q JOIN events e/.test(sql)) return { rows: queueRows };
+          // The claim returns the row as it is now; the finish locks it again.
+          if (/SET status = 'publishing'/.test(sql) || /FOR UPDATE/.test(sql)) return { rowCount: 1, rows: queueRows.filter(r => r.id === params[0]).map(r => ({ id: r.id, action: r.action, payload: r.payload, attempts: 1 })) };
           if (/UPDATE splose_sync_queue/.test(sql)) { updates.push({ sql: sql.replace(/\s+/g, ' ').trim(), params }); return { rowCount: 1 }; }
           if (/therapist_profiles/.test(sql)) return { rows: [{ splose_practitioner_id: '88167' }] };
           if (/UPDATE events/.test(sql)) { updates.push({ sql: 'UPDATE events', params }); return { rowCount: 1 }; }
@@ -277,8 +280,11 @@ describe('createPublisher — check before write', () => {
     return {
       updates,
       pool: {
+        async connect() { return { query: this.query, release() {} }; },
         query: async (sql, params) => {
           if (/FROM splose_sync_queue q JOIN events e/.test(sql)) return { rows: queueRows };
+          // The claim returns the row as it is now; the finish locks it again.
+          if (/SET status = 'publishing'/.test(sql) || /FOR UPDATE/.test(sql)) return { rowCount: 1, rows: queueRows.filter(r => r.id === params[0]).map(r => ({ id: r.id, action: r.action, payload: r.payload, attempts: 1 })) };
           if (/UPDATE splose_sync_queue/.test(sql)) { updates.push({ sql: sql.replace(/\s+/g, ' ').trim(), params }); return { rowCount: 1 }; }
           if (/UPDATE events/.test(sql)) { updates.push({ sql: sql.replace(/\s+/g, ' ').trim(), params }); return { rowCount: 1 }; }
           return { rows: [] };

@@ -1,3 +1,5 @@
+> **History.** This describes an early plan, not the portal as it is. See [ARCHITECTURE_CURRENT.md](../../docs/ARCHITECTURE_CURRENT.md).
+
 # Therapy Scheduler Backend Architecture
 
 This document explains how the entire system works together.

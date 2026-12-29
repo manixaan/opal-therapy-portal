@@ -137,6 +137,7 @@
 <link rel="stylesheet" href="/induction.css?v=7" />
 <link rel="stylesheet" href="/workshop.css?v=9">
 <link rel="stylesheet" href="/interview.css?v=1" />
+<link rel="stylesheet" href="/referrals.css?v=1" />
 <link rel="stylesheet" href="/onboarding.css?v=9" />
 <link rel="stylesheet" href="/splose-sync.css?v=9" />
 <link rel="stylesheet" href="/onboarding-journey.css?v=44" />
@@ -211,6 +212,9 @@
      which only the Owner holds by default, so this module renders nothing
      (and can fetch nothing) for anyone the Owner has not authorised. -->
 <script src="/interview.js?v=2" defer></script>
+<!-- Referral program: business contacts, a review queue and public-source
+     discovery. Every /api/referrals route requires `referrals.view`. -->
+<script src="/referrals.js?v=2" defer></script>
 <!-- Travel: the routing engine behind every travel estimate, the DAY_SEGMENTS
      store and computeDayTravelSegments(), the calendar leg overlays and the
      travel details panel. Deferred and loaded ahead of profile.js and
@@ -233,7 +237,7 @@
 <!-- Splose draft-and-publish sync: Sync Splose button, review panel, unsynced
      tiles, tab-leave prompt, and "changed inside Splose" alerts. Wraps
      switchTab and commitMove once the shell has defined them. -->
-<script src="/splose-sync.js?v=23" defer></script>
+<script src="/splose-sync.js?v=26" defer></script>
 <script src="/session-cancel.js?v=2" defer></script>
 <!-- Settings → Calendar sync: Off / Sync manually / Automatic for Outlook both
      ways, and the three-tab Sync now review (migration 081, 19 Nov 2026). -->
@@ -255,7 +259,7 @@
      Snapshot Day V2 work list. Deferred, so it runs after the shell's
      inline scripts and keeps the same globals they expect. -->
 <script src="/reports.js?v=17" defer></script>
-<script src="/navigation.js?v=19" defer></script>
+<script src="/navigation.js?v=20" defer></script>
 <script>
 /* Opal line icons — one consistent stroke set replacing emoji throughout.
    Usage: opIcon('calendar') → inline SVG string (14px, currentColor). */
@@ -4678,6 +4682,9 @@ window.opIcon = function (name, size) {
   <button class="tab" data-tab="interviews" style="display:none;" title="Interview Preparation — prepare, complete and manage structured interviews">
     <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 2h6a1 1 0 0 1 1 1v2H8V3a1 1 0 0 1 1-1z"/><rect x="4" y="5" width="16" height="17" rx="2"/><line x1="8" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="13" y2="15"/></svg> Interview Preparation
   </button>
+  <button class="tab" data-tab="referrals" style="display:none;" title="Referral program — people and organisations who refer, or could">
+    <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.7" y1="10.6" x2="15.3" y2="6.4"/><line x1="8.7" y1="13.4" x2="15.3" y2="17.6"/></svg> Referrals
+  </button>
   <button class="tab" data-tab="settings">
     <svg class="icon tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> Settings
   </button>
@@ -4708,6 +4715,14 @@ window.opIcon = function (name, size) {
      regardless of what the navigation happens to show. -->
 <section class="view" id="view-interviews">
   <div id="iv-root" class="iv-root"></div>
+</section>
+
+<!-- ============ REFERRALS TAB ============ -->
+<!-- Rendered by /referrals.js. Permission-gated exactly like Interview
+     Preparation: hidden until referrals.view is confirmed, refused by the
+     server either way. -->
+<section class="view" id="view-referrals">
+  <div id="rf-root" class="rf-root"></div>
 </section>
 
 <!-- ============ PROFILE TAB ============ -->
@@ -22902,6 +22917,7 @@ var ROLE_NAV = {
       ['Practice Management', ['waitlist', 'contacts', 'activity', 'billing', 'ndis', 'dormant']],
       ['People', ['onboarding', 'employees', 'timesheets']],
       ['Recruitment', ['interviews']],
+      ['Growth', ['referrals']],
       ['Travel', ['travel', 'logbook']],
       ['Business', ['finance', 'invoicing', 'accounting', 'settings', 'support']],
     ] },
@@ -22919,6 +22935,7 @@ var ROLE_NAV = {
       // here only makes an admin ELIGIBLE. PERMISSION_TABS below removes it
       // again for any admin the Owner has not granted interviews.access.
       ['Recruitment', ['interviews']],
+      ['Growth', ['referrals']],
       ['Travel', ['travel', 'logbook']],
       ['Operations', ['waitlist', 'purchases', 'support']],
     ] },
@@ -22947,7 +22964,7 @@ var ACCESS_DENIED_MESSAGE = 'You do not have access to this area. Please contact
    Hiding a tab is never the security boundary — /api/interviews/* checks the
    same permission server-side on every request, so an admin who types the
    address, keeps a bookmark or calls the API directly is refused there. */
-var PERMISSION_TABS = { interviews: 'interviews.access', invoicing: 'manage_billing' };
+var PERMISSION_TABS = { interviews: 'interviews.access', invoicing: 'manage_billing', referrals: 'referrals.view' };
 
 function tabPermissionHeld(tab) {
   // Timesheets follow the owner's Contractor / Full time switch, not a role:
@@ -23143,6 +23160,7 @@ function applyNavRoleVisibility(role) {
       if (name === 'waitlist' && window.Waitlist && typeof window.Waitlist.open === 'function') window.Waitlist.open();
       if (name === 'interviews' && window.Interviews && typeof window.Interviews.open === 'function') window.Interviews.open();
       if (name === 'employees' && window.Employees && typeof window.Employees.open === 'function') window.Employees.open();
+      if (name === 'referrals' && window.Referrals && typeof window.Referrals.open === 'function') window.Referrals.open();
       // Onboarding.open() is idempotent, so calling it from both here and
       // navigation.js's applyBase is safe — and necessary: restore() calls
       // switchTab but no per-tab loader, so a deep link or a Back press would

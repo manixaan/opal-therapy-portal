@@ -69,3 +69,5 @@ process.env.WEBHOOK_BASE_URL = '';
 process.env.MICROSOFT_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID || 'integration-test-client-id';
 process.env.MICROSOFT_CLIENT_SECRET = 'integration-test-not-real';
 process.env.MICROSOFT_REDIRECT_URI = 'http://localhost:5001/auth/oauth/callback';
+
+require('../loopback-servers');

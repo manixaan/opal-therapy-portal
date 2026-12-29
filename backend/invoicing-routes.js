@@ -1006,6 +1006,8 @@ router.put('/api/invoicing/clients/:clientId', safe(async (req, res) => {
       payerAddress: chosen.address, payerReference: chosen.reference });
   }
   const { out, applied, dobChanged } = await Life.withTx(pool, async tx => {
+    // A run saving this client's first draft right now finishes first, so the new recipient reaches it.
+    await Life.holdRuns(tx, orgId(req));
     const before = await BP.getProfile(tx, orgId(req), clientId);
     const after = await saveClientProfile(tx, req, clientId, body, chosen);
     // A changed recipient or NDIS number reaches the client's open drafts in the
@@ -1172,7 +1174,22 @@ router.post('/api/invoicing/payers', safe(async (req, res) => {
 router.put('/api/invoicing/payers/:id', uuidParam('id'), safe(async (req, res) => {
   const { errors, values } = PD.validatePayer(req.body || {}, { partial: true });
   if (errors.length) return res.status(400).json({ error: errors.join('; ') });
-  const r = await Life.withTx(pool, tx => PD.updatePayer(tx, orgId(req), req.params.id, values, req.user.id));
+  const save = () => Life.withTx(pool, async tx => {
+    await Life.holdRuns(tx, orgId(req));   // as a client save: a draft being made right now gets it too
+    const out = await PD.updatePayer(tx, orgId(req), req.params.id, values, req.user.id);
+    if (out.linkedUpdated) {
+      const { rows } = await tx.query(
+        `SELECT DISTINCT p.client_id FROM billing_profiles p JOIN invoices i ON i.organisation_id = p.organisation_id AND i.client_id = p.client_id
+          WHERE p.organisation_id = $1 AND p.payer_id = $2 AND i.status IN ('DRAFT','NEEDS_ATTENTION') ORDER BY 1`, [orgId(req), req.params.id]);
+      for (const c of rows) await QF.applyProfileToDrafts(tx, { orgId: orgId(req), userId: req.user.id, clientId: c.client_id });
+    }
+    return out;
+  });
+  let r;
+  for (let attempt = 1; ; attempt++) {
+    // Crossing an undo or a finalise of one of those drafts can deadlock: undone whole, so done again.
+    try { r = await save(); break; } catch (e) { if (!e || e.code !== '40P01' || attempt >= 3) throw e; }
+  }
   if (r.error === 'NOT_FOUND') return res.status(404).json({ error: 'Payer not found' });
   if (r.error === 'DUPLICATE') return res.status(409).json({ error: 'Another payer already has this name and type' });
   res.json({ payer: r.after, linkedProfilesUpdated: r.linkedUpdated });

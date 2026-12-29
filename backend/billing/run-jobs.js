@@ -15,7 +15,9 @@
  *    day, every organisation with auto drafts on gets a run for the current
  *    week so far (Monday → today), all practitioners. It is the same
  *    idempotent run the owner presses, so by Monday the week's drafts already
- *    exist and pressing "Create drafts" only tops up what changed.
+ *    exist and pressing "Create drafts" only tops up what changed. The night is
+ *    marked done only once its run has succeeded, so a restart or a failure is
+ *    picked up by a later tick the same night (every 15 minutes until midnight).
  */
 
 const { pool: defaultPool } = require('../database');
@@ -124,8 +126,32 @@ async function recheckLockedLineItems({ pool, orgId, before, run, now }) {
 }
 
 /**
+ * Do `work` while holding this organisation's nightly lock; null when another
+ * instance holds it. The lock lives on its own connection, so Postgres frees it
+ * by itself if this process dies. Losing that connection mid-run is harmless:
+ * runs are idempotent and take turns on saveRun's own lock.
+ */
+async function withNightlyLock(pool, orgId, work) {
+  const c = await pool.connect();
+  let broken = null;
+  const onError = (e) => { broken = e; };
+  c.on('error', onError);
+  try {
+    const { rows: [l] } = await c.query(`SELECT pg_try_advisory_lock(hashtext('opal-invoicing-nightly:' || $1::text)) AS ok`, [orgId]);
+    if (!l.ok) return null;
+    try { return await work(); }
+    finally {
+      await c.query(`SELECT pg_advisory_unlock(hashtext('opal-invoicing-nightly:' || $1::text))`, [orgId]).catch((e) => { broken = broken || e; });
+    }
+  } finally {
+    c.removeListener('error', onError);
+    c.release(broken || undefined); // a broken connection is closed, never returned to the pool still locked
+  }
+}
+
+/**
  * One pass: run every organisation that is due. Exposed for tests.
- * Due = auto drafts on, past the hour locally, and not yet run today.
+ * Due = auto drafts on, past the hour locally, and not yet finished today.
  */
 async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.runInvoicing } = {}) {
   const { rows } = await pool.query(
@@ -133,35 +159,52 @@ async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
        FROM billing_settings WHERE auto_drafts_enabled = TRUE`);
   const done = [];
   for (const r of rows) {
-    const local = localParts(now, r.tz);
-    if (local.hour < AUTO_DRAFTS_HOUR || r.last_date === local.date) continue;
-    // Claim the day first so two app instances never both run it.
-    const { rowCount } = await pool.query(
-      `UPDATE billing_settings SET auto_drafts_last_date = $2::date
-        WHERE organisation_id = $1 AND (auto_drafts_last_date IS NULL OR auto_drafts_last_date < $2::date)`,
-      [r.organisation_id, local.date]);
-    if (!rowCount) continue;
-    const from = mondayOf(local.date);
-    const to = local.date;
     try {
-      const out = await run({ pool, orgId: r.organisation_id, userId: null, from, to, kind: 'NORMAL', now });
-      await pool.query(
-        `UPDATE billing_settings SET auto_drafts_last_at = NOW(), auto_drafts_last_error = NULL,
-                auto_drafts_last_period = $2 WHERE organisation_id = $1`,
-        [r.organisation_id, JSON.stringify({ from, to, runId: out && out.runId,
-          invoicesCreated: out && out.summary ? out.summary.invoicesCreated : null,
-          invoicesUpdated: out && out.summary ? out.summary.invoicesUpdated : null,
-          itemsNeedAttention: out && out.summary ? out.summary.itemsNeedAttention : null })]);
-      done.push({ orgId: r.organisation_id, from, to, ok: true });
-      await recheckLockedLineItems({ pool, orgId: r.organisation_id, before: from, run, now });
+      const local = localParts(now, r.tz); // throws on an unusable time zone: that practice only
+      if (local.hour < AUTO_DRAFTS_HOUR || r.last_date === local.date) continue;
+      const out = await withNightlyLock(pool, r.organisation_id, () => nightlyRun({ pool, orgId: r.organisation_id, date: local.date, now, run }));
+      if (out) done.push(out);
     } catch (e) {
-      await pool.query(`UPDATE billing_settings SET auto_drafts_last_error = $2 WHERE organisation_id = $1`,
-        [r.organisation_id, 'The overnight drafts could not finish; they will try again tomorrow night.']).catch(() => {});
-      console.error('invoicing nightly drafts failed:', e && e.message);
-      done.push({ orgId: r.organisation_id, from, to, ok: false });
+      console.error('invoicing nightly drafts could not start:', e && e.message);
     }
   }
   return done;
+}
+
+/** One organisation's night, under its lock. Marked done only after the run has succeeded. */
+async function nightlyRun({ pool, orgId, date, now, run }) {
+  // Another instance may have finished it since the list was read.
+  const { rows: [due] } = await pool.query(
+    `SELECT to_char(auto_drafts_last_date, 'YYYY-MM-DD') AS last_date FROM billing_settings WHERE organisation_id = $1 AND auto_drafts_enabled = TRUE
+        AND (auto_drafts_last_date IS NULL OR auto_drafts_last_date < $2::date)`, [orgId, date]);
+  if (!due) return null;
+  // Monday to today. When last Sunday was never finished (a failure, a crash, the
+  // portal down), last week too: nothing else goes back for it. One week at most.
+  const monday = mondayOf(date), dayBefore = n => new Date(Date.parse(monday + 'T00:00:00Z') - n * 86400000).toISOString().slice(0, 10);
+  const missed = !!due.last_date && due.last_date < dayBefore(1);
+  const from = missed ? dayBefore(7) : monday;
+  const to = date;
+  try {
+    const out = await run({ pool, orgId, userId: null, from, to, kind: 'NORMAL', now });
+    await pool.query(
+      `UPDATE billing_settings SET auto_drafts_last_date = $3::date, auto_drafts_last_at = NOW(), auto_drafts_last_error = NULL,
+              auto_drafts_last_period = $2 WHERE organisation_id = $1`,
+      [orgId, JSON.stringify({ from, to, runId: out && out.runId,
+        invoicesCreated: out && out.summary ? out.summary.invoicesCreated : null,
+        invoicesUpdated: out && out.summary ? out.summary.invoicesUpdated : null,
+        itemsNeedAttention: out && out.summary ? out.summary.itemsNeedAttention : null }), date]);
+  } catch (e) {
+    // Retried until midnight, then the next night, which goes back for it — unless no
+    // night has ever finished here, when a lost Sunday is left to a person.
+    const lost = !due.last_date && new Date(date + 'T00:00:00Z').getUTCDay() === 0;
+    await pool.query(`UPDATE billing_settings SET auto_drafts_last_error = $2 WHERE organisation_id = $1`,
+      [orgId, 'The overnight drafts could not finish. They will be tried again automatically'
+        + (lost ? ' until midnight. If this message is still here on Monday, run last week, Monday to Sunday, with "Complete invoicing".' : '.')]).catch(() => {});
+    console.error('invoicing nightly drafts failed:', e && e.message);
+    return { orgId, from, to, ok: false };
+  }
+  await recheckLockedLineItems({ pool, orgId, before: from, run, now });
+  return { orgId, from, to, ok: true };
 }
 
 // ── Live drafts: follow the calendar (29 Nov 2026) ─────────────────────────
@@ -174,6 +217,8 @@ async function autoDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
 const LIVE_EVERY_MS = Number(process.env.INVOICING_LIVE_EVERY_MS || 3 * 60 * 1000);
 const LIVE_LOOKBACK_DAYS = 60;          // older changes are left to the owner
 const liveMarks = new Map();            // orgId → Date of the last look
+const LIVE_TRIES = 5;                   // a pass that had to stop because things kept changing is tried again, this often in all
+const liveAgain = new Map();            // orgId → [{ userId | clientId, from, to, tries }] still to do
 const liveStatus = new Map();           // orgId → { at, ok, updated } — shown on the Invoicing tab
 
 /** When drafts last caught up by themselves, for "how do I know it is in sync". */
@@ -255,21 +300,30 @@ async function liveDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
     if ([...jobs.values()].some(j => j.orgId === orgId && j.state === 'RUNNING')) continue;
     const changes = await changedSince(pool, orgId, since, now, r.tz);
     liveMarks.set(orgId, now);
+    for (const a of liveAgain.get(orgId) || []) {
+      const c = a.userId && changes.find(x => x.userId === a.userId);
+      if (c) Object.assign(c, { from: a.from < c.from ? a.from : c.from, to: a.to > c.to ? a.to : c.to });   // new work in it: its own full number of tries
+      else changes.push(a);
+    }
+    liveAgain.delete(orgId);
+    const again = (c) => liveAgain.set(orgId, [...(liveAgain.get(orgId) || []), c]);
     let ok = true, updated = 0;
     for (const c of changes) {
       try {
-        await run({ pool, orgId, userId: null, from: c.from, to: c.to, practitionerIds: [c.userId], kind: 'NORMAL', now });
+        await run({ pool, orgId, userId: null, from: c.from, to: c.to, ...(c.clientId ? { clientIds: [c.clientId] } : { practitionerIds: [c.userId] }), kind: 'NORMAL', now });
         done.push({ orgId, ...c, ok: true }); updated++;
       } catch (e) {
         ok = false;
         console.error('invoicing live drafts failed:', e && e.message);
         done.push({ orgId, ...c, ok: false });
+        const tries = (c.tries || 0) + 1;
+        if (e && e.code === 'CHANGED_DURING_RUN' && tries < LIVE_TRIES) again({ ...c, tries });
       }
     }
     // Then anything still marked stale (timer, allocation, quick fix, client change),
     // a few per pass: a migration that marks every draft stale must not turn
     // one pass into dozens of back-to-back runs (4 Dec 2026).
-    let staleRuns = 0;
+    let staleRuns = changes.filter(c => c.clientId).length;
     for (const d of await staleDrafts(pool, orgId)) {
       if (staleRuns >= STALE_PER_PASS) break;
       if (staleTried.get(d.invoiceId) === d.version) continue;
@@ -280,6 +334,8 @@ async function liveDraftsTick({ pool = defaultPool, now = new Date(), run = Gen.
         done.push({ orgId, ...d, ok: true }); updated++;
       } catch (e) {
         ok = false;
+        // By client and period: what was saved is no longer marked stale, though it may be out of date again.
+        if (e && e.code === 'CHANGED_DURING_RUN') again({ clientId: d.clientId, from: d.from, to: d.to, tries: 1 });
         console.error('invoicing live drafts (stale) failed:', e && e.message);
         done.push({ orgId, ...d, ok: false });
       }
@@ -345,6 +401,18 @@ function livePushes(orgId, after) {
   return { seq: pushSeq, pushes: Number.isFinite(a) && a >= 0 ? list.filter(p => p.seq > a) : [] };
 }
 
+/**
+ * Take changes off the queue once billed — each only as it was when read. An
+ * edit's time stamp is when it began, not when it was saved, so "everything up
+ * to now" also crossed off an edit that was slow to save and never billed.
+ */
+async function crossOff(pool, seen) {
+  if (!seen.length) return;
+  await pool.query(
+    `DELETE FROM invoicing_dirty_events d USING unnest($1::uuid[], $2::timestamptz[]) AS s(id, seen)
+      WHERE d.event_id = s.id AND d.changed_at = s.seen`, [seen.map(x => x.id), seen.map(x => x.seen)]);
+}
+
 /** Exposed for tests. Returns [{ orgId, userId, weeks, ok, invoices, flagged }]. */
 async function dirtyTick({ pool = defaultPool, now = new Date(), run = Gen.runInvoicing, notify = null } = {}) {
   const tell = notify || notifier;
@@ -356,7 +424,7 @@ async function dirtyTick({ pool = defaultPool, now = new Date(), run = Gen.runIn
     `DELETE FROM invoicing_dirty_events d USING users u, billing_settings bs
       WHERE u.id = d.user_id AND bs.organisation_id = u.organisation_id AND bs.auto_drafts_enabled = FALSE`);
   const { rows } = await pool.query(
-    `SELECT d.event_id::text AS event_id, d.user_id::text AS user_id, d.changed_at, u.organisation_id::text AS org_id,
+    `SELECT d.event_id::text AS event_id, d.user_id::text AS user_id, d.changed_at::text AS seen, u.organisation_id::text AS org_id,
             to_char(date_trunc('week', ((d.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date, 'YYYY-MM-DD') AS wk,
             to_char(date_trunc('week', ((d.old_start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date, 'YYYY-MM-DD') AS old_wk,
             (d.start_time AT TIME ZONE 'UTC') <= $1::timestamptz OR (d.old_start_time AT TIME ZONE 'UTC') <= $1::timestamptz AS started
@@ -369,16 +437,17 @@ async function dirtyTick({ pool = defaultPool, now = new Date(), run = Gen.runIn
   // An event that has not started (and did not move from the past) bills nothing yet: nothing to re-price.
   const later = rows.filter(r => !r.started);
   if (later.length) {
-    await pool.query(`DELETE FROM invoicing_dirty_events WHERE event_id = ANY($1::uuid[]) AND changed_at <= $2`, [later.map(r => r.event_id), settled]);
+    await crossOff(pool, later.map(r => ({ id: r.event_id, seen: r.seen })));
   }
   const groups = new Map();   // `${org}|${user}` → { orgId, userId, weeks:Set, events:[] }
   for (const r of rows.filter(x => x.started)) {
     const k = `${r.org_id}|${r.user_id}`;
-    if (!groups.has(k)) groups.set(k, { orgId: r.org_id, userId: r.user_id, weeks: new Set(), events: [] });
+    if (!groups.has(k)) groups.set(k, { orgId: r.org_id, userId: r.user_id, weeks: new Set(), events: [], seen: [] });
     const g = groups.get(k);
     if (r.wk) g.weeks.add(r.wk);
     if (r.old_wk) g.weeks.add(r.old_wk);
     g.events.push(r.event_id);
+    g.seen.push({ id: r.event_id, seen: r.seen });
   }
   const done = [];
   for (const g of groups.values()) {
@@ -397,7 +466,7 @@ async function dirtyTick({ pool = defaultPool, now = new Date(), run = Gen.runIn
       }
     }
     if (ok) {
-      await pool.query(`DELETE FROM invoicing_dirty_events WHERE event_id = ANY($1::uuid[]) AND changed_at <= $2`, [g.events, settled]);
+      await crossOff(pool, g.seen);
     } else {
       await pool.query(`UPDATE invoicing_dirty_events SET attempts = attempts + 1, last_error = $2 WHERE event_id = ANY($1::uuid[])`, [g.events, String(error).slice(0, 500)]);
     }
@@ -437,7 +506,7 @@ async function repriceNow({ pool = defaultPool, orgId, eventIds, run = Gen.runIn
     `SELECT e.id::text AS event_id, e.user_id::text AS user_id,
             to_char(date_trunc('week', ((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date, 'YYYY-MM-DD') AS wk,
             to_char(date_trunc('week', ((d.old_start_time AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(bs.timezone, 'Australia/Perth')))::date, 'YYYY-MM-DD') AS old_wk,
-            d.changed_at,
+            d.changed_at::text AS seen,
             (e.start_time AT TIME ZONE 'UTC') <= $3::timestamptz OR (d.old_start_time AT TIME ZONE 'UTC') <= $3::timestamptz AS started
        FROM events e JOIN users u ON u.id = e.user_id
        LEFT JOIN billing_settings bs ON bs.organisation_id = u.organisation_id
@@ -448,11 +517,12 @@ async function repriceNow({ pool = defaultPool, orgId, eventIds, run = Gen.runIn
     // A calendar save of work that has not happened (and did not move out of the past)
     // bills nothing yet: no run for it (the worker drops its queue row the same way).
     if (onlyStarted && !r.started) continue;
-    if (!groups.has(r.user_id)) groups.set(r.user_id, { weeks: new Set(), events: [] });
+    if (!groups.has(r.user_id)) groups.set(r.user_id, { weeks: new Set(), events: [], seen: [] });
     const g = groups.get(r.user_id);
     if (r.wk) g.weeks.add(r.wk);
     if (r.old_wk) g.weeks.add(r.old_wk);
     g.events.push(r.event_id);
+    if (r.seen) g.seen.push({ id: r.event_id, seen: r.seen });
   }
   const invoiceIds = new Set();
   for (const [userId, g] of groups) {
@@ -462,7 +532,7 @@ async function repriceNow({ pool = defaultPool, orgId, eventIds, run = Gen.runIn
       for (const id of (out && out.summary && out.summary.invoiceIds) || []) invoiceIds.add(id);
     }
     // Done: the worker need not run these again (a change made since stays queued).
-    await pool.query(`DELETE FROM invoicing_dirty_events WHERE event_id = ANY($1::uuid[]) AND changed_at <= $2`, [g.events, now]);
+    await crossOff(pool, g.seen);
   }
   const { rows: invoices } = invoiceIds.size ? await pool.query(
     `SELECT id::text, invoice_number, total, status FROM invoices WHERE id = ANY($1::uuid[]) ORDER BY invoice_number`, [[...invoiceIds]]) : { rows: [] };

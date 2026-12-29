@@ -126,6 +126,11 @@ describe('email.js with EMAIL_TRANSPORT=graph', () => {
     const send = http.calls.find((c) => c.url.endsWith('/sendMail'));
     expect(send.body.message.toRecipients[0].emailAddress.address).toBe('new.ot@x.test');
     expect(send.body.message.body.content).toContain('https://portal.example.test/register?token=abc');
+    // The logo goes as an inline picture, not a file the reader sees attached.
+    expect(send.body.message.attachments).toEqual([
+      expect.objectContaining({ contentType: 'image/png', isInline: true, contentId: 'opal-therapy-logo' }),
+    ]);
+    expect(send.body.message.body.content).toContain('cid:opal-therapy-logo');
   });
 
   test('graph selected but incomplete → skipped (copy-link mode), never a throw', async () => {

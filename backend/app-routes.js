@@ -26,7 +26,7 @@
 
 const express = require('express');
 const router  = express.Router();
-const { requireAuth, requireRole } = require('./permissions');
+const { requireAuth, requireRole, REFERRAL_PERMISSIONS, REFERRAL_DELEGABLE_ROLE } = require('./permissions');
 const { pool } = require('./database');
 
 // ─────────────────────────────────────────────────────────────
@@ -1730,10 +1730,17 @@ router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), req
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot change your own role' });
   try {
     const result = await ownerGuardedUpdate(req, id,
-      `UPDATE users SET role = $1, updated_at = NOW()
+      // Referral grants belong to administrators only, so leaving that role
+      // removes them; becoming one again is a fresh decision for the Owner.
+      `UPDATE users SET role = $1, updated_at = NOW(),
+              permissions = CASE WHEN $4::boolean AND jsonb_typeof(permissions) = 'array'
+                THEN (SELECT COALESCE(jsonb_agg(p ORDER BY n), '[]'::jsonb)
+                        FROM jsonb_array_elements(permissions) WITH ORDINALITY AS t(p, n)
+                       WHERE NOT (p <@ $5::jsonb))
+                ELSE permissions END
         WHERE id = $2 AND organisation_id IS NOT DISTINCT FROM $3
         RETURNING id, email, role`,
-      [role, id, req.user.organisation_id || null]
+      [role, id, req.user.organisation_id || null, role !== REFERRAL_DELEGABLE_ROLE, JSON.stringify(REFERRAL_PERMISSIONS)]
     );
     if (result.refused) return res.status(result.refused.status).json(result.refused.body);
     const { rows } = result;

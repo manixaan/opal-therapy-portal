@@ -82,7 +82,7 @@ script and are kept for reference only.
 | Backend documentation | `backend/docs/README.md` |
 | Frontend mockup | `frontend/current/mockup_v3.html` |
 | API reference | `backend/docs/README.md` |
-| System architecture | `backend/docs/ARCHITECTURE.md` |
+| System architecture | `docs/ARCHITECTURE_CURRENT.md` |
 | Old versions | `frontend/archive/` or `docs/archive/` |
 
 ---
@@ -114,7 +114,7 @@ By the end of the setup, you'll have:
 
 - **Starting fresh?** → Read `backend/setup/SETUP_INDEX.md`
 - **Need API docs?** → Check `backend/docs/README.md`
-- **Understanding the system?** → See `backend/docs/ARCHITECTURE.md`
+- **Understanding the system?** → See `docs/ARCHITECTURE_CURRENT.md`
 - **Looking for old code?** → Browse `reference/` or `docs/archive/`
 - **Using the app?** → Open `frontend/current/mockup_v3.html`
 

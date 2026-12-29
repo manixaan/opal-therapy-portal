@@ -113,6 +113,8 @@ function buildGraphMessage(opts, { sender, replyTo, saveToSentItems = false } = 
         name: String(a.filename || 'attachment'),
         contentType: String(a.contentType || 'application/octet-stream'),
         contentBytes: buf.toString('base64'),
+        // nodemailer's `cid`: a picture the HTML shows as <img src="cid:…">.
+        ...(a.cid ? { isInline: true, contentId: String(a.cid) } : {}),
       };
     });
     if (total > MAX_INLINE_ATTACHMENT_BYTES) {

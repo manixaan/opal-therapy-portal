@@ -98,6 +98,9 @@ const ALL_TABLES = [
   'template_documents',
   // Waitlist (migration 126) — evidence before entries, both before users.
   'waitlist_evidence', 'waitlist_entries',
+  // Referral program (migration 130) — children before parents.
+  'referral_profile_sources', 'referral_candidates', 'referral_discovery_runs',
+  'referral_locality_regions', 'referral_profiles',
   'users', 'organisations',
 ];
 

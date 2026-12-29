@@ -168,6 +168,8 @@ function allowsLinked(prefs, direction, opts = {}) {
  */
 function alertDecision(prefs, alert) {
   if (!alert || !['created', 'unlinked'].includes(alert.kind) || !prefs) return 'keep';
+  // One the portal sent itself — there twice, or cancelled here — is a warning, not an import: always said.
+  if (alert.kind === 'created' && alert.details && (alert.details.duplicateOf || alert.details.cancelledHere)) return 'keep';
   const d = alert.kind === 'created' ? 'splose_to_portal' : 'portal_to_splose';
   const start = alert.details && alert.details.start;
   if (!allows(prefs, d, { manual: true, start })) return 'drop';

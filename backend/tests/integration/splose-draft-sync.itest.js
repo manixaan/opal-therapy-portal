@@ -343,10 +343,10 @@ describe('publishing', () => {
     expect(order.slice(0, 2)).toEqual(['cancel', 'cancel']);
     expect(order[2]).toBe('create');
 
-    expect(mockSplose.cancelAppointment).toHaveBeenCalledWith('6100', 57064, expect.any(String));
+    expect(mockSplose.cancelAppointment).toHaveBeenCalledWith('6100', 57064, expect.any(String), expect.objectContaining({ beforeSend: expect.any(Function) }));
     expect(mockSplose.createAppointment).toHaveBeenCalledWith(expect.objectContaining({
       patientId: 41, serviceId: 125320, locationId: 9456, practitionerId: '88167', caseId: 300,
-    }));
+    }), expect.objectContaining({ beforeSend: expect.any(Function) }));
 
     const ev = await db.pool.query(`SELECT splose_id, client_id FROM events WHERE id = $1`, [booked.dbId]);
     expect(ev.rows[0]).toEqual({ splose_id: '7001', client_id: '41' });
@@ -476,7 +476,7 @@ describe('auto-sync — the queue writes itself after a quiet period', () => {
 
     const rows = await waitForQueue(r => r.length === 1 && r[0].status === 'done');
     expect(rows).toEqual([{ status: 'done', error: null }]);
-    expect(mockSplose.createAppointment).toHaveBeenCalledWith(expect.objectContaining({ patientId: 41, serviceId: 125320 }));
+    expect(mockSplose.createAppointment).toHaveBeenCalledWith(expect.objectContaining({ patientId: 41, serviceId: 125320 }), expect.objectContaining({ beforeSend: expect.any(Function) }));
     const ev = await db.pool.query(`SELECT splose_id FROM events WHERE id = $1`, [booked.dbId]);
     expect(ev.rows[0].splose_id).toBe('7001');
     const audit = await db.pool.query(`SELECT action FROM audit_logs WHERE action = 'splose_sync_auto_started'`);

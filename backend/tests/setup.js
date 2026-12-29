@@ -26,3 +26,5 @@ process.env.EMAIL_TRANSPORT = '';
 process.env.EMAIL_SENDER = '';
 process.env.GRAPH_MAIL_ENABLED = 'false';
 process.env.M365_PROVISIONING_ENABLED = 'false';
+
+require('./loopback-servers');

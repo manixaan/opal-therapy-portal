@@ -675,6 +675,11 @@ app.use('/', require('./assessments-routes'));
 // Recruitment data: deliberately unrelated to any clinical surface.
 app.use('/', require('./interview-routes'));
 
+// Referral program — business contacts, a human review queue and public-source
+// discovery. Every route requires `referrals.view`, which only the Owner holds
+// by default; /api/referrals/restricted/* (client-derived) is owner-only by role.
+app.use('/', require('./referral-routes'));
+
 // Accounting / Xero module (owner-only; every route enforces role server-side)
 const accountingRoutes = require('./accounting-routes');
 app.post('/api/accounting/webhooks/xero', accountingRoutes.xeroWebhookHandler);
@@ -813,6 +818,10 @@ server.listen(PORT, () => {
   // purged daily (rows, then the stored bytes nothing else still references).
   // Same in-process, single-instance pattern as the expiry sweep above.
   require('./resource-recycle-bin').startRecycleBinScheduler();
+
+  // Health alerts: failed overnight drafts, Splose sends, invoice updates and
+  // bursts of failed sign-ins reach a person (HEALTH_ALERT_EMAIL). Off with HEALTH_ALERTS=off.
+  require('./health-alerts').start();
 });
 
 // ===== BACKGROUND DELTA SYNC POLLER =====
@@ -1160,6 +1169,15 @@ require('./splose-credentials').apply().then((conn) => {
       setInterval(guarded, SPLOSE_WATCH_INTERVAL_MS);
       guarded();
     }, 12000);
+    // Changes left half-sent by a restart go back to the review list (database only).
+    const recover = () => require('./splose-draft-sync').recoverInterrupted(db)
+      .then((r) => {
+        if (r.recovered) console.warn(`⚠️  Splose: ${r.recovered} interrupted change(s) returned to the review list`);
+        if (r.waiting) console.warn(`⚠️  Splose: ${r.waiting} change(s) still held by a send that has not finished after 10 minutes. If this repeats, restart the app`);
+      })
+      .catch((e) => console.error('Splose interrupted-change check failed:', e.message));
+    setTimeout(recover, 15000);
+    setInterval(recover, 5 * 60 * 1000);
   } else {
     console.log('ℹ️  Splose change watcher off (ENABLE_SPLOSE_DRAFT_SYNC=false or Splose not connected)');
   }

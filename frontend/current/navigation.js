@@ -88,6 +88,7 @@
     // Employees. The same shape as 'interviews': '#employees' is the
     // register, '#employees/record/<userId>' is one person's profile.
     'employees',
+    'referrals',
     'fca', 'letter',
     // The assessment surface. Like the two wizards it is a full-screen view
     // rather than a tab, but it carries a RECORD ID rather than a step number:

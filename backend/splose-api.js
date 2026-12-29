@@ -348,7 +348,8 @@ function normaliseAppointment(a) {
   };
 }
 
-async function createAppointment(data) {
+/** `beforeSend` (all three writes): runs at the last moment before the request leaves; throwing stops it. */
+async function createAppointment(data, { beforeSend } = {}) {
   const flags = require('./feature-flags');
   if (!flags.isSploseWriteEnabled()) {
     throw flags.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose write-back');
@@ -365,6 +366,7 @@ async function createAppointment(data) {
     note: data.note || '',
   };
   try {
+    if (beforeSend) beforeSend();
     const response = await c.post('/appointments', payload);
     invalidateCache('/appointments'); // force fresh fetch after write
     return normaliseAppointment(response.data);
@@ -374,7 +376,7 @@ async function createAppointment(data) {
   }
 }
 
-async function updateAppointment(id, data) {
+async function updateAppointment(id, data, { beforeSend } = {}) {
   const flags = require('./feature-flags');
   if (!flags.isSploseWriteEnabled()) {
     throw flags.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose write-back');
@@ -385,6 +387,7 @@ async function updateAppointment(id, data) {
   if (data.end)               payload.end       = data.end;
   if (data.note !== undefined) payload.note     = data.note;
   if (data.serviceId)         payload.serviceId = data.serviceId;
+  if (beforeSend) beforeSend();
   const response = await c.put(`/appointments/${id}`, payload);
   invalidateCache('/appointments'); // the cached list now describes the past
   return normaliseAppointment(response.data);
@@ -396,7 +399,7 @@ async function updateAppointment(id, data) {
  * getCancellationReasons); the reason drives short-notice charging on the
  * Splose side, so callers must not invent one.
  */
-async function cancelAppointment(id, reasonId, note) {
+async function cancelAppointment(id, reasonId, note, { beforeSend } = {}) {
   const flags = require('./feature-flags');
   if (!flags.isSploseWriteEnabled()) {
     throw flags.featureDisabledError('ENABLE_SPLOSE_WRITE', 'Splose appointment cancellation');
@@ -407,6 +410,7 @@ async function cancelAppointment(id, reasonId, note) {
     throw err;
   }
   const c = client();
+  if (beforeSend) beforeSend();
   const response = await c.post(`/appointments/${id}/cancellation`, {
     reasonId: Number(reasonId),
     note: note || '',
@@ -573,7 +577,7 @@ function toPatient(p) {
 
 async function getPatients() {
   const items = await fetchAllPages('/patients');
-  return items
+  const patients = items
     .filter(p => !p.archived && !p.deletedAt)
     .map(p => {
       const addr = extractPatientAddress(p);
@@ -608,6 +612,12 @@ async function getPatients() {
         },
       };
     });
+  // filter/map drop fetchAllPages' completeness flag; carry it across so a
+  // caller can tell a truncated list from a whole one.
+  Object.defineProperty(patients, '_fetchComplete', {
+    value: items._fetchComplete !== false, enumerable: false,
+  });
+  return patients;
 }
 
 /**

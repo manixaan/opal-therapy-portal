@@ -270,11 +270,14 @@ async function updatePayer(q, orgId, id, values, userId) {
     if (e.code === '23505') return { error: 'DUPLICATE' };
     throw e;
   }
-  const { rowCount } = await q.query(
-    `UPDATE billing_profiles SET payer_type = $3, payer_name = $4, payer_email = $5, payer_address = $6, payer_reference = $7, updated_at = NOW()
-      WHERE organisation_id = $1 AND payer_id = $2`,
-    [orgId, id, after.payer_type, after.name, after.email, after.address, after.reference]);
   const changed = Object.keys(values).filter(k => String(before[cols[k]] ?? '') !== String(after[cols[k]] ?? ''));
+  // Only what was really changed reaches the clients: one may have its own email for this payer.
+  const own = { name: 'payer_name', payerType: 'payer_type', email: 'payer_email', address: 'payer_address', reference: 'payer_reference' };
+  const copy = changed.filter(k => own[k]);
+  const { rowCount } = copy.length ? await q.query(
+    `UPDATE billing_profiles SET ${copy.map((k, i) => `${own[k]} = $${i + 3}`).join(', ')}, updated_at = NOW()
+      WHERE organisation_id = $1 AND payer_id = $2`,
+    [orgId, id, ...copy.map(k => after[cols[k]])]) : { rowCount: 0 };
   if (changed.length) {
     await recordAudit(q, { orgId, actorUserId: userId, action: 'payer.updated', entityType: 'payer', entityId: id,
       after: { fields: changed, linkedProfilesUpdated: rowCount } });
