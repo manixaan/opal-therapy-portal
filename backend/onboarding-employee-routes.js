@@ -227,6 +227,17 @@ router.post('/api/onboarding-invite/accept', inviteRateLimit, safe(async (req, r
       throw err;
     }
 
+    // An old invitation is not a way past two-step sign-in. (SELECT *: the
+    // column may not exist for a moment while a release is going out.)
+    const { rows: [account] } = await q.query('SELECT * FROM users WHERE id = $1', [userId]);
+    if (account && account.two_factor_enabled === true) {
+      const err = new Error('invite_spent');
+      err.code = 'INVITE_SPENT';
+      throw err;
+    }
+    // A new password ends whatever was signed in with the old one.
+    await q.query(`DELETE FROM sessions WHERE sess->>'userId' = $1`, [userId]);
+
     await q.query(
       `UPDATE users
           SET password_hash = $2, name = COALESCE($3, name),

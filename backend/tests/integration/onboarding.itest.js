@@ -613,6 +613,22 @@ describe('the complete workflow', () => {
     expect(employee.body.onboardingHistory).toHaveLength(1);
   }, 90000);
 
+  test('an unused invitation cannot get past two-step sign-in, and accepting one ends older sign-ins', async () => {
+    const { agent: owner } = await agentFor({ role: 'owner' });
+    const { assignmentId, token } = await releaseOtCasual(owner);
+    const { rows: [{ user_id: id }] } = await db.pool.query('SELECT user_id FROM onboarding_assignments WHERE id = $1', [assignmentId]);
+    const before = (await db.pool.query('SELECT password_hash FROM users WHERE id = $1', [id])).rows[0].password_hash;
+    const accept = () => request(app).post('/api/onboarding-invite/accept').send({ token, password: 'NewStarter1!', name: 'X' });
+    await db.pool.query('UPDATE users SET two_factor_enabled = TRUE WHERE id = $1', [id]);
+    const no = await accept();
+    expect(no.status).toBe(409); expect(no.headers['set-cookie']).toBeUndefined();
+    expect((await db.pool.query('SELECT password_hash FROM users WHERE id = $1', [id])).rows[0].password_hash).toBe(before);
+    await db.pool.query('UPDATE users SET two_factor_enabled = FALSE WHERE id = $1', [id]);
+    await db.pool.query(`INSERT INTO sessions (sid, sess, expire) VALUES ('older', jsonb_build_object('userId', $1::text), NOW() + INTERVAL '1 hour')`, [id]);
+    expect((await accept()).status).toBe(200);
+    expect((await db.pool.query(`SELECT 1 FROM sessions WHERE sid = 'older'`)).rowCount).toBe(0);
+  });
+
   test('correction reopens only the affected requirement', async () => {
     const { agent: owner } = await agentFor({ role: 'owner' });
     const { assignmentId, token } = await releaseOtCasual(owner);
