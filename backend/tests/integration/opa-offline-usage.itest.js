@@ -10,7 +10,7 @@ const express = require('express');
 const session = require('express-session');
 const request = require('supertest');
 const bcrypt = require('bcryptjs');
-const { db, truncateAll, seedUser, closePool } = require('./helpers');
+const { db, truncateAll, seedUser, closePool, listen, closeServers } = require('./helpers');
 
 const PASSWORD = 'OpaPass1';
 const URL = '/api/opa/offline-usage';
@@ -36,7 +36,11 @@ beforeEach(async () => {
   app.use('/', require('../../auth'));
   app.use('/', require('../../opa-routes'));
   app.use('/', require('../../opa-offline-routes'));
+  // One server for the whole test: given the bare app, supertest closes its own
+  // after each answer and can reset the simultaneous sends still under way.
+  app = await listen(app);
 });
+afterEach(closeServers);
 afterAll(closePool);
 
 describe('who may do what', () => {
