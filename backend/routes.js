@@ -386,6 +386,7 @@ router.get('/auth/oauth/callback', async (req, res) => {
           [microsoftUser.id, user.id]
         );
       }
+      if (user.two_factor_enabled === true) throw new Error('Two-step sign-in is on for this account: sign in with the password');
       // Bootstrap flow IS the login (development only) — establish the session.
       req.session.userId = user.id;
       req.session.userEmail = user.email;

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Two-step sign-in — Opal Therapy</title>
+  <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />
+  <link rel="icon" href="/favicon.ico?v=2" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <link rel="manifest" href="/site.webmanifest" />
+  <meta name="theme-color" content="#0f7c6c" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --brand:      #0f7c6c;
+      --brand-dark: #0a5d51;
+      --ink:        #241f1a;
+      --ink-soft:   #5d564e;
+      --surface:    #ffffff;
+      --bg:         #faf6f0;
+      --border:     #e9e3d9;
+      --danger:     #c2412e;
+      --success:    #2f7d4f;
+      --radius:     12px;
+      --shadow:     0 4px 24px rgba(0,0,0,0.08);
+    }
+
+    body {
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      color: var(--ink);
+    }
+
+    .card {
+      background: var(--surface);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 48px 40px;
+      width: 100%;
+      max-width: 480px;
+    }
+
+    .logo { text-align: center; margin-bottom: 32px; }
+    .logo-mark {
+      width: 48px; height: 48px;
+      background: var(--brand);
+      border-radius: 14px;
+      display: inline-flex; align-items: center; justify-content: center;
+      margin-bottom: 12px;
+    }
+    .logo-mark svg { width: 26px; height: 26px; fill: white; }
+    .logo h1 { font-size: 20px; font-weight: 700; }
+    .logo p  { font-size: 13px; color: var(--ink-soft); margin-top: 4px; }
+
+    h2 { font-size: 18px; font-weight: 700; margin-bottom: 6px; }
+    .sub { font-size: 13.5px; color: var(--ink-soft); line-height: 1.6; margin-bottom: 24px; }
+
+    .field { margin-bottom: 16px; }
+    label {
+      display: block; font-size: 13px; font-weight: 500;
+      color: var(--ink-soft); margin-bottom: 6px;
+    }
+    input[type="password"], input[type="text"] {
+      width: 100%; padding: 11px 14px;
+      border: 1.5px solid var(--border); border-radius: 8px;
+      font-size: 15px; font-family: inherit; color: var(--ink);
+      background: #fff; transition: border-color 0.15s; outline: none;
+    }
+    input:focus { border-color: var(--brand); }
+
+    .pw-rules { font-size: 11.5px; color: var(--ink-soft); margin-top: 6px; line-height: 1.6; }
+    .pw-rules span {
+      display: inline-block; padding: 1px 6px; border-radius: 3px; margin: 1px 2px;
+      background: #f1f1f5; transition: background 0.15s, color 0.15s;
+    }
+    .pw-rules span.met { background: #e5f2e8; color: var(--success); }
+
+    .btn-primary {
+      width: 100%; padding: 13px;
+      background: var(--brand); color: #fff; border: none; border-radius: 8px;
+      font-size: 15px; font-weight: 600; font-family: inherit; cursor: pointer;
+      margin-top: 6px; transition: background 0.15s;
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+    }
+    .btn-primary:hover    { background: var(--brand-dark); }
+    .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+
+    .spinner {
+      width: 16px; height: 16px;
+      border: 2px solid rgba(255,255,255,0.4); border-top-color: #fff;
+      border-radius: 50%; animation: spin 0.6s linear infinite; display: none;
+    }
+    .btn-primary.loading .spinner   { display: block; }
+    .btn-primary.loading .btn-label { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+    .msg-box {
+      border-radius: 8px; padding: 10px 14px; font-size: 13px;
+      margin-bottom: 16px; display: none;
+    }
+    .msg-box.visible { display: block; }
+    .msg-box.error   { background: #fdf1ee; border: 1px solid #eeb3a4; color: var(--danger); }
+    .msg-box.success { background: #e5f2e8; border: 1px solid #bfdfc9; color: #22593a; }
+
+    .note {
+      background: #f4f9f7; border: 1px solid #d3e8e1; border-radius: 8px;
+      padding: 12px 14px; font-size: 13px; line-height: 1.6;
+      color: var(--ink-soft); margin-bottom: 22px;
+    }
+
+    .footer-note { text-align: center; font-size: 12px; color: var(--ink-soft); margin-top: 24px; }
+    .footer-note a { color: var(--brand); text-decoration: none; font-weight: 500; }
+    .footer-note a:hover { text-decoration: underline; }
+  
+    #code { letter-spacing: 3px; font-size: 18px; }
+    .qr { width: 210px; margin: 0 auto 14px; display: block; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .qr svg { display: block; width: 100%; height: auto; }
+    ol { margin: 0 0 18px 20px; font-size: 13.5px; line-height: 1.7; color: var(--ink-soft); }
+    .key { font-family: ui-monospace, Menlo, monospace; font-size: 13px; word-break: break-all; background: #f6f3ee; border-radius: 6px; padding: 8px 10px; margin-bottom: 18px; }
+    .codes { columns: 2; list-style: none; margin: 0 0 16px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; line-height: 2; background: #f6f3ee; border-radius: 8px; padding: 12px 14px; }
+    .btn-quiet { width: 100%; padding: 11px; margin-top: 10px; border: 1.5px solid var(--border); border-radius: 8px; background: #fff; color: var(--ink); font: 600 14px inherit; font-family: inherit; cursor: pointer; }
+    .btn-small { padding: 5px 10px; border: 1.5px solid var(--border); border-radius: 6px; background: #fff; color: var(--ink); font: 500 12px inherit; font-family: inherit; cursor: pointer; }
+    button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+    .person { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--border); font-size: 13.5px; }
+    .person small { color: var(--ink-soft); }
+    #people { margin-top: 28px; }
+    @media (max-width: 480px) { .card { padding: 32px 22px; } .codes { columns: 1; } }
+    @media print { body > *:not(.card), .btn-primary, .btn-quiet, #people, .footer-note { display: none !important; } }
+  </style>
+</head>
+<body>
+<main class="card">
+  <div class="logo"><h1>Two-step sign-in</h1><p>Opal Therapy</p></div>
+  <div class="msg-box error" id="error" role="alert"></div>
+  <div class="msg-box success" id="done" role="status"></div>
+  <div id="view" aria-live="polite"></div>
+  <section id="people" hidden><h2>People in the practice</h2><p class="sub">If someone loses their phone and their recovery codes, reset them here. They sign in with their password and set it up again. Check it’s really them first.</p><div id="people-list"></div></section>
+  <p class="footer-note"><a href="/">Back to the portal</a></p>
+</main>
+<script src="/two-factor.js?v=1"></script>
+</body>
+</html>

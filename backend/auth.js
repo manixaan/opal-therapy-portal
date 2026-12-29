@@ -23,6 +23,7 @@ const db      = require('./database');
 const emailSvc = require('./email');
 const { getPermissions } = require('./permissions');
 const accounts = require('./onboarding-accounts');
+const twoFactor = require('./two-factor');
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Helpers
@@ -178,6 +179,11 @@ router.post('/api/auth/login', loginRateLimit, async (req, res) => {
       });
     }
 
+    // Two-step sign-in: asked only once the password is right and the account
+    // may sign in. Nothing is signed in until it passes.
+    const refused = await twoFactor.secondStep(req, user);
+    if (refused) return res.status(refused.status).json(refused.body);
+
     // Regenerate session to prevent session fixation
     req.session.regenerate(async (err) => {
       if (err) {
@@ -186,6 +192,7 @@ router.post('/api/auth/login', loginRateLimit, async (req, res) => {
       }
 
       req.session.userId = user.id;
+      await twoFactor.rememberDevice(req, res, user);
 
       // Last login and the audit row are independent writes: run them
       // together (both still awaited, both best-effort as before).
@@ -274,6 +281,7 @@ router.post('/api/auth/sign-out-all', async (req, res) => {
     console.error('sign-out-all DB error:', err.message);
     // Even if the bulk delete fails, fall through and destroy the current session
   }
+  await twoFactor.forgetDevices(userId);
 
   // Audit log (best-effort)
   try {
@@ -638,6 +646,7 @@ router.post('/api/auth/reset-password', async (req, res) => {
       `DELETE FROM sessions WHERE sess->>'userId' = $1`,
       [user.id]
     ).catch(() => {});
+    await twoFactor.forgetDevices(user.id);
 
     await db.logAuditEvent({
       actorUserId: user.id, action: 'password_reset_completed',

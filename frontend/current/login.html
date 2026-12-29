@@ -241,6 +241,9 @@
     .btn-primary.loading .spinner { display: block; }
     .btn-primary.loading .btn-label { display: none; }
     @keyframes spin { to { transform: rotate(360deg); } }
+      #code-help { display: block; margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--ink-soft, #5d564e); }
+    .remember { display: flex; gap: 8px; align-items: center; margin: 0 0 16px; font-size: 13px; }
+    .remember input { width: auto; }
   </style>
 </head>
 <body>
@@ -281,6 +284,15 @@
       <a href="/forgot-password" class="forgot-link">Forgot password?</a>
     </div>
 
+    <div id="code-step" hidden>
+      <div class="field">
+        <label for="code">Code from your authenticator app</label>
+        <input type="text" id="code" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="30" aria-describedby="code-help" />
+        <small id="code-help">6 digits. Lost your phone? Type one of your recovery codes, or ask the practice owner to reset it.</small>
+      </div>
+      <label class="remember"><input type="checkbox" id="remember" /> Don’t ask again on this device for 30 days</label>
+    </div>
+
     <button type="submit" class="btn-primary" id="login-btn">
       <span class="btn-label">Sign in</span>
       <span class="spinner"></span>
@@ -290,6 +302,9 @@
   <p class="footer-note">
     Your role and permissions are managed by the practice owner.<br>
     Contact your administrator if you cannot log in.
+  </p>
+  <p class="footer-note" style="margin-top: 12px;">
+    <a href="/two-factor" style="color: var(--brand); text-decoration: none; font-weight: 500;">Set up two-step sign-in</a>
   </p>
   <p class="footer-note" style="margin-top: 12px;">
     Don't have an account? <a href="/register" style="color: var(--brand); text-decoration: none; font-weight: 500;">Create account</a>
@@ -402,7 +417,9 @@
         method:      'POST',
         headers:     { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body:        JSON.stringify({ email, password }),
+        body:        JSON.stringify(codeWanted
+          ? { email, password, code: document.getElementById('code').value.trim(), remember: document.getElementById('remember').checked }
+          : { email, password }),
       });
 
       const json = await r.json().catch(() => ({}));
@@ -424,6 +441,12 @@
 
       // Handle specific account-status error codes
       const code = json.code;
+      if (code === 'two_factor_required' || code === 'two_factor_wrong') {
+        // The password was right: keep it, and ask for the code.
+        if (codeWanted) showError(code === 'two_factor_wrong' ? json.error : 'Please enter your code.', true);
+        askForCode(true);
+        return;
+      }
       if (code === 'pending_verification') {
         // Store email for resend flow, then redirect
         sessionStorage.setItem('pending_verification_email', email);
@@ -456,11 +479,22 @@
     }
   });
 
-  function showError(msg) {
+  // ── The second step ────────────────────────────────────────────────────────
+  let codeWanted = false;
+  function askForCode(yes) {
+    codeWanted = yes;
+    document.getElementById('code-step').hidden = !yes;
+    document.getElementById('code').value = '';
+    if (yes) document.getElementById('code').focus();
+  }
+  // A different person, or a retyped password: start again.
+  ['email', 'password'].forEach((id) => document.getElementById(id).addEventListener('input', () => askForCode(false)));
+
+  function showError(msg, keepPassword) {
     const box = document.getElementById('error-box');
     box.textContent = msg;
     box.classList.add('visible');
-    document.getElementById('password').value = '';
+    if (!keepPassword) { document.getElementById('password').value = ''; askForCode(false); }
   }
 
   function showInfo(msg) {

@@ -505,6 +505,16 @@ async function requireAuth(req, res, next) {
       });
     }
 
+    // ── two-step sign-in the practice requires but this person has not set up ──
+    if (require('./two-factor').mustSetUp(req.user)
+      && !matchesPathAllowlist(req.originalUrl, [...PASSWORD_CHANGE_PATHS, '/api/auth/two-factor'])) {
+      return res.status(403).json({
+        error: 'Two-step sign-in required',
+        code: 'two_factor_setup_required',
+        message: 'Please set up two-step sign-in before continuing.',
+      });
+    }
+
     // ── pre_employee enforcement (server-side, single choke point) ─────────
     // A new starter part-way through onboarding must not reach ANY part of the
     // practice: no participants, no colleagues, no contacts, no clinical

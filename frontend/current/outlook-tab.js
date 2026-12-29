@@ -14,6 +14,7 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var hostReady = false;
+  var typed = null; // the two-step code, for the next try only
 
   // A sign-in that keeps bouncing back here (cookie refused by the browser,
   // account not ready) must stop, not loop.
@@ -67,6 +68,7 @@
   function signIn() {
     $('spin').hidden = false;
     $('actions').hidden = true;
+    $('code-form').hidden = true;
     $('title').textContent = 'Signing you in to Opal…';
     $('detail').textContent = 'Using your Microsoft 365 account.';
     if (attempts() > 3) return Promise.resolve(fail('loop'));
@@ -87,12 +89,12 @@
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: token }),
+          body: JSON.stringify(Object.assign({ token: token }, typed)),
         });
       })
       .then(function (r) {
         if (r.ok) return null;
-        return r.json().catch(function () { return {}; }).then(function (b) { throw new Error(b.code || 'signin_failed'); });
+        return r.json().catch(function () { return {}; }).then(function (b) { throw Object.assign(new Error(b.code || 'signin_failed'), { text: b.error }); });
       })
       // The session only helps if the browser kept the cookie.
       .then(function () { return fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' }); })
@@ -100,8 +102,27 @@
         if (!r.ok) throw new Error('cookie_blocked');
         window.location.replace('/');
       })
-      .catch(function (err) { fail(err && err.message); });
+      .catch(function (err) {
+        var code = err && err.message;
+        if (/^two_factor_/.test(code || '')) return askForCode(code, err.text);
+        fail(code);
+      });
   }
+
+  /** Two-step sign-in is on for this person: the Microsoft sign-in was fine, now the code. */
+  function askForCode(code, text) {
+    typed = null;
+    show('Enter your code', code === 'two_factor_required' ? 'Opal asks for a code from your authenticator app.' : text);
+    $('code-form').hidden = false;
+    $('code').value = '';
+    $('code').focus();
+  }
+  $('code-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    typed = { code: $('code').value.trim(), remember: $('remember').checked };
+    try { sessionStorage.removeItem(LOOP_KEY); } catch (_) {}
+    signIn();
+  });
 
   $('retry').addEventListener('click', function () {
     try { sessionStorage.removeItem(LOOP_KEY); } catch (_) {}
