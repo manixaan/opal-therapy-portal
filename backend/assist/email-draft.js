@@ -16,6 +16,8 @@
  * checked as plain addresses.
  */
 
+const layout = require('../../frontend/current/assist-format.js');
+
 const MAX_RECIPIENTS = 10;
 const MAX_SUBJECT = 250;
 const MAX_BLOCKS = 120;
@@ -38,21 +40,27 @@ function readRecipients(raw) {
 /** The draft's body, from plain-text blocks: escaped, Arial 11pt, like Copy. */
 function renderBody(blocks) {
   if (!Array.isArray(blocks) || !blocks.length || blocks.length > MAX_BLOCKS) return { ok: false, reason: 'The document is empty or too long for an email.' };
-  let total = 0; let html = ''; let list = false;
+  let total = 0; const kept = [];
   for (const b of blocks) {
-    if (!b || !['h', 'p', 'li'].includes(b.t)) return { ok: false, reason: 'The document could not be read.' };
+    if (!b || !['h', 'p', 'li', 'table'].includes(b.t)) return { ok: false, reason: 'The document could not be read.' };
+    if (b.t === 'table') {
+      if (!Array.isArray(b.rows) || b.rows.length > 40 || !b.rows.every((r) => Array.isArray(r) && r.length <= layout.MAX_COLS)) return { ok: false, reason: 'The document could not be read.' };
+      const rows = b.rows.map((r) => r.map((c) => String(c == null ? '' : c).trim()));
+      total += rows.flat().join('').length;
+      if (total > MAX_TEXT) return { ok: false, reason: 'The document is too long for an email.' };
+      if (rows.flat().some(Boolean)) kept.push(layout.tidyTable({ t: 'table', rows }));
+      continue;
+    }
     const text = String(b.text || '').trim(); const lead = b.t === 'li' && b.lead ? String(b.lead).trim() : '';
     total += text.length + lead.length;
     if (total > MAX_TEXT) return { ok: false, reason: 'The document is too long for an email.' };
     if (!text && !lead) continue;
-    const inline = esc(text).replace(/\n/g, '<br>');
-    if (b.t === 'li' && !list) { html += '<ul>'; list = true; }
-    if (b.t !== 'li' && list) { html += '</ul>'; list = false; }
-    if (b.t === 'h') html += `<p><strong>${inline}</strong></p>`;
-    else if (b.t === 'li') html += `<li>${lead ? `<strong>${esc(lead)}:</strong> ` : ''}${inline}</li>`;
-    else html += `<p>${inline}</p>`;
+    // A heading is a bold line: mail programs make real headings very large.
+    if (b.t === 'h') kept.push({ t: 'p', text: `**${layout.strip(text).replace(/\n/g, ' ')}**` });
+    else if (b.t === 'li') kept.push({ t: 'li', text, ...(lead ? { lead } : {}), level: [1, 2].includes(b.level) ? b.level : 0, num: b.num === true });
+    else kept.push({ t: 'p', text });
   }
-  if (list) html += '</ul>';
+  const html = layout.toHtml(kept, { styled: true, run: (t) => esc(t).replace(/\n/g, '<br>') });
   if (!html) return { ok: false, reason: 'The document is empty.' };
   return { ok: true, html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:11pt;">${html}</div>`, chars: total };
 }

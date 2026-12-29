@@ -30,7 +30,7 @@ const { parseArgs } = require('util');
 const ROOT = path.join(__dirname, '..');
 const LABEL = 'au.opaltherapy.opa-offline';
 // Used while running, or by this file, but never loaded with require().
-const EXTRA = ['offline-assist/install.js', 'frontend/current/icons/assist-512.png', 'offline-assist/page', 'offline-assist/lib/probe-child.js', 'offline-assist/lib/portal-child.js',
+const EXTRA = ['offline-assist/install.js', 'frontend/current/icons/assist-512.png', 'frontend/current/assist-format.js', 'offline-assist/page', 'offline-assist/lib/probe-child.js', 'offline-assist/lib/portal-child.js',
   'local-ai-bench/mac-check.js', 'local-ai-bench/models.json', 'backend/node_modules/pdf-lib'];
 const APP_NAME = 'Opal Assist Anywhere';
 const DEFAULT_MODEL = 'gemma4:e4b-it-qat';

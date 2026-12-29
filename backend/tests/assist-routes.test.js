@@ -381,13 +381,16 @@ describe('auto mode — the model decides the shape of each reply on the web pag
 
   test('a question streams as chat, as before; the model was told how to choose', async () => {
     let seen = null;
-    provider._setProviderForTests(async (args) => { seen = args; args.onText('Reasonable and '); args.onText('necessary means **fair**.'); return { text: 'Reasonable and necessary means **fair**.' }; });
+    provider._setProviderForTests(async (args) => { seen = args; args.onText('Reasonable and '); args.onText('necessary means **fair**, `not` more.'); return { text: 'Reasonable and necessary means **fair**, `not` more.' }; });
     const agent = await login(buildApp(), user());
     const r = await agent.post('/api/assist/chat/stream').send({ message: 'What does reasonable and necessary mean?' });
     expect(r.text).toMatch(/event: delta/);
     expect(r.text).toMatch(/event: done/);
     expect(r.text).not.toMatch(/event: (shape|document)/);
-    expect(r.text).not.toContain('**');
+    // The web page lays bold out (assist-format.js); marks it does not know are still removed.
+    expect(r.text).toContain('means **fair**, not more.');
+    expect(r.text).not.toContain('`');
+    expect(seen.system).toContain('The page lays out a small set of marks');
     expect(seen.system).toContain('CHOOSE THE SHAPE OF YOUR REPLY');
     expect(seen.raw).toBe(true);
   });
@@ -421,9 +424,11 @@ describe('auto mode — the model decides the shape of each reply on the web pag
 
   test('Office panes keep plain answers: no shape instruction outside the web page', async () => {
     let seen = null;
-    provider._setProviderForTests(async (args) => { seen = args; return { text: 'Plain.' }; });
+    provider._setProviderForTests(async (args) => { seen = args; return { text: '**Plain.**' }; });
     const agent = await login(buildApp(), user());
-    await agent.post('/api/assist/chat').send({ message: 'Rephrase this', surface: 'word' });
+    const r = await agent.post('/api/assist/chat').send({ message: 'Rephrase this', surface: 'word' });
+    expect(r.body.answer).toBe('Plain.');
+    expect(seen.system).toContain('Write plain text only');
     expect(seen.system).not.toContain('CHOOSE THE SHAPE OF YOUR REPLY');
     expect(seen.raw).toBe(false);
   });

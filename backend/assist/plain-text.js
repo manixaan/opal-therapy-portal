@@ -32,18 +32,34 @@ function toPlainText(input) {
 }
 
 /**
+ * The web page lays formatting out (frontend/current/assist-format.js), so its
+ * chat answers keep the marks that file knows — headings, bold, italic, lists,
+ * tables — and lose only what it does not: code marks, quote marks and links.
+ */
+function toRichText(input) {
+  let t = String(input || '');
+  t = t.replace(/^[ \t]*```[a-zA-Z0-9_-]*[ \t]*$/gm, '');
+  t = t.replace(/`([^`\n]*)`/g, '$1').replace(/`/g, '');
+  t = t.replace(/^[ \t]{0,3}>[ \t]?/gm, '');
+  t = t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)');
+  t = t.replace(/(^|[\s(])__(?=\S)([^\n]*?\S)__(?=[\s).,;:!?]|$)/gm, '$1**$2**');
+  t = t.replace(/(^|[\s(])_(?=\S)([^_\n]*?\S)_(?=[\s).,;:!?]|$)/gm, '$1*$2*');
+  return t.replace(/\n{3,}/g, '\n\n');
+}
+
+/**
  * Streaming: marks can be split across chunks ("*" + "*Scheduling**"), so text
  * is released a line at a time, or word by word once the unfinished line holds
  * nothing that could still turn out to be a mark. `flush()` releases the rest.
  */
-function plainTextStream(onText) {
+function plainTextStream(onText, clean = toPlainText) {
   let held = '';
   let midLine = false; // the text already released ended part-way through a line
   const release = (chunk) => {
     // Fence marker lines vanish; what is between them stays.
     const kept = chunk.split('\n').filter((line, i) => !(/^[ \t]*```/.test(line) && !(midLine && i === 0))).join('\n');
     // Part-way through a line, the start of this chunk is NOT a line start: a guard letter keeps "- " from becoming a bullet.
-    const out = midLine ? toPlainText(`x${kept}`).slice(1) : toPlainText(kept);
+    const out = midLine ? clean(`x${kept}`).slice(1) : clean(kept);
     if (out) onText(out);
     midLine = !chunk.endsWith('\n');
   };
@@ -66,4 +82,11 @@ function plainTextStream(onText) {
 const PLAIN_TEXT_INSTRUCTION = 'FORMAT\nWrite plain text only. No Markdown and no formatting marks of any kind: no asterisks for bold or italics, '
   + 'no # headings, no backticks, no tables. For a list, start each line with "• " or "1." and nothing else. Use blank lines between paragraphs.';
 
-module.exports = { toPlainText, plainTextStream, PLAIN_TEXT_INSTRUCTION };
+const RICH_TEXT_INSTRUCTION = 'FORMAT\nThe page lays out a small set of marks. Use them where they make the answer easier to read, and nowhere else:\n'
+  + '- "## " for a heading and "### " for a smaller one, only in an answer long enough to have sections.\n'
+  + '- "**bold**" for a label or the few words that matter most, "*italic*" rarely. Never bold whole sentences.\n'
+  + '- "- " for dot points and "1. " for steps in order. Indent a point under another with two spaces, three levels at most.\n'
+  + '- A table for things compared across the same headings, or a schedule: a "| Heading | Heading |" row, a "|---|---|" row, then one row each. Short cells, eight columns at most. Never a table for one or two facts.\n'
+  + 'A short answer is plain sentences with no marks at all. No code marks, links, quote marks or HTML.';
+
+module.exports = { toRichText, RICH_TEXT_INSTRUCTION, toPlainText, plainTextStream, PLAIN_TEXT_INSTRUCTION };

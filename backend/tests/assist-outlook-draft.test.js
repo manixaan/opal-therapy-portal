@@ -209,6 +209,7 @@ describe('assist-outlook.js', () => {
 
   function dom() {
     const w = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url: 'http://localhost/assist' }).window;
+    w.eval(fs.readFileSync(path.join(__dirname, '../../frontend/current/assist-format.js'), 'utf8'));
     w.eval(fs.readFileSync(path.join(__dirname, '../../frontend/current/assist-outlook.js'), 'utf8'));
     return w;
   }

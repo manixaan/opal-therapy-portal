@@ -27,6 +27,8 @@ const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   // The same page, for a tab Opal Assist moved here. It moves back by itself.
   '/assist': ['index.html', 'text/html; charset=utf-8'],
+  // The same file Opal Assist uses, so an answer looks the same here.
+  '/assist-format.js': ['../../frontend/current/assist-format.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/chats': ['chats.html', 'text/html; charset=utf-8'],

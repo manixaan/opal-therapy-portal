@@ -2,7 +2,7 @@
  * Opal Assist — download a document reply as Word (.docx) or PowerPoint (.pptx).
  *
  * Built ENTIRELY IN THIS BROWSER from the document already on screen
- * ({ kind, title, blocks: [{ t:'h'|'p'|'li', text, lead? }] }, tokens in the
+ * ({ kind, title, blocks: […] }, shapes in assist-format.js, tokens in the
  * text). Names are put back here, from this browser's own name map, exactly as
  * Copy does — the file is never sent to the server, the AI or anyone else, and
  * this file makes no network call except loading the portal's own vendored
@@ -20,6 +20,7 @@
   var DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   var PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
+  var FORMAT = global.OpalAssistFormat || (typeof require === 'function' ? require('./assist-format.js') : null);
   function DOC() { return global.OpalAssistDoc || (typeof require === 'function' ? require('./assist-doc.js') : null); }
 
   /** XML-safe text: escaped, and characters XML 1.0 forbids dropped. */
@@ -35,11 +36,7 @@
     return {
       kind: doc && doc.kind,
       title: doc && doc.title ? D.restoreText(doc.title, names, style) : '',
-      blocks: (doc && doc.blocks || []).map(function (b) {
-        var o = { t: b.t, text: D.restoreText(b.text, names, style) };
-        if (b.lead) o.lead = D.restoreText(b.lead, names, style);
-        return o;
-      }),
+      blocks: (doc && doc.blocks || []).map(function (b) { return FORMAT.mapBlock(b, function (t) { return D.restoreText(t, names, style); }); }),
     };
   }
 
@@ -65,23 +62,52 @@
   // ── Word ───────────────────────────────────────────────────────────────────
   /** Runs for one line of text; a newline inside a block becomes a line break. */
   function wRuns(text, bold) {
-    var rPr = bold ? '<w:rPr><w:b/></w:rPr>' : '';
-    return String(text || '').split('\n').map(function (line, i) {
-      return '<w:r>' + rPr + (i ? '<w:br/>' : '') + '<w:t xml:space="preserve">' + x(line) + '</w:t></w:r>';
+    return FORMAT.runs(text).map(function (r) {
+      var rPr = (bold || r.b ? '<w:b/>' : '') + (r.i ? '<w:i/>' : '');
+      return r.text.split('\n').map(function (line, i) {
+        return '<w:r>' + (rPr ? '<w:rPr>' + rPr + '</w:rPr>' : '') + (i ? '<w:br/>' : '') + '<w:t xml:space="preserve">' + x(line) + '</w:t></w:r>';
+      }).join('');
     }).join('');
   }
-  function wPara(style, body) {
-    return '<w:p>' + (style ? '<w:pPr><w:pStyle w:val="' + style + '"/></w:pPr>' : '') + body + '</w:p>';
+  function wPara(style, body, extra) {
+    return '<w:p>' + (style ? '<w:pPr><w:pStyle w:val="' + style + '"/>' + (extra || '') + '</w:pPr>' : '') + body + '</w:p>';
+  }
+  function wTable(rows) {
+    var wide = Math.floor(9026 / rows[0].length);
+    var side = function (n) { return '<w:' + n + ' w:val="single" w:sz="4" w:space="0" w:color="BFCBC9"/>'; };
+    return '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>' + ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(side).join('') + '</w:tblBorders>'
+      + '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr>'
+      + '<w:tblGrid>' + rows[0].map(function () { return '<w:gridCol w:w="' + wide + '"/>'; }).join('') + '</w:tblGrid>'
+      + rows.map(function (r, i) {
+        return '<w:tr><w:trPr><w:cantSplit/>' + (i ? '' : '<w:tblHeader/>') + '</w:trPr>' + r.map(function (c) {
+          return '<w:tc><w:tcPr><w:tcW w:w="' + wide + '" w:type="dxa"/>' + (i ? '' : '<w:shd w:val="clear" w:color="auto" w:fill="E7EEED"/>') + '</w:tcPr>' + wPara('TableText', wRuns(c, !i)) + '</w:tc>';
+        }).join('') + '</w:tr>';
+      }).join('') + '</w:tbl><w:p/>'; // Word joins two tables that touch
+  }
+
+  function levels(kind) {
+    return [0, 1, 2].map(function (l) {
+      var k = kind(l);
+      return '<w:lvl w:ilvl="' + l + '"><w:start w:val="1"/><w:numFmt w:val="' + k[0] + '"/><w:lvlText w:val="' + k[1] + '"/><w:lvlJc w:val="left"/>'
+        + '<w:pPr><w:ind w:left="' + 720 * (l + 1) + '" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="' + FONT + '" w:hAnsi="' + FONT + '"/></w:rPr></w:lvl>';
+    }).join('');
   }
 
   function docxParts(doc, names, style) {
     var d = restored(doc, names, style);
-    var body = '';
+    var body = ''; var lists = 1; var inList = false; var nums = ''; var steps = '';
     if (d.title) body += wPara('Title', wRuns(d.title));
     d.blocks.forEach(function (b) {
-      if (b.t === 'h') body += wPara('Heading1', wRuns(b.text));
-      else if (b.t === 'li') body += wPara('ListBullet', (b.lead ? wRuns(b.lead + ': ', true) : '') + wRuns(b.text));
-      else body += wPara(null, wRuns(b.text));
+      if (b.t !== 'li') inList = false;
+      if (b.t === 'h') body += wPara(b.level === 2 ? 'Heading2' : 'Heading1', wRuns(b.text));
+      else if (b.t === 'table') body += wTable(b.rows);
+      else if (b.t === 'li') {
+        // Every separate list of steps counts from its own 1.
+        if (b.num && !inList) { inList = true; lists++; nums += '<w:num w:numId="' + lists + '"><w:abstractNumId w:val="' + lists + '"/></w:num>'; steps += '<w:abstractNum w:abstractNumId="' + lists + '"><w:multiLevelType w:val="hybridMultilevel"/>' + levels(function (l) { return [['decimal', 'lowerLetter', 'lowerRoman'][l], '%' + (l + 1) + '.']; }) + '</w:abstractNum>'; }
+        if (!b.num && !b.level) inList = false;
+        body += wPara(b.num ? 'ListNumber' : 'ListBullet', (b.lead ? wRuns(b.lead + ': ', true) : '') + wRuns(b.text),
+          b.num || b.level ? '<w:numPr><w:ilvl w:val="' + (b.level || 0) + '"/><w:numId w:val="' + (b.num ? lists : 1) + '"/></w:numPr>' : '');
+      } else body += wPara(null, wRuns(b.text));
     });
     if (!body) body = '<w:p/>';
     var W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -106,13 +132,17 @@
         + '<w:pPr><w:spacing w:after="240"/></w:pPr><w:rPr><w:b/><w:color w:val="' + PRIMARY + '"/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>'
         + '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>'
         + '<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="' + PRIMARY + '"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>'
+        + '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>'
+        + '<w:pPr><w:keepNext/><w:spacing w:before="200" w:after="80"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:color w:val="' + PRIMARY + '"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>'
+        + '<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="60"/></w:pPr></w:style>'
+        + '<w:style w:type="paragraph" w:customStyle="1" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0"/></w:pPr><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>'
         + '<w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:basedOn w:val="Normal"/><w:qFormat/>'
         + '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:after="60"/></w:pPr></w:style>'
         + '</w:styles>',
       'word/numbering.xml': XML_HEAD + '<w:numbering xmlns:w="' + W + '">'
-        + '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/>'
-        + '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="' + FONT + '" w:hAnsi="' + FONT + '"/></w:rPr></w:lvl></w:abstractNum>'
-        + '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        + '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>' + levels(function (l) { return ['bullet', ['•', '–', '•'][l]]; }) + '</w:abstractNum>'
+        + steps
+        + '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' + nums
         + '</w:numbering>',
     };
   }
@@ -120,14 +150,23 @@
   // ── PowerPoint ─────────────────────────────────────────────────────────────
   var MAX_SLIDE_BLOCKS = 6;
   var MAX_SLIDE_CHARS = 700;
+  var MAX_SLIDE_ROWS = 7;
 
   /** Slides from the document: a title slide, then one slide per heading, split when a section runs long. */
   function slidesFor(d) {
     var slides = [];
     if (d.title) slides.push({ cover: true, title: d.title });
-    var groups = []; var cur = null;
+    var groups = []; var cur = null; var count = [];
+    // Steps keep their numbers when a list runs on to the next slide.
+    d.blocks = d.blocks.map(function (b) {
+      if (b.t !== 'li') { count = []; return b; }
+      count.length = Math.min(count.length, (b.level || 0) + 1);
+      if (!b.num) { count[b.level || 0] = 0; return b; }
+      var o = FORMAT.mapBlock(b, function (t) { return t; }); o.at = count[b.level || 0] = (count[b.level || 0] || 0) + 1;
+      return o;
+    });
     d.blocks.forEach(function (b) {
-      if (b.t === 'h') { cur = { title: b.text, blocks: [] }; groups.push(cur); return; }
+      if (b.t === 'h' && b.level !== 2) { cur = { title: b.text, blocks: [] }; groups.push(cur); return; }
       if (!cur) { cur = { title: d.title || (d.kind === 'casenote' ? 'Case note' : 'Overview'), blocks: [] }; groups.push(cur); }
       cur.blocks.push(b);
     });
@@ -136,11 +175,16 @@
       var chunk = []; var chars = 0; var part = 0;
       var flush = function () { slides.push({ title: part ? g.title + ' (cont.)' : g.title, blocks: chunk }); part++; chunk = []; chars = 0; };
       g.blocks.forEach(function (b) {
+        if (b.t === 'table') { // a table has a slide to itself, split when it is long
+          if (chunk.length) flush();
+          for (var from = 1; from === 1 || from < b.rows.length; from += MAX_SLIDE_ROWS) { chunk = [{ t: 'table', rows: [b.rows[0]].concat(b.rows.slice(from, from + MAX_SLIDE_ROWS)) }]; flush(); }
+          return;
+        }
         var len = (b.lead ? b.lead.length + 2 : 0) + b.text.length;
         if (chunk.length && (chunk.length >= MAX_SLIDE_BLOCKS || chars + len > MAX_SLIDE_CHARS)) flush();
         chunk.push(b); chars += len;
       });
-      flush();
+      if (chunk.length) flush();
     });
     if (!slides.length) slides.push({ cover: true, title: 'Opal Assist document' });
     return slides;
@@ -151,13 +195,27 @@
   var NS = 'xmlns:a="' + A + '" xmlns:r="' + R_NS + '" xmlns:p="' + P + '"';
   var CX = 12192000; var CY = 6858000;
 
-  function aRun(text, sz, bold, color) {
-    return '<a:r><a:rPr lang="en-AU" sz="' + sz + '"' + (bold ? ' b="1"' : '') + ' dirty="0">'
+  function aRun(text, sz, bold, color, italic) {
+    return '<a:r><a:rPr lang="en-AU" sz="' + sz + '"' + (bold ? ' b="1"' : '') + (italic ? ' i="1"' : '') + ' dirty="0">'
       + (color ? '<a:solidFill><a:srgbClr val="' + color + '"/></a:solidFill>' : '')
       + '<a:latin typeface="' + FONT + '"/><a:cs typeface="' + FONT + '"/></a:rPr><a:t>' + x(text) + '</a:t></a:r>';
   }
   function aText(text, sz, bold, color) {
-    return String(text || '').split('\n').map(function (line, i) { return (i ? '<a:br><a:rPr lang="en-AU" sz="' + sz + '"/></a:br>' : '') + aRun(line, sz, bold, color); }).join('');
+    return FORMAT.runs(text).map(function (r) {
+      return r.text.split('\n').map(function (line, i) { return (i ? '<a:br><a:rPr lang="en-AU" sz="' + sz + '"/></a:br>' : '') + aRun(line, sz, bold || r.b, color, r.i); }).join('');
+    }).join('');
+  }
+  function aTable(rows) {
+    var w = Math.floor(10515600 / rows[0].length);
+    var edge = ['L', 'R', 'T', 'B'].map(function (s) { return '<a:ln' + s + ' w="6350"><a:solidFill><a:srgbClr val="BFCBC9"/></a:solidFill></a:ln' + s + '>'; }).join('');
+    return '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Table"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>'
+      + '<p:xfrm><a:off x="838200" y="1825625"/><a:ext cx="' + w * rows[0].length + '" cy="' + 370840 * rows.length + '"/></p:xfrm>'
+      + '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1"/><a:tblGrid>' + rows[0].map(function () { return '<a:gridCol w="' + w + '"/>'; }).join('') + '</a:tblGrid>'
+      + rows.map(function (r, i) {
+        return '<a:tr h="370840">' + r.map(function (c) {
+          return '<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>' + (aText(c, 1400, !i) || '<a:endParaRPr lang="en-AU" sz="1400"/>') + '</a:p></a:txBody><a:tcPr>' + edge + (i ? '<a:noFill/>' : '<a:solidFill><a:srgbClr val="E7EEED"/></a:solidFill>') + '</a:tcPr></a:tc>';
+        }).join('') + '</a:tr>';
+      }).join('') + '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>';
   }
   function shape(id, name, ph, off, ext, paras, anchor) {
     return '<p:sp><p:nvSpPr><p:cNvPr id="' + id + '" name="' + name + '"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>' + ph + '</p:nvPr></p:nvSpPr>'
@@ -173,13 +231,15 @@
         '<a:p><a:pPr algn="ctr"/>' + aText(s.title, 4000, true, PRIMARY) + '</a:p>', 'ctr');
     } else {
       var paras = s.blocks.map(function (b) {
-        if (b.t === 'li') return '<a:p><a:pPr marL="342900" indent="-342900"><a:buFont typeface="' + FONT + '"/><a:buChar char="•"/></a:pPr>'
-          + (b.lead ? aRun(b.lead + ': ', 2000, true) : '') + aText(b.text, 2000) + '</a:p>';
+        if (b.t === 'li') return '<a:p><a:pPr marL="' + 342900 * ((b.level || 0) + 1) + '" indent="-342900"' + (b.level ? ' lvl="' + b.level + '"' : '') + '><a:buFont typeface="' + FONT + '"/>'
+          + (b.num ? '<a:buAutoNum type="arabicPeriod"' + (b.at > 1 ? ' startAt="' + b.at + '"' : '') + '/>' : '<a:buChar char="•"/>') + '</a:pPr>'
+          + (b.lead ? aText(b.lead + ': ', 2000, true) : '') + aText(b.text, 2000) + '</a:p>';
+        if (b.t === 'h') return '<a:p><a:pPr marL="0" indent="0"><a:buNone/></a:pPr>' + aText(b.text, 2000, true, PRIMARY) + '</a:p>';
         return '<a:p><a:pPr marL="0" indent="0"><a:spcAft><a:spcPts val="600"/></a:spcAft><a:buNone/></a:pPr>' + aText(b.text, 2000) + '</a:p>';
       }).join('') || '<a:p><a:endParaRPr lang="en-AU"/></a:p>';
       tree = shape(2, 'Title', '<p:ph type="title"/>', [838200, 365125], [10515600, 1325563],
         '<a:p>' + aText(s.title, 3200, true, PRIMARY) + '</a:p>', 'b')
-        + shape(3, 'Content', '<p:ph idx="1"/>', [838200, 1825625], [10515600, 4351338], paras);
+        + (s.blocks[0] && s.blocks[0].t === 'table' ? aTable(s.blocks[0].rows) : shape(3, 'Content', '<p:ph idx="1"/>', [838200, 1825625], [10515600, 4351338], paras));
     }
     return XML_HEAD + '<p:sld ' + NS + '><p:cSld><p:spTree>' + TREE_HEAD + tree + '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>';
   }

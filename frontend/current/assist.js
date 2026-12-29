@@ -151,6 +151,7 @@
 
   // ── Rendering ─────────────────────────────────────────────────────────────
   var DOC = function () { return global.OpalAssistDoc; };
+  var FORMAT = global.OpalAssistFormat;
   /** Names read as names — first name by default, no highlight; an unknown token reads as a role, never a bracket. */
   function renderTokens(text) {
     return splitTokens(text).map(function (run) {
@@ -158,6 +159,8 @@
       return '<span class="oa-name">' + esc(DOC().displayName(run.token, S.names, S.nameStyle)) + '</span>';
     }).join('');
   }
+  /** A chat answer laid out: headings, lists, tables, bold (assist-format.js). Names stay names. */
+  function laidOut(text) { return FORMAT.answer(text, shown, function (t) { return renderTokens(t).replace(/\n/g, '<br>'); }); }
   var shown = function (text) { return DOC().restoreText(text, S.names, S.nameStyle); };
 
   // ── Documents: one live editor per document message, kept across re-renders ──
@@ -270,12 +273,12 @@
       var offline = m.offline ? '<div class="oa-offline-note">Written offline' + (m.role === 'user' ? '' : ' by the smaller AI. Check before you use it') + '</div>' : '';
       if (m.role === 'user') return '<div class="oa-msg user"><div class="oa-bubble">' + renderTokens(m.text) + offline + '</div></div>';
       if (m.doc && !m.live) return '<div class="oa-msg assistant doc"><img class="oa-avatar" src="/icons/opal-assist.svg?v=3" alt=""><div class="oa-doc-host" data-doc="' + i + '"></div></div>';
-      var body = m.live && !m.text ? '<div class="oa-thinking">' + (m.format && m.format !== 'chat' ? 'Opal Assist is writing it up' : 'Opal Assist is thinking') + '</div>' : renderTokens(m.text);
+      var body = m.live && !m.text ? '<div class="oa-thinking">' + (m.format && m.format !== 'chat' ? 'Opal Assist is writing it up' : 'Opal Assist is thinking') + '</div>' : m.error ? renderTokens(m.text) : laidOut(m.text).html;
       // The reply being written wears the thinking mark: the same seeds, breathing faster.
       var avatar = m.live ? '/icons/opal-assist-thinking.svg?v=1' : '/icons/opal-assist.svg?v=3';
       var tools = (!m.live && !m.error) ? '<div class="oa-tools"><button class="oa-btn ghost sm" type="button" data-copy="' + i + '">Copy</button>'
         + (S.surface !== 'web' ? '<button class="oa-btn ghost sm" type="button" data-insert="' + i + '">Insert into document</button>' : '') + '</div>' : '';
-      return '<div class="oa-msg assistant' + (m.error ? ' error' : '') + '"><img class="oa-avatar" src="' + avatar + '" alt=""><div><div class="oa-bubble">' + body + offline + '</div>' + tools + '</div></div>';
+      return '<div class="oa-msg assistant' + (m.error ? ' error' : '') + '"><img class="oa-avatar" src="' + avatar + '" alt=""><div><div class="oa-bubble' + (m.error ? '' : ' rich') + '">' + body + offline + '</div>' + tools + '</div></div>';
     }).join('');
     Array.prototype.forEach.call(stack.querySelectorAll('.oa-doc-host'), function (host) { host.appendChild(editorFor(S.messages[+host.dataset.doc]).el); });
     updateContext();
@@ -295,14 +298,13 @@
   function saveDoc(m, status) {
     if (!m.id || !S.conversationId) { status('Not saved'); return; }
     var parts = [];
-    m.doc.blocks.forEach(function (b) { parts.push(b.lead || ''); parts.push(b.text || ''); });
+    DOC().mapDoc(m.doc, function (t) { if (t) parts.push(t); return t; });
     status('Saving…');
     checkText(parts.join(SEP)).then(function (checked) {
       var back = checked.split(SEP);
       if (back.length !== parts.length) throw new Error('Not saved — please try again.');
-      var doc = { kind: m.doc.kind, title: m.doc.title, blocks: m.doc.blocks.map(function (b, i) {
-        var o = { t: b.t, text: back[i * 2 + 1] }; if (back[i * 2]) o.lead = back[i * 2]; return o;
-      }) };
+      var next = 0;
+      var doc = DOC().mapDoc(m.doc, function (t) { return t ? back[next++] : t; });
       return api('/api/assist/conversations/' + S.conversationId + '/messages/' + m.id, { method: 'PUT', body: { document: doc, known: S.known } })
         .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.answer || 'Not saved — please try again.'); return { doc: doc, j: j }; }); });
     }).then(function (res) {
@@ -732,9 +734,9 @@
     if (t.dataset.ignore) return decide(t.dataset.ignore, false);
     if (t.id === 'oa-install') { if (installPrompt) { installPrompt.prompt(); installPrompt.userChoice.then(function () { installPrompt = null; t.hidden = true; }); } return; }
     if (t.dataset.chip) { $('oa-input').value = t.dataset.chip + ':\n\n'; $('oa-input').focus(); return; }
-    if (t.dataset.copy !== undefined) { var m = S.messages[+t.dataset.copy]; navigator.clipboard.writeText(shown(m.text)).then(function () { t.textContent = 'Copied'; setTimeout(function () { t.textContent = 'Copy'; }, 1200); }); return; }
+    if (t.dataset.copy !== undefined) { var m = S.messages[+t.dataset.copy]; var out = laidOut(m.text); FORMAT.copy(out.rich, out.plain).then(function () { t.textContent = 'Copied'; setTimeout(function () { t.textContent = 'Copy'; }, 1200); }); return; }
     if (t.dataset.insert !== undefined) {
-      var mm = S.messages[+t.dataset.insert]; var restored = shown(mm.text);
+      var mm = S.messages[+t.dataset.insert]; var restored = laidOut(mm.text).plain;
       if (typeof global.OpalAssist.onInsert === 'function') global.OpalAssist.onInsert(restored);
       else if (office()) office().insert(restored).then(function (ok) { t.textContent = ok ? 'Inserted' : 'Could not insert'; setTimeout(function () { t.textContent = 'Insert into document'; }, 1500); });
       return;

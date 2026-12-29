@@ -13,6 +13,19 @@ header p, .foot { margin: 0 0 8px; color: var(--muted); font-size: 14px; }
 .status.ok { background: var(--soft); color: var(--ink); }
 .msg { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 12px 14px; margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.me { background: var(--soft); border-color: transparent; margin-left: 15%; }
+.msg .rich { white-space: normal; }
+.rich > :first-child { margin-top: 0; }
+.rich > :last-child { margin-bottom: 0; }
+.rich h3 { font-size: 17px; margin: 16px 0 6px; }
+.rich h4 { font-size: 15px; margin: 12px 0 4px; }
+.rich p { margin: 0 0 10px; }
+.rich ul, .rich ol { margin: 0 0 10px; padding-left: 22px; }
+.rich li { margin: 0 0 5px; }
+.rich li > ul, .rich li > ol { margin: 5px 0 0; }
+.oa-table { overflow-x: auto; }
+.rich table { border-collapse: collapse; margin: 0 0 12px; font-size: 14px; }
+.rich th, .rich td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+.rich th { background: var(--soft); }
 .msg button { display: block; margin-top: 10px; }
 .draft { display: block; color: var(--warn); font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 form { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 16px 0 12px; }

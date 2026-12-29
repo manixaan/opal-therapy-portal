@@ -29,6 +29,7 @@
  */
 (function (global) {
   'use strict';
+  var FORMAT = global.OpalAssistFormat || (typeof require === 'function' ? require('./assist-format.js') : null);
 
   var MAX_GOALS = 8; // mirrors report-kinds.js
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -145,11 +146,10 @@
       }
       lines = [];
     }
-    (doc.blocks || []).forEach(function (b) {
+    FORMAT.plainBlocks(doc.blocks).forEach(function (b) {
       if (b.t === 'h') { flush(); cur = String(b.text || '').trim(); seen[cur] = true; return; }
       var text = strip(restore(b.text));
-      if (b.t === 'li') text = '• ' + (b.lead ? strip(restore(b.lead)) + ': ' : '') + text;
-      if (text.trim()) lines.push(text.trim());
+      if (text.trim()) lines.push(text.replace(/\s+$/, ''));
     });
     flush();
     var missing = spec.headings((doc.report && doc.report.goals) || 1).filter(function (h) { return !seen[h]; });

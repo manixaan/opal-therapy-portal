@@ -50,7 +50,8 @@
     $('stop').hidden = !working;
   }
 
-  // Text only, never HTML: a model's words are not to be trusted as markup.
+  // A model's words are not to be trusted as markup: assist-format.js escapes
+  // every one and adds only its own tags. What the person typed stays plain.
   function show(text, mine, draft) {
     const el = document.createElement('div');
     el.className = 'msg' + (mine ? ' me' : '');
@@ -61,7 +62,7 @@
       el.append(tag);
     }
     const words = document.createElement('span');
-    words.textContent = text;
+    if (mine) words.textContent = text; else { words.className = 'rich'; words.innerHTML = window.OpalAssistFormat.answer(text).html; }
     el.append(words);
     $('log').append(el);
     el.scrollIntoView({ block: 'nearest' });
@@ -73,7 +74,7 @@
     b.type = 'button';
     b.textContent = 'Copy';
     b.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch { b.textContent = 'Select the text and press Command-C'; }
+      try { const a = window.OpalAssistFormat.answer(text); await window.OpalAssistFormat.copy(a.rich, a.plain); b.textContent = 'Copied'; } catch { b.textContent = 'Select the text and press Command-C'; }
       setTimeout(() => { b.textContent = 'Copy'; }, 1800);
     });
     el.append(b);

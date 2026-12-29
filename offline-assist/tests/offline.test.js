@@ -710,6 +710,7 @@ async function openPage(call) {
     const r = await call(route, o);
     return { ok: r.status === 200, json: async () => r.body };
   };
+  window.eval(fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'current', 'assist-format.js'), 'utf8'));
   window.eval(fs.readFileSync(path.join(__dirname, '..', 'page', 'app.js'), 'utf8'));
   const $ = (id) => window.document.getElementById(id);
   const until = async (f) => { for (let i = 0; i < 200 && !f(); i += 1) await new Promise((r) => { setTimeout(r, 10); }); assert.ok(f(), 'page did not settle'); };

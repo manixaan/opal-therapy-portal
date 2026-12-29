@@ -50,7 +50,7 @@ const directory = require('./assist/identity-directory');
 const caseload = require('./splose-caseload');
 const documents = require('./assist/assist-document');
 const reports = require('./assist/report-kinds');
-const { toPlainText, plainTextStream } = require('./assist/plain-text');
+const { toRichText, plainTextStream } = require('./assist/plain-text');
 const { offlineAssistConfig, offlineChatsConfig } = require('./opa-offline-config');
 const { namesFor } = require('./assist/offline-chats');
 const chatList = require('./assist/chat-list');
@@ -514,7 +514,7 @@ router.post('/api/assist/chat', rateLimit, safe(async (req, res) => {
 async function settleReply(req, prep, messages, text) {
   const first = String(text || '').slice(0, MAX_ANSWER_CHARS * 2);
   if (prep.format === documents.FORMATS.auto && !documents.looksLikeDocument(first)) {
-    return { kind: 'text', answer: toPlainText(first).trim().slice(0, MAX_ANSWER_CHARS) };
+    return { kind: 'text', answer: toRichText(first).trim().slice(0, MAX_ANSWER_CHARS) };
   }
   let parsed = documents.parseDocument(first, prep.format);
   let last = first;
@@ -535,7 +535,7 @@ async function settleReply(req, prep, messages, text) {
   }
   if (parsed.ok && prep.report) parsed.doc.report = { kind: prep.report.kind, goals: prep.report.goals };
   if (parsed.ok) return { kind: parsed.doc.kind, document: parsed.doc };
-  return { kind: 'text', answer: documents.looksLikeDocument(last) ? NO_LAYOUT : (toPlainText(last).trim().slice(0, MAX_ANSWER_CHARS) || NO_LAYOUT) };
+  return { kind: 'text', answer: documents.looksLikeDocument(last) ? NO_LAYOUT : (toRichText(last).trim().slice(0, MAX_ANSWER_CHARS) || NO_LAYOUT) };
 }
 
 async function keep(req, prep, settled, streamed) {
@@ -568,7 +568,7 @@ async function streamAuto(req, res, prep) {
   res.status(200).set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
   const messages = [...prep.history, { role: 'user', content: prep.message }];
-  const chat = plainTextStream((t) => sseSend(res, 'delta', { t }));
+  const chat = plainTextStream((t) => sseSend(res, 'delta', { t }), toRichText);
   let mode = null; let head = '';
   const onText = (t) => {
     if (mode === 'text') { chat.push(t); return; }
@@ -585,7 +585,7 @@ async function streamAuto(req, res, prep) {
     const r = await provider.generate({ system: prep.system, messages, userId: req.user.id, organisationId: orgOf(req), raw: true, onText });
     if (mode === 'text' || (mode === null && !documents.looksLikeDocument(r.text))) {
       chat.flush();
-      settled = { kind: 'text', answer: toPlainText(String(r.text || '')).trim().slice(0, MAX_ANSWER_CHARS) };
+      settled = { kind: 'text', answer: toRichText(String(r.text || '')).trim().slice(0, MAX_ANSWER_CHARS) };
     } else {
       settled = await settleReply(req, prep, messages, r.text);
     }

@@ -15,12 +15,15 @@
  *   auto     — the model decides from the request: a plain chat answer, or one
  *              of the two documents (its JSON then carries "kind")
  *
- * Shape: { kind, title|null, blocks: [{ t:'h'|'p'|'li', text, lead? }] }
+ * Shape: { kind, title|null, blocks: [
+ *   { t:'h'|'p'|'li', text, lead?, level?, num? } | { t:'table', rows:[[cell]] }] }
+ * (frontend/current/assist-format.js has the same shape in full and lays it out.)
  * Text carries the conversation's tokens ([CLIENT_1]) — never a name — and the
  * routes guard every block like any other message. Pure: no I/O.
  */
 
 const { readReport } = require('./report-kinds');
+const layout = require('../../frontend/current/assist-format.js');
 
 const FORMATS = Object.freeze({ document: 'document', casenote: 'casenote', auto: 'auto' });
 const CASE_NOTE_HEADINGS = Object.freeze(['Identify', 'Session details', 'Plan']);
@@ -28,34 +31,38 @@ const MAX_BLOCKS = 80;
 const MAX_BLOCK_CHARS = 3000;
 const MAX_TOTAL_CHARS = 20000;
 const MAX_TITLE_CHARS = 120;
+const MAX_ROWS = 40;
+const MAX_CELL_CHARS = 600;
 
 const SHAPE = 'Reply with ONLY one JSON object, no prose before or after it and no code fence:\n'
-  + '{"title": "short title or null", "blocks": [{"t": "h", "text": "Heading"}, {"t": "p", "text": "A paragraph."}, {"t": "li", "lead": "Optional bold label", "text": "A dot point."}]}\n'
-  + '"t" is "h" (heading), "p" (paragraph) or "li" (dot point). "lead" is optional, only on dot points, a two-to-four word label without its colon. '
-  + 'No Markdown anywhere: no asterisks, hashes or dashes for formatting — the page does the layout. Keep every token such as [CLIENT_1] exactly as written.';
+  + '{"title": "short title or null", "blocks": [{"t": "h", "text": "Heading"}, {"t": "p", "text": "A paragraph."}, {"t": "li", "lead": "Optional bold label", "text": "A dot point."}, {"t": "table", "rows": [["Heading", "Heading"], ["Cell", "Cell"]]}]}\n'
+  + '"t" is "h" (heading), "p" (paragraph), "li" (dot point) or "table" (first row is the headings). "lead" is optional, only on dot points, a two-to-four word label without its colon. '
+  + 'On "li" you may add "num": true for steps in order, and "level": 1 or 2 to indent a point under the one before it. On "h", "level": 2 is a smaller heading. '
+  + 'Inside text, **two asterisks** make a few important words bold; use it sparingly. No other Markdown: no hashes, dashes or pipes for formatting — the page does the layout. Keep every token such as [CLIENT_1] exactly as written.';
 
 const CASE_NOTE_RULES = `Use EXACTLY three headings, in this order and with these words: ${CASE_NOTE_HEADINGS.map((h) => `"${h}"`).join(', ')}. `
   + 'Identify: one short paragraph — the date, where the session happened, who was present and their roles (participant, OT, support workers, family). '
   + 'Session details: dot points in the order things happened, each starting with a short bold "lead" where it helps (for example "Session setup", "Session course", "Response", "Outcome"); '
-  + 'separate what was reported from what was observed. Plan: dot points for next steps and recommendations from the notes only. '
+  + 'separate what was reported from what was observed. No tables. Plan: dot points for next steps and recommendations from the notes only. '
   + 'Write in the third person ("the OT"), past tense, objective, person-centred Australian English. Keep every fact, observation, quote, score and date; add nothing that is not in the notes. '
   + 'If the notes do not say something a section needs, write a short [square-bracket note] for the practitioner in that place rather than inventing it.';
-const DOCUMENT_RULES = 'Return only the finished text as a document: paragraphs for prose, dot points only where the original or the task calls for a list, headings only if the piece genuinely has sections. '
+const DOCUMENT_RULES = 'Return only the finished text as a document: paragraphs for prose, dot points only where the original or the task calls for a list, headings only if the piece genuinely has sections, '
+  + 'a table only when the task asks for one or the content compares several things across the same headings. '
   + 'For an email, put the greeting, body paragraphs and sign-off as separate paragraphs. No commentary about what you changed.';
 
 function formatInstruction(format) {
   if (format === FORMATS.casenote) {
-    return 'THIS REPLY IS A CASE NOTE DOCUMENT\nThe staff member wants a case note written or rewritten. It overrides the plain-text rule above. ' + CASE_NOTE_RULES + '\n' + SHAPE;
+    return 'THIS REPLY IS A CASE NOTE DOCUMENT\nThe staff member wants a case note written or rewritten. It overrides the FORMAT rule above. ' + CASE_NOTE_RULES + '\n' + SHAPE;
   }
   if (format === FORMATS.auto) {
     return 'CHOOSE THE SHAPE OF YOUR REPLY\nDecide from what the staff member asks:\n'
       + '1. They want a CASE NOTE (session note, progress note, clinical note) written, rewritten, tidied or reformatted: reply with ONLY a JSON document whose "kind" is "casenote". ' + CASE_NOTE_RULES + '\n'
       + '2. They want any other piece of WRITING produced or changed (rephrase, rewrite, reword, shorten, expand, tidy, proofread or draft an email, letter, report section, summary, paragraph or similar): reply with ONLY a JSON document whose "kind" is "document". ' + DOCUMENT_RULES + '\n'
-      + '3. Anything else (a question, an explanation, advice, a plan, ideas, conversation): reply in plain text as normal; the plain-text rule applies. Never wrap a plain answer in JSON.\n'
-      + 'A JSON reply overrides the plain-text rule and must start with "{" as its very first character. '
+      + '3. Anything else (a question, an explanation, advice, a plan, ideas, conversation): reply normally, following the FORMAT rule above. Never wrap an ordinary answer in JSON.\n'
+      + 'A JSON reply overrides the FORMAT rule and must start with "{" as its very first character. '
       + SHAPE.replace('{"title"', '{"kind": "casenote" or "document", "title"');
   }
-  return 'THIS REPLY IS A DOCUMENT\nThe staff member wants writing rephrased, rewritten or drafted — an email, a letter, a report section or similar. It overrides the plain-text rule above. ' + DOCUMENT_RULES + '\n' + SHAPE;
+  return 'THIS REPLY IS A DOCUMENT\nThe staff member wants writing rephrased, rewritten or drafted — an email, a letter, a report section or similar. It overrides the FORMAT rule above. ' + DOCUMENT_RULES + '\n' + SHAPE;
 }
 
 const clean = (s, max) => String(s == null ? '' : s).replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').trim().slice(0, max);
@@ -63,6 +70,16 @@ const canonicalHeading = (s) => {
   const k = String(s || '').trim().replace(/[:：]\s*$/, '').toLowerCase();
   return CASE_NOTE_HEADINGS.find((h) => h.toLowerCase() === k) || null;
 };
+
+const wholeLevel = (n) => (Number.isInteger(n) && n > 0 ? Math.min(n, layout.MAX_LEVEL) : 0);
+
+/** Rows of text, all the same width. A blank row stays (it may be there to write in); a table of nothing goes. null when it is not a table. */
+function readTable(rows) {
+  if (!Array.isArray(rows) || rows.length > MAX_ROWS) return null;
+  if (!rows.every((r) => Array.isArray(r) && r.length <= layout.MAX_COLS && r.every((c) => c == null || ['string', 'number'].includes(typeof c)))) return null;
+  const kept = rows.map((r) => r.map((c) => clean(c, MAX_CELL_CHARS)));
+  return kept.flat().some(Boolean) ? layout.tidyTable({ t: 'table', rows: kept }) : { t: 'table', rows: [] };
+}
 
 /**
  * Normalise and check a document (from the model, or edited in the page).
@@ -75,12 +92,33 @@ function validateDocument(input, format) {
   let total = 0;
   const blocks = [];
   for (const b of input.blocks) {
-    if (!b || typeof b !== 'object' || !['h', 'p', 'li'].includes(b.t)) return { ok: false, reason: 'block_type' };
-    const text = clean(b.text, MAX_BLOCK_CHARS);
-    const lead = b.t === 'li' && b.lead ? clean(b.lead, 60).replace(/[:：]\s*$/, '') : '';
+    if (!b || typeof b !== 'object' || !['h', 'p', 'li', 'table'].includes(b.t)) return { ok: false, reason: 'block_type' };
+    if (b.t === 'table') {
+      // A case note is pasted into Splose, which has no tables.
+      if (kind === FORMATS.casenote) return { ok: false, reason: 'casenote_table' };
+      const table = readTable(b.rows);
+      if (!table) return { ok: false, reason: 'block_type' };
+      if (!table.rows.length) continue;
+      total += table.rows.flat().join('').length;
+      blocks.push(table);
+      continue;
+    }
+    let text = clean(b.text, MAX_BLOCK_CHARS);
+    let lead = b.t === 'li' && b.lead ? clean(b.lead, 60).replace(/[:：]\s*$/, '') : '';
+    // "**Label:** words" is a point with a label, however it was written.
+    const label = b.t === 'li' && !lead && /^\*\*([^*\n]{1,60}?)(?::\*\*|\*\*:)\s*/.exec(text);
+    if (label) { lead = label[1].trim(); text = text.slice(label[0].length); }
     if (!text && !lead) continue;
     total += text.length + lead.length;
-    blocks.push(lead ? { t: b.t, lead, text } : { t: b.t, text });
+    const block = lead ? { t: b.t, lead, text } : { t: b.t, text };
+    const prev = blocks[blocks.length - 1];
+    if (b.t === 'li') {
+      // A point sits at most one step in from the one before it.
+      const level = Math.min(wholeLevel(b.level), prev && prev.t === 'li' ? (prev.level || 0) + 1 : 0);
+      if (level) block.level = level;
+      if (b.num === true) block.num = true;
+    } else if (b.t === 'h' && wholeLevel(b.level) === 2) block.level = 2;
+    blocks.push(block);
   }
   if (!blocks.length) return { ok: false, reason: 'empty' };
   if (total > MAX_TOTAL_CHARS) return { ok: false, reason: 'too_long' };
@@ -122,21 +160,27 @@ function looksLikeDocument(start) {
   return s.startsWith('{') || s.startsWith('```');
 }
 
-/** Plain text of a document — for the model's history and for search/audit sizes. */
+/** Plain text of a document — for the model's history and for search/audit sizes. A table keeps its columns. */
 function documentToText(doc) {
   if (!doc || !Array.isArray(doc.blocks)) return '';
-  return doc.blocks.map((b) => {
-    if (b.t === 'h') return `${b.text}:`;
-    if (b.t === 'li') return `• ${b.lead ? `${b.lead}: ` : ''}${b.text}`;
-    return b.text;
+  const plain = layout.plainBlocks(doc.blocks);
+  return doc.blocks.map((b, i) => {
+    if (b.t === 'h') return `${plain[i].text}:`;
+    if (b.t === 'table') return b.rows.map((r) => `| ${r.map((c) => layout.strip(c)).join(' | ')} |`).join('\n');
+    return plain[i].text;
   }).join('\n');
 }
 
-/** Every piece of text in a document, for the send-path guard. */
+/**
+ * Every piece of text in a document, for the send-path guard. Text carrying
+ * marks is offered twice, with and without them: "Har**per**" is still a name.
+ */
 function documentStrings(doc) {
   const out = [];
   if (doc && doc.title) out.push(doc.title);
-  (doc && doc.blocks ? doc.blocks : []).forEach((b) => { if (b.lead) out.push(b.lead); if (b.text) out.push(b.text); });
+  (doc && doc.blocks ? doc.blocks : []).forEach((b) => {
+    layout.blockStrings(b).filter(Boolean).forEach((s) => { out.push(s); const bare = layout.strip(s); if (bare !== s) out.push(bare); });
+  });
   return out;
 }
 

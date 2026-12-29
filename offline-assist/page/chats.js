@@ -2,8 +2,9 @@
 
 /**
  * Saved chats: the PIN, then the chats. Names and text live in this page only
- * while the copy is open, and are cleared when it locks. Everything is shown
- * as plain text, never as HTML.
+ * while the copy is open, and are cleared when it locks. Names and typed words
+ * are shown as plain text; an answer is laid out by assist-format.js, which
+ * escapes every word and adds only its own tags.
  */
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -178,12 +179,15 @@
   function message(m) {
     const d = el('div', null, 'msg' + (m.role === 'user' ? ' me' : ''));
     if (m.task === 'case_note' && m.role === 'assistant') d.append(el('span', 'Draft from offline AI. Check every line against your notes.', 'draft'));
-    d.append(el('span', m.text));
+    const words = el('span', m.role === 'user' ? m.text : '', m.role === 'user' ? '' : 'rich');
+    const laid = m.role === 'assistant' ? window.OpalAssistFormat.answer(m.text) : null;
+    if (laid) words.innerHTML = laid.html;
+    d.append(words);
     if (m.offline) d.append(el('small', 'Written offline' + (m.state === 'waiting' ? ' · waiting to be sent' : m.state === 'sent' ? ' · sent' : '')));
     if (m.role === 'assistant') {
       const b = el('button', 'Copy'); b.type = 'button';
       b.addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(m.text); b.textContent = 'Copied'; } catch { b.textContent = 'Select the text and press Command-C'; }
+        try { await window.OpalAssistFormat.copy(laid.rich, laid.plain); b.textContent = 'Copied'; } catch { b.textContent = 'Select the text and press Command-C'; }
         setTimeout(() => { b.textContent = 'Copy'; }, 1800);
       });
       d.append(b);

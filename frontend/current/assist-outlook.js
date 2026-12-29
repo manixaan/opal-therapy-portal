@@ -14,6 +14,7 @@
  */
 (function (global) {
   'use strict';
+  var FORMAT = global.OpalAssistFormat || (typeof require === 'function' ? require('./assist-format.js') : null);
 
   var TOKEN_RE = /\[([A-Z][A-Z0-9_]*)\]/g;
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -22,7 +23,7 @@
   function recipientsFrom(doc, names) {
     var out = [];
     (doc && doc.blocks || []).forEach(function (b) {
-      [b.lead, b.text].forEach(function (t) {
+      FORMAT.blockStrings(b).forEach(function (t) {
         var m; TOKEN_RE.lastIndex = 0;
         while ((m = TOKEN_RE.exec(String(t || ''))) !== null) {
           if (/^EMAIL_\d+$/.test(m[1]) && names && names[m[1]] && out.indexOf(names[m[1]]) < 0) out.push(names[m[1]]);
@@ -35,9 +36,7 @@
   /** The draft's blocks: names restored, note references out. */
   function draftBlocks(doc, restore, strip) {
     return (doc && doc.blocks || []).map(function (b) {
-      var o = { t: b.t, text: strip(restore(b.text)) };
-      if (b.lead) o.lead = strip(restore(b.lead));
-      return o;
+      return FORMAT.mapBlock(b, function (t) { return strip(restore(t)); });
     });
   }
 

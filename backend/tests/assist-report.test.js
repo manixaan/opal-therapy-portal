@@ -309,6 +309,7 @@ describe('report helpers', () => {
 // ── in a DOM ─────────────────────────────────────────────────────────────────
 function dom() {
   const d = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url: 'http://localhost/assist' });
+  d.window.eval(fs.readFileSync(path.join(FRONT, 'assist-format.js'), 'utf8'));
   d.window.eval(fs.readFileSync(path.join(FRONT, 'assist-doc.js'), 'utf8'));
   d.window.eval(fs.readFileSync(path.join(FRONT, 'assist-report.js'), 'utf8'));
   return d.window;

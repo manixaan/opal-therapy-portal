@@ -2,9 +2,9 @@
  * Opal Assist — the editable document. No framework.
  *
  * A rephrase or a case note comes back from the server as a small document
- * ({ kind, title, blocks: [{ t:'h'|'p'|'li', text, lead? }] }, tokens in the
- * text). This file lays it out like a page, lets the practitioner type into it
- * (bold, dot points, headings, undo), and lets them HIGHLIGHT any passage and
+ * ({ kind, title, blocks }, tokens in the text; assist-format.js has the block
+ * shapes). This file lays it out like a page, lets the practitioner type into it
+ * (bold, italic, lists, tables, headings, undo), and lets them HIGHLIGHT any passage and
  * have just that passage rewritten.
  *
  * Names: the AI only ever saw tokens. Here a token is shown as the person's
@@ -19,6 +19,13 @@
 (function (global) {
   'use strict';
 
+  var FORMAT = global.OpalAssistFormat || (typeof require === 'function' ? require('./assist-format.js') : null);
+  /** The document with every piece of its text passed through `fn`. */
+  function mapDoc(doc, fn) {
+    var out = { kind: doc.kind, title: doc.title || null, blocks: (doc.blocks || []).map(function (b) { return FORMAT.mapBlock(b, fn); }) };
+    if (doc.report) out.report = doc.report;
+    return out;
+  }
   var TOKEN_RE = /\[([A-Z][A-Z0-9_]*)\]/g;
   var PEOPLE = { CLIENT: 'the client', CONTACT: 'the contact', THERAPIST: 'the therapist', STAFF: 'a colleague', PERSON: 'another person' };
   var DETAILS = {
@@ -59,14 +66,7 @@
   }
   /** A copy of a document with every note reference taken out. */
   function withoutCites(doc) {
-    if (!doc) return doc;
-    var out = { kind: doc.kind, title: doc.title || null, blocks: (doc.blocks || []).map(function (b) {
-      var o = { t: b.t, text: stripCites(b.text) };
-      if (b.lead) o.lead = stripCites(b.lead);
-      return o;
-    }) };
-    if (doc.report) out.report = doc.report;
-    return out;
+    return doc ? mapDoc(doc, stripCites) : doc;
   }
   function citeLabel(code, sources) {
     var src = sources && sources[code];
@@ -98,46 +98,31 @@
 
   /** The whole document as editor HTML. */
   function docToHtml(doc, names, style, sources) {
-    var html = ''; var list = false;
-    (doc && doc.blocks || []).forEach(function (b) {
-      if (b.t === 'li' && !list) { html += '<ul>'; list = true; }
-      if (b.t !== 'li' && list) { html += '</ul>'; list = false; }
-      if (b.t === 'h') html += '<h3>' + inlineHtml(b.text, names, style, sources) + '</h3>';
-      else if (b.t === 'li') html += '<li>' + (b.lead ? '<strong>' + inlineHtml(b.lead, names, style, sources) + ':</strong> ' : '') + inlineHtml(b.text, names, style, sources) + '</li>';
-      else html += '<p>' + inlineHtml(b.text, names, style, sources) + '</p>';
-    });
-    if (list) html += '</ul>';
-    return html;
+    return FORMAT.toHtml(doc && doc.blocks, { run: function (t) { return inlineHtml(t, names, style, sources); } });
   }
 
   /** Plain text for the clipboard — what a person pastes into Splose or an email. */
   function docToPlain(doc, names, style) {
     var lines = [];
-    (doc && doc.blocks || []).forEach(function (b, i) {
-      var prev = doc.blocks[i - 1];
-      if (b.t === 'h') { if (lines.length) lines.push(''); lines.push(restoreText(b.text, names, style) + ':'); return; }
-      if (b.t === 'li') { lines.push('• ' + (b.lead ? restoreText(b.lead, names, style) + ': ' : '') + restoreText(b.text, names, style)); return; }
-      if (prev && prev.t !== 'h') lines.push('');
-      lines.push(restoreText(b.text, names, style));
+    FORMAT.plainBlocks(doc && doc.blocks).forEach(function (b, i, all) {
+      var prev = all[i - 1];
+      if (b.t === 'h' ? prev : b.t !== 'li' && prev && prev.t !== 'h') lines.push('');
+      lines.push(restoreText(b.text, names, style) + (b.t === 'h' ? ':' : ''));
     });
     return lines.join('\n');
   }
 
   /** Rich HTML for the clipboard: real names, no spans. */
   function docToClipboardHtml(doc, names, style) {
-    var noTok = { blocks: (doc && doc.blocks || []).map(function (b) {
-      var o = { t: b.t, text: restoreText(b.text, names, style) };
-      if (b.lead) o.lead = restoreText(b.lead, names, style);
-      return o;
-    }) };
-    return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:11pt;">' + docToHtml(noTok, {}, style) + '</div>';
+    return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:11pt;">'
+      + FORMAT.toHtml(doc && doc.blocks, { styled: true, run: function (t) { return FORMAT.esc(restoreText(t, names, style)).replace(/\n/g, '<br>'); } }) + '</div>';
   }
 
   /** Same tokens, same order, same text? (Decides whether an edit needs saving.) */
   function sameDoc(a, b) { return JSON.stringify(a && a.blocks) === JSON.stringify(b && b.blocks); }
 
   var api = { displayName: displayName, restoreText: restoreText, docToHtml: docToHtml, docToPlain: docToPlain, docToClipboardHtml: docToClipboardHtml, sameDoc: sameDoc, tokenBase: tokenBase,
-    stripCites: stripCites, withoutCites: withoutCites };
+    stripCites: stripCites, withoutCites: withoutCites, mapDoc: mapDoc };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (!global.document) return;
 
@@ -154,29 +139,81 @@
     return s;
   }
 
+  /** The same, keeping bold and italic as **marks**. */
+  function richText(root) {
+    var runs = [];
+    (function walk(node, b, i) {
+      var tag = node.nodeType === 1 ? node.tagName : '';
+      if (!tag || tag === 'BR' || node.dataset.token || node.dataset.cite) {
+        var t = nodeText(node); var last = runs[runs.length - 1];
+        if (!t) return;
+        if (last && last.b === b && last.i === i) last.t += t; else runs.push({ t: t, b: b, i: i });
+        return;
+      }
+      b = b || tag === 'B' || tag === 'STRONG'; i = i || tag === 'I' || tag === 'EM';
+      for (var k = 0; k < node.childNodes.length; k++) walk(node.childNodes[k], b, i);
+    })(root, false, false);
+    return runs.map(function (r) {
+      var mark = (r.b ? '**' : '') + (r.i ? '*' : '');
+      // A mark hugs its words and never runs over a line.
+      return !mark ? r.t : r.t.split('\n').map(function (l) { return l.replace(/^(\s*)(.*?\S)(\s*)$/, function (w, a, m, z) { return a + mark + m + mark + z; }); }).join('\n');
+    }).join('');
+  }
+
   function serialize(root) {
     var blocks = [];
-    function pushText(t, text) { text = text.replace(/[ \t]+\n/g, '\n').replace(/\n+$/, '').trim(); if (text) blocks.push({ t: t, text: text }); }
-    function walkLi(li) {
-      var first = li.firstElementChild;
-      var lead = '';
-      var clone = li.cloneNode(true);
-      if (first && (first.tagName === 'STRONG' || first.tagName === 'B') && li.firstChild === first) {
-        lead = nodeText(first).trim().replace(/[:：]\s*$/, '');
-        clone.removeChild(clone.firstChild);
+    function pushText(t, text, level) {
+      text = text.replace(/[ \t]+\n/g, '\n').replace(/\n+$/, '').trim();
+      if (text) blocks.push(level ? { t: t, text: text, level: level } : { t: t, text: text });
+    }
+    function walkLi(li, level, num) {
+      var clone = li.cloneNode(true); var inner = [];
+      for (var c = clone.firstChild; c;) { var next = c.nextSibling; if (/^[UO]L$/.test(c.nodeName)) clone.removeChild(c); c = next; }
+      for (var k = 0; k < li.children.length; k++) if (/^[UO]L$/.test(li.children[k].tagName)) inner.push(li.children[k]);
+      var first = clone.firstElementChild; var lead = '';
+      // Bold words are the point's label only when a colon follows them.
+      if (first && (first.tagName === 'STRONG' || first.tagName === 'B') && clone.firstChild === first) {
+        var label = nodeText(first).trim(); var after = first.nextSibling ? nodeText(first.nextSibling) : '';
+        if (label.length <= 60 && (/[:：]$/.test(label) || /^\s*[:：]/.test(after))) {
+          lead = label.replace(/[:：]$/, '').trim();
+          if (lead) clone.removeChild(first);
+        }
       }
-      var text = nodeText(clone).replace(/^\s*[:：]?\s*/, '').trim();
-      if (lead || text) blocks.push(lead ? { t: 'li', lead: lead, text: text } : { t: 'li', text: text });
+      var text = richText(clone);
+      text = (lead ? text.replace(/^\s*[:：]?\s*/, '') : text).trim();
+      if (lead || text) {
+        var o = lead ? { t: 'li', lead: lead, text: text } : { t: 'li', text: text };
+        var prev = blocks[blocks.length - 1];
+        level = Math.min(level, FORMAT.MAX_LEVEL, prev && prev.t === 'li' ? (prev.level || 0) + 1 : 0);
+        if (level) o.level = level;
+        if (num) o.num = true;
+        blocks.push(o);
+      }
+      inner.forEach(function (l) { walkList(l, level + 1); });
+    }
+    function walkList(list, level) {
+      for (var j = 0; j < list.children.length; j++) {
+        var c = list.children[j];
+        if (c.tagName === 'LI') walkLi(c, level, list.tagName === 'OL');
+        else if (/^[UO]L$/.test(c.tagName)) walkList(c, level + 1); // what a browser's own Indent makes
+      }
+    }
+    function walkTable(table) {
+      var rows = Array.prototype.map.call(table.rows, function (r) { return Array.prototype.map.call(r.cells, function (c) { return (c.tagName === 'TH' ? nodeText(c) : richText(c)).trim(); }); });
+      if (rows.some(function (r) { return r.some(Boolean); })) blocks.push(FORMAT.tidyTable({ t: 'table', rows: rows }));
     }
     for (var i = 0; i < root.childNodes.length; i++) {
       var n = root.childNodes[i];
       if (n.nodeType === 3) { pushText('p', n.nodeValue); continue; }
       if (n.nodeType !== 1) continue;
       var tag = n.tagName;
-      if (/^H[1-6]$/.test(tag)) pushText('h', nodeText(n));
-      else if (tag === 'UL' || tag === 'OL') { for (var j = 0; j < n.children.length; j++) if (n.children[j].tagName === 'LI') walkLi(n.children[j]); }
-      else if (tag === 'LI') walkLi(n);
-      else pushText('p', nodeText(n)); // P, DIV and anything pasted
+      if (/^H[1-6]$/.test(tag)) pushText('h', nodeText(n), tag > 'H3' ? 2 : 0);
+      else if (tag === 'UL' || tag === 'OL') walkList(n, 0);
+      else if (tag === 'LI') walkLi(n, 0, false);
+      else if (tag === 'TABLE') walkTable(n);
+      // A browser can leave a list or table inside the paragraph it was made from.
+      else if (n.querySelector && n.querySelector('ul,ol,table')) blocks = blocks.concat(serialize(n));
+      else pushText('p', richText(n)); // P, DIV and anything pasted
     }
     return blocks;
   }
@@ -213,8 +250,13 @@
       + '<button type="button" data-cmd="redo" title="Redo" aria-label="Redo">↷</button>'
       + '<span class="oa-doc-sep"></span>'
       + '<button type="button" data-cmd="bold" title="Bold" aria-label="Bold"><b>B</b></button>'
+      + '<button type="button" data-cmd="italic" title="Italic" aria-label="Italic"><i>I</i></button>'
       + '<button type="button" data-cmd="insertUnorderedList" title="Dot points" aria-label="Dot points">•≡</button>'
+      + '<button type="button" data-cmd="insertOrderedList" title="Numbered steps" aria-label="Numbered steps">1≡</button>'
+      + '<button type="button" data-cmd="outdent" title="Move the point out (Shift+Tab)" aria-label="Move the point out">⇤</button>'
+      + '<button type="button" data-cmd="indent" title="Move the point in (Tab)" aria-label="Move the point in">⇥</button>'
       + '<button type="button" data-cmd="heading" title="Heading or normal text" aria-label="Heading or normal text">H</button>'
+      + (current.kind === 'casenote' ? '' : '<button type="button" data-cmd="table" title="Add a table" aria-label="Add a table">⊞</button>')
       + '<span class="oa-doc-gap"></span>'
       + '<span class="oa-doc-status" aria-live="polite"></span>'
       + '<button type="button" class="oa-doc-copy" data-act="copy">Copy</button>'
@@ -278,19 +320,54 @@
         if (b.dataset.cmd === 'heading') {
           var block = document.queryCommandValue('formatBlock').toLowerCase();
           document.execCommand('formatBlock', false, /h\d/.test(block) ? 'p' : 'h3');
-        } else document.execCommand(b.dataset.cmd, false, null);
+        } else if (b.dataset.cmd === 'table') addTable();
+        else if (/dent$/.test(b.dataset.cmd)) { if (here('li')) document.execCommand(b.dataset.cmd, false, null); }
+        else document.execCommand(b.dataset.cmd, false, null);
         page.dispatchEvent(new Event('input'));
       } else if (b.dataset.act === 'copy') {
         var names = opts.getNames(); var style = opts.getStyle();
         var out = current.report ? withoutCites(current) : current;
         var plain = docToPlain(out, names, style); var rich = docToClipboardHtml(out, names, style);
-        var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1400); };
-        try {
-          if (global.ClipboardItem && navigator.clipboard.write) {
-            navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([rich], { type: 'text/html' }), 'text/plain': new Blob([plain], { type: 'text/plain' }) })]).then(done, function () { navigator.clipboard.writeText(plain).then(done); });
-          } else navigator.clipboard.writeText(plain).then(done);
-        } catch (x) { navigator.clipboard.writeText(plain).then(done); }
+        FORMAT.copy(rich, plain).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1400); });
       }
+    });
+
+    /** The nearest `sel` around the caret, inside the page. */
+    function here(sel) {
+      var s = global.getSelection(); var n = s.rangeCount ? s.getRangeAt(0).startContainer : null;
+      var hit = n && (n.nodeType === 1 ? n : n.parentElement); hit = hit && hit.closest(sel);
+      return hit && page.contains(hit) ? hit : null;
+    }
+    /** Into a cell, its words selected so typing replaces them. */
+    function caretIn(node) { var r = document.createRange(); r.selectNodeContents(node); if (!node.textContent) r.collapse(true); var s = global.getSelection(); s.removeAllRanges(); s.addRange(r); }
+    /** A three-by-three table after the block the caret is in. */
+    function addTable() {
+      var at = here('.oa-doc-page > *');
+      var box = document.createElement('div');
+      box.innerHTML = FORMAT.toHtml([{ t: 'table', rows: [['Heading', 'Heading', 'Heading'], ['', '', ''], ['', '', '']] }, { t: 'p', text: '' }]);
+      var table = box.firstChild; var after = box.lastChild; after.innerHTML = '<br>';
+      page.insertBefore(table, at ? at.nextSibling : null); page.insertBefore(after, table.nextSibling);
+      caretIn(table.rows[0].cells[0]);
+    }
+    // Tab moves a point in or out, and steps through a table, adding a row at its end.
+    page.addEventListener('keydown', function (e) {
+      if (e.key !== 'Tab') return;
+      var cell = here('td,th');
+      if (cell) {
+        var table = cell.closest('table'); var all = Array.prototype.slice.call(table.querySelectorAll('td,th')); var to = all[all.indexOf(cell) + (e.shiftKey ? -1 : 1)];
+        if (!to && e.shiftKey) return; // out of the table, as Tab does anywhere else
+        if (!to) {
+          var row = table.tBodies[0].insertRow();
+          for (var i = 0; i < table.rows[0].cells.length; i++) row.insertCell();
+          to = row.cells[0];
+        }
+        e.preventDefault(); caretIn(to);
+        return;
+      }
+      if (!here('li')) return;
+      e.preventDefault();
+      document.execCommand(e.shiftKey ? 'outdent' : 'indent', false, null);
+      page.dispatchEvent(new Event('input'));
     });
 
     // Pasted text arrives as plain text, so foreign styling never gets in.
@@ -358,7 +435,7 @@
 
   /** The document as tokenised plain text (context for a rewrite). */
   function docToPlainTokens(doc) {
-    return (doc.blocks || []).map(function (b) { return b.t === 'h' ? b.text + ':' : b.t === 'li' ? '• ' + (b.lead ? b.lead + ': ' : '') + b.text : b.text; }).join('\n');
+    return FORMAT.plainBlocks(doc.blocks).map(function (b) { return b.text + (b.t === 'h' ? ':' : ''); }).join('\n');
   }
 
   api.mount = mount; api.serialize = serialize; api.docToPlainTokens = docToPlainTokens;
