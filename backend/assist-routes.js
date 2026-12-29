@@ -17,6 +17,7 @@
  *   GET    /api/assist/conversations          the caller's recent threads (?client=<ref>|general)
  *   GET    /api/assist/conversations/:id      one thread, tokenised turns
  *   DELETE /api/assist/conversations/:id      forget a thread now
+ *   PATCH, PUT …/title, POST …/move           pin, rename or refile a thread (assist/chat-list.js)
  *
  * The one rule everything else serves: THE MODEL NEVER SEES A NAME OR A
  * CONTACT DETAIL. The browser runs /check, shows the person what will be
@@ -52,6 +53,7 @@ const reports = require('./assist/report-kinds');
 const { toPlainText, plainTextStream } = require('./assist/plain-text');
 const { offlineAssistConfig, offlineChatsConfig } = require('./opa-offline-config');
 const { namesFor } = require('./assist/offline-chats');
+const chatList = require('./assist/chat-list');
 
 const router = express.Router();
 const pool = db.pool;
@@ -456,6 +458,13 @@ function historyText(row) {
 
 async function persist(req, prep, answer, streamed, kind = 'text') {
   let conversation = prep.conversation;
+  if (conversation) {
+    // Moved to another folder while this was being written (assist/chat-list.js):
+    // [CLIENT_1] here still means the old folder's client, so it is kept as a
+    // chat of its own there and never added to the moved one.
+    const { rows } = await pool.query('SELECT client_ref FROM assist_conversations WHERE id = $1', [conversation.id]);
+    if (rows.length && (rows[0].client_ref || null) !== (prep.clientRef || null)) conversation = null;
+  }
   if (!conversation) {
     const { rows } = await pool.query(
       `INSERT INTO assist_conversations (user_id, organisation_id, title, surface, client_ref, expires_at)
@@ -692,12 +701,15 @@ router.post('/api/assist/actions', rateLimit, safe(async (req, res) => {
   res.json({ status: 'ok', actions, note: actions.length ? '' : 'None of the document tools fits that. Ask it in the chat below instead.' });
 }));
 
+// `names_client` tells the side panel whether a chat may still change folder.
+const MAX_LISTED = 200;
 router.get('/api/assist/conversations', safe(async (req, res) => {
   const filter = typeof req.query.client === 'string' ? req.query.client : null;
   if (filter && filter !== 'general' && !CLIENT_REF_RE.test(filter)) return res.status(400).json({ error: 'invalid_client' });
   const where = filter === 'general' ? ' AND client_ref IS NULL' : filter ? ' AND client_ref = $2' : '';
   const { rows } = await pool.query(
-    `SELECT id, title, surface, client_ref, updated_at, expires_at FROM assist_conversations WHERE user_id = $1 AND expires_at > NOW()${where} ORDER BY updated_at DESC LIMIT 50`,
+    `SELECT c.id, c.title, c.surface, c.client_ref, c.updated_at, c.expires_at, c.pinned_at, ${chatList.NAMES_CLIENT} AS names_client
+       FROM (SELECT * FROM assist_conversations WHERE user_id = $1 AND expires_at > NOW()${where} ORDER BY (pinned_at IS NOT NULL) DESC, updated_at DESC LIMIT ${MAX_LISTED}) c ORDER BY c.updated_at DESC`,
     filter && filter !== 'general' ? [req.user.id, filter] : [req.user.id]);
   res.json({ conversations: rows });
 }));
@@ -802,6 +814,13 @@ router.delete('/api/assist/conversations/:id', safe(async (req, res) => {
   await db.logAuditEvent({ actorUserId: req.user.id, organisationId: orgOf(req), action: 'assist.conversation_deleted', targetType: 'assist_conversation', targetId: req.params.id, metadata: {}, ipAddress: req.ip }).catch(() => {});
   res.json({ ok: true });
 }));
+
+chatList.mount(router, {
+  pool, safe, ownConversation, authoriseClient, clientResolvable, withClient, NO_CLIENT_CHECK,
+  audit: (req, action, targetId, metadata) => db.logAuditEvent({
+    actorUserId: req.user.id, organisationId: orgOf(req), action, targetType: 'assist_conversation', targetId, metadata, ipAddress: req.ip,
+  }).catch(() => {}),
+});
 
 /** Retention: delete expired conversations (messages cascade). Called daily and at boot. */
 async function purgeExpired() {
