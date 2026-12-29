@@ -192,12 +192,15 @@ function createRouter({ frontendPath, db = require('./database') } = {}) {
       return res.status(r.status).json({ error: r.error, code: r.code });
     }
     const user = r.user;
+    const refused = await require('./two-factor').secondStep(req, user);
+    if (refused) return res.status(refused.status).json(refused.body);
 
     // New session id on every sign-in (no fixation).
     req.session.regenerate(async (err) => {
       if (err) return res.status(500).json({ error: 'Sign-in failed — please try again' });
       req.session.userId = user.id;
       req.session.authVia = 'outlook_tab';
+      await require('./two-factor').rememberDevice(req, res, user);
       try { await db.recordLogin(user.id); } catch (_) {}
       try {
         await db.logAuditEvent({

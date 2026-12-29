@@ -1100,6 +1100,7 @@ router.post('/api/auth/change-password', requireAuth, passwordChangeRateLimit, a
     } catch (sessErr) {
       console.warn('Session cleanup after password change failed:', sessErr.message);
     }
+    await require('./two-factor').forgetDevices(userId);
 
     const dbMod = require('./database');
     await dbMod.logAuditEvent({

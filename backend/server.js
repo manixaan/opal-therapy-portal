@@ -330,6 +330,12 @@ app.get('/create-password', (req, res) => {
   res.sendFile(path.join(frontendPath, 'create-password.html'));
 });
 
+// Two-step sign-in: turning it on, recovery codes, and the owner's reset.
+app.get('/two-factor', (req, res) => {
+  if (!req.session?.userId) return res.redirect('/login?next=%2Ftwo-factor');
+  res.sendFile(path.join(frontendPath, 'two-factor.html'));
+});
+
 // ── Helper: look up the logged-in user's account status ───────────────────
 async function getSessionUser(userId) {
   try {
@@ -340,6 +346,13 @@ async function getSessionUser(userId) {
     );
     return rows[0] || null;
   } catch (_) { return null; }
+}
+
+/** Courtesy redirect; the enforcement is requireAuth. Reads nothing unless the practice requires it. */
+async function mustSetUpTwoFactor(userId, role) {
+  if (!require('./two-factor').isRequired({ role })) return false;
+  const { rows } = await db.pool.query('SELECT two_factor_enabled FROM users WHERE id = $1', [userId]).catch(() => ({ rows: [] }));
+  return Boolean(rows[0]) && rows[0].two_factor_enabled === false;
 }
 
 // ── Main app — full account_status guard ──────────────────────────────────
@@ -359,6 +372,7 @@ app.get('/', async (req, res) => {
   // courtesy so the user is not handed an application that refuses every
   // request it makes; the enforcement is the choke point in requireAuth.
   if (user.must_change_password === true) return res.redirect('/create-password');
+  if (await mustSetUpTwoFactor(req.session.userId, user.role)) return res.redirect('/two-factor');
 
   // A pre-employee skips the profile-setup wizard entirely: their whole
   // account exists to complete employee onboarding, and the wizard collects
@@ -391,6 +405,7 @@ app.get('/assist', async (req, res) => {
   const status = user.account_status || 'active';
   if (status !== 'active') return res.redirect('/');
   if (user.must_change_password === true) return res.redirect('/create-password');
+  if (await mustSetUpTwoFactor(req.session.userId, user.role)) return res.redirect('/two-factor');
   res.sendFile(path.join(frontendPath, 'assist.html'));
 });
 
@@ -408,6 +423,7 @@ app.get('/onboarding', async (req, res) => {
     return res.redirect('/login?reason=' + status);
   }
   if (user.must_change_password === true) return res.redirect('/create-password');
+  if (await mustSetUpTwoFactor(req.session.userId, user.role)) return res.redirect('/two-factor');
   res.sendFile(path.join(frontendPath, 'onboarding.html'));
 });
 
@@ -488,6 +504,7 @@ const db = require('./database');
 // handle /api/auth/* requests without going through requireAuth.
 const authRoutes = require('./auth');
 app.use('/', authRoutes);
+app.use('/', require('./two-factor-routes'));
 // Outlook app-bar tab: GET /outlook and the Microsoft sign-in exchange.
 app.use('/', outlookEmbed.createRouter({ frontendPath }));
 

@@ -28,6 +28,9 @@
     @keyframes s { to { transform: rotate(360deg); } }
     a.btn, button { display: inline-block; background: var(--brand); color: #fff; border: 0; border-radius: 8px; padding: 9px 18px;
                     font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+    #code-form { text-align: left; margin-bottom: 14px; }
+    #code-form label { display: block; font-size: 13px; margin-bottom: 10px; }
+    #code { display: block; width: 100%; box-sizing: border-box; padding: 9px 12px; margin-bottom: 10px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -37,11 +40,17 @@
     <h1 id="title">Signing you in to Opal…</h1>
     <p id="detail">Using your Microsoft 365 account.</p>
     <div class="spin" id="spin"></div>
+    <form id="code-form" hidden>
+      <label for="code">Code from your authenticator app</label>
+      <input id="code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="30">
+      <label><input id="remember" type="checkbox" checked> Don’t ask again here for 30 days</label>
+      <button type="submit">Continue</button>
+    </form>
     <div id="actions" hidden>
       <button type="button" id="retry">Try again</button>
       <a class="btn" id="open" href="/" target="_blank" rel="noopener">Open Opal in the browser</a>
     </div>
   </main>
-  <script src="/outlook-tab.js?v=1"></script>
+  <script src="/outlook-tab.js?v=2"></script>
 </body>
 </html>

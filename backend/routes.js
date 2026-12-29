@@ -301,6 +301,16 @@ router.get('/auth/oauth/callback', async (req, res) => {
         'Please sign in to the portal first, then connect Outlook from Settings → Integrations.'));
     }
 
+    // This page is outside requireAuth, so the same limits are applied here: a
+    // session that may only set a password or two-step sign-in connects nothing.
+    if (sessionUserId) {
+      const me = await db.getUser(sessionUserId);
+      if (me && (me.is_active === false || me.must_change_password === true || require('./two-factor').mustSetUp(me))) {
+        return res.status(403).send(oauthErrorPage('Finish setting up your sign-in first',
+          'Go back to the portal, finish the steps it shows, then connect Outlook again.'));
+      }
+    }
+
     // Get token from Microsoft
     const tokenData = await outlookApi.getAccessToken(code);
 
@@ -386,6 +396,7 @@ router.get('/auth/oauth/callback', async (req, res) => {
           [microsoftUser.id, user.id]
         );
       }
+      if (user.two_factor_enabled === true) throw new Error('Two-step sign-in is on for this account: sign in with the password');
       // Bootstrap flow IS the login (development only) — establish the session.
       req.session.userId = user.id;
       req.session.userEmail = user.email;

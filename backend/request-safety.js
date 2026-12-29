@@ -85,6 +85,8 @@ function createIpRateLimiter({ windowMs, max, message }) {
     }
     return next();
   }
+  /** Give one back: a request that turned out not to be a try of its own. */
+  middleware.refund = (req) => { const e = hits.get(clientIpOf(req)); if (e && e.count > 0) e.count -= 1; };
   middleware.reset = () => hits.clear();
   return middleware;
 }
