@@ -1,11 +1,11 @@
 # Seven improvements: where each one stands
 
-28 December 2026. Released to staging and production that evening at `e008707`. "Tested" means on one Mac, with made-up data and pretend outside services.
+Updated 29 December 2026. "Live" means released to staging and production on the evening of 28 December at `e008707`. "Tested" means on one Mac, with made-up data and pretend outside services.
 
 | # | Item | Done | Still needed before it is complete | Who |
 |---|---|---|---|---|
 | 1 | **Restore practice** | [Plan](RESTORE_PRACTICE_PLAN.md) written, reviewed and corrected | All nine gates are GO, the restore is run, the evidence table is filled in and the copy is deleted. Recovery **time** needs a second exercise. | Antony |
-| 2 | **Two-factor sign-in** | Every way in is listed ([section 3](../ARCHITECTURE_CURRENT.md)). Not built. | Decisions: the method, who must use it, and recovery. Then build and test every way in. | Antony decides, then build |
+| 2 | **Two-factor sign-in** | [Built](../TWO_STEP_SIGN_IN.md) on branch `two-factor`, not released: authenticator app codes, recovery codes, owner reset. Off until each person turns it on. | Release. A new iPhone build with the code box. Antony decides who must use it. | Antony approves, then release |
 | 3 | **Health alerts** | The portal checks itself every 5 minutes (`backend/health-alerts.js`). `deploy/health-alerts-azure.sh` covers the portal being down. | An address to receive them. The script run on staging, then production. A deliberate failure on staging reaches that person. | Antony |
 | 4 | **Database access** | [Plan](DATABASE_ACCESS_PLAN.md) and script written; the restricted login passed 60 database tests locally | Applied on staging, then production, after item 1 | Antony |
 | 5 | **Load testing** | `backend/scripts/load-test.js` checks the draft limits on local staging | 20 people for 1 minute met every limit on this Mac. Limits still to be agreed. A run on a separate, production-like site, which this Mac cannot stand in for. | Antony approves the site and its cost |
@@ -28,7 +28,7 @@
 2. ~~The joined release passes the full automatic checks.~~ Done, 28 December.
 3. A staging check with writing to Splose off, and no real people.
 4. Every running copy is on the new version. An older copy does not respect the new Splose lock.
-5. The app is stopped on purpose, on a safe site, during an overnight run and during a send. Nothing is lost or doubled.
+5. The app is stopped on purpose, on a safe site, during an overnight run and during a send. Nothing is lost or doubled. *Rehearsed on one Mac, 29 December: the job code was killed at six points and recovered each time (`tests/integration/restart-kill.itest.js`). The full portal on Azure is still to do.*
 6. Item 3, so that a failure reaches somebody.
 
 **Known limits, not solved**
