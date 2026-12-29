@@ -17,6 +17,9 @@
  *                         moves back once the portal has returned
  *   anything in progress  this tab stays put, so nothing is lost, and offers
  *                         the offline page in a tab of its own
+ * Opened with no connection at all, Assist can't load, so assist-sw.js shows a
+ * start page kept on this Mac (assist-away.html) that leads to the same place.
+ *
  * Text is never passed across: the person copies it. The lock is separate, and
  * is only ever set or lifted by the person.
  *
@@ -28,6 +31,8 @@
   var SAFE = ['/health', '/api/assist/config', '/api/auth/me'];
   var KEY = 'oa.offline'; // this tab only; survives a reload, so a reload can't quietly go back online
   var HELPER = 'oa.offlineHelper'; // this browser: the helper has been here, so it is set up on this Mac
+  var PORT = 'oa.offlinePort'; // for assist-away.js, which can't ask the portal
+  var STILL_HERE_MS = 2500;
   var CHECK_MS = 20000; var RECHECK_MS = 2000; var TIMEOUT_MS = 5000; var FAILS = 3;
 
   /** Only a Mac (an iPad also calls itself one, but has a touch screen), only a whole-number port, only 127.0.0.1. */
@@ -62,6 +67,20 @@
     global.history.replaceState(null, '', global.location.pathname + global.location.search);
   }
   function helperHere() { try { return global.localStorage.getItem(HELPER) === '1'; } catch (e) { return false; } }
+
+  /** An app made with Safari keeps its own storage, so the helper can't leave word there. */
+  function ownStorage() { return /^Apple/.test(global.navigator.vendor || '') && !!global.matchMedia && global.matchMedia('(display-mode: standalone)').matches; }
+
+  /** So Assist can open with no connection. Taken away again when the practice switches offline off. */
+  function keepStartPage() {
+    try { if (url) global.localStorage.setItem(PORT, String(new URL(url).port)); else global.localStorage.removeItem(PORT); } catch (e) { /* storage blocked */ }
+    var sw = global.navigator.serviceWorker;
+    if (!sw) return;
+    if (url) { sw.register('/assist-sw.js', { scope: '/assist', updateViaCache: 'none' }).catch(function () { /* online use is unaffected */ }); return; }
+    sw.getRegistrations().then(function (all) {
+      all.forEach(function (r) { var w = r.active || r.waiting || r.installing; if (w && new URL(w.scriptURL).pathname === '/assist-sw.js') r.unregister(); });
+    }).catch(function () { /* nothing to remove */ });
+  }
 
   var send = global.fetch;
   global.fetch = function (input, init) {
@@ -111,6 +130,7 @@
   function configure(offline) {
     configured = true;
     url = web ? offlineUrl(offline, global.navigator) : null;
+    if (web) keepStartPage();
     render();
     plan(CHECK_MS);
   }
@@ -151,7 +171,11 @@
   /** The outage is real. Locked means the person already chose, so leave them be. */
   function swap() {
     if (locked) return;
-    if (page && page.isIdle && page.isIdle()) { go(url + 'assist'); return; }
+    if (page && page.isIdle && page.isIdle()) {
+      // An app made with Safari hands the page to the browser and stays here.
+      setTimeout(function () { if (down && !locked) render('The offline AI opens in your browser. If you can’t see it, press the button. This page is ready again when the connection returns.'); }, STILL_HERE_MS);
+      go(url + 'assist'); return;
+    }
     render('Nothing here has been lost or sent. Opa offline is a smaller AI that runs on this Mac. It opens in its own tab, so this page stays as it is.');
   }
   // Replaced in tests: jsdom cannot leave the page.
@@ -171,8 +195,10 @@
   document.addEventListener('click', function (e) {
     var t = e.target.closest ? e.target.closest('#oa-offline-toggle') : null;
     if (t) { choose(!locked); return; }
+    var open = e.target.closest ? e.target.closest('#oa-offline-open') : null;
+    if (open && ownStorage()) { try { global.localStorage.setItem(HELPER, '1'); } catch (err) { /* no automatic move */ } }
     // Copied by their own click, never handed over by the page.
-    if (e.target.closest && e.target.closest('#oa-offline-open') && !locked && draft() && global.navigator.clipboard) global.navigator.clipboard.writeText(draft()).catch(function () {});
+    if (open && !locked && draft() && global.navigator.clipboard) global.navigator.clipboard.writeText(draft()).catch(function () {});
   });
   global.addEventListener('offline', look);
   global.addEventListener('online', look);

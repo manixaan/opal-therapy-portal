@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Opal Assist</title>
+<meta name="theme-color" content="#0f7c6c" />
+<link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+<link rel="manifest" href="/site.webmanifest" />
+<!-- Shown by assist-sw.js when the portal can't be reached. Icons and the font may fail to load; nothing may depend on them. -->
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; background: #faf6f0; color: #1f2a28; font: 16px/1.5 "Plus Jakarta Sans", -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 480px; margin: 18vh auto 40px; padding: 0 24px; }
+  h1 { font-size: 24px; margin: 0 0 8px; } p { margin: 0 0 16px; }
+  a.go { display: inline-block; padding: 9px 18px; border-radius: 10px; background: #0f6e60; color: #fff; text-decoration: none; }
+  button { font: inherit; padding: 0; border: 0; background: none; color: #0f6e60; text-decoration: underline; cursor: pointer; }
+  small { color: #566e70; }
+  [hidden] { display: none !important; }
+  @media (prefers-color-scheme: dark) { body { background: #17201f; color: #e8eeec; } button { color: #7fd0c1; } small { color: #a5b8b5; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Opal Assist</h1>
+  <p id="away-status" role="status">Checking the connection…</p>
+  <p><a class="go" id="away-open" hidden>Open the offline AI</a></p>
+  <p><button type="button" id="away-stop" hidden>Stop opening it by itself</button></p>
+  <p><small>This page goes back to Opal Assist by itself when the connection returns.</small></p>
+</main>
+<script src="/assist-away.js?v=1"></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" />
+</body>
+</html>

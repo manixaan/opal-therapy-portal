@@ -21,7 +21,7 @@ const SECRET = 'Fictional client Wattle Fernsby practised transfers.';
 const tick = (ms = 0) => new Promise((r) => { setTimeout(r, ms); });
 
 /** The Assist page with its own scripts, in the order assist.html loads them. */
-async function openPage({ nav = MAC, offline = ON, stored = null, search = '', down = false, helper = false } = {}) {
+async function openPage({ nav = MAC, offline = ON, stored = null, search = '', down = false, helper = false, sw = null, safariApp = false } = {}) {
   const html = read('assist.html');
   const files = [...html.matchAll(/^ {2}<script src="\/(assist[\w-]*\.js)\?v=\d+"><\/script>$/gm)].map((m) => m[1]);
   expect(files[0]).toBe('assist-offline.js');
@@ -32,6 +32,8 @@ async function openPage({ nav = MAC, offline = ON, stored = null, search = '', d
   Object.defineProperty(w.navigator, 'platform', { value: nav.platform });
   Object.defineProperty(w.navigator, 'maxTouchPoints', { value: nav.maxTouchPoints });
   if (helper) w.localStorage.setItem('oa.offlineHelper', '1');
+  if (sw) Object.defineProperty(w.navigator, 'serviceWorker', { value: sw });
+  if (safariApp) { Object.defineProperty(w.navigator, 'vendor', { value: 'Apple Computer, Inc.' }); w.matchMedia = () => ({ matches: true }); }
   if (stored) w.sessionStorage.setItem('oa.offline', stored);
   w.fetch = async (url, init = {}) => {
     net.calls.push({ url, method: init.method || 'GET', body: init.body || '' });
@@ -269,6 +271,46 @@ describe('losing the portal on a Mac where the helper is set up', () => {
     await p.lose();
     expect(p.moved).toEqual([OFFLINE_PAGE]);
     p.close();
+  });
+});
+
+describe('opening Assist with no connection (assist-sw.js, assist-away.js)', () => {
+  const fakeWorker = () => {
+    const log = []; const reg = (f) => ({ active: { scriptURL: 'https://portal.example.test' + f }, unregister: () => log.push('removed ' + f) });
+    return { log, register: async (f, o) => { log.push(['added', f, o]); }, getRegistrations: async () => [reg('/assist-sw.js'), reg('/other-sw.js')] };
+  };
+
+  test('switched on: made ready, for /assist only', async () => {
+    const sw = fakeWorker(); const p = await openPage({ sw });
+    expect(sw.log).toEqual([['added', '/assist-sw.js', { scope: '/assist', updateViaCache: 'none' }]]);
+    expect(p.w.localStorage.getItem('oa.offlinePort')).toBe('4317');
+    p.close();
+  });
+
+  test('switched off, or not a Mac: taken away, and nothing else is', async () => {
+    for (const o of [{ offline: { enabled: false, port: null } }, { nav: { platform: 'Win32', maxTouchPoints: 0 } }]) {
+      const sw = fakeWorker(); const p = await openPage({ sw, ...o }); await tick(5);
+      expect(sw.log).toEqual(['removed /assist-sw.js']);
+      expect(p.w.localStorage.getItem('oa.offlinePort')).toBeNull();
+      p.close();
+    }
+  });
+
+  test('never inside Office', async () => {
+    const sw = fakeWorker(); const p = await openPage({ sw, search: '?surface=mobile' });
+    expect(sw.log).toEqual([]);
+    p.close();
+  });
+
+  test('an app made with Safari learns from one click that the helper is here', async () => {
+    for (const [safariApp, kept] of [[true, '1'], [false, null]]) {
+      const p = await openPage({ safariApp });
+      p.$('oa-offline-toggle').click();
+      p.$('oa-offline-open').addEventListener('click', (e) => e.preventDefault());
+      p.$('oa-offline-open').click();
+      expect(p.w.localStorage.getItem('oa.offlineHelper')).toBe(kept);
+      p.close();
+    }
   });
 });
 

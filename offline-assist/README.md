@@ -139,6 +139,15 @@ and downloads the model if it is missing.
 node install.js install --portal https://portal.example --approve <digest>
 ```
 
+**The usual Opal Assist icon works too.** Once Opal Assist has been opened online with offline use switched on, the browser
+keeps a small start page (`frontend/current/assist-sw.js`, `assist-away.html`). Opened with no connection, Assist shows that
+page and goes on to the offline AI here, and an open, idle Assist moves by itself. The start page holds no chats or names.
+
+- **Icon made with Chrome:** it stays in the same window, with a small address bar.
+- **Icon made with Safari:** Safari keeps such an app's storage apart, so the first time the person presses **Open the offline AI**;
+  after that it is automatic. Safari is expected to open the offline page in the default browser, not inside the app, and it blocks
+  a secure page from reaching the helper any other way.
+
 It also puts **Opal Assist Anywhere** in the person's Applications folder. Online, it opens Opal Assist
 and the usual sign-in. Offline, it opens Opa offline, which has no sign-in: the portal's can't load
 without a connection, and there is nothing behind the page to protect, as it holds no client records and
