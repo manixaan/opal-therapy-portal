@@ -101,8 +101,10 @@ async function spend(userId, typed, { allowRecovery = true, pending = false } = 
   return used.rowCount ? 'ok' : 'wrong';
 }
 
+// 403, not 401: iPhone app builds up to 5 read a 401 at sign-in as "password changed"
+// and forget Face ID, and the portal's pages read it as "signed out".
 const REFUSED = {
-  wrong: [401, 'two_factor_wrong', 'That code didn’t work. Use the newest code in your app; each one works once.'],
+  wrong: [403, 'two_factor_wrong', 'That code didn’t work. Use the newest code in your app; each one works once.'],
   locked: [429, 'two_factor_locked', `Too many wrong codes. Please wait ${LOCK_MIN} minutes and try again.`],
   unavailable: [503, 'two_factor_unavailable', 'Your code can’t be checked right now. Please contact the practice owner.'],
 };
@@ -125,7 +127,7 @@ async function secondStep(req, user) {
     const token = deviceToken(req);
     if (token && (await db.pool.query('SELECT 1 FROM two_factor_devices WHERE token_hash = $1 AND user_id = $2 AND expires_at > NOW()', [sha(token), user.id])).rowCount) return null;
     const code = req.body && req.body.code;
-    if (!tidy(code)) return { status: 401, body: { code: 'two_factor_required', error: 'Enter the 6-digit code from your authenticator app.' } };
+    if (!tidy(code)) return { status: 403, body: { code: 'two_factor_required', error: 'Enter the 6-digit code from your authenticator app. On the phone, update Opa if you can’t see where to type it.' } };
     const r = await spend(user.id, code);
     if (r === 'ok') {
       if (!/^\d{6}$/.test(tidy(code))) await audit(req, user, 'two_factor.recovery_code_used', {});

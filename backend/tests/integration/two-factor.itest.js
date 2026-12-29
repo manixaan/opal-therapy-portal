@@ -89,10 +89,10 @@ test('set-up needs the password and a working code; the secret is encrypted and 
 test('the password alone makes no session; a right code does, once', async () => {
   const { secret } = await turnOn(user); const before = await sessionsOf(user);
   const no = await login(request(app), user);
-  expect(no.status).toBe(401); expect(no.body.code).toBe('two_factor_required'); expect(no.headers['set-cookie']).toBeUndefined();
+  expect(no.status).toBe(403); expect(no.body.code).toBe('two_factor_required'); expect(no.headers['set-cookie']).toBeUndefined();
   for (const code of [null, 0, true, [], {}, ['1'], 'abc', '12345', '0000000']) {
     const r = await login(request(app), user, { code });
-    expect([401, 429]).toContain(r.status); expect(r.headers['set-cookie']).toBeUndefined();
+    expect([403, 429]).toContain(r.status); expect(r.headers['set-cookie']).toBeUndefined();
     require('../../auth')._resetLoginRateLimit();
   }
   expect(await sessionsOf(user)).toBe(before);
@@ -112,7 +112,7 @@ test('a wrong password never says whether two-step is on', async () => {
 test('five wrong codes lock it, even for the right one, and even all at once', async () => {
   const { secret } = await turnOn(user);
   const rs = await Promise.all(Array.from({ length: 8 }, () => login(request(app), user, { code: '000000' })));
-  expect(rs.filter((r) => r.status === 401)).toHaveLength(5);
+  expect(rs.filter((r) => r.status === 403)).toHaveLength(5);
   expect(rs.filter((r) => r.status === 429)).toHaveLength(3);
   expect((await login(request(app), user, { code: await fresh(secret, user) })).body.code).toBe('two_factor_locked');
   await db.pool.query(`UPDATE user_two_factor SET tries_since = NOW() - INTERVAL '16 minutes'`); require('../../auth')._resetLoginRateLimit(); // the older per-address limit is separate
@@ -122,13 +122,13 @@ test('five wrong codes lock it, even for the right one, and even all at once', a
 test('one code used twice at the same moment gets in once', async () => {
   const { secret } = await turnOn(user); const code = await fresh(secret, user);
   const rs = await Promise.all([login(request(app), user, { code }), login(request(app), user, { code })]);
-  expect(rs.map((r) => r.status).sort()).toEqual([200, 401]);
+  expect(rs.map((r) => r.status).sort()).toEqual([200, 403]);
 });
 
 test('a recovery code works once', async () => {
   const { recovery } = await turnOn(user);
   expect((await login(request(app), user, { code: recovery[3].toUpperCase() })).status).toBe(200);
-  expect((await login(request(app), user, { code: recovery[3] })).status).toBe(401);
+  expect((await login(request(app), user, { code: recovery[3] })).status).toBe(403);
   expect((await db.pool.query('SELECT cardinality(recovery) AS n FROM user_two_factor')).rows[0].n).toBe(9);
 });
 
@@ -187,7 +187,7 @@ test('turning it off, or making new recovery codes, needs the password and a cod
   }
   const again = await agent.post(`${BASE}/recovery-codes`).send({ password: PASSWORD, code: await fresh(secret, user) });
   expect(again.status).toBe(200);
-  expect((await login(request(app), user, { code: recovery[0] })).status).toBe(401);
+  expect((await login(request(app), user, { code: recovery[0] })).status).toBe(403);
   expect((await agent.post(`${BASE}/disable`).send({ password: PASSWORD, code: again.body.recoveryCodes[0] })).status).toBe(200);
   expect((await login(request(app), user)).status).toBe(200);
 });

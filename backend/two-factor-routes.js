@@ -42,8 +42,7 @@ async function codeOk(req, res, opts) {
   const r = await tf.spend(req.user.id, req.body && req.body.code, opts);
   if (r === 'ok') return true;
   const no = tf.refusal(r);
-  // 401 would read as "signed out" here.
-  res.status(no.status === 401 ? 403 : no.status).json(no.body);
+  res.status(no.status).json(no.body);
   return false;
 }
 const on = (req, res) => { if (req.user.two_factor_enabled === true) return true; res.status(409).json({ error: 'Two-step sign-in is not on.' }); return false; };
