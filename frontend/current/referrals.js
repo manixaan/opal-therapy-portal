@@ -639,12 +639,14 @@
     if (!S.runs) return '<div class="rf-empty">Loading…</div>';
     var b = S.brief || { regions: S.f.regions, avenue: '', websites: '', ok: false };
     var avenues = {}; S.meta.avenues.forEach(function (a) { avenues[a.key] = a.label; });
+    var canSearch = S.runs.capabilities.some(function (c) { return c.key === 'places_search' && c.available; });
     var busy = S.runs.runs[0] && S.runs.runs[0].status === 'running';
     var html = '<div class="rf-two"><form id="rf-brief" class="rf-card"><h3>Look for new avenues</h3>'
       + '<p class="rf-hint">Reads public websites only. Finds go to Review, and nobody is contacted.</p>'
       + select('avenue', 'Looking for', avenues, b.avenue)
       + checks('regions', 'In (up to ' + S.meta.limits.regions + ')', S.meta.regions.filter(function (r) { return r.key !== 'unmapped'; }), b.regions)
-      + '<div class="rf-field"><label for="rf-sites">Websites to read, one per line (optional)</label><textarea id="rf-sites" name="websites" rows="4">' + esc(b.websites) + '</textarea></div>'
+      + '<div class="rf-field"><label for="rf-sites">Websites to read, one per line' + (canSearch ? ' (optional)' : '') + '</label><textarea id="rf-sites" name="websites" rows="4"' + (canSearch ? '' : ' aria-describedby="rf-sites-why"') + '>' + esc(b.websites) + '</textarea>'
+      + (canSearch ? '' : '<p class="rf-hint" id="rf-sites-why">Add at least one. Searching for new websites is not set up here, so this only reads the ones you list.</p>') + '</div>'
       + '<label class="rf-check"><input type="checkbox" name="ok"' + (b.ok ? ' checked' : '') + '> These are organisations’ own public pages, and we may read them</label>'
       + '<div class="rf-err" role="alert" id="rf-brief-err"></div><div class="rf-actions"><button type="submit" class="rf-btn is-primary"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Discovery is running…' : 'Start discovery') + '</button></div></form>'
       + '<section class="rf-card"><h3>What works here</h3><ul class="rf-plain">' + S.runs.capabilities.map(function (c) {

@@ -547,7 +547,8 @@ describe('discovery', () => {
   test('without a search key it says what is missing instead of finding nothing', async () => {
     const r = await owner.post(`${API}/discovery/runs`).send({ ...brief, websites: [] });
     expect(r.status).toBe(503);
-    expect(r.body.message).toMatch(/GOOGLE_MAPS_API_KEY/);
+    expect(r.body.message).toMatch(/Add at least one website/);
+    expect(r.body.needs).toMatch(/GOOGLE_MAPS_API_KEY/);
     expect((await owner.get(`${API}/meta`)).body.integrations).toMatchObject({ waitlist: { available: true },
       discovery: expect.arrayContaining([expect.objectContaining({ key: 'ndis_workbook', available: false })]) });
   });

@@ -740,7 +740,7 @@ router.post('/api/referrals/discovery/runs', discover, safe(async (req, res) => 
   }
   if (!brief.websites.length && !caps.places_search.available) {
     return res.status(503).json({ error: 'search_unavailable',
-      message: `Finding new websites is not available. Needed: ${caps.places_search.needs} You can still add websites to read.` });
+      message: 'Add at least one website to read. Searching for new websites is not set up here.', needs: caps.places_search.needs });
   }
   // One at a time per practice: decided inside the insert, under a lock, so
   // two clicks cannot both see "nothing running".
