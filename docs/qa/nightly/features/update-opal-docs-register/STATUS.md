@@ -2,11 +2,11 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **untouched**
-Addressed since the last audit (2026-12-27): no — not a coding task
+Addressed since the last audit (2026-12-28): no — not a coding task
 Created (any located code at all): no
 
 ## Located files
-None. Grepped `backend/`, `frontend/current/` and `docs/` for "docs register" / "document register" case-insensitive — no hits.
+None. Re-grepped `backend/`, `frontend/current/` and `docs/` for "docs register" / "document register" case-insensitive tonight — no hits.
 
 ## Guard check
 N/A — no code exists.

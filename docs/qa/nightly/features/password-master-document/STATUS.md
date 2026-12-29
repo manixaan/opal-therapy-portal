@@ -2,11 +2,11 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **untouched**
-Addressed since the last audit (2026-12-27): no — not a coding task
+Addressed since the last audit (2026-12-28): no — not a coding task
 Created (any located code at all): no
 
 ## Located files
-None. Grepped `backend/` and `frontend/current/` (excluding `archive/`) for "master password" and "onedrive" case-insensitive — the only two hits (`backend/graph-identity.js:41`, an account-offboarding retention note, and a vendored docx-preview library's own doc) are unrelated generic mentions of OneDrive, not a password-document feature.
+None. Re-grepped `backend/` and `frontend/current/` (excluding `archive/`) for "master password" and "onedrive" case-insensitive tonight — the only two hits (`backend/graph-identity.js:41`, an account-offboarding retention note, and a vendored docx-preview library's own doc) are unrelated generic mentions of OneDrive, not a password-document feature.
 
 ## Guard check
 N/A — no code exists.
@@ -21,4 +21,4 @@ None listed.
 None — not a coding task.
 
 ## Disagreement with tracker
-None. This idea has no code counterpart at all, by design — it is a manual OneDrive document a human maintains outside this repository. This matches the tracker's own existing `claude_update` verbatim.
+None. This idea has no code counterpart at all, by design — it is a manual OneDrive document a human maintains outside this repository.
