@@ -46,14 +46,15 @@
     form([field('Your portal password', 'password', 'password')], 'Start', async () => { scan(await api('/setup', { password: $('password').value })); }));
   }
 
-  function scan(s) {
+  function scan(s, replacing) {
     const steps = el('ol'); ['Open your authenticator app and choose to add an account.', 'Scan this square, or type in the key below it.', 'Type the 6-digit code the app shows.'].forEach((t) => steps.append(el('li', t)));
     const q = el('div', null, 'qr'); q.innerHTML = s.qr; // made by the portal, holds no typed text
     const key = el('p', s.secret.replace(/(.{4})(?=.)/g, '$1 '), 'key'); key.setAttribute('aria-label', 'Key to type instead');
-    show(steps, q, key, form([field('Code from the app', 'code', 'text')], 'Turn on', async () => {
+    show(steps, q, key, form([field('Code from the app', 'code', 'text')], replacing ? 'Use this app' : 'Turn on', async () => {
+      if (replacing) { await api('/replace/confirm', { code: $('code').value }); await load(); say('done', 'Your new app is set up. Codes from the old one no longer work, but your recovery codes still do.'); return; }
       const r = await api('/enable', { code: $('code').value });
       codes(r.recoveryCodes, 'Two-step sign-in is on. You’ve been signed out everywhere else.');
-    }), quiet('Cancel', () => { say(); off(); }));
+    }), quiet('Cancel', () => { say(); load(); }));
     $('people').hidden = true;
   }
 
@@ -77,6 +78,7 @@
         try { await api('/forget-devices', {}); await load(); say('done', 'Every device will ask for a code at the next sign-in.'); } catch (err) { say('error', err.message); }
       }));
     }
+    nodes.push(quiet('Move to a new phone or app', () => confirm('Continue', 'Your old app keeps working until the new one is set up. Lost it? Use a recovery code below.', async (b) => scan(await api('/replace', b), true))));
     nodes.push(quiet('Make new recovery codes', () => confirm('Make new recovery codes', 'Your old recovery codes stop working.', async (b) => codes((await api('/recovery-codes', b)).recoveryCodes, 'New recovery codes made.'))));
     if (!me.required) nodes.push(quiet('Turn off two-step sign-in', () => confirm('Turn off', 'Your password alone will be enough to sign in.', async (b) => { await api('/disable', b); await load(); say('done', 'Two-step sign-in is off.'); })));
     show(...nodes);
@@ -97,7 +99,7 @@
         b.addEventListener('click', () => {
           say(); $('people').hidden = true;
           show(el('p', 'This turns off two-step sign-in for ' + p.name + ' and signs them out everywhere.', 'sub'),
-            form([field('Your portal password', 'password', 'password')], 'Reset ' + p.name, async () => { await api('/people/' + p.id + '/reset', { password: $('password').value }); await load(); say('done', 'Reset. ' + p.name + ' can now sign in with their password.'); }),
+            form([field('Your portal password', 'password', 'password')].concat(me.enabled ? [field('Your own code', 'code', 'text', 'From your app, or a recovery code.')] : []), 'Reset ' + p.name, async () => { await api('/people/' + p.id + '/reset', { password: $('password').value, code: $('code') ? $('code').value : undefined }); await load(); say('done', 'Reset. ' + p.name + ' can now sign in with their password.'); }),
             quiet('Cancel', () => { say(); load(); }));
         });
         row.append(b);

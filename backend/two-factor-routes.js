@@ -69,15 +69,30 @@ router.post(`${BASE}/enable`, safe(async (req, res) => {
   if (req.user.two_factor_enabled === true) return res.status(409).json({ error: 'Two-step sign-in is already on.' });
   if (!(await codeOk(req, res, { pending: true, allowRecovery: false }))) return undefined;
   const recoveryCodes = await tf.enable(req.user, req.sessionID);
-  await tf.audit(req, req.user, 'two_factor.enabled');
+  await tf.record(req, req.user, 'two_factor.enabled');
   return res.json({ ok: true, recoveryCodes });
 }));
 
 router.post(`${BASE}/recovery-codes`, safe(async (req, res) => {
   if (!on(req, res) || !(await passwordOk(req, res)) || !(await codeOk(req, res))) return undefined;
   const recoveryCodes = await tf.renewRecovery(req.user);
-  await tf.audit(req, req.user, 'two_factor.recovery_codes_renewed');
+  await tf.record(req, req.user, 'two_factor.recovery_codes_renewed');
   return res.json({ ok: true, recoveryCodes });
+}));
+
+// A new phone. The old one works until the new one's first code is accepted.
+router.post(`${BASE}/replace`, safe(async (req, res) => {
+  if (!on(req, res) || !(await passwordOk(req, res)) || !(await codeOk(req, res))) return undefined;
+  const r = await tf.beginReplace(req.user);
+  return res.json({ secret: r.secret, qr: qr.svg(r.uri) });
+}));
+
+router.post(`${BASE}/replace/confirm`, safe(async (req, res) => {
+  if (!on(req, res) || !(await codeOk(req, res, { next: true }))) return undefined;
+  await tf.forgetDevices(req.user.id);
+  await tf.signOutOthers(req.user.id, req.sessionID);
+  await tf.record(req, req.user, 'two_factor.replaced');
+  return res.json({ ok: true });
 }));
 
 router.post(`${BASE}/forget-devices`, safe(async (req, res) => {
@@ -90,11 +105,14 @@ router.post(`${BASE}/disable`, safe(async (req, res) => {
   if (tf.isRequired(req.user)) return res.status(403).json({ error: 'The practice requires two-step sign-in for your role.' });
   if (!on(req, res) || !(await passwordOk(req, res)) || !(await codeOk(req, res))) return undefined;
   await tf.remove(req.user.id);
-  await tf.audit(req, req.user, 'two_factor.disabled');
+  await tf.record(req, req.user, 'two_factor.disabled');
   return res.json({ ok: true });
 }));
 
 // ── Owner: who has it on, and a reset for a lost phone ─────────────────────
+// The set-up page is reachable before a compulsory set-up is done; this is not.
+router.use(`${BASE}/people`, (req, res, next) => (tf.mustSetUp(req.user)
+  ? res.status(403).json({ error: 'Set up two-step sign-in for yourself first.', code: 'two_factor_setup_required' }) : next()));
 router.get(`${BASE}/people`, requireRole('owner'), safe(async (req, res) => {
   const { rows } = await db.pool.query(
     `SELECT id, COALESCE(NULLIF(display_name, ''), name, email) AS name, two_factor_enabled AS enabled FROM users
@@ -107,10 +125,12 @@ router.post(`${BASE}/people/:id/reset`, requireRole('owner'), safe(async (req, r
   if (!UUID.test(id)) return res.status(404).json({ error: 'Person not found' });
   if (id === req.user.id) return res.status(400).json({ error: 'Use “Turn off” for your own account.' });
   if (!(await passwordOk(req, res))) return undefined;
-  const { rows: [them] } = await db.pool.query('SELECT id, organisation_id FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2', [id, req.user.organisation_id || null]);
+  // Taking it off somebody needs as much as taking it off yourself.
+  if (req.user.two_factor_enabled === true && !(await codeOk(req, res))) return undefined;
+  const { rows: [them] } = await db.pool.query('SELECT id, organisation_id, email, name, display_name FROM users WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2', [id, req.user.organisation_id || null]);
   if (!them) return res.status(404).json({ error: 'Person not found' });
   await tf.remove(id, { signOut: true });
-  await tf.audit(req, them, 'two_factor.reset_by_owner');
+  await tf.record(req, them, 'two_factor.reset_by_owner');
   return res.json({ ok: true });
 }));
 

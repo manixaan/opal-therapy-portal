@@ -182,7 +182,11 @@ router.post('/api/auth/login', loginRateLimit, async (req, res) => {
     // Two-step sign-in: asked only once the password is right and the account
     // may sign in. Nothing is signed in until it passes.
     const refused = await twoFactor.secondStep(req, user);
-    if (refused) return res.status(refused.status).json(refused.body);
+    if (refused) {
+      // Right password, no code yet: the first half of one sign-in, not a try of its own.
+      if (refused.body.code === 'two_factor_required') loginRateLimit.refund(req);
+      return res.status(refused.status).json(refused.body);
+    }
 
     // Regenerate session to prevent session fixation
     req.session.regenerate(async (err) => {
@@ -371,6 +375,7 @@ function safeProfile(user, permissions) {
     // path regardless of what any client does with this field.
     mustChangePassword:    user.must_change_password === true,
     passwordIsTemporary:   user.password_is_temporary === true,
+    mustSetUpTwoFactor:    twoFactor.mustSetUp(user),
     permissions,
   };
 }

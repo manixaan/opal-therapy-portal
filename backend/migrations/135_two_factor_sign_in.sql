@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS user_two_factor (
   enabled_at     TIMESTAMPTZ,                        -- NULL while being set up
   last_step      BIGINT NOT NULL DEFAULT 0,          -- a code works once
   recovery       TEXT[] NOT NULL DEFAULT '{}',       -- SHA-256 of unused recovery codes
+  next_secret    TEXT,                               -- a new phone, until its first code is given
+  next_since     TIMESTAMPTZ,
   tries          INTEGER NOT NULL DEFAULT 0,
   tries_since    TIMESTAMPTZ,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()

@@ -233,3 +233,55 @@ test('the server-side last resort turns it off for one person', async () => {
   await main(user.email.toUpperCase(), '--confirm');
   expect((await login(request(app), user)).status).toBe(200);
 });
+
+// ── From the independent review, 29 Dec 2026 ──────────────────────────────
+test('an owner who has it on needs their own code to reset someone; one who has yet to set it up cannot', async () => {
+  await turnOn(user); const owner = await person({ role: 'owner' }); const o = await turnOn(owner);
+  const reset = (body) => o.agent.post(`${BASE}/people/${user.id}/reset`).send({ password: PASSWORD, ...body });
+  expect((await reset({})).status).toBe(403);
+  expect((await login(request(app), user)).body.code).toBe('two_factor_required');
+  expect((await reset({ code: await fresh(o.secret, owner) })).status).toBe(200);
+  process.env.TWO_FACTOR_REQUIRED_ROLES = 'owner';
+  const late = await person({ role: 'owner' }); const l = request.agent(app); await login(l, late);
+  expect((await l.get(`${BASE}/people`)).body.code).toBe('two_factor_setup_required');
+  expect((await l.post(`${BASE}/people/${owner.id}/reset`).send({ password: PASSWORD })).status).toBe(403);
+  expect((await l.get('/api/auth/me')).body.mustSetUpTwoFactor).toBe(true);
+});
+
+test('asking for the code does not use up the shared sign-in limit; wrong passwords still do', async () => {
+  const { secret } = await turnOn(user); require('../../auth')._resetLoginRateLimit();
+  for (let i = 0; i < 12; i += 1) expect((await login(request(app), user)).status).toBe(403);
+  expect((await login(request(app), user, { code: await fresh(secret, user) })).status).toBe(200);
+  const bad = []; for (let i = 0; i < 11; i += 1) bad.push((await request(app).post(LOGIN).send({ email: `x${i}@test.invalid`, password: 'nope' })).status);
+  expect(bad.pop()).toBe(429);
+});
+
+test('a remembered device cannot renew itself with a made-up code', async () => {
+  const { secret } = await turnOn(user); const phone = request.agent(app);
+  await login(phone, user, { code: await fresh(secret, user), remember: true });
+  const again = await login(phone, user, { code: 'junk', remember: true });
+  expect(again.status).toBe(200);
+  expect(again.headers['set-cookie'].some((c) => c.startsWith('opal.device='))).toBe(false);
+});
+
+test('a new phone: the old app works until the new one is confirmed, even when it is compulsory', async () => {
+  process.env.TWO_FACTOR_REQUIRED_ROLES = 'therapist';
+  const { agent, secret, recovery } = await turnOn(user);
+  expect((await agent.post(`${BASE}/replace/confirm`).send({ code: '123456' })).body.code).toBe('two_factor_unavailable'); // nothing started
+  expect((await agent.post(`${BASE}/replace`).send({ password: PASSWORD, code: '000000' })).status).toBe(403);
+  const next = (await agent.post(`${BASE}/replace`).send({ password: PASSWORD, code: recovery[0] })).body.secret;
+  expect((await login(request(app), user, { code: await fresh(secret, user) })).status).toBe(200);
+  expect((await agent.post(`${BASE}/replace/confirm`).send({ code: await fresh(secret, user) })).status).toBe(403); // the old app
+  expect((await agent.post(`${BASE}/replace/confirm`).send({ code: recovery[1] })).status).toBe(403);
+  expect((await agent.post(`${BASE}/replace/confirm`).send({ code: await fresh(next, user) })).status).toBe(200);
+  expect((await login(request(app), user, { code: await fresh(secret, user) })).status).toBe(403);
+  expect((await login(request(app), user, { code: await fresh(next, user) })).status).toBe(200);
+  expect((await login(request(app), user, { code: recovery[2] })).status).toBe(200);
+});
+
+test('the person is told by email', async () => {
+  const mail = require('../../email'); const sent = jest.spyOn(mail, 'sendSecurityNotice').mockResolvedValue({ sent: true });
+  await turnOn(user); await new Promise((r) => setImmediate(r));
+  expect(sent).toHaveBeenCalledWith(expect.objectContaining({ toEmail: user.email, message: 'Two-step sign-in was turned on for your account.' }));
+  sent.mockRestore();
+});

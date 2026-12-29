@@ -350,10 +350,9 @@ async function getSessionUser(userId) {
 
 /** Courtesy redirect; the enforcement is requireAuth. Reads nothing unless the practice requires it. */
 async function mustSetUpTwoFactor(userId, role) {
-  const twoFactor = require('./two-factor');
-  if (!twoFactor.isRequired({ role })) return false;
+  if (!require('./two-factor').isRequired({ role })) return false;
   const { rows } = await db.pool.query('SELECT two_factor_enabled FROM users WHERE id = $1', [userId]).catch(() => ({ rows: [] }));
-  return !(rows[0] && rows[0].two_factor_enabled);
+  return Boolean(rows[0]) && rows[0].two_factor_enabled === false;
 }
 
 // ── Main app — full account_status guard ──────────────────────────────────

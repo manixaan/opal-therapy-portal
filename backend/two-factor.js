@@ -62,13 +62,31 @@ function stepOf(secret, code, now = Date.now()) {
 
 const requiredRoles = () => String(process.env.TWO_FACTOR_REQUIRED_ROLES || '').split(',').map((r) => r.trim().toLowerCase()).filter(Boolean);
 const isRequired = (user) => requiredRoles().includes(user.role || 'therapist');
-const mustSetUp = (user) => isRequired(user) && user.two_factor_enabled !== true;
+// === false: before migration 135 the column is missing, and nobody could set it up.
+const mustSetUp = (user) => user.two_factor_enabled === false && isRequired(user);
 
 function audit(req, user, action, metadata) {
   return db.logAuditEvent({
     actorUserId: (req.user || user).id, action, targetType: 'user', targetId: user.id, metadata,
     ipAddress: req.ip, organisationId: user.organisation_id || null,
   }).catch(() => {});
+}
+
+const NOTICES = {
+  'two_factor.enabled': 'Two-step sign-in was turned on for your account.',
+  'two_factor.disabled': 'Two-step sign-in was turned off for your account.',
+  'two_factor.replaced': 'Your two-step sign-in was moved to a new authenticator app.',
+  'two_factor.recovery_code_used': 'A recovery code was used to sign in to your account.',
+  'two_factor.recovery_codes_renewed': 'New recovery codes were made for your account. The old ones no longer work.',
+  'two_factor.reset_by_owner': 'A practice owner turned off two-step sign-in for your account. You can set it up again.',
+};
+/** Audit it, and tell the person by email in case it was not them. The email never holds up the answer. */
+async function record(req, user, action) {
+  await audit(req, user, action, {});
+  if (user.email) {
+    Promise.resolve().then(() => require('./email').sendSecurityNotice({ toEmail: user.email, name: user.display_name || user.name, message: NOTICES[action] }))
+      .catch((err) => console.error('two-factor notice not sent:', err.message));
+  }
 }
 
 function newRecoveryCodes() {
@@ -78,15 +96,19 @@ function newRecoveryCodes() {
 /** What was typed, without spaces or dashes. */
 const tidy = (code) => String(code == null ? '' : code).slice(0, 60).replace(/[\s-]/g, '').toLowerCase();
 
-/** Check a code and use it up. → 'ok' | 'wrong' | 'locked' | 'unavailable' */
-async function spend(userId, typed, { allowRecovery = true, pending = false } = {}) {
+/**
+ * Check a code and use it up. → 'ok' | 'wrong' | 'locked' | 'unavailable'
+ * pending: still being set up. next: a code from the new phone, which then takes over.
+ */
+async function spend(userId, typed, { allowRecovery = true, pending = false, next = false } = {}) {
   const code = tidy(typed);
   const { rows: [row] } = await db.pool.query(
     `UPDATE user_two_factor SET
         tries = CASE WHEN tries_since IS NULL OR tries_since < NOW() - make_interval(mins => $2) THEN 1 ELSE tries + 1 END,
         tries_since = CASE WHEN tries_since IS NULL OR tries_since < NOW() - make_interval(mins => $2) THEN NOW() ELSE tries_since END
       WHERE user_id = $1 AND (enabled_at IS NULL) = $3
-      RETURNING secret, tries`, [userId, LOCK_MIN, pending]);
+        AND ($4 = FALSE OR (next_secret IS NOT NULL AND next_since > NOW() - INTERVAL '15 minutes'))
+      RETURNING CASE WHEN $4 THEN next_secret ELSE secret END AS secret, tries`, [userId, LOCK_MIN, pending, next]);
   if (!row) return 'unavailable';
   if (row.tries > MAX_TRIES) return 'locked';
   let used;
@@ -94,8 +116,10 @@ async function spend(userId, typed, { allowRecovery = true, pending = false } = 
     let step;
     try { step = stepOf(decrypt(row.secret), code); } catch (err) { console.error('two-factor secret unreadable:', err.message); return 'unavailable'; }
     if (step === null) return 'wrong';
-    used = await db.pool.query('UPDATE user_two_factor SET last_step = $2, tries = 0 WHERE user_id = $1 AND last_step < $2', [userId, step]);
-  } else if (allowRecovery && /^[a-z2-7]{16}$/.test(code)) {
+    used = next
+      ? await db.pool.query('UPDATE user_two_factor SET secret = next_secret, next_secret = NULL, next_since = NULL, last_step = $2, tries = 0 WHERE user_id = $1 AND next_secret = $3', [userId, step, row.secret])
+      : await db.pool.query('UPDATE user_two_factor SET last_step = $2, tries = 0 WHERE user_id = $1 AND last_step < $2', [userId, step]);
+  } else if (allowRecovery && !next && /^[a-z2-7]{16}$/.test(code)) {
     used = await db.pool.query('UPDATE user_two_factor SET recovery = array_remove(recovery, $2), tries = 0 WHERE user_id = $1 AND $2 = ANY(recovery)', [userId, sha(code)]);
   } else return 'wrong';
   return used.rowCount ? 'ok' : 'wrong';
@@ -130,7 +154,8 @@ async function secondStep(req, user) {
     if (!tidy(code)) return { status: 403, body: { code: 'two_factor_required', error: 'Enter the 6-digit code from your authenticator app. On the phone, update Opa if you can’t see where to type it.' } };
     const r = await spend(user.id, code);
     if (r === 'ok') {
-      if (!/^\d{6}$/.test(tidy(code))) await audit(req, user, 'two_factor.recovery_code_used', {});
+      req.twoFactorCodeUsed = true;
+      if (!/^\d{6}$/.test(tidy(code))) await record(req, user, 'two_factor.recovery_code_used');
       return null;
     }
     await audit(req, user, 'login_failed', { reason: `two_factor_${r}` });
@@ -141,9 +166,9 @@ async function secondStep(req, user) {
   }
 }
 
-/** "Don't ask again on this device": only straight after a code, never by itself. */
+/** "Don't ask again on this device": only straight after a good code, so a remembered device cannot renew itself. */
 async function rememberDevice(req, res, user) {
-  if (user.two_factor_enabled !== true || !req.body || req.body.remember !== true || !tidy(req.body.code)) return;
+  if (req.twoFactorCodeUsed !== true || req.body.remember !== true) return;
   try {
     const token = crypto.randomBytes(32).toString('hex');
     await db.pool.query('DELETE FROM two_factor_devices WHERE expires_at < NOW()');
@@ -157,20 +182,36 @@ async function rememberDevice(req, res, user) {
 /** Every remembered device must give a code again. Safe before migration 135. */
 const forgetDevices = (userId) => db.pool.query('DELETE FROM two_factor_devices WHERE user_id = $1', [userId]).catch(() => {});
 
-/** Start setting up: a new secret, not in force until a code from it is given. */
-async function begin(user) {
+/** A new secret: what the app needs, and what is stored. */
+function newSecret(user) {
   const secret = base32(crypto.randomBytes(20));
   const stored = encrypt(secret);
   if (stored === secret && !['development', 'test'].includes(process.env.NODE_ENV)) throw new Error('two_factor_no_key');
+  // The square holds only so much; the name is just a label in the app.
+  const uri = `otpauth://totp/${encodeURIComponent(ISSUER)}:${encodeURIComponent(user.email.slice(0, 100))}?secret=${secret}&issuer=${encodeURIComponent(ISSUER)}`;
+  return { secret, stored, uri };
+}
+
+/** A new phone: the old one keeps working until the new one's first code is accepted. */
+async function beginReplace(user) {
+  const { secret, stored, uri } = newSecret(user);
+  await db.pool.query('UPDATE user_two_factor SET next_secret = $2, next_since = NOW() WHERE user_id = $1 AND enabled_at IS NOT NULL', [user.id, stored]);
+  return { secret, uri };
+}
+
+/** Start setting up: not in force until a code from it is given. */
+async function begin(user) {
+  const { secret, stored, uri } = newSecret(user);
   // Tries are kept, so starting again does not buy more guesses.
   const r = await db.pool.query(
     `INSERT INTO user_two_factor (user_id, secret) VALUES ($1, $2)
      ON CONFLICT (user_id) DO UPDATE SET secret = EXCLUDED.secret, last_step = 0, recovery = '{}'
       WHERE user_two_factor.enabled_at IS NULL`, [user.id, stored]);
   if (!r.rowCount) return null;
-  const uri = `otpauth://totp/${encodeURIComponent(ISSUER)}:${encodeURIComponent(user.email)}?secret=${secret}&issuer=${encodeURIComponent(ISSUER)}`;
   return { secret, uri };
 }
+
+const signOutOthers = (userId, keep) => db.pool.query(`DELETE FROM sessions WHERE sess->>'userId' = $1 AND sid <> $2`, [userId, keep || '']);
 
 async function inTransaction(fn) {
   const c = await db.pool.connect();
@@ -207,6 +248,6 @@ function remove(userId, { signOut = false } = {}) {
 }
 
 module.exports = {
-  secondStep, rememberDevice, forgetDevices, begin, enable, spend, refusal, renewRecovery, remove, audit,
+  secondStep, rememberDevice, forgetDevices, begin, beginReplace, signOutOthers, record, enable, spend, refusal, renewRecovery, remove, audit,
   isRequired, mustSetUp, codeAt, stepOf, base32, DEVICE_COOKIE, DEVICE_DAYS, MAX_TRIES,
 };

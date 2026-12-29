@@ -460,6 +460,27 @@ async function sendPasswordResetEmail({ toEmail, token, name }) {
   return { sent: true, messageId: info.messageId };
 }
 
+// ── Email: a change to how someone signs in ───────────────────────────────────
+
+/** `message` is one fixed sentence from two-factor.js, never typed text. */
+async function sendSecurityNotice({ toEmail, name, message }) {
+  const org = 'Opal Therapy';
+  const transport = getTransporter();
+  if (!transport) return { skipped: true };
+  const next = 'If this was you, there is nothing to do. If not, tell the practice owner straight away and change your password.';
+  await transport.sendMail({
+    from: FROM(), to: toEmail, subject: `Your sign-in was changed — ${org}`,
+    html: mail.layout({
+      org, title: 'Your sign-in was changed', preheader: message,
+      body: [mail.p(name ? `Hi ${escapeHtml(name)},` : 'Hello,'), mail.p(message), mail.p(next)].join(''),
+      footer: `Sent by ${org} from the Opal Therapy Portal.`,
+    }),
+    attachments: [mail.logoAttachment()],
+    text: `${message}\n\n${next}`,
+  });
+  return { sent: true };
+}
+
 // ── Email: Account Approved ───────────────────────────────────────────────────
 
 /**
@@ -699,6 +720,7 @@ module.exports = {
   sendWelcomeEmail,
   sendVerificationEmail,
   sendPasswordResetEmail,
+  sendSecurityNotice,
   sendAccountApprovedEmail,
   isEmailConfigured,
   getBaseUrl,
