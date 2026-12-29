@@ -547,7 +547,8 @@ describe('discovery', () => {
   test('without a search key it says what is missing instead of finding nothing', async () => {
     const r = await owner.post(`${API}/discovery/runs`).send({ ...brief, websites: [] });
     expect(r.status).toBe(503);
-    expect(r.body.message).toMatch(/GOOGLE_MAPS_API_KEY/);
+    expect(r.body.message).toMatch(/Add at least one website/);
+    expect(r.body.needs).toMatch(/GOOGLE_MAPS_API_KEY/);
     expect((await owner.get(`${API}/meta`)).body.integrations).toMatchObject({ waitlist: { available: true },
       discovery: expect.arrayContaining([expect.objectContaining({ key: 'ndis_workbook', available: false })]) });
   });
@@ -596,6 +597,181 @@ describe('referrers on the portal waitlist', () => {
     expect((await therapist.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true })).status).toBe(403);
     const ok = await admin.post(`${API}/candidates/${c.id}/accept`).send({ contentHash: c.content_hash, verified: true, fields: { role_type: 'support_coordinator' } });
     expect((await owner.get(`${API}/profiles?view=waitlist`)).body.profiles[0]).toMatchObject({ id: ok.body.profileId, role_type: 'support_coordinator' });
+  });
+});
+
+describe('plan managers Invoicing already holds', () => {
+  const url = `${API}/plan-managers`;
+  const payer = (name, o = {}) => db.pool.query(
+    `INSERT INTO billing_payers (organisation_id, payer_type, name, name_key, email, address, splose_contact_ids, archived)
+     VALUES ($1,$2,$3::varchar,LOWER($3::text),$4,'1 Private Street',$5,$6)`,
+    [o.org || org.id, o.type || 'PLAN_MANAGER', name, o.email || null, o.ids || [], !!o.archived]);
+
+  test('only plan managers of this practice are raised, and Invoicing is untouched', async () => {
+    await payer('Sample Plans', { email: 'accounts@sample.test' });
+    await payer('Second Plans');
+    await payer('Secret Client', { type: 'PARTICIPANT', email: 'secret@client.test' });
+    await payer('Hidden Parent', { type: 'NOMINEE' });
+    await payer('Unknown Payer', { type: 'OTHER' });
+    await payer('Old Plans', { archived: true });
+    await payer('Elsewhere Plans', { org: (await seedOrganisation('Elsewhere')).id });
+    const before = (await db.pool.query('SELECT * FROM billing_payers ORDER BY id')).rows;
+    expect((await owner.post(url)).body).toEqual({ rows: 2, queued: 2, updated: 0, alreadySeen: 0, unusable: 0 });
+    expect((await owner.post(url)).body).toMatchObject({ queued: 0, alreadySeen: 2 });
+    const { candidates } = (await owner.get(`${API}/candidates`)).body;
+    expect(candidates.map((c) => c.proposed.name).sort()).toEqual(['Sample Plans', 'Second Plans']);
+    expect(candidates.find((c) => c.proposed.name === 'Sample Plans')).toMatchObject({ origin: 'payer_directory', together: true,
+      proposed: { kind: 'organisation', role_type: 'plan_manager', views: ['existing'], business_email: 'accounts@sample.test' } });
+    expect(JSON.stringify(candidates)).not.toMatch(/Secret|Hidden|Unknown Payer|Private Street/);
+    expect((await owner.get(`${API}/profiles`)).body.total).toBe(0);
+    expect((await db.pool.query('SELECT * FROM billing_payers ORDER BY id')).rows).toEqual(before);
+  });
+
+  test('a referral grant does not open Invoicing, before or after the read', async () => {
+    await payer('Sample Plans');
+    const admin = await agentFor('admin', ['referrals.view', 'referrals.manage']);
+    expect((await admin.post(url)).status).toBe(403);
+    expect((await admin.get(`${API}/meta`)).body.integrations.planManagers.available).toBe(false);
+    await owner.post(url);
+    const [c] = (await owner.get(`${API}/candidates`)).body.candidates;
+    expect((await admin.get(`${API}/candidates`)).body.candidates).toEqual([]);
+    expect((await admin.get(`${API}/meta`)).body.pendingCandidates).toBe(0);
+    const item = { id: c.id, contentHash: c.content_hash };
+    expect((await admin.post(`${API}/candidates/${c.id}/accept`).send({ verified: true, ...item })).status).toBe(404);
+    expect((await admin.post(`${API}/candidates/accept-many`).send({ verified: true, items: [item] })).body).toEqual({ accepted: 0, left: { not_found: 1 } });
+  });
+
+  test('one plan manager held by both Splose and Invoicing waits once, whichever is read first', async () => {
+    mockSplose();
+    await payer('Sample Plans', { ids: ['10'] });
+    await owner.post(url);
+    await owner.post(`${API}/restricted/splose-contacts`);
+    const names = async () => (await owner.get(`${API}/candidates`)).body.candidates.map((c) => [c.origin, c.proposed.name]).sort();
+    expect(await names()).toEqual([['splose', 'Sam Sample'], ['splose', 'Sample Plans']]);
+    expect((await owner.post(url)).body).toMatchObject({ queued: 0, alreadySeen: 1 });
+    expect(await names()).toHaveLength(2);
+  });
+});
+
+describe('quick marks', () => {
+  const make = async (name) => (await owner.post(`${API}/profiles`).send({ kind: 'organisation', views: ['prospect'], name, role_type: 'support_coordinator' })).body.profile;
+  const mark = (who, p, m, on) => who.post(`${API}/profiles/${p.id}/mark`).send({ mark: m, on });
+
+  test('a tag says somebody was contacted, and a slip can be undone completely', async () => {
+    const p = await make('Tagged');
+    let r = (await mark(owner, p, 'called', true)).body.profile;
+    expect([r.tags, r.status]).toEqual([['called'], 'contacted']);
+    await mark(owner, p, 'keen', true);
+    r = (await mark(owner, p, 'called', false)).body.profile;
+    expect([r.tags, r.status]).toEqual([['keen'], 'new']);
+  });
+  test('a status somebody chose is left alone', async () => {
+    const p = await make('Chosen');
+    await owner.patch(`${API}/profiles/${p.id}`).send({ version: 1, status: 'active' });
+    expect((await mark(owner, p, 'met', true)).body.profile.status).toBe('active');
+    expect((await mark(owner, p, 'met', false)).body.profile.status).toBe('active');
+  });
+  test('favourites come first, not relevant last, and both can be undone', async () => {
+    const [a, b, c] = [await make('Alpha'), await make('Bravo'), await make('Charlie')];
+    await mark(owner, c, 'favourite', true);
+    await mark(owner, a, 'not_relevant', true);
+    const names = async () => (await owner.get(`${API}/profiles`)).body.profiles.map((p) => p.name);
+    expect(await names()).toEqual(['Charlie', 'Bravo', 'Alpha']);
+    await mark(owner, a, 'not_relevant', false);
+    await mark(owner, c, 'favourite', false);
+    expect(await names()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    expect(b.favourite).toBe(false);
+  });
+  test('tags given at the same moment all stay', async () => {
+    const p = await make('Busy');
+    await Promise.all(['called', 'emailed', 'met', 'keen'].map((t) => mark(owner, p, t, true)));
+    expect((await owner.get(`${API}/profiles/${p.id}`)).body.profile.tags).toEqual(['called', 'emailed', 'met', 'keen']);
+  });
+  test('marks survive an edit, the trash and coming back', async () => {
+    const p = await make('Kept');
+    await mark(owner, p, 'favourite', true);
+    const v = (await mark(owner, p, 'emailed', true)).body.profile.version;
+    await owner.patch(`${API}/profiles/${p.id}`).send({ version: v, blurb: 'Edited' });
+    await owner.post(`${API}/profiles/${p.id}/archive`);
+    expect((await mark(owner, p, 'keen', true)).status).toBe(409);
+    await owner.post(`${API}/profiles/${p.id}/restore`);
+    expect((await owner.get(`${API}/profiles/${p.id}`)).body.profile).toMatchObject({ favourite: true, tags: ['emailed'], status: 'contacted', blurb: 'Edited', archived_at: null });
+  });
+  test('only somebody who can edit the list can mark, and only with known marks', async () => {
+    const p = await make('Guarded');
+    expect((await mark(request(app), p, 'called', true)).status).toBe(401);
+    expect((await mark(await agentFor('admin', ['referrals.view']), p, 'called', true)).status).toBe(403);
+    for (const [m, on] of [['archived_at', true], ['constructor', true], ['called', 'yes'], [undefined, true]]) expect((await mark(owner, p, m, on)).status).toBe(400);
+    expect((await mark(owner, { id: '00000000-0000-4000-8000-000000000000' }, 'called', true)).status).toBe(404);
+  });
+});
+
+describe('the Chrome button', () => {
+  const url = `${API}/chrome-button.zip`;
+  test('goes only to somebody who can add contacts', async () => {
+    expect((await request(app).get(url)).status).toBe(401);
+    expect((await (await agentFor('admin', ['referrals.view'])).get(url)).status).toBe(403);
+    expect((await (await agentFor('therapist')).get(url)).status).toBe(403);
+    const ok = await owner.get(url).buffer(true).parse((res, cb) => { const b = []; res.on('data', (d) => b.push(d)); res.on('end', () => cb(null, Buffer.concat(b))); });
+    expect([ok.status, ok.headers['content-type'], ok.body.slice(0, 2).toString()]).toEqual([200, 'application/zip', 'PK']);
+  });
+  test('what it sends is a contact the portal accepts', async () => {
+    const r = await owner.post(`${API}/profiles`).send({ kind: 'organisation', views: ['prospect'], parent_id: null, name: 'Redgum Support Coordination', role_type: 'support_coordinator',
+      business_phone: '08 9000 1111', business_email: 'hello@redgum.example.test', website: 'https://redgum.example.test/', blurb: 'Notes', next_action: null, coverage_regions: ['broome'],
+      last_verified_on: '2026-01-05', source_label: 'Website: Redgum', source_url: 'https://redgum.example.test/about', source_date: '2026-01-05',
+      ot_status: 'offered', ot_evidence: 'We have an occupational therapist.', ot_source_url: 'https://redgum.example.test/about', ot_checked_on: '2026-01-05', confirmDistinct: false });
+    expect(r.status).toBe(201);
+    expect((await owner.get(`${API}/profiles/${r.body.profile.id}`)).body.sources[0]).toMatchObject({ source_label: 'Website: Redgum', source_url: 'https://redgum.example.test/about', source_date: '2026-01-05' });
+    expect((await owner.get(`${API}/profiles?q=redgum.example.test`)).body.total).toBe(1);
+  });
+});
+
+describe('adding several at once', () => {
+  const url = `${API}/candidates/accept-many`;
+  const list = (rows) => owner.post(`${API}/import`).send({ kind: 'list', source_label: 'Sample list', source_date: '2026-01-05', rows });
+  const waiting = async () => (await owner.get(`${API}/candidates`)).body.candidates;
+  const items = (cs) => cs.map((c) => ({ id: c.id, contentHash: c.content_hash }));
+
+  test('ticked contacts are added with their source, and are not called verified', async () => {
+    await list([{ name: 'Sam Sample', role: 'Support coordinator', phone: '08 9000 1111' }, { organisation: 'Example Plans', role: 'Plan manager' }]);
+    const cs = await waiting();
+    expect((await owner.post(url).send({ items: items(cs) })).status).toBe(400);
+    expect((await owner.post(url).send({ verified: true, items: [] })).status).toBe(400);
+    expect((await owner.get(`${API}/meta`)).body.contacts).toEqual({ active: 0, archived: 0 });
+    expect((await owner.post(url).send({ verified: true, items: items(cs) })).body).toEqual({ accepted: 2, left: {} });
+    const { profiles } = (await owner.get(`${API}/profiles?sort=name`)).body;
+    expect(profiles.map((p) => [p.name, p.role_type, p.last_verified_on])).toEqual([['Example Plans', 'plan_manager', null], ['Sam Sample', 'support_coordinator', null]]);
+    expect((await owner.get(`${API}/profiles/${profiles[0].id}`)).body.sources[0]).toMatchObject({ origin: 'list_import', source_label: 'Sample list' });
+    expect((await owner.get(`${API}/meta`)).body).toMatchObject({ contacts: { active: 2, archived: 0 }, pendingCandidates: 0 });
+    expect((await owner.post(url).send({ verified: true, items: items(cs) })).body).toEqual({ accepted: 0, left: { already_decided: 2 } });
+  });
+
+  test('a duplicate, or one that changed, stays behind without stopping the rest', async () => {
+    await create({ name: 'Example Plans' });
+    await list([{ name: 'Sam Sample', role: 'GP' }, { organisation: 'Example Plans', role: 'Plan manager' }, { name: 'Pat Other', role: 'GP' }]);
+    const cs = await waiting();
+    expect(cs.find((c) => c.proposed.name === 'Example Plans').together).toBe(false);
+    const sent = items(cs).map((i) => (i.id === cs.find((c) => c.proposed.name === 'Pat Other').id ? { ...i, contentHash: 'old' } : i));
+    expect((await owner.post(url).send({ verified: true, items: [...sent, null, { id: 'nonsense' }] })).body)
+      .toEqual({ accepted: 1, left: { possible_duplicate: 1, changed: 1, not_found: 2 } });
+    expect((await waiting()).map((c) => c.proposed.name).sort()).toEqual(['Example Plans', 'Pat Other']);
+  });
+
+  test('a waitlist referrer or a website must be opened by itself', async () => {
+    await db.pool.query(`INSERT INTO waitlist_entries (organisation_id, contact_name, area, date_added, referrer_name, referrer_company)
+      VALUES ($1,'Secret Client','Kununurra','2026-02-03','Sam Sample','Sample Coordination')`, [org.id]);
+    await owner.post(`${API}/waitlist-referrers`);
+    const cs = await waiting();
+    expect(cs[0].together).toBe(false);
+    expect((await owner.post(url).send({ verified: true, items: items(cs) })).body).toEqual({ accepted: 0, left: { check_one_at_a_time: 1 } });
+    await db.pool.query("UPDATE referral_candidates SET origin = 'discovery'");
+    expect((await owner.post(url).send({ verified: true, items: items(cs) })).body).toEqual({ accepted: 0, left: { check_one_at_a_time: 1 } });
+  });
+
+  test('seeing the list is not enough to add to it', async () => {
+    const viewer = await agentFor('admin', ['referrals.view']);
+    expect((await viewer.post(url).send({ verified: true, items: [{ id: 'x' }] })).status).toBe(403);
+    expect((await viewer.post(`${API}/plan-managers`)).status).toBe(403);
   });
 });
 

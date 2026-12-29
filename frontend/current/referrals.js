@@ -122,7 +122,51 @@
     return total > shown ? 'Showing the newest ' + shown + ' of ' + total + '. The rest appear as you decide these.' : '';
   }
 
-  var api_ = { isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
+  /** What each place held, in one line a person can act on. */
+  function fillLine(r) {
+    var held = (r.updated || 0) + (r.alreadySeen || 0);
+    // A waitlist row with no referrer is not somebody who was left out.
+    var out = Object.keys(r.left || {}).reduce(function (n, k) { return k === 'noReferrer' ? n : n + r.left[k]; }, (r.withheld || 0) + (r.unusable || 0));
+    return (r.queued ? r.queued + (held ? ' new, ' + held + ' already seen' : ' found') : held ? 'nothing new, ' + held + ' already seen' : 'none found')
+      + (out ? ', ' + out + ' left out as possibly private or incomplete' : '');
+  }
+
+  var REGISTER = 'https://www.ndiscommission.gov.au/provider-registration/find-registered-provider';
+  /** The register searches business names only, and across Australia. */
+  function registerUrl(name) { return REGISTER + '?title=' + encodeURIComponent(name) + '&field_legal_name=&field_abn_value=&field_registration_status_value=Approved'; }
+  function googleUrl(words) { return 'https://www.google.com/search?q=' + encodeURIComponent(words); }
+
+  var REGISTER_WORDS = { support_coordinator: 'support coordination', recovery_coach: 'recovery', plan_manager: 'plan management' };
+  var GUIDES = {
+    support_coordinator: ['NDIS guide', 'how-find-support-coordinator'],
+    plan_manager: ['NDIS guide', 'how-find-plan-manager'],
+  };
+  function linkSet(avenue, area) {
+    var words = avenue.search + ' ' + (area || 'Western Australia'), name = REGISTER_WORDS[avenue.key], guide = GUIDES[avenue.key];
+    var out = [
+      { label: 'Search Google', url: googleUrl(words), hint: words },
+      { label: 'Search Google Maps', url: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(words), hint: 'See who is nearby' },
+      name ? { label: 'NDIS provider register', url: registerUrl(name), hint: 'Registered, with “' + name + '” in the name, all states' } : { label: 'NDIS provider register', url: REGISTER, hint: 'Look up a registered provider by name' },
+      { label: 'NDIS coordinator offices', url: 'https://www.ndis.gov.au/connect/offices-and-contacts-your-area', hint: 'Local area coordinators, by suburb' },
+    ];
+    if (guide) out.push({ label: guide[0], url: 'https://www.ndis.gov.au/participants/working-providers/types-providers/' + guide[1], hint: 'What NDIS tells participants' });
+    return out;
+  }
+  function lookupLinks(p) {
+    var company = p.kind === 'organisation' ? p.name : p.parent_name || p.affiliation;
+    return (company ? [{ label: 'NDIS register', url: registerUrl(company) }] : []).concat({ label: 'Google', url: googleUrl([p.name, p.kind === 'person' && company, 'Western Australia'].filter(Boolean).join(' ')) });
+  }
+
+  /** After adding several: what went in, and why anything did not. */
+  function addedLine(r) {
+    var why = { possible_duplicate: 'may already be in the list, so compare them', changed: 'changed since you looked, so check them again',
+      already_decided: 'already decided by somebody else', not_found: 'no longer waiting', check_one_at_a_time: 'have to be opened one at a time' };
+    return [r.accepted + (r.accepted === 1 ? ' contact added.' : ' contacts added.')].concat(Object.keys(r.left || {}).map(function (k) {
+      return r.left[k] + ' not added: ' + (why[k] || 'details need fixing first') + '.';
+    })).join(' ');
+  }
+
+  var api_ = { fillLine: fillLine, addedLine: addedLine, linkSet: linkSet, lookupLinks: lookupLinks, isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api_;
   if (typeof document === 'undefined') return;
 
@@ -131,6 +175,8 @@
   var S = {
     meta: null, screen: 'list', f: null, list: null, candidates: null, runs: null,
     zones: null, signals: null, access: null, error: null, brief: null, imp: null, detail: null, poll: null, seq: 0,
+    fill: null, filling: false, ticked: {}, added: '', waitOpen: false, filtersOpen: false, links: { avenue: 'support_coordinator', region: '' },
+    tagging: null, marking: false, trashing: false,
   };
   function freshFilters() { return { view: '', q: '', role: '', status: '', ot: '', kind: '', due: '', archived: '', regions: [], basis: 'coverage', offset: 0 }; }
   S.f = freshFilters();
@@ -159,32 +205,37 @@
       return '<option value="' + esc(k) + '"' + (k === selected ? ' selected' : '') + '>' + esc(map[k]) + '</option>';
     }).join('');
   }
-  function otChip(s) { return '<span class="rf-chip rf-ot-' + esc(s) + '">' + esc(S.meta.otStatuses[s] || s) + '</span>'; }
+  function otChip(s) { return '<span class="rf-chip rf-ot-' + esc(s) + '">' + esc(s === 'unknown' ? 'OT not known' : S.meta.otStatuses[s] || s) + '</span>'; }
   function link(url, label) {
     var u = safeUrl(url);
     return u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(label || u.replace(/^https?:\/\//, '').replace(/\/$/, '')) + '</a>' : '';
   }
+  /** Both values passed the server's own pattern; encoding stops an address adding a subject or a copy. */
+  function reach(scheme, v) { return v ? '<a href="' + scheme + esc(scheme === 'tel:' ? v.replace(/[^\d+]/g, '') : encodeURIComponent(v).replace('%40', '@')) + '">' + esc(v) + '</a>' : ''; }
   function btn(act, label, cls, extra) { return '<button type="button" class="rf-btn ' + (cls || '') + '" data-act="' + act + '" ' + (extra || '') + '>' + esc(label) + '</button>'; }
 
   // ── Shell ──────────────────────────────────────────────────────────────────
+
+  var SCREENS = { list: 'Referrals', find: 'Find contacts Opal already has', import: 'Import a list', discover: 'Read websites for me', restricted: 'Splose checks', access: 'Who can use this page' };
+
+  function moreMenu() {
+    var can = S.meta.can, items = [];
+    if (can.manage) items.push('find', 'import');
+    if (can.discover) items.push('discover');
+    if (can.restricted) items.push('restricted', 'access');
+    return items.length ? '<details class="rf-menu"><summary class="rf-btn">More</summary><div>' + items.map(function (k) { return btn('screen', SCREENS[k], 'is-link', 'data-v="' + k + '"'); }).join('') + '</div></details>' : '';
+  }
 
   function render() {
     var el = root();
     if (!el) return;
     if (S.error && !S.meta) { el.innerHTML = '<div class="rf-empty" role="alert">' + esc(S.error) + '<br>' + btn('retry', 'Try again') + '</div>'; return; }
-    if (!S.meta) { el.innerHTML = '<div class="rf-empty">Loading the referral program…</div>'; return; }
+    if (!S.meta) { el.innerHTML = '<div class="rf-empty">Loading referrals…</div>'; return; }
     var can = S.meta.can;
-    var pending = S.meta.pendingCandidates;
-    var tabs = [['list', 'People & organisations']];
-    if (can.manage) tabs.push(['review', 'Review' + (pending ? ' (' + pending + ')' : '')]);
-    if (can.discover) tabs.push(['discover', 'Discover']);
-    if (can.manage) tabs.push(['import', 'Import a list']);
-    if (can.restricted) tabs.push(['restricted', 'Restricted'], ['access', 'Access']);
-    el.innerHTML = '<div class="rf-head"><h2>Referral program</h2>'
-      + (can.manage ? btn('add', 'Add a contact', 'is-primary') : '') + '</div>'
-      + '<nav class="rf-tabs" aria-label="Referral program">' + tabs.map(function (t) {
-        return '<button type="button" data-act="screen" data-v="' + t[0] + '"' + (S.screen === t[0] ? ' aria-current="page"' : '') + '>' + esc(t[1]) + '</button>';
-      }).join('') + '</nav><div id="rf-live" class="rf-sr" aria-live="polite"></div><div id="rf-body"></div>';
+    // One page. The less common jobs open from "More" and lead back here.
+    el.innerHTML = '<div class="rf-head">' + (S.screen === 'list' ? '<h2>Referrals</h2>' : '<div>' + btn('screen', '← Back to referrals', 'is-link', 'data-v="list"') + '<h2>' + esc(SCREENS[S.screen]) + '</h2></div>')
+      + (S.screen === 'list' ? '<div class="rf-head-actions">' + (can.manage ? btn('add', 'Add a contact', 'is-primary') : '') + moreMenu() + '</div>' : '') + '</div>'
+      + '<div id="rf-live" class="rf-sr" aria-live="polite"></div><div id="rf-body"></div>';
     renderBody();
   }
 
@@ -192,7 +243,7 @@
     var b = byId('rf-body');
     if (!b) return;
     b.innerHTML = S.error ? '<div class="rf-empty" role="alert">' + esc(S.error) + '<br>' + btn('retry', 'Try again') + '</div>'
-      : ({ list: listHtml, review: reviewHtml, discover: discoverHtml, import: importHtml, restricted: restrictedHtml, access: accessHtml })[S.screen]();
+      : ({ list: listHtml, find: fillHtml, discover: discoverHtml, import: importHtml, restricted: restrictedHtml, access: accessHtml })[S.screen]();
   }
 
   async function load(name, fn) {
@@ -203,18 +254,23 @@
   }
 
   var LOADERS = {
-    list: loadList,
-    review: async function () { var r = await api('/candidates'); S.candidates = r.candidates; S.candidateTotal = r.total; },
+    list: async function () { await Promise.all([loadList(), loadWaiting()]); },
+    find: async function () {},
     discover: loadRuns,
     import: async function () {},
     restricted: async function () {},
     access: async function () { S.access = await api('/permissions'); },
   };
 
+  async function loadWaiting() {
+    if (!S.meta.can.manage) { S.candidates = []; return; }
+    var r = await api('/candidates'); S.candidates = r.candidates; S.candidateTotal = r.total;
+  }
+
   /** The next look must be at the new details, not the ones just refused. */
   function isStale(e) { return !!(e.data && ['changed', 'not_found', 'already_decided'].indexOf(e.data.error) >= 0); }
   async function reloadIfChanged(e) {
-    if (S.screen === 'review' && isStale(e)) await load('review', LOADERS.review);
+    if (S.screen === 'list' && isStale(e)) await load('list', LOADERS.list);
   }
 
   async function refreshMeta() { S.meta = await api('/meta'); }
@@ -237,22 +293,114 @@
     S.list = await api('/profiles?' + p);
   }
 
+  /** The places Opal already holds business contacts, for this person's role. */
+  function fillSources() {
+    var i = S.meta.integrations, out = [];
+    // Splose first: it says more about a plan manager than Invoicing does.
+    if (S.meta.can.restricted) {
+      out.push({ key: 'splose', label: 'Splose', what: 'plan managers, referrers, GPs and specialists', path: '/restricted/splose-contacts', off: i.splose.configured ? '' : 'Splose is not connected here' });
+    }
+    if (i.planManagers.available) out.push({ key: 'payers', label: 'Invoicing', what: 'plan managers you send invoices to', path: '/plan-managers' });
+    if (i.waitlist.available) out.push({ key: 'waitlist', label: 'Waitlist', what: 'the people and organisations who referred', path: '/waitlist-referrers' });
+    return out;
+  }
+
+  function fillHtml() {
+    var sources = fillSources();
+    if (!sources.length) return '';
+    var done = S.fill || {};
+    return '<section class="rf-card"><h3>Find contacts Opal already has</h3><p>This looks in the places below and lists what it finds for you to check. Nothing is added until you choose it, and nothing in those places changes.</p>'
+      + '<ul class="rf-sources">' + sources.map(function (s) {
+        var r = done[s.key], note = r ? (r.error ? '<span class="rf-err">' + esc(r.error) + '</span>' : esc(fillLine(r)) + (r.complete === false ? '. Splose returned only part of its list' : '')) : esc(s.off || '');
+        return '<li><span><b>' + esc(s.label) + '</b><span class="rf-sub">' + esc(s.what) + '</span></span><span class="rf-source-note">' + note + '</span></li>';
+      }).join('') + '</ul>' + btn('fill', S.filling ? 'Looking…' : S.fill ? 'Look again' : 'Find contacts', 'is-primary', S.filling ? 'disabled' : '')
+      + '</section>';
+  }
+
+  async function fillList() {
+    S.filling = true; S.fill = {}; renderBody(); say('Looking for contacts');
+    var found = 0;
+    for (var s of fillSources()) {
+      if (s.off) continue;
+      try { S.fill[s.key] = await api(s.path, { method: 'POST' }); found += S.fill[s.key].queued; if (s.key === 'waitlist') S.waitlistResult = S.fill[s.key]; if (s.key === 'splose') S.sploseResult = S.fill[s.key]; } catch (e) { S.fill[s.key] = { error: e.message }; }
+      if (S.screen === 'list' || S.screen === 'find') renderBody();
+    }
+    S.filling = false;
+    try { await refreshMeta(); } catch (e) { /* the counts catch up on the next load */ }
+    var failed = Object.keys(S.fill).some(function (k) { return S.fill[k].error; });
+    say(found ? found + ' contacts to check' : 'Nothing new was found');
+    // Stay put when something went wrong, so the reason is not lost.
+    if (found) S.waitOpen = true;
+    if (S.screen === 'list' || (S.screen === 'find' && found && !failed)) await go('list');
+    else render();
+  }
+
+  /**
+   * Searches and official pages with the words already filled in. The words
+   * come from two fixed lists, so nothing about a client can reach a search engine.
+   */
+  function findLinks(avenue, region) {
+    var a = S.meta.avenues.find(function (x) { return x.key === avenue; }) || S.meta.avenues[0];
+    var r = S.meta.regions.find(function (x) { return x.key === region; });
+    return linkSet(a, r && r.search);
+  }
+  function linksHtml() {
+    if (!S.meta.can.manage) return '';
+    var avenues = {}, regions = {};
+    S.meta.avenues.forEach(function (a) { avenues[a.key] = a.label; });
+    S.meta.regions.forEach(function (x) { if (x.search) regions[x.key] = x.label; });
+    return '<section class="rf-card rf-find"><h3>Find new contacts</h3><div class="rf-find-pick"><label for="rf-l-a">Look for</label><select id="rf-l-a" data-link="avenue">' + options(avenues, S.links.avenue) + '</select>'
+      + '<label for="rf-l-r">in</label><select id="rf-l-r" data-link="region">' + options(regions, S.links.region, 'All of WA') + '</select></div>'
+      + '<ul class="rf-links">' + findLinks(S.links.avenue, S.links.region).map(function (l) {
+        return '<li><a class="rf-btn" href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer">' + esc(l.label) + '</a><span class="rf-sub">' + esc(l.hint) + '</span></li>';
+      }).join('') + '</ul><p class="rf-hint rf-chrome">Found one? Save it from their website with the ' + btn('chrome', 'Chrome button', 'is-link') + '</p></section>';
+  }
+
+  function chromeDialog() {
+    openDialog('Save contacts from Chrome', '<p>The Opal button sits beside the address bar. On a company’s website, press it to check the details it found, then save them here.</p>'
+      + '<ol class="rf-steps"><li><a href="/api/referrals/chrome-button.zip" download>Download the Chrome button</a>, then open the download so it becomes a folder. Keep the folder: Chrome runs the button from it.</li>'
+      + '<li>In Chrome, go to <b>chrome://extensions</b> and turn on <b>Developer mode</b> at the top right.</li><li>Press <b>Load unpacked</b> and choose the folder.</li>'
+      + '<li>Press the puzzle piece beside the address bar and pin <b>Save to Opal</b>.</li></ol>'
+      + '<p class="rf-hint">It reads a page only when you press it, saves only what you see in its window, and works while you are signed in to this portal in Chrome.</p>');
+  }
+
+  /** Everything found but not yet decided, on the same page as the list. */
+  function waitingHtml() {
+    var added = S.added ? '<div class="rf-next" role="status">' + esc(S.added) + '</div>' : '';
+    if (!S.candidates || !S.candidates.length) return added;
+    return added + '<details class="rf-card rf-waiting" data-keep="waitOpen"' + (S.waitOpen || !S.meta.contacts.active ? ' open' : '') + '><summary>' + S.candidateTotal + ' waiting for you to check</summary>' + reviewHtml() + '</details>';
+  }
+
+  /** A list with nobody in it needs a way to start, not filters. */
+  function startHtml() {
+    var can = S.meta.can;
+    return waitingHtml() + (S.candidates && S.candidates.length ? '' : '<div class="rf-start"><h3>No contacts yet</h3><p>This is where you keep the support coordinators, plan managers, GPs and organisations who refer to Opal, or could.</p>'
+      + (can.manage ? '' : '<p>Somebody who can edit the list needs to add the first contacts.</p>') + '</div>')
+      + (can.manage ? fillHtml() : '') + linksHtml()
+      + (S.meta.contacts.archived ? '<p>' + btn('show-archived', 'Open the trash (' + S.meta.contacts.archived + ')', 'is-link') + '</p>' : '');
+  }
+
+  function unfiltered() { return JSON.stringify(Object.assign({}, S.f, { basis: '' })) === JSON.stringify(Object.assign(freshFilters(), { basis: '' })); }
+
   function listHtml() {
     var f = S.f, m = S.meta;
-    var views = Object.assign({ '': 'Everyone' }, m.views);
-    return '<div class="rf-seg" role="group" aria-label="View">' + Object.keys(views).map(function (k) {
-      return '<button type="button" data-act="view" data-v="' + k + '" aria-pressed="' + (f.view === k) + '">' + esc(views[k]) + '</button>';
-    }).join('') + '</div>'
-      + '<div class="rf-filters">'
+    if (!m.contacts.active && unfiltered()) return startHtml();
+    if (f.archived) return '<p>' + btn('clear', '← Back to the list', 'is-link') + '</p><h3>Trash</h3><p class="rf-hint">Nothing here is deleted. Put anybody back whenever you like.</p><div id="rf-results">' + resultsHtml() + '</div>';
+    var views = Object.assign({ '': 'Everyone' }, m.views), regions = {};
+    m.regions.forEach(function (x) { regions[x.key] = x.label; });
+    var more = [f.ot, f.status, f.kind, f.due, f.view].filter(Boolean).length + (f.regions.length > 1 ? 1 : 0);
+    return waitingHtml() + linksHtml() + '<div class="rf-filters">'
       + '<input type="search" id="rf-q" data-f="q" aria-label="Search people and organisations" placeholder="Search name, organisation, specialty…" value="' + esc(f.q) + '">'
       + '<select data-f="role" aria-label="Role">' + options(m.roleTypes, f.role, 'Any role') + '</select>'
+      + '<select id="rf-area" data-area aria-label="Area">' + (f.regions.length > 1 ? '<option value="*" selected>' + f.regions.length + ' areas</option>' : '') + options(regions, f.regions.length === 1 ? f.regions[0] : '', 'Any area') + '</select>'
+      + (unfiltered() ? '' : btn('clear', 'Clear', 'is-link')) + (m.contacts.archived ? btn('show-archived', 'Trash (' + m.contacts.archived + ')', 'is-link') : '') + '</div>'
+      + '<details class="rf-more" data-keep="filtersOpen"' + (S.filtersOpen ? ' open' : '') + '><summary>More filters and map' + (more ? ' (' + more + ' on)' : '') + '</summary><div class="rf-filters">'
+      + '<select data-f="view" aria-label="How they know Opal">' + options(views, f.view) + '</select>'
       + '<select data-f="ot" aria-label="In-house OT">' + options(m.otStatuses, f.ot, 'Any OT status') + '</select>'
       + '<select data-f="status" aria-label="Status">' + options(m.statuses, f.status, 'Any status') + '</select>'
       + '<select data-f="kind" aria-label="People or organisations">' + options({ person: 'People', organisation: 'Organisations' }, f.kind, 'People and organisations') + '</select>'
-      + '<label class="rf-check"><input type="checkbox" data-f="due"' + (f.due ? ' checked' : '') + '> Action due</label>'
-      + '<label class="rf-check"><input type="checkbox" data-f="archived"' + (f.archived ? ' checked' : '') + '> Archived</label>'
-      + btn('clear', 'Clear filters', 'is-link') + '</div>'
-      + regionPanel() + '<div id="rf-results">' + resultsHtml() + '</div>';
+      + '<label class="rf-check"><input type="checkbox" data-f="due"' + (f.due ? ' checked' : '') + '> Action due</label></div>'
+      + regionPanel() + '</details><div id="rf-results">' + resultsHtml() + '</div>';
   }
 
   function regionPanel() {
@@ -269,8 +417,7 @@
         + '<text class="rf-count" x="' + s[0] + '" y="' + (s[1] + 4) + '" text-anchor="middle">' + (counts[k] || 0) + '</text>'
         + '<text class="rf-name" x="' + (s[0] + s[3]) + '" y="' + (s[1] + s[4]) + '" text-anchor="' + s[2] + '">' + esc(regionLabel(k)) + '</text></g>';
     }).join('');
-    return '<details class="rf-regions" open><summary>Regions' + (f.regions.length ? ': ' + esc(regionNames(f.regions)) : '') + '</summary>'
-      + '<div class="rf-region-grid"><div><svg viewBox="0 0 600 440" class="rf-map" role="group" aria-label="Map of program regions. The same choices are in the list beside it.">'
+    return '<div class="rf-regions"><div class="rf-region-grid"><div><svg viewBox="0 0 600 440" class="rf-map" role="group" aria-label="Map of program regions. The same choices are in the list beside it.">'
       + '<polygon class="rf-land" points="' + MAP.outline + '"/><rect class="rf-inset" x="386" y="190" width="206" height="232" rx="12"/>'
       + '<text class="rf-inset-title" x="400" y="211">Perth and nearby</text><path class="rf-river" d="M398 259 C 425 250, 460 268, 505 257"/>'
       + '<line class="rf-lead" x1="60" y1="369" x2="386" y2="306"/><circle class="rf-perth" cx="60" cy="369" r="4"/>' + spots + '</svg>'
@@ -284,26 +431,58 @@
       }).join('') + '</fieldset>'
       + (zonesWarning(S.zones) ? '<p class="rf-warn" role="status">' + esc(zonesWarning(S.zones)) + '</p>' : '')
       + (S.meta.can.restricted ? (S.zones ? btn('zones-off', 'Hide Opal-served zones', 'is-link') : btn('zones-on', 'Show Opal-served zones (restricted)', 'is-link')) : '')
-      + '</div></div></details>';
+      + '</div></div></div>';
+  }
+
+  // ── Quick marks ────────────────────────────────────────────────────────────
+
+  var STAR = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z"/></svg>';
+  var BIN = '<svg viewBox="0 0 24 24" aria-hidden="true" class="rf-bin-svg"><g class="rf-lid"><path d="M4 6.5h16M9.5 6.5V4.2h5v2.3"/></g><path d="M6 8.5l1 11.3h10l1-11.3M10 11.5v5M14 11.5v5"/></svg>';
+  var EMOJI = { called: '📞', emailed: '✉️', message_left: '💬', met: '☕', waiting: '⏳', keen: '🎉' };
+
+  function tagHtml(p, k, press) {
+    var on = p.tags.indexOf(k) >= 0, words = '<span class="rf-emoji" aria-hidden="true">' + (EMOJI[k] || '') + '</span>' + esc(S.meta.tags[k]);
+    return press ? '<button type="button" class="rf-tag rf-tag-' + k + (on ? ' is-on' : '') + '" aria-pressed="' + on + '" data-act="mark" data-v="' + p.id + '" data-mark="' + k + '">' + words + '</button>'
+      : '<span class="rf-tag is-on rf-tag-' + k + '">' + words + '</span>';
+  }
+
+  /** The strip under each contact. Somebody who can only look sees the tags alone. */
+  function marksHtml(p) {
+    var can = S.meta.can.manage, open = S.tagging === p.id, keys = Object.keys(S.meta.tags);
+    if (p.archived_at) return can ? '<div class="rf-marks">' + btn('restore', 'Put back', '', 'data-v="' + p.id + '" aria-label="Put ' + esc(p.name) + ' back"') + '</div>' : '';
+    var tags = keys.filter(function (k) { return (can && open) || p.tags.indexOf(k) >= 0; }).map(function (k) { return tagHtml(p, k, can); }).join('');
+    if (!can) return tags ? '<div class="rf-marks">' + tags + '</div>' : '';
+    return '<div class="rf-marks">' + tags
+      + '<button type="button" class="rf-tag rf-tag-add" data-act="tagging" data-v="' + p.id + '" aria-expanded="' + open + '" aria-label="' + (open ? 'Done tagging ' : 'Tag ') + esc(p.name) + '">' + (open ? 'Done' : '+ Tag') + '</button>'
+      + '<span class="rf-marks-end"><button type="button" class="rf-quiet" data-act="mark" data-v="' + p.id + '" data-mark="not_relevant" aria-label="' + esc(p.name) + (p.not_relevant ? ' is relevant after all' : ' is not relevant') + '">' + (p.not_relevant ? 'Relevant after all' : 'Not relevant') + '</button>'
+      + '<button type="button" class="rf-quiet rf-to-bin" data-act="archive" data-v="' + p.id + '" aria-label="Move ' + esc(p.name) + ' to the trash" title="Move to trash">' + BIN + '</button></span></div>';
+  }
+
+  function rowHtml(p) {
+    var star = p.archived_at ? '' : S.meta.can.manage ? '<button type="button" class="rf-star" data-act="mark" data-v="' + p.id + '" data-mark="favourite" aria-pressed="' + p.favourite + '" aria-label="Favourite ' + esc(p.name) + '" title="' + (p.favourite ? 'Remove from favourites' : 'Keep at the top') + '">' + STAR + '</button>'
+      : p.favourite ? '<span class="rf-star" role="img" aria-label="Favourite">' + STAR + '</span>' : '';
+    return '<li data-row="' + p.id + '" class="' + (p.favourite ? 'is-fav' : '') + (p.not_relevant ? ' is-not' : '') + '">' + star + rowBody(p) + marksHtml(p) + '</li>';
+  }
+
+  function rowBody(p) {
+      return '<button type="button" class="rf-row" data-act="open" data-v="' + p.id + '"><span class="rf-row-main"><strong>' + esc(p.name) + '</strong>'
+        + '<span class="rf-sub">' + esc([S.meta.roleTypes[p.role_type], p.parent_name || p.affiliation, p.branch].filter(Boolean).join(' · ')) + '</span>'
+        + (p.business_phone || p.business_email ? '<span class="rf-sub rf-reach">' + esc([p.business_phone, p.business_email].filter(Boolean).join(' · ')) + '</span>' : '')
+        + '<span class="rf-sub">Covers: ' + esc(regionNames(p.coverage_regions)) + '</span></span>'
+        + '<span class="rf-row-side">' + otChip(p.ot_status) + '<span class="rf-chip">' + esc(S.meta.statuses[p.status]) + '</span></span>'
+        + '<span class="rf-row-next">' + (p.next_action ? '<b>' + esc(p.next_action) + '</b>' + (p.next_action_due ? ' by ' + fmtDate(p.next_action_due) : '') : 'No next action') + '</span>'
+        + '<span class="rf-row-pri"><span class="rf-pri rf-pri-' + p.priority.band + '">' + ({ high: 'High', medium: 'Medium', low: 'Low', none: 'Paused' })[p.priority.band] + '</span>'
+        + '<span class="rf-sub">' + esc(p.priority.reasons.slice(0, 2).join(', ')) + '</span></span></button>';
   }
 
   function resultsHtml() {
     if (!S.list) return '<div class="rf-empty">Loading…</div>';
     var L = S.list;
+    if (!L.profiles.length && S.f.archived) return '<div class="rf-empty">The trash is empty.</div>';
     if (!L.profiles.length) {
-      var filtered = JSON.stringify(Object.assign({}, S.f, { basis: '' })) !== JSON.stringify(Object.assign(freshFilters(), { basis: '' }));
-      return '<div class="rf-empty">' + (filtered ? 'Nobody matches these filters.<br>' + btn('clear', 'Clear filters')
-        : 'No contacts yet.' + (S.meta.can.manage ? ' Add one, import a list, or run discovery.' : '')) + '</div>';
+      return '<div class="rf-empty">Nobody matches these filters.<br>' + btn('clear', 'Clear filters') + '</div>';
     }
-    return '<p class="rf-hint">' + L.total + (L.total === 1 ? ' contact' : ' contacts') + ', highest priority first</p><ul class="rf-list">' + L.profiles.map(function (p) {
-      return '<li><button type="button" class="rf-row" data-act="open" data-v="' + p.id + '"><span class="rf-row-main"><strong>' + esc(p.name) + '</strong>'
-        + '<span class="rf-sub">' + esc([S.meta.roleTypes[p.role_type], p.parent_name || p.affiliation, p.branch].filter(Boolean).join(' · ')) + '</span>'
-        + '<span class="rf-sub">Covers: ' + esc(regionNames(p.coverage_regions)) + '</span></span>'
-        + '<span class="rf-row-side">' + otChip(p.ot_status) + '<span class="rf-chip">' + esc(S.meta.statuses[p.status]) + '</span></span>'
-        + '<span class="rf-row-next">' + (p.next_action ? '<b>' + esc(p.next_action) + '</b>' + (p.next_action_due ? ' by ' + fmtDate(p.next_action_due) : '') : 'No next action') + '</span>'
-        + '<span class="rf-row-pri"><span class="rf-pri rf-pri-' + p.priority.band + '">' + ({ high: 'High', medium: 'Medium', low: 'Low', none: 'Paused' })[p.priority.band] + '</span>'
-        + '<span class="rf-sub">' + esc(p.priority.reasons.slice(0, 2).join(', ')) + '</span></span></button></li>';
-    }).join('') + '</ul>' + (L.total > L.limit ? '<div class="rf-page">' + (L.offset ? btn('page', 'Previous', '', 'data-v="' + (L.offset - L.limit) + '"') : '')
+    return '<p class="rf-hint">' + L.total + (L.total === 1 ? ' contact' : ' contacts') + (S.f.archived ? '' : ', favourites first, then highest priority') + '</p><ul class="rf-list">' + L.profiles.map(rowHtml).join('') + '</ul>' + (L.total > L.limit ? '<div class="rf-page">' + (L.offset ? btn('page', 'Previous', '', 'data-v="' + (L.offset - L.limit) + '"') : '')
       + (L.offset + L.limit < L.total ? btn('page', 'Next', '', 'data-v="' + (L.offset + L.limit) + '"') : '') + '</div>' : '');
   }
 
@@ -353,7 +532,7 @@
 
   function evidenceHtml(list) {
     if (!list || !list.length) return '';
-    var names = { name: 'Name', business_email: 'Email', business_phone: 'Phone', blurb: 'About', role_type: 'Role', coverage_regions: 'Coverage', office_regions: 'Office', ot_status: 'In-house OT', specialty: 'Specialty', branch: 'Branch' };
+    var names = { name: 'Name', business_email: 'Email', business_phone: 'Phone', blurb: 'Notes', role_type: 'Role', coverage_regions: 'Coverage', office_regions: 'Office', ot_status: 'In-house OT', specialty: 'Specialty', branch: 'Branch' };
     return '<ul class="rf-evidence">' + list.map(function (e) {
       return '<li><b>' + esc(names[e.field] || e.field) + (e.region ? ', ' + esc(regionLabel(e.region)) : '') + '</b> “' + esc(e.quote) + '” '
         + link(e.url, 'source') + (e.method === 'ai' ? ' <span class="rf-chip">Read by AI</span>' : '') + '</li>';
@@ -364,7 +543,7 @@
   }
   function dupHtml(list, act, id) {
     return list.map(function (d) {
-      return '<li><b>' + esc(d.name) + '</b>' + (d.branch ? ' · ' + esc(d.branch) : '') + (d.archived ? ' (archived)' : '') + ' <span class="rf-sub">' + esc(d.reasons.join(', ')) + '</span> '
+      return '<li><b>' + esc(d.name) + '</b>' + (d.branch ? ' · ' + esc(d.branch) : '') + (d.archived ? ' (in the trash)' : '') + ' <span class="rf-sub">' + esc(d.reasons.join(', ')) + '</span> '
         + (act && !d.archived ? btn(act, 'This is them', 'is-link', 'data-v="' + esc(d.id) + '" data-id="' + esc(id) + '"') : btn('open', 'Open', 'is-link', 'data-v="' + esc(d.id) + '"')) + '</li>';
     }).join('');
   }
@@ -374,23 +553,25 @@
       var d = S.detail = await api('/profiles/' + id), p = d.profile, can = S.meta.can.manage;
       openDialog(p.name,
         '<p class="rf-chips">' + p.views.map(function (v) { return '<span class="rf-chip">' + esc(S.meta.views[v]) + '</span>'; }).join('')
-        + '<span class="rf-chip">' + esc(S.meta.statuses[p.status]) + '</span>' + (p.archived_at ? '<span class="rf-chip">Archived</span>' : '') + '</p>'
+        + '<span class="rf-chip">' + esc(S.meta.statuses[p.status]) + '</span>' + (p.archived_at ? '<span class="rf-chip">In the trash</span>' : '') + (p.not_relevant ? '<span class="rf-chip">Not relevant</span>' : '')
+        + p.tags.map(function (k) { return tagHtml(p, k); }).join('') + '</p>'
         + '<div class="rf-next"><b>Next action</b> ' + (p.next_action ? esc(p.next_action) + (p.next_action_due ? ', by ' + fmtDate(p.next_action_due) : '') : 'None set')
         + '<div class="rf-sub">Priority: ' + esc(p.priority.reasons.join(', ') || 'nothing pressing') + '</div></div>'
         + (p.blurb ? '<p>' + esc(p.blurb) + '</p>' : '')
         + dl([['Role', esc(S.meta.roleTypes[p.role_type])], ['Organisation', esc(p.parent_name || p.affiliation)], ['Branch', esc(p.branch)], ['Specialty', esc(p.specialty)],
-          ['Email', esc(p.business_email)], ['Phone', esc(p.business_phone)], ['Website', link(p.website)],
+          ['Email', reach('mailto:', p.business_email)], ['Phone', reach('tel:', p.business_phone)], ['Website', link(p.website)],
           ['Office', esc(regionNames(p.office_regions))], ['Covers', esc(regionNames(p.coverage_regions))],
           ['In-house OT', otChip(p.ot_status) + (p.ot_checked_on ? ' checked ' + fmtDate(p.ot_checked_on) : ' never checked')
             + (p.ot_evidence ? '<div class="rf-sub">“' + esc(p.ot_evidence) + '” ' + link(p.ot_source_url, 'source') + '</div>' : '')],
           ['Last verified', esc(fmtDate(p.last_verified_on) || 'Never')]])
+        + '<p class="rf-lookup">Look them up: ' + lookupLinks(p).map(function (l) { return link(l.url, l.label); }).join(' · ') + '</p>'
         + (d.people.length ? '<h4>People</h4><ul class="rf-plain">' + d.people.map(function (x) { return '<li>' + btn('open', x.name, 'is-link', 'data-v="' + x.id + '"') + ' <span class="rf-sub">' + esc(S.meta.roleTypes[x.role_type]) + '</span></li>'; }).join('') + '</ul>' : '')
-        + (d.duplicates.length ? '<h4>Possible duplicates</h4><p class="rf-hint">Compare them. If they are the same, keep one and archive the other.</p><ul class="rf-plain">' + dupHtml(d.duplicates) + '</ul>' : '')
+        + (d.duplicates.length ? '<h4>Possible duplicates</h4><p class="rf-hint">Compare them. If they are the same, keep one and put the other in the trash.</p><ul class="rf-plain">' + dupHtml(d.duplicates) + '</ul>' : '')
         + '<h4>Sources</h4><ul class="rf-plain">' + d.sources.map(function (s) {
           return '<li><b>' + esc(s.source_label) + '</b> ' + link(s.source_url, 'open') + '<div class="rf-sub">' + esc([S.meta.sourceQuality[s.source_quality],
             s.source_date ? 'dated ' + fmtDate(s.source_date) : 'no source date', 'collected ' + fmtDate(s.collected_at), s.verified_by_name && 'checked by ' + s.verified_by_name].filter(Boolean).join(' · ')) + '</div>' + evidenceHtml(s.evidence) + '</li>';
         }).join('') + '</ul>'
-        + (can ? '<div class="rf-actions">' + btn('edit', 'Edit', 'is-primary') + btn(p.archived_at ? 'restore' : 'archive', p.archived_at ? 'Restore' : 'Archive', '', 'data-v="' + p.id + '"')
+        + (can ? '<div class="rf-actions">' + btn('edit', 'Edit', 'is-primary') + btn(p.archived_at ? 'restore' : 'archive', p.archived_at ? 'Put back' : 'Move to trash', '', 'data-v="' + p.id + '"')
           + (p.archived_at && S.meta.can.restricted ? btn('erase', 'Delete for good', 'is-link', 'data-v="' + p.id + '"') : '') + '</div>' : ''));
     } catch (e) { toast('Could not open that profile', e.message, 'warn'); }
   }
@@ -429,7 +610,7 @@
       + field('branch', 'Branch', p.branch)
       + checks('views', 'Show in', Object.keys(S.meta.views).map(function (k) { return { key: k, label: S.meta.views[k] }; }), p.views || ['prospect'])
       + field('business_email', 'Business email', p.business_email, 'email') + field('business_phone', 'Business phone', p.business_phone, 'tel') + field('website', 'Website', p.website, 'url')
-      + field('specialty', 'Specialty', p.specialty) + field('blurb', 'About', p.blurb, 'area')
+      + field('specialty', 'Specialty', p.specialty) + field('blurb', 'Notes', p.blurb, 'area')
       + checks('office_regions', 'Office is in', regions, p.office_regions) + checks('coverage_regions', 'Areas they cover', regions, p.coverage_regions)
       + '<p class="rf-hint">Leave a set blank if it is unknown. An office in a region does not mean they cover it.</p>'
       + select('ot_status', 'In-house OT', S.meta.otStatuses, p.ot_status || 'unknown')
@@ -482,12 +663,12 @@
   // ── Review ─────────────────────────────────────────────────────────────────
 
   function reviewHtml() {
-    if (!S.candidates) return '<div class="rf-empty">Loading…</div>';
-    if (!S.candidates.length) return '<div class="rf-empty">Nothing is waiting for review.</div>';
-    return '<p class="rf-hint">Nothing here is in the program until you accept it. Rejecting removes the details.</p>'
-      + (queueNotice(S.candidates.length, S.candidateTotal) ? '<p class="rf-warn" role="status">' + esc(queueNotice(S.candidates.length, S.candidateTotal)) + '</p>' : '') + S.candidates.map(function (c) {
+    var quick = S.candidates.filter(function (c) { return c.together; }), single = S.candidates.filter(function (c) { return !c.together; });
+    return '<p class="rf-hint">Nothing here is in the list until you accept it. Rejecting removes the details.</p>'
+      + (queueNotice(S.candidates.length, S.candidateTotal) ? '<p class="rf-warn" role="status">' + esc(queueNotice(S.candidates.length, S.candidateTotal)) + '</p>' : '') + quickHtml(quick)
+      + (quick.length && single.length ? '<h3>Check one at a time</h3><p class="rf-hint">These may already be in the list, or need their source looked at first.</p>' : '') + single.map(function (c) {
       var p = c.proposed;
-      return '<article class="rf-card"><h3>' + esc(p.name) + '</h3><p class="rf-chips">' + (c.origin === 'splose' ? '<span class="rf-chip">Restricted: Splose</span>' : c.origin === 'waitlist' ? '<span class="rf-chip">From the waitlist</span>' : '')
+      return '<article class="rf-card"><h3>' + esc(p.name) + '</h3><p class="rf-chips">' + (c.origin === 'splose' ? '<span class="rf-chip">Restricted: Splose</span>' : c.origin === 'waitlist' ? '<span class="rf-chip">From the waitlist</span>' : c.origin === 'payer_directory' ? '<span class="rf-chip">From Invoicing</span>' : '')
         + '<span class="rf-chip">' + esc(S.meta.roleTypes[p.role_type] || 'Role not known') + '</span>' + otChip(p.ot_status || 'unknown') + '</p>'
         + dl([['Organisation', esc(p.affiliation)], ['Specialty', esc(p.specialty)], ['Email', esc(p.business_email)], ['Phone', esc(p.business_phone)], ['Website', link(p.website)],
           ['Office', esc(regionNames(p.office_regions))], ['Covers', esc(regionNames(p.coverage_regions))],
@@ -499,10 +680,35 @@
     }).join('');
   }
 
+  function tickedNow() { return (S.candidates || []).filter(function (c) { return c.together && S.ticked[c.id] === c.content_hash; }); }
+
+  /** Business contacts from a list or a practice system: look down them, tick, add together. */
+  function quickHtml(list) {
+    if (!list.length) return '';
+    var n = tickedNow().length, notes = list.reduce(function (a, c) { return a.concat(c.proposed.notes || []); }, []).filter(function (x, i, a) { return a.indexOf(x) === i; });
+    return '<section class="rf-card"><h3>Tick the ones to add</h3><p class="rf-hint">Leave out anybody who is a client or a client’s family.' + notes.map(function (x) { return ' ' + esc(x); }).join('') + '</p>'
+      + '<label class="rf-check"><input type="checkbox" id="rf-tick-all"' + (n === list.length ? ' checked' : '') + '> <span>Tick all ' + list.length + '</span></label><ul class="rf-list rf-quick">'
+      + list.map(function (c) {
+        var p = c.proposed;
+        return '<li><label><input type="checkbox" data-tick="' + esc(c.id) + '"' + (S.ticked[c.id] === c.content_hash ? ' checked' : '') + '><span><strong>' + esc(p.name) + '</strong><span class="rf-sub">'
+          + esc([S.meta.roleTypes[p.role_type], p.affiliation, p.branch].filter(Boolean).join(' · ')) + '</span></span></label><span class="rf-sub rf-reach">' + esc([p.business_phone, p.business_email].filter(Boolean).join(' · ') || 'No phone or email')
+          + '</span><span class="rf-sub">' + esc(c.source_label) + '</span><span>' + btn('check', 'Open', 'is-link', 'data-v="' + c.id + '" aria-label="Open ' + esc(p.name) + '"') + ' ' + btn('reject', 'Reject', 'is-link', 'data-v="' + c.id + '" aria-label="Reject ' + esc(p.name) + '"') + '</span></li>';
+      }).join('') + '</ul><div class="rf-actions">' + btn('add-ticked', addLabel(n), 'is-primary', n ? '' : 'disabled') + '</div></section>';
+  }
+  function addLabel(n) { return n ? 'Add ' + n + (n === 1 ? ' contact' : ' contacts') : 'Add contacts'; }
+
+  /** Only the counts change, so the keyboard stays on the box just ticked. */
+  function showTicks() {
+    var n = tickedNow().length, b = root().querySelector('[data-act="add-ticked"]'), boxes = root().querySelectorAll('[data-tick]');
+    b.textContent = addLabel(n); b.disabled = !n;
+    byId('rf-tick-all').checked = n === boxes.length;
+    boxes.forEach(function (x) { x.checked = !!S.ticked[x.dataset.tick]; });
+  }
+
   function linkDialog(profileId, candidateId) {
     var c = (S.candidates || []).find(function (x) { return x.id === candidateId; });
     if (!c) return;
-    var labels = { name: 'Name', role_type: 'Role', affiliation: 'Organisation name', branch: 'Branch', specialty: 'Specialty', blurb: 'About', business_email: 'Email', business_phone: 'Phone', website: 'Website', office_regions: 'Office', coverage_regions: 'Coverage', ot_status: 'In-house OT' };
+    var labels = { name: 'Name', role_type: 'Role', affiliation: 'Organisation name', branch: 'Branch', specialty: 'Specialty', blurb: 'Notes', business_email: 'Email', business_phone: 'Phone', website: 'Website', office_regions: 'Office', coverage_regions: 'Coverage', ot_status: 'In-house OT' };
     openDialog('Add this source to an existing profile', '<form id="rf-link" data-p="' + esc(profileId) + '" data-c="' + esc(candidateId) + '" data-h="' + esc(c.content_hash) + '">'
       + '<p>The source is attached and the profile keeps its current details. Tick anything you want to replace.</p><fieldset class="rf-field rf-checks"><legend>Replace with the new value</legend>'
       + Object.keys(labels).filter(function (k) { return k in c.proposed; }).map(function (k) {
@@ -536,12 +742,14 @@
     if (!S.runs) return '<div class="rf-empty">Loading…</div>';
     var b = S.brief || { regions: S.f.regions, avenue: '', websites: '', ok: false };
     var avenues = {}; S.meta.avenues.forEach(function (a) { avenues[a.key] = a.label; });
+    var canSearch = S.runs.capabilities.some(function (c) { return c.key === 'places_search' && c.available; });
     var busy = S.runs.runs[0] && S.runs.runs[0].status === 'running';
     var html = '<div class="rf-two"><form id="rf-brief" class="rf-card"><h3>Look for new avenues</h3>'
-      + '<p class="rf-hint">Reads public websites only. Finds go to Review, and nobody is contacted.</p>'
+      + '<p class="rf-hint">Reads public websites only. Finds wait for you to check, and nobody is contacted.</p>'
       + select('avenue', 'Looking for', avenues, b.avenue)
       + checks('regions', 'In (up to ' + S.meta.limits.regions + ')', S.meta.regions.filter(function (r) { return r.key !== 'unmapped'; }), b.regions)
-      + '<div class="rf-field"><label for="rf-sites">Websites to read, one per line (optional)</label><textarea id="rf-sites" name="websites" rows="4">' + esc(b.websites) + '</textarea></div>'
+      + '<div class="rf-field"><label for="rf-sites">Websites to read, one per line' + (canSearch ? ' (optional)' : '') + '</label><textarea id="rf-sites" name="websites" rows="4"' + (canSearch ? '' : ' aria-describedby="rf-sites-why"') + '>' + esc(b.websites) + '</textarea>'
+      + (canSearch ? '' : '<p class="rf-hint" id="rf-sites-why">Add at least one. Searching for new websites is not set up here, so this only reads the ones you list.</p>') + '</div>'
       + '<label class="rf-check"><input type="checkbox" name="ok"' + (b.ok ? ' checked' : '') + '> These are organisations’ own public pages, and we may read them</label>'
       + '<div class="rf-err" role="alert" id="rf-brief-err"></div><div class="rf-actions"><button type="submit" class="rf-btn is-primary"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Discovery is running…' : 'Start discovery') + '</button></div></form>'
       + '<section class="rf-card"><h3>What works here</h3><ul class="rf-plain">' + S.runs.capabilities.map(function (c) {
@@ -556,7 +764,7 @@
   function runHtml(r) {
     var x = r.report || {}, lines = [];
     if (r.status === 'completed') {
-      lines.push(x.sitesRead + ' websites read, ' + x.queued + ' sent to Review' + (x.updated ? ', ' + x.updated + ' updated in Review' : '') + (x.alreadySeen ? ', ' + x.alreadySeen + ' already seen' : '') + '.');
+      lines.push(x.sitesRead + ' websites read, ' + x.queued + ' waiting for you to check' + (x.updated ? ', ' + x.updated + ' updated' : '') + (x.alreadySeen ? ', ' + x.alreadySeen + ' already seen' : '') + '.');
       if (searchLine(x.search)) lines.push(searchLine(x.search));
       if (x.ai && x.ai.status !== 'ok') lines.push('AI reading was not used: ' + (x.ai.reason || ''));
       if (x.limitReached) lines.push('More websites were found than one run reads. Narrow the brief to see the rest.');
@@ -573,9 +781,9 @@
     var r = S.waitlistResult;
     var why = { noReferrer: 'no referrer recorded', noOrganisation: 'no organisation, so may be family', sameAsClient: 'referrer and client are the same person',
       sameSurname: 'referrer and client share a surname', family: 'referrer is described as family or a carer', clientUnknown: 'no full client name to check against, so may be family', unusable: 'details could not be used' };
-    return '<div class="rf-card"><h3>Referrers on the waitlist</h3><p>Send the people and organisations named as referrers on the Waitlist to Review. Clients stay on the Waitlist, and nothing there changes.</p>'
+    return '<div class="rf-card"><h3>Referrers on the waitlist</h3><p>Send the people and organisations named as referrers on the Waitlist to be checked. Clients stay on the Waitlist, and nothing there changes.</p>'
       + '<div class="rf-err" role="alert" id="rf-wl-err"></div>' + btn('waitlist-read', 'Read the waitlist')
-      + (r ? '<p role="status"><b>' + r.queued + ' sent to Review.</b> ' + (r.alreadySeen ? r.alreadySeen + ' already seen. ' : '')
+      + (r ? '<p role="status"><b>' + r.queued + ' waiting for you to check.</b> ' + (r.alreadySeen ? r.alreadySeen + ' already seen. ' : '')
         + Object.keys(why).filter(function (k) { return r.left[k]; }).map(function (k) { return r.left[k] + ' left out: ' + why[k] + '.'; }).map(esc).join(' ') + '</p>' : '') + '</div>';
   }
 
@@ -592,11 +800,11 @@
         }).join('') + '</tbody></table>'
         + '<p class="rf-hint">Business role is required. Rows for participants, family members, or with no role are left out.</p>'
         + field('source_label', 'Where did this list come from?', i.label) + field('source_date', 'Date of the list', i.date, 'date')
-        + '<div class="rf-err" role="alert" id="rf-imp-err"></div><div class="rf-actions"><button type="submit" class="rf-btn is-primary">Send ' + (i.table.length - 1) + ' rows to Review</button></div></form>';
+        + '<div class="rf-err" role="alert" id="rf-imp-err"></div><div class="rf-actions"><button type="submit" class="rf-btn is-primary">Send ' + (i.table.length - 1) + ' rows to be checked</button></div></form>';
     }
     if (i.result) {
       var why = { private_person: 'participant or family member', no_business_role: 'no business role', no_name: 'no name' };
-      html += '<div class="rf-next" role="status"><b>' + i.result.queued + ' sent to Review.</b> ' + (i.result.alreadySeen ? i.result.alreadySeen + ' already seen. ' : '')
+      html += '<div class="rf-next" role="status"><b>' + i.result.queued + ' waiting for you to check.</b> ' + (i.result.alreadySeen ? i.result.alreadySeen + ' already seen. ' : '')
         + Object.keys(i.result.skipped).map(function (k) { return i.result.skipped[k] + ' left out: ' + (why[k] || 'invalid ' + k.replace('invalid_', '').replace(/_/g, ' ')) + '.'; }).map(esc).join(' ') + '</div>';
     }
     return html + '</div>';
@@ -608,8 +816,8 @@
     var z = S.zones, g = S.signals, tri = function (v, yes, no) { return v === true ? yes : v === false ? no : 'Not known: Splose was not read in full'; };
     var html = '<p class="rf-hint">Owner only. Worked out from Splose when you ask, and not saved. Discovery never sees any of it.'
       + (S.meta.integrations.splose.configured ? '' : ' <b>Splose is not connected on this environment.</b>') + '</p><div class="rf-err" role="alert" id="rf-res-err"></div>'
-      + '<section class="rf-card"><h3>Existing relationships</h3><p>Bring plan managers, referrers, GPs and specialists from Splose into Review. Other contacts stay in Splose, because they may be family.</p>'
-      + btn('splose-read', 'Read Splose contacts') + (S.sploseResult ? '<p role="status">' + S.sploseResult.queued + ' sent to Review, ' + S.sploseResult.updated + ' updated in Review, ' + S.sploseResult.alreadySeen + ' already seen, ' + S.sploseResult.withheld + ' left in Splose.'
+      + '<section class="rf-card"><h3>Existing relationships</h3><p>Bring plan managers, referrers, GPs and specialists from Splose in for you to check. Other contacts stay in Splose, because they may be family.</p>'
+      + btn('splose-read', 'Read Splose contacts') + (S.sploseResult ? '<p role="status">' + S.sploseResult.queued + ' waiting for you to check, ' + S.sploseResult.updated + ' updated, ' + S.sploseResult.alreadySeen + ' already seen, ' + S.sploseResult.withheld + ' left in Splose.'
         + (S.sploseResult.complete ? '' : ' Splose returned only part of the list.') + '</p>' : '') + '</section>'
       + '<section class="rf-card"><h3>Relationship check</h3><p>Shows which accepted Splose contacts are on an open case now, and suggests where a look at Dormant Cases may help.</p>' + btn('signals', 'Check now');
     if (g) {
@@ -644,7 +852,7 @@
   function accessHtml() {
     var a = S.access;
     if (!a) return '<div class="rf-empty">Loading…</div>';
-    return '<div class="rf-card"><h3>Who can use the referral program</h3><p class="rf-hint">You always can. Administrators can only if you say so. The Restricted tab stays with you.</p>'
+    return '<div class="rf-card"><h3>Who can use this page</h3><p class="rf-hint">You always can. Administrators can only if you say so. Splose checks stay with you.</p>'
       + (a.users.length ? a.users.map(function (u) {
         if (!u.delegable) {
           return '<div class="rf-warn"><b>' + esc(u.name || u.email) + '</b> is no longer an administrator, so this access does not work. ' + btn('revoke', 'Remove it', 'is-link', 'data-v="' + esc(u.id) + '"') + '</div>';
@@ -659,17 +867,31 @@
 
   var ACTIONS = {
     retry: function () { S.error = null; if (S.meta) go(S.screen); else open(); },
-    screen: function (v) { go(v); },
+    screen: function (v) { S.added = ''; go(v); },
     view: function (v) { S.f.view = v; S.f.offset = 0; refilter(); },
     region: toggleRegion,
+    fill: fillList,
+    chrome: chromeDialog,
+    'show-archived': function () { S.f = freshFilters(); S.f.archived = '1'; refilter(); },
+    mark: mark,
+    tagging: function (v) { var was = S.tagging; S.tagging = was === v ? null : v; if (was && was !== v) redrawRow(was); redrawRow(v, '[data-act=tagging]'); },
+    'add-ticked': async function (v, el) {
+      el.disabled = true;
+      try {
+        S.added = addedLine(await api('/candidates/accept-many', { method: 'POST', body: { verified: true, items: tickedNow().map(function (c) { return { id: c.id, contentHash: c.content_hash }; }) } }));
+        S.ticked = {};
+        await afterChange(); say(S.added);
+        global.scrollTo({ top: 0 });
+      } catch (e) { toast('Could not add them', e.message, 'warn'); el.disabled = false; }
+    },
     clear: function () { S.f = freshFilters(); refilter(); },
     page: function (v) { S.f.offset = Number(v) || 0; refilter(); },
     open: openProfile,
     close: closeDialog,
     add: function () { profileForm({}, 'add'); },
     edit: function () { profileForm(S.detail.profile, 'edit'); },
-    archive: function (v) { changeProfile(v, 'archive'); },
-    restore: function (v) { changeProfile(v, 'restore'); },
+    archive: trash,
+    restore: putBack,
     distinct: function () { submitForm(byId('rf-form'), true); },
     check: function (v) { var c = S.candidates.find(function (x) { return x.id === v; }); if (c) profileForm(c.proposed, 'accept', c.id, c.content_hash); },
     link: function (v, el) { linkDialog(v, el.dataset.id); },
@@ -703,17 +925,186 @@
     },
   };
 
-  async function changeProfile(id, verb) {
-    try { await api('/profiles/' + id + '/' + verb, { method: 'POST' }); closeDialog(); await afterChange(); } catch (e) { dialogError(e.message); }
+  // ── Marks, trash and the movement that goes with them ──────────────────────
+
+  function still() { return !!(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) || !document.body.animate; }
+  /** Runs one movement and always comes back, even from a tab nobody is looking at. */
+  function move(el, frames, opts) {
+    if (still() || !el) return Promise.resolve();
+    var a = el.animate(frames, opts);
+    return Promise.race([a.finished.catch(function () {}), new Promise(function (ok) { setTimeout(ok, opts.duration + (opts.delay || 0) + 150); })]);
+  }
+  function rowEl(id) { return root().querySelector('[data-row="' + id + '"]'); }
+  function rowOf(id) { return S.list && S.list.profiles.find(function (p) { return p.id === id; }); }
+  function redrawRow(id, focus) {
+    var li = rowEl(id), p = rowOf(id);
+    if (!li || !p) return;
+    li.outerHTML = rowHtml(p);
+    var next = focus && rowEl(id).querySelector(focus);
+    if (next) next.focus();
+  }
+
+  /** Gone from the list on screen at once, so it cannot flash back while the new one loads. */
+  function dropRow(id) {
+    if (!S.list || !rowOf(id)) return;
+    S.list.profiles = S.list.profiles.filter(function (p) { return p.id !== id; });
+    S.list.total -= 1;
+  }
+
+  /** Bits of colour from the thing just pressed. Decoration only. */
+  function burst(from, bits) {
+    if (still() || !from) return;
+    var box = from.getBoundingClientRect();
+    for (var i = 0; i < 9; i += 1) {
+      var bit = document.createElement('span'), a = (i / 9) * Math.PI * 2, far = 26 + (i % 3) * 12;
+      bit.className = 'rf-bit'; bit.setAttribute('aria-hidden', 'true'); bit.textContent = bits[i % bits.length];
+      bit.style.left = box.left + box.width / 2 + 'px'; bit.style.top = box.top + box.height / 2 + 'px';
+      document.body.appendChild(bit);
+      move(bit, [{ transform: 'translate(-50%,-50%) scale(.3)', opacity: 1 },
+        { transform: 'translate(calc(-50% + ' + Math.cos(a) * far + 'px), calc(-50% + ' + Math.sin(a) * far + 'px)) scale(1) rotate(' + i * 40 + 'deg)', opacity: 0 }], { duration: 650, easing: 'cubic-bezier(.2,.8,.3,1)' }).then(bit.remove.bind(bit));
+    }
+  }
+
+  async function mark(id, el) {
+    var key = el.dataset.mark, p = rowOf(id);
+    if (!p || S.marking) return;
+    var on = key === 'favourite' || key === 'not_relevant' ? !p[key] : p.tags.indexOf(key) < 0;
+    S.marking = true;
+    try {
+      var r = await api('/profiles/' + id + '/mark', { method: 'POST', body: { mark: key, on: on } });
+      Object.assign(p, r.profile);
+      var pick = '[data-mark="' + key + '"]';
+      redrawRow(id, pick);
+      var li = rowEl(id), now = li && li.querySelector(pick);
+      if (key === 'not_relevant') { if (on && li) li.classList.add('is-striking'); say(p.name + (on ? ' marked not relevant' : ' is relevant again')); }
+      else if (key === 'favourite') { if (on) burst(now, ['★', '✦', '★']); await resort(id); say(p.name + (on ? ' is a favourite, at the top' : ' is no longer a favourite')); }
+      else { if (on) { burst(now, [EMOJI[key], '✦', '•']); move(now, [{ transform: 'scale(.8)' }, { transform: 'scale(1.18) rotate(-3deg)' }, { transform: 'scale(1)' }], { duration: 320, easing: 'ease-out' }); } say(p.name + ': ' + S.meta.tags[key] + (on ? ' added' : ' removed')); }
+    } catch (e) { toast('Could not change that', e.message, 'warn'); }
+    S.marking = false;
+  }
+
+  /** The server's order again, with each row gliding from where it was. */
+  async function resort(id) {
+    var was = {}, seq = S.seq;
+    root().querySelectorAll('[data-row]').forEach(function (li) { was[li.dataset.row] = li.getBoundingClientRect().top; });
+    await loadList();
+    var box = byId('rf-results');
+    if (!box || seq !== S.seq) return;
+    box.innerHTML = resultsHtml();
+    root().querySelectorAll('[data-row]').forEach(function (li) {
+      var by = was[li.dataset.row] - li.getBoundingClientRect().top;
+      if (by && li.dataset.row === id) li.classList.add('is-rising');
+      if (by) move(li, [{ transform: 'translateY(' + by + 'px)' }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    });
+    var star = rowEl(id) && rowEl(id).querySelector('.rf-star');
+    if (star) star.focus({ preventScroll: true });
+  }
+
+  var binTimer;
+  function showBin(open) {
+    var bin = byId('rf-bin');
+    if (!bin) {
+      bin = document.createElement('div');
+      bin.id = 'rf-bin'; bin.className = 'rf-bin';
+      document.body.appendChild(bin); wire(bin);
+    }
+    clearTimeout(binTimer);
+    bin.innerHTML = '<span class="rf-bin-can' + (open ? ' is-open' : '') + '">' + BIN + '</span><span id="rf-bin-text"></span>';
+    return bin;
+  }
+  function hideBin() {
+    clearTimeout(binTimer);
+    var bin = byId('rf-bin');
+    if (!bin) return;
+    if (bin.contains(document.activeElement)) { var q = byId('rf-q'); if (q) q.focus({ preventScroll: true }); }
+    bin.remove();
+  }
+
+  /** Crumple the row, throw it in the bin, close the lid. */
+  async function throwAway(li, bin) {
+    if (still() || !li) return;
+    var from = li.getBoundingClientRect(), to = bin.querySelector('.rf-bin-can').getBoundingClientRect();
+    var paper = document.createElement('ul');
+    paper.className = 'rf-list rf-paper'; paper.setAttribute('aria-hidden', 'true'); paper.inert = true;
+    paper.appendChild(li.cloneNode(true));
+    paper.style.left = from.left + 'px'; paper.style.top = from.top + 'px'; paper.style.width = from.width + 'px';
+    document.body.appendChild(paper);
+    li.style.overflow = 'hidden'; li.style.visibility = 'hidden';
+    move(li, [{ height: from.height + 'px' }, { height: 0 }], { duration: 380, delay: 120, easing: 'ease-in-out', fill: 'forwards' });
+    var x = to.left + to.width / 2 - (from.left + from.width / 2), y = to.top + to.height / 2 - (from.top + from.height / 2);
+    await move(paper, [
+      { transform: 'none', borderRadius: '14px', offset: 0 },
+      { transform: 'translateY(-10px) scale(.55,.9) rotate(-3deg)', borderRadius: '40px', offset: .28 },
+      { transform: 'translate(' + x * .5 + 'px,' + (y * .35 - 60) + 'px) scale(.2,.5) rotate(120deg)', borderRadius: '50%', offset: .65 },
+      { transform: 'translate(' + x + 'px,' + y + 'px) scale(.02,.06) rotate(320deg)', borderRadius: '50%', offset: 1 },
+    ], { duration: 780, easing: 'cubic-bezier(.45,.05,.6,1)', fill: 'forwards' });
+    paper.remove();
+  }
+
+  async function trash(id, el) {
+    if (S.trashing) return;
+    var p = rowOf(id) || (S.detail && S.detail.profile), li = rowEl(id), fromDialog = el && el.closest('#rf-dialog');
+    S.trashing = true;
+    try {
+      await api('/profiles/' + id + '/archive', { method: 'POST' });
+      if (fromDialog) closeDialog();
+      var bin = showBin(true), can = bin.querySelector('.rf-bin-can');
+      await throwAway(li, bin);
+      can.classList.remove('is-open');
+      move(can, [{ transform: 'none' }, { transform: 'translateY(3px) scale(1.12,.86)' }, { transform: 'rotate(-9deg)' }, { transform: 'rotate(7deg)' }, { transform: 'none' }], { duration: 420, easing: 'ease-out' });
+      if (!still()) burst(can, ['•', '·', '✦']);
+      byId('rf-bin-text').innerHTML = '<b>' + esc(p ? p.name : 'Contact') + '</b> is in the trash ' + btn('restore', 'Undo', 'is-link', 'data-v="' + id + '"');
+      dropRow(id);
+      await afterChange();
+      var undo = bin.querySelector('button');
+      if (undo) undo.focus({ preventScroll: true });
+      say((p ? p.name : 'Contact') + ' moved to the trash. Undo is available.');
+      binTimer = setTimeout(hideBin, 10000);
+    } catch (e) { hideBin(); if (fromDialog) dialogError(e.message); else toast('Could not move it to the trash', e.message, 'warn'); }
+    S.trashing = false;
+  }
+
+  async function putBack(id, el) {
+    var li = rowEl(id), fromDialog = el && el.closest('#rf-dialog');
+    try {
+      await api('/profiles/' + id + '/restore', { method: 'POST' });
+      if (fromDialog) closeDialog();
+      if (li && S.f.archived) await move(li, [{ transform: 'none', opacity: 1 }, { transform: 'translateY(-24px) scale(.97)', opacity: 0 }], { duration: 260, easing: 'ease-in' });
+      hideBin();
+      if (S.f.archived) dropRow(id);
+      await afterChange();
+      li = rowEl(id);
+      if (li && !S.f.archived) {
+        li.scrollIntoView({ block: 'nearest' });
+        move(li, [{ transform: 'translateY(40px) scale(.6)', opacity: 0 }, { transform: 'translateY(-6px) scale(1.02)', opacity: 1, offset: .7 }, { transform: 'none', opacity: 1 }], { duration: 460, easing: 'ease-out' });
+        li.querySelector('.rf-row').focus({ preventScroll: true });
+      } else if (S.f.archived) toast('Back in the list');
+      say('Back in the list');
+    } catch (e) { if (fromDialog) dialogError(e.message); else toast('Could not put it back', e.message, 'warn'); }
   }
 
   function onClick(e) {
+    var menu = root().querySelector('.rf-menu[open]');
+    if (menu && !menu.contains(e.target)) menu.open = false;
     var el = e.target.closest('[data-act]');
     if (el && !el.disabled && ACTIONS[el.dataset.act]) ACTIONS[el.dataset.act](el.dataset.v, el);
   }
 
   function onChange(e) {
     var el = e.target;
+    if (el.id === 'rf-tick-all' || el.dataset.tick) {
+      (S.candidates || []).forEach(function (c) {
+        if (!c.together || (el.dataset.tick && el.dataset.tick !== c.id)) return;
+        if (el.checked) S.ticked[c.id] = c.content_hash; else delete S.ticked[c.id];
+      });
+      return showTicks();
+    }
+    if (el.dataset.link) {
+      S.links[el.dataset.link] = el.value;
+      root().querySelector('.rf-find').outerHTML = linksHtml();
+      return byId(el.id).focus();
+    }
+    if (el.hasAttribute('data-area')) { if (el.value !== '*') { S.f.regions = el.value ? [el.value] : []; S.f.offset = 0; refilter(); } return undefined; }
     if (el.dataset.region) return toggleRegion(el.dataset.region);
     if (el.dataset.f && el.dataset.f !== 'q') { S.f[el.dataset.f] = el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value; S.f.offset = 0; return refilter(); }
     if (el.closest('#rf-brief')) return saveBrief();
@@ -778,6 +1169,8 @@
     el.addEventListener('change', onChange);
     el.addEventListener('submit', onSubmit);
     el.addEventListener('input', function (e) { if (e.target.id === 'rf-q') { S.f.q = e.target.value; S.f.offset = 0; refilter(300); } });
+    // "toggle" does not bubble. Keep the panel as it was left when it is redrawn.
+    el.addEventListener('toggle', function (e) { if (e.target.dataset.keep) S[e.target.dataset.keep] = e.target.open; }, true);
     el.addEventListener('keydown', function (e) {
       var spot = e.target.closest && e.target.closest('.rf-spot');
       if (spot && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); toggleRegion(spot.dataset.v); }
