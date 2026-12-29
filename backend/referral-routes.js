@@ -65,7 +65,9 @@ const ownerOnly = (req, res, next) => (isOwner(req) ? next()
 
 /** A candidate is only shown to a role that may open the place it came from. */
 const canReadWaitlist = (req) => ['owner', 'admin'].includes(req.user?.role);
-const hiddenOrigins = (req) => [...(isOwner(req) ? [] : ['splose']), ...(canReadWaitlist(req) ? [] : ['waitlist'])];
+const canReadPayers = (req) => hasPermission(req.user, 'manage_billing');
+const hiddenOrigins = (req) => [...(isOwner(req) ? [] : ['splose']), ...(canReadWaitlist(req) ? [] : ['waitlist']),
+  ...(canReadPayers(req) ? [] : ['payer_directory'])];
 
 /** Ids, counts and field names. Never a name, a quote or a search term. */
 const audit = (req, action, targetId, metadata) => db.logAuditEvent({
@@ -174,7 +176,11 @@ router.get('/api/referrals/meta', safe(async (req, res) => {
     `SELECT COUNT(*)::int AS n FROM referral_candidates
       WHERE organisation_id IS NOT DISTINCT FROM $1 AND state = 'pending' AND origin <> ALL($2::text[])`,
     [orgOf(req), hiddenOrigins(req)]);
+  const { rows: held } = await pool.query(
+    `SELECT COUNT(*) FILTER (WHERE archived_at IS NULL)::int AS active, COUNT(*) FILTER (WHERE archived_at IS NOT NULL)::int AS archived
+       FROM referral_profiles WHERE organisation_id IS NOT DISTINCT FROM $1`, [orgOf(req)]);
   res.json({
+    contacts: held[0],
     regions: model.REGIONS.map(({ key, label }) => ({ key, label })).concat({ key: model.UNMAPPED, label: 'Unknown / unmapped' }),
     views: model.VIEWS, roleTypes: model.ROLE_TYPES, statuses: model.STATUSES,
     otStatuses: model.OT_STATUSES, sourceQuality: model.SOURCE_QUALITY,
@@ -189,6 +195,7 @@ router.get('/api/referrals/meta', safe(async (req, res) => {
     integrations: {
       discovery: discovery.capabilities(),
       waitlist: { available: canReadWaitlist(req) },
+      planManagers: { available: canReadPayers(req) },
       // Configured is all this can honestly say; opening the restricted view is the test.
       splose: { configured: require('./splose-api').isConfigured() },
     },
@@ -444,24 +451,32 @@ router.get('/api/referrals/candidates', manage, safe(async (req, res) => {
        FROM referral_candidates WHERE ${visibleCandidates} AND state = $3
       ORDER BY collected_at DESC LIMIT 300`, [orgOf(req), hiddenOrigins(req), state]);
   const profiles = await comparable(pool, req);
-  res.json({ total: rows[0]?.total || 0, candidates: rows.map(({ total: _, ...r }) => dates(r)).map((c) => ({ ...c, duplicates: model.findDuplicates(c.proposed, profiles) })) });
+  res.json({ total: rows[0]?.total || 0, candidates: rows.map(({ total: _, ...r }) => dates(r)).map((c) => ({ ...c, duplicates: model.findDuplicates(c.proposed, profiles) }))
+    .map((c) => ({ ...c, together: TOGETHER.includes(c.origin) && !c.duplicates.length })) });
 }));
 
 /** Lock one pending candidate the caller may see. */
-async function lockCandidate(c, req) {
-  if (!isUuid(req.params.id)) return null;
-  const found = await c.query('SELECT dedupe_key FROM referral_candidates WHERE id = $1', [req.params.id]);
+async function lockCandidate(c, req, id) {
+  if (!isUuid(id)) return null;
+  const found = await c.query('SELECT dedupe_key FROM referral_candidates WHERE id = $1', [id]);
   if (!found.rows[0]) return null;
   await lockKey(c, found.rows[0].dedupe_key);
   const { rows } = await c.query(
     `SELECT * FROM referral_candidates WHERE ${visibleCandidates} AND id = $3 FOR UPDATE`,
-    [orgOf(req), hiddenOrigins(req), req.params.id]);
+    [orgOf(req), hiddenOrigins(req), id]);
   return rows[0] ? dates(rows[0]) : null;
 }
 
 /** The reviewer sends back what they were shown; a newer read since is not it. */
 const CHANGED = { error: 'changed', message: 'This was read again and has changed since you opened it. Close this and check the new details first.' };
 const changedSince = (cand, body) => body?.contentHash !== cand.content_hash;
+
+/**
+ * Sources whose rows can be accepted together: each names a business by its
+ * type. A website has claims to compare with the page, and a waitlist referrer
+ * has no recorded role and may be family, so those are opened one at a time.
+ */
+const TOGETHER = ['splose', 'payer_directory', 'list_import', 'waitlist_import'];
 
 /**
  * Accept, one of two ways:
@@ -471,16 +486,15 @@ const changedSince = (cand, body) => body?.contentHash !== cand.content_hash;
  * except the fields the reviewer names in applyFields, and does not say the
  * others were verified.
  */
-router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res) => {
-  const body = req.body || {};
-  if (body.verified !== true) {
-    return invalid(res, [{ field: 'verified', message: 'Confirm you have checked the source before accepting.' }]);
-  }
+async function acceptCandidate(req, id, body, { together = false } = {}) {
   const out = await inTransaction(async (c) => {
-    const cand = await lockCandidate(c, req);
+    const cand = await lockCandidate(c, req, id);
     if (!cand) return { status: 404, body: { error: 'not_found' } };
     if (cand.state !== 'pending') return { status: 409, body: { error: 'already_decided', message: 'This one has already been decided.' } };
     if (changedSince(cand, body)) return { status: 409, body: CHANGED };
+    if (together && !TOGETHER.includes(cand.origin)) {
+      return { status: 409, body: { error: 'check_one_at_a_time', message: 'This one has to be opened and checked by itself.' } };
+    }
     const { notes, ...proposed } = cand.proposed;
     const bad = (errors) => ({ status: 400, body: { error: 'invalid', message: errors[0].message, errors } });
     let profileId;
@@ -507,7 +521,7 @@ router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res
       profileId = target.id;
     } else {
       const edits = Object.fromEntries(model.PROFILE_FIELDS.filter((f) => f in (body.fields || {})).map((f) => [f, body.fields[f]]));
-      const { value, errors } = model.cleanProfile({ ...proposed, ...edits, last_verified_on: model.today() });
+      const { value, errors } = model.cleanProfile({ ...proposed, ...edits, last_verified_on: together ? null : model.today() });
       const all = errors.length ? errors : await parentProblem(c, req, value);
       if (all) return bad(all);
       const duplicates = model.findDuplicates(value, await comparable(c, req));
@@ -523,16 +537,48 @@ router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res
     return { status: 200, body: { ok: true, profileId }, origin: cand.origin };
   });
   if (out.status === 200) {
-    await audit(req, 'REFERRAL_CANDIDATE_ACCEPTED', req.params.id, {
-      origin: out.origin, profileId: out.body.profileId, linked: !!body.linkToProfileId });
+    await audit(req, 'REFERRAL_CANDIDATE_ACCEPTED', id, {
+      origin: out.origin, profileId: out.body.profileId, linked: !!body.linkToProfileId, together });
   }
+  return out;
+}
+
+router.post('/api/referrals/candidates/:id/accept', manage, safe(async (req, res) => {
+  const body = req.body || {};
+  if (body.verified !== true) {
+    return invalid(res, [{ field: 'verified', message: 'Confirm you have checked the source before accepting.' }]);
+  }
+  const out = await acceptCandidate(req, req.params.id, body);
   res.status(out.status).json(out.body);
+}));
+
+/**
+ * Accept several at once: { verified: true, items: [{ id, contentHash }] }.
+ * Each is its own save, so one that cannot go in does not hold back the rest,
+ * and a possible duplicate stays in Review for a person to compare. Looking
+ * down a list is not checking each detail, so these are not marked verified.
+ */
+router.post('/api/referrals/candidates/accept-many', manage, safe(async (req, res) => {
+  const { verified, items } = req.body || {};
+  if (verified !== true) {
+    return invalid(res, [{ field: 'verified', message: 'Confirm these are business contacts before adding them.' }]);
+  }
+  if (!Array.isArray(items) || !items.length || items.length > 300) {
+    return invalid(res, [{ field: 'items', message: 'Choose between 1 and 300 contacts.' }]);
+  }
+  const result = { accepted: 0, left: {} };
+  for (const item of items) {
+    const out = await acceptCandidate(req, item?.id, { contentHash: item?.contentHash }, { together: true });
+    if (out.status === 200) result.accepted += 1;
+    else result.left[out.body.error] = (result.left[out.body.error] || 0) + 1;
+  }
+  res.json(result);
 }));
 
 /** Rejecting erases the details: often this is somebody who should not be here. */
 router.post('/api/referrals/candidates/:id/reject', manage, safe(async (req, res) => {
   const out = await inTransaction(async (c) => {
-    const cand = await lockCandidate(c, req);
+    const cand = await lockCandidate(c, req, req.params.id);
     if (!cand) return 404;
     if (cand.state !== 'pending') return 409;
     if (changedSince(cand, req.body)) return 'changed';
@@ -567,6 +613,33 @@ router.post('/api/referrals/waitlist-referrers', requireRole('owner', 'admin'), 
     })] += 1;
   }
   await audit(req, 'REFERRAL_WAITLIST_READ', null, result);
+  res.json(result);
+}));
+
+/**
+ * Plan managers Invoicing already sends to → review queue. Read-only on
+ * Invoicing, and held to its own permission. Only the plan-manager type is
+ * read: the other payers are clients, nominees or unknown. A plan manager
+ * already raised from Splose is the same one, so it is not raised twice.
+ */
+router.post('/api/referrals/plan-managers', requirePermission('manage_billing'), manage, safe(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT b.id, b.name, b.email, EXISTS (
+              SELECT 1 FROM referral_candidates c WHERE c.organisation_id IS NOT DISTINCT FROM $1 AND c.origin = 'splose'
+                 AND c.dedupe_key = ANY (SELECT 'ref:' || x FROM unnest(b.splose_contact_ids) x)) AS from_splose
+       FROM billing_payers b WHERE b.organisation_id = $1 AND b.payer_type = 'PLAN_MANAGER' AND NOT b.archived ORDER BY b.name`, [orgOf(req)]);
+  const result = { rows: rows.length, queued: 0, updated: 0, alreadySeen: 0, unusable: 0 };
+  for (const b of rows) {
+    if (b.from_splose) { result.alreadySeen += 1; continue; }
+    const proposed = model.proposalFromPlanManager(b);
+    if (!proposed) { result.unusable += 1; continue; }
+    result[await queueCandidate(req, {
+      origin: 'payer_directory', proposed, sourceRef: b.id, sourceDate: model.today(),
+      sourceLabel: 'Plan managers in Invoicing', sourceQuality: 'practice_system',
+      notes: ['The email is where invoices go. It may not be the person to talk to about referrals.'],
+    })] += 1;
+  }
+  await audit(req, 'REFERRAL_PLAN_MANAGERS_READ', null, result);
   res.json(result);
 }));
 
@@ -728,6 +801,12 @@ router.post('/api/referrals/restricted/splose-contacts', safe(async (req, res) =
       notes: ['Splose holds this contact’s type, not what they do for a client. Check their role.'],
     })] += 1;
   }
+  // The Splose contact says more than the same plan manager waiting from Invoicing.
+  await pool.query(
+    `DELETE FROM referral_candidates c USING billing_payers b
+      WHERE c.organisation_id IS NOT DISTINCT FROM $1 AND c.origin = 'payer_directory' AND c.state = 'pending'
+        AND b.organisation_id = c.organisation_id AND c.source_ref = b.id::text AND b.splose_contact_ids && $2::text[]`,
+    [orgOf(req), proposals.map((p) => p.ref)]);
   await audit(req, 'REFERRAL_SPLOSE_CONTACTS_READ', null, result);
   res.json(result);
 }));

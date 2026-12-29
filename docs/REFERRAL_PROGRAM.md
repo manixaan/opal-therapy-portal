@@ -5,8 +5,8 @@ overlapping ways: **reached out via the waitlist**, **existing relationship**,
 and **new avenue**. A contact can be in more than one. No participant is ever
 stored here, and nothing in it contacts anyone.
 
-Code: `backend/referral-*.js`, `frontend/current/referrals.js`, migration
-`130_referral_program.sql`.
+Code: `backend/referral-*.js`, `frontend/current/referrals.js`, migrations
+`130_referral_program.sql` and `134_referral_payer_source.sql`.
 
 ## Who can do what
 
@@ -22,10 +22,19 @@ Access screen, to administrators only. A grant stops working the moment
 somebody is no longer an administrator, and a role change removes it. Making
 them an administrator again does not bring it back.
 
+## Starting from nothing
+
+The list starts empty. Until it holds a contact, the page shows **Find contacts**
+instead of filters. It reads, in order, Splose, the plan managers in Invoicing and
+the Waitlist, skips any the person may not open, and sends what it finds to
+Review. Nothing is added by looking. The same button is under **Import a list**.
+
+To try it with made-up data: `backend/scripts/seed-referrals-demo.js`.
+
 ## How a contact gets in
 
 Staff add it, or it arrives as a **candidate** (waitlist referrers, an imported
-list, Splose, discovery)
+list, Splose, plan managers in Invoicing, discovery)
 and someone accepts it. Likely duplicates are shown at that point. The reviewer
 decides; nothing is merged automatically. Each accepted source is kept with its
 date, link and evidence. Nothing is written back to a source.
@@ -49,6 +58,11 @@ What remains is the decision, an internal id and one-way fingerprints (for a
 website or Splose contact, its address or Splose id) so it is not raised again.
 Accepted sources are kept until then. Database backups follow their own schedule.
 
+Contacts from Splose, Invoicing or an imported list can be ticked and added
+together. A possible duplicate stays behind. These are not marked as verified,
+because looking down a list is not checking each detail. Waitlist referrers and
+websites are always opened one at a time.
+
 "Reported no in-house OT" needs evidence or it stays "Unknown". It raises
 priority, and contacts with an OT, or unknown, stay in the list.
 
@@ -66,6 +80,14 @@ who was left out and why, and a coordinator left out this way can be added by ha
 be recognised, so the reviewer still checks. No waitlist row, area or date is kept, and the Waitlist is not changed.
 The Waitlist does not record the referrer's role, so the reviewer sets it.
 Referrer columns arrived in migration 129; older rows are blank until filled in.
+
+## From Invoicing
+
+**Find contacts** also reads the payer directory. It needs `manage_billing`, and
+takes the name and email of plan managers only. Clients, nominees and payers of
+unknown type are never read. The email is where invoices go, so it may not be the
+right person for referrals. One plan manager held by both Splose and Invoicing
+waits once, as the Splose contact.
 
 ## Regions
 

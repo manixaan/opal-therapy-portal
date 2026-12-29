@@ -54,6 +54,24 @@ test('a decision refused as out of date reloads the queue on every path', () => 
   expect(R.queueNotice(5, 5)).toBe('');
 });
 
+describe('a list with nobody in it', () => {
+  test('offers a way to fill it instead of filters and a map', () => {
+    const list = JS.slice(JS.indexOf('  function listHtml'), JS.indexOf('  function regionPanel'));
+    expect(list).toMatch(/if \(!m\.contacts\.active && unfiltered\(\)\) return startHtml\(\);/);
+    for (const p of ['/restricted/splose-contacts', '/plan-managers', '/waitlist-referrers']) expect(JS).toContain(`path: '${p}'`);
+  });
+  test('says what each place held, and why anything was not added', () => {
+    expect(R.fillLine({ queued: 3 })).toBe('3 found');
+    expect(R.fillLine({ queued: 3, updated: 1, alreadySeen: 2 })).toBe('3 new, 3 already seen');
+    expect(R.fillLine({ queued: 0, alreadySeen: 2 })).toBe('nothing new, 2 already seen');
+    expect(R.fillLine({ queued: 0 })).toBe('none found');
+    expect(R.fillLine({ queued: 1, left: { noReferrer: 4, family: 1, sameSurname: 1 } })).toBe('1 found, 2 left out as possibly private or incomplete');
+    expect(R.addedLine({ accepted: 1, left: {} })).toBe('1 contact added.');
+    expect(R.addedLine({ accepted: 2, left: { possible_duplicate: 1, invalid: 1 } }))
+      .toBe('2 contacts added. 1 not added: may already be in the list, so compare them below. 1 not added: details need fixing first.');
+  });
+});
+
 describe('private data stays put', () => {
   test('nothing is kept in browser storage', () => {
     expect(JS).not.toMatch(/localStorage|sessionStorage|indexedDB|SploseSync/);

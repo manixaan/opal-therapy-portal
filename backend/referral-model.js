@@ -82,7 +82,7 @@ const OT_STATUSES = Object.freeze({
 
 const SOURCE_QUALITY = Object.freeze({
   own_website: 'Organisation’s own website',
-  practice_system: 'Practice system (Splose)',
+  practice_system: 'Practice system',
   staff_list: 'Staff-supplied list',
   staff_entered: 'Entered by staff',
 });
@@ -395,6 +395,16 @@ function proposalFromRow(row, view) {
   return { proposed: compact(value) };
 }
 
+/** A plan manager in the payer directory → a proposal, or null when it has no usable name. */
+function proposalFromPlanManager({ name, email }) {
+  const { value, errors } = cleanProfile({
+    kind: 'organisation', views: ['existing'], name, role_type: 'plan_manager', business_email: email,
+  });
+  if (errors.some((e) => e.field !== 'business_email')) return null;
+  if (errors.length) value.business_email = null;
+  return compact(value);
+}
+
 const nameTokens = (v) => fold(v).replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter((w) => w.length > 1);
 
 const words = (s) => new Set(s.split(' '));
@@ -513,5 +523,5 @@ module.exports = {
   PROFILE_FIELDS, IMPORT_FIELDS, SHARED_HOSTS, STALE_DAYS,
   text, isoDate, today, webUrl, hostOf, phoneKey, regionList, townRegion,
   cleanProfile, findDuplicates, priority, queueKey, contentHash,
-  roleFromText, proposalFromRow, referrersFromWaitlist, compact,
+  roleFromText, proposalFromRow, proposalFromPlanManager, referrersFromWaitlist, compact,
 };

@@ -599,6 +599,108 @@ describe('referrers on the portal waitlist', () => {
   });
 });
 
+describe('plan managers Invoicing already holds', () => {
+  const url = `${API}/plan-managers`;
+  const payer = (name, o = {}) => db.pool.query(
+    `INSERT INTO billing_payers (organisation_id, payer_type, name, name_key, email, address, splose_contact_ids, archived)
+     VALUES ($1,$2,$3::varchar,LOWER($3::text),$4,'1 Private Street',$5,$6)`,
+    [o.org || org.id, o.type || 'PLAN_MANAGER', name, o.email || null, o.ids || [], !!o.archived]);
+
+  test('only plan managers of this practice are raised, and Invoicing is untouched', async () => {
+    await payer('Sample Plans', { email: 'accounts@sample.test' });
+    await payer('Second Plans');
+    await payer('Secret Client', { type: 'PARTICIPANT', email: 'secret@client.test' });
+    await payer('Hidden Parent', { type: 'NOMINEE' });
+    await payer('Unknown Payer', { type: 'OTHER' });
+    await payer('Old Plans', { archived: true });
+    await payer('Elsewhere Plans', { org: (await seedOrganisation('Elsewhere')).id });
+    const before = (await db.pool.query('SELECT * FROM billing_payers ORDER BY id')).rows;
+    expect((await owner.post(url)).body).toEqual({ rows: 2, queued: 2, updated: 0, alreadySeen: 0, unusable: 0 });
+    expect((await owner.post(url)).body).toMatchObject({ queued: 0, alreadySeen: 2 });
+    const { candidates } = (await owner.get(`${API}/candidates`)).body;
+    expect(candidates.map((c) => c.proposed.name).sort()).toEqual(['Sample Plans', 'Second Plans']);
+    expect(candidates.find((c) => c.proposed.name === 'Sample Plans')).toMatchObject({ origin: 'payer_directory', together: true,
+      proposed: { kind: 'organisation', role_type: 'plan_manager', views: ['existing'], business_email: 'accounts@sample.test' } });
+    expect(JSON.stringify(candidates)).not.toMatch(/Secret|Hidden|Unknown Payer|Private Street/);
+    expect((await owner.get(`${API}/profiles`)).body.total).toBe(0);
+    expect((await db.pool.query('SELECT * FROM billing_payers ORDER BY id')).rows).toEqual(before);
+  });
+
+  test('a referral grant does not open Invoicing, before or after the read', async () => {
+    await payer('Sample Plans');
+    const admin = await agentFor('admin', ['referrals.view', 'referrals.manage']);
+    expect((await admin.post(url)).status).toBe(403);
+    expect((await admin.get(`${API}/meta`)).body.integrations.planManagers.available).toBe(false);
+    await owner.post(url);
+    const [c] = (await owner.get(`${API}/candidates`)).body.candidates;
+    expect((await admin.get(`${API}/candidates`)).body.candidates).toEqual([]);
+    expect((await admin.get(`${API}/meta`)).body.pendingCandidates).toBe(0);
+    const item = { id: c.id, contentHash: c.content_hash };
+    expect((await admin.post(`${API}/candidates/${c.id}/accept`).send({ verified: true, ...item })).status).toBe(404);
+    expect((await admin.post(`${API}/candidates/accept-many`).send({ verified: true, items: [item] })).body).toEqual({ accepted: 0, left: { not_found: 1 } });
+  });
+
+  test('one plan manager held by both Splose and Invoicing waits once, whichever is read first', async () => {
+    mockSplose();
+    await payer('Sample Plans', { ids: ['10'] });
+    await owner.post(url);
+    await owner.post(`${API}/restricted/splose-contacts`);
+    const names = async () => (await owner.get(`${API}/candidates`)).body.candidates.map((c) => [c.origin, c.proposed.name]).sort();
+    expect(await names()).toEqual([['splose', 'Sam Sample'], ['splose', 'Sample Plans']]);
+    expect((await owner.post(url)).body).toMatchObject({ queued: 0, alreadySeen: 1 });
+    expect(await names()).toHaveLength(2);
+  });
+});
+
+describe('adding several at once', () => {
+  const url = `${API}/candidates/accept-many`;
+  const list = (rows) => owner.post(`${API}/import`).send({ kind: 'list', source_label: 'Sample list', source_date: '2026-01-05', rows });
+  const waiting = async () => (await owner.get(`${API}/candidates`)).body.candidates;
+  const items = (cs) => cs.map((c) => ({ id: c.id, contentHash: c.content_hash }));
+
+  test('ticked contacts are added with their source, and are not called verified', async () => {
+    await list([{ name: 'Sam Sample', role: 'Support coordinator', phone: '08 9000 1111' }, { organisation: 'Example Plans', role: 'Plan manager' }]);
+    const cs = await waiting();
+    expect((await owner.post(url).send({ items: items(cs) })).status).toBe(400);
+    expect((await owner.post(url).send({ verified: true, items: [] })).status).toBe(400);
+    expect((await owner.get(`${API}/meta`)).body.contacts).toEqual({ active: 0, archived: 0 });
+    expect((await owner.post(url).send({ verified: true, items: items(cs) })).body).toEqual({ accepted: 2, left: {} });
+    const { profiles } = (await owner.get(`${API}/profiles?sort=name`)).body;
+    expect(profiles.map((p) => [p.name, p.role_type, p.last_verified_on])).toEqual([['Example Plans', 'plan_manager', null], ['Sam Sample', 'support_coordinator', null]]);
+    expect((await owner.get(`${API}/profiles/${profiles[0].id}`)).body.sources[0]).toMatchObject({ origin: 'list_import', source_label: 'Sample list' });
+    expect((await owner.get(`${API}/meta`)).body).toMatchObject({ contacts: { active: 2, archived: 0 }, pendingCandidates: 0 });
+    expect((await owner.post(url).send({ verified: true, items: items(cs) })).body).toEqual({ accepted: 0, left: { already_decided: 2 } });
+  });
+
+  test('a duplicate, or one that changed, stays behind without stopping the rest', async () => {
+    await create({ name: 'Example Plans' });
+    await list([{ name: 'Sam Sample', role: 'GP' }, { organisation: 'Example Plans', role: 'Plan manager' }, { name: 'Pat Other', role: 'GP' }]);
+    const cs = await waiting();
+    expect(cs.find((c) => c.proposed.name === 'Example Plans').together).toBe(false);
+    const sent = items(cs).map((i) => (i.id === cs.find((c) => c.proposed.name === 'Pat Other').id ? { ...i, contentHash: 'old' } : i));
+    expect((await owner.post(url).send({ verified: true, items: [...sent, null, { id: 'nonsense' }] })).body)
+      .toEqual({ accepted: 1, left: { possible_duplicate: 1, changed: 1, not_found: 2 } });
+    expect((await waiting()).map((c) => c.proposed.name).sort()).toEqual(['Example Plans', 'Pat Other']);
+  });
+
+  test('a waitlist referrer or a website must be opened by itself', async () => {
+    await db.pool.query(`INSERT INTO waitlist_entries (organisation_id, contact_name, area, date_added, referrer_name, referrer_company)
+      VALUES ($1,'Secret Client','Kununurra','2026-02-03','Sam Sample','Sample Coordination')`, [org.id]);
+    await owner.post(`${API}/waitlist-referrers`);
+    const cs = await waiting();
+    expect(cs[0].together).toBe(false);
+    expect((await owner.post(url).send({ verified: true, items: items(cs) })).body).toEqual({ accepted: 0, left: { check_one_at_a_time: 1 } });
+    await db.pool.query("UPDATE referral_candidates SET origin = 'discovery'");
+    expect((await owner.post(url).send({ verified: true, items: items(cs) })).body).toEqual({ accepted: 0, left: { check_one_at_a_time: 1 } });
+  });
+
+  test('seeing the list is not enough to add to it', async () => {
+    const viewer = await agentFor('admin', ['referrals.view']);
+    expect((await viewer.post(url).send({ verified: true, items: [{ id: 'x' }] })).status).toBe(403);
+    expect((await viewer.post(`${API}/plan-managers`)).status).toBe(403);
+  });
+});
+
 describe('restricted, from Splose', () => {
   test('only typed business contacts reach review, and only the owner sees them there', async () => {
     mockSplose();
