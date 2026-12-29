@@ -653,6 +653,59 @@ describe('plan managers Invoicing already holds', () => {
   });
 });
 
+describe('quick marks', () => {
+  const make = async (name) => (await owner.post(`${API}/profiles`).send({ kind: 'organisation', views: ['prospect'], name, role_type: 'support_coordinator' })).body.profile;
+  const mark = (who, p, m, on) => who.post(`${API}/profiles/${p.id}/mark`).send({ mark: m, on });
+
+  test('a tag says somebody was contacted, and a slip can be undone completely', async () => {
+    const p = await make('Tagged');
+    let r = (await mark(owner, p, 'called', true)).body.profile;
+    expect([r.tags, r.status]).toEqual([['called'], 'contacted']);
+    await mark(owner, p, 'keen', true);
+    r = (await mark(owner, p, 'called', false)).body.profile;
+    expect([r.tags, r.status]).toEqual([['keen'], 'new']);
+  });
+  test('a status somebody chose is left alone', async () => {
+    const p = await make('Chosen');
+    await owner.patch(`${API}/profiles/${p.id}`).send({ version: 1, status: 'active' });
+    expect((await mark(owner, p, 'met', true)).body.profile.status).toBe('active');
+    expect((await mark(owner, p, 'met', false)).body.profile.status).toBe('active');
+  });
+  test('favourites come first, not relevant last, and both can be undone', async () => {
+    const [a, b, c] = [await make('Alpha'), await make('Bravo'), await make('Charlie')];
+    await mark(owner, c, 'favourite', true);
+    await mark(owner, a, 'not_relevant', true);
+    const names = async () => (await owner.get(`${API}/profiles`)).body.profiles.map((p) => p.name);
+    expect(await names()).toEqual(['Charlie', 'Bravo', 'Alpha']);
+    await mark(owner, a, 'not_relevant', false);
+    await mark(owner, c, 'favourite', false);
+    expect(await names()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    expect(b.favourite).toBe(false);
+  });
+  test('tags given at the same moment all stay', async () => {
+    const p = await make('Busy');
+    await Promise.all(['called', 'emailed', 'met', 'keen'].map((t) => mark(owner, p, t, true)));
+    expect((await owner.get(`${API}/profiles/${p.id}`)).body.profile.tags).toEqual(['called', 'emailed', 'met', 'keen']);
+  });
+  test('marks survive an edit, the trash and coming back', async () => {
+    const p = await make('Kept');
+    await mark(owner, p, 'favourite', true);
+    const v = (await mark(owner, p, 'emailed', true)).body.profile.version;
+    await owner.patch(`${API}/profiles/${p.id}`).send({ version: v, blurb: 'Edited' });
+    await owner.post(`${API}/profiles/${p.id}/archive`);
+    expect((await mark(owner, p, 'keen', true)).status).toBe(409);
+    await owner.post(`${API}/profiles/${p.id}/restore`);
+    expect((await owner.get(`${API}/profiles/${p.id}`)).body.profile).toMatchObject({ favourite: true, tags: ['emailed'], status: 'contacted', blurb: 'Edited', archived_at: null });
+  });
+  test('only somebody who can edit the list can mark, and only with known marks', async () => {
+    const p = await make('Guarded');
+    expect((await mark(request(app), p, 'called', true)).status).toBe(401);
+    expect((await mark(await agentFor('admin', ['referrals.view']), p, 'called', true)).status).toBe(403);
+    for (const [m, on] of [['archived_at', true], ['constructor', true], ['called', 'yes'], [undefined, true]]) expect((await mark(owner, p, m, on)).status).toBe(400);
+    expect((await mark(owner, { id: '00000000-0000-4000-8000-000000000000' }, 'called', true)).status).toBe(404);
+  });
+});
+
 describe('the Chrome button', () => {
   const url = `${API}/chrome-button.zip`;
   test('goes only to somebody who can add contacts', async () => {

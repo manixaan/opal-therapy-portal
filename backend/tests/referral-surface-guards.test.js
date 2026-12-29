@@ -7,6 +7,7 @@ const path = require('path');
 
 const FRONTEND = path.join(__dirname, '..', '..', 'frontend', 'current');
 const JS = fs.readFileSync(path.join(FRONTEND, 'referrals.js'), 'utf8');
+const CSS = fs.readFileSync(path.join(FRONTEND, 'referrals.css'), 'utf8');
 const SHELL = fs.readFileSync(path.join(FRONTEND, 'mockup_v3.html'), 'utf8');
 const R = require(path.join(FRONTEND, 'referrals.js'));
 const model = require('../referral-model');
@@ -75,6 +76,23 @@ describe('one page', () => {
   test('a contact is looked up by company, and a name cannot add to the address', () => {
     expect(R.lookupLinks({ kind: 'organisation', name: 'A&B = Co' })[0].url).toContain('?title=A%26B%20%3D%20Co&field');
     expect(R.lookupLinks({ kind: 'person', name: 'Sam Sample' }).map((l) => l.label)).toEqual(['Google']);
+  });
+});
+
+describe('quick marks and the trash', () => {
+  test('nothing moves for somebody who asked for less motion', () => {
+    expect(JS).toMatch(/function move\(el, frames, opts\) \{\s+if \(still\(\)/);
+    expect(JS.match(/\.animate\(/g)).toHaveLength(1);
+    expect(CSS).toMatch(/prefers-reduced-motion: reduce/);
+  });
+  test('the trash keeps everybody, offers undo, and never deletes', () => {
+    const t = JS.slice(JS.indexOf('  async function trash('), JS.indexOf('  async function putBack('));
+    expect(t).toContain("/archive', { method: 'POST' }");
+    expect(t).toContain("btn('restore', 'Undo'");
+    expect(t).not.toContain('DELETE');
+  });
+  test('every tag has a picture', () => {
+    for (const k of Object.keys(require('../referral-model').TAGS)) expect(JS).toMatch(new RegExp(`EMOJI = \\{.*\\b${k}: '`));
   });
 });
 

@@ -74,6 +74,40 @@ const STATUSES = Object.freeze({
   do_not_contact: 'Do not contact',
 });
 
+/** Quick tags. The first four say Opal has been in touch. */
+const TAGS = Object.freeze({
+  called: 'Called',
+  emailed: 'Emailed',
+  message_left: 'Left a message',
+  met: 'Met up',
+  waiting: 'Waiting to hear',
+  keen: 'Keen',
+});
+const CONTACT_TAGS = Object.freeze(['called', 'emailed', 'message_left', 'met']);
+
+/**
+ * One quick change: a tag on or off, favourite, or not relevant. Returns the
+ * columns to set, or null when the request is not one of those.
+ *
+ * The first contact tag moves an untouched contact to Contacted, and taking the
+ * last one off moves it back, so a slip leaves nothing behind. Any other
+ * status was chosen by a person and is left alone.
+ */
+function applyMark(p, input) {
+  const { mark, on } = input || {};
+  if (typeof on !== 'boolean') return null;
+  if (mark === 'favourite' || mark === 'not_relevant') return { [mark]: on };
+  if (!Object.prototype.hasOwnProperty.call(TAGS, mark)) return null;
+  const tags = Object.keys(TAGS).filter((t) => (t === mark ? on : (p.tags || []).includes(t)));
+  const out = { tags };
+  if (CONTACT_TAGS.includes(mark)) {
+    const reached = tags.some((t) => CONTACT_TAGS.includes(t));
+    if (reached && ['new', 'ready_to_contact'].includes(p.status)) out.status = 'contacted';
+    if (!reached && p.status === 'contacted') out.status = 'new';
+  }
+  return out;
+}
+
 const OT_STATUSES = Object.freeze({
   reported_none: 'Reported no in-house OT',
   offered: 'OT offered',
@@ -286,6 +320,7 @@ const STALE_DAYS = 180;
  */
 function priority(p, { regions = [], now = new Date() } = {}) {
   const day = today(now);
+  if (p.not_relevant) return { score: 0, band: 'none', reasons: ['Not relevant'] };
   if (p.status === 'do_not_contact') return { score: 0, band: 'none', reasons: ['Do not contact'] };
   if (p.status === 'on_hold') return { score: 0, band: 'none', reasons: ['On hold'] };
 
@@ -519,7 +554,7 @@ function compact(o) {
 }
 
 module.exports = {
-  REGIONS, REGION_KEYS, UNMAPPED, VIEWS, ROLE_TYPES, STATUSES, OT_STATUSES, SOURCE_QUALITY,
+  REGIONS, REGION_KEYS, UNMAPPED, VIEWS, ROLE_TYPES, STATUSES, TAGS, applyMark, OT_STATUSES, SOURCE_QUALITY,
   PROFILE_FIELDS, IMPORT_FIELDS, SHARED_HOSTS, STALE_DAYS,
   text, isoDate, today, webUrl, hostOf, phoneKey, regionList, townRegion,
   cleanProfile, findDuplicates, priority, queueKey, contentHash,

@@ -33,6 +33,19 @@ from fixed lists of types and areas, so nothing about a client can be sent. The
 NDIS register searches business names only and across Australia. NDIS's own
 Provider Finder was out of service on 29 December 2026, so it is not linked.
 
+## Quick marks and the trash
+
+On each contact, for anybody who can edit the list. Everybody who opens the
+page sees the same marks.
+
+- **Star:** keeps a contact at the top.
+- **Tags:** Called, Emailed, Left a message, Met up, Waiting to hear, Keen. The
+  first contact tag moves New or Ready to contact to Contacted; removing the last
+  one moves Contacted back to New. Other statuses are left alone.
+- **Not relevant:** struck through, and last in the list from the next load. Undo with **Relevant after all**.
+- **Trash:** the archive, renamed. **Undo** shows for ten seconds, and **Trash**
+  keeps everybody until they are put back. Only the owner can delete for good.
+
 ## The Chrome button
 
 `backend/referral-extension/` is a Chrome extension. **Chrome button** on the page

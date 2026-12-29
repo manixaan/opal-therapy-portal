@@ -111,7 +111,7 @@ function dates(row) {
 const PROFILE_COLUMNS = `p.id, p.kind, p.views, p.name, p.role_type, p.parent_id, p.affiliation, p.branch,
   p.specialty, p.blurb, p.business_email, p.business_phone, p.website, p.office_regions, p.coverage_regions,
   p.ot_status, p.ot_evidence, p.ot_source_url, p.ot_checked_on, p.status, p.next_action, p.next_action_due,
-  p.last_verified_on, p.version, p.archived_at, p.created_at, p.updated_at`;
+  p.last_verified_on, p.favourite, p.not_relevant, p.tags, p.version, p.archived_at, p.created_at, p.updated_at`;
 
 async function loadProfile(q, req, id, lock = '') {
   if (!isUuid(id)) return null;
@@ -182,7 +182,7 @@ router.get('/api/referrals/meta', safe(async (req, res) => {
   res.json({
     contacts: held[0],
     regions: model.REGIONS.map(({ key, label, search }) => ({ key, label, search })).concat({ key: model.UNMAPPED, label: 'Unknown / unmapped' }),
-    views: model.VIEWS, roleTypes: model.ROLE_TYPES, statuses: model.STATUSES,
+    views: model.VIEWS, roleTypes: model.ROLE_TYPES, statuses: model.STATUSES, tags: model.TAGS,
     otStatuses: model.OT_STATUSES, sourceQuality: model.SOURCE_QUALITY,
     avenues: Object.entries(discovery.AVENUES).map(([key, a]) => ({ key, label: a.label, search: a.search })),
     limits: discovery.LIMITS,
@@ -251,7 +251,9 @@ router.get('/api/referrals/profiles', safe(async (req, res) => {
 
   const profiles = rows.map(dates).map((p) => ({ ...p, priority: model.priority(p, { regions }) }));
   const byName = (a, b) => a.name.localeCompare(b.name);
-  profiles.sort(req.query.sort === 'name' ? byName : (a, b) => b.priority.score - a.priority.score || byName(a, b));
+  // Favourites first, not-relevant last, and the usual order within each.
+  const rank = (p) => (p.not_relevant ? 2 : p.favourite ? 0 : 1);
+  profiles.sort(req.query.sort === 'name' ? byName : (a, b) => rank(a) - rank(b) || b.priority.score - a.priority.score || byName(a, b));
   const limit = 200;
   const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
   res.json({ profiles: profiles.slice(offset, offset + limit), total: profiles.length, offset, limit, regionCounts });
@@ -324,6 +326,29 @@ router.patch('/api/referrals/profiles/:id', manage, safe(async (req, res) => {
   res.json({ profile: await loadProfile(pool, req, req.params.id) });
 }));
 
+/** One quick mark from the list. The row is locked, so two people tagging at once both count. */
+router.post('/api/referrals/profiles/:id/mark', manage, safe(async (req, res) => {
+  const out = await inTransaction(async (c) => {
+    const current = await loadProfile(c, req, req.params.id, 'FOR UPDATE');
+    if (!current) return { missing: true };
+    if (current.archived_at) return { archived: true };
+    const set = model.applyMark(current, req.body);
+    if (!set) return { bad: true };
+    const cols = Object.keys(set);
+    await c.query(
+      `UPDATE referral_profiles SET ${cols.map((k, i) => `${k} = $${i + 3}`).join(', ')},
+          updated_by = $2, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+      [current.id, req.user.id, ...cols.map((k) => set[k])]);
+    return { ok: true };
+  });
+  if (out.missing) return notFound(res);
+  if (out.archived) return res.status(409).json({ error: 'archived', message: 'This contact is in the trash. Put it back first.' });
+  if (out.bad) return invalid(res, [{ field: 'mark', message: 'Unknown mark.' }]);
+  await audit(req, 'REFERRAL_PROFILE_MARKED', req.params.id, { mark: req.body.mark, on: req.body.on });
+  const profile = await loadProfile(pool, req, req.params.id);
+  res.json({ profile: { ...profile, priority: model.priority(profile) } });
+}));
+
 for (const [verb, sql] of [['archive', 'CURRENT_TIMESTAMP'], ['restore', 'NULL']]) {
   router.post(`/api/referrals/profiles/:id/${verb}`, manage, safe(async (req, res) => {
     if (!isUuid(req.params.id)) return notFound(res);
@@ -388,7 +413,7 @@ router.delete('/api/referrals/profiles/:id', ownerOnly, safe(async (req, res) =>
     return 200;
   });
   if (status === 404) return notFound(res);
-  if (status === 409) return res.status(409).json({ error: 'not_archived', message: 'Archive this contact before deleting it for good.' });
+  if (status === 409) return res.status(409).json({ error: 'not_archived', message: 'Put this contact in the trash before deleting it for good.' });
   await audit(req, 'REFERRAL_PROFILE_DELETED', req.params.id);
   res.json({ ok: true });
 }));
@@ -503,7 +528,7 @@ async function acceptCandidate(req, id, body, { together = false } = {}) {
       const target = await loadProfile(c, req, body.linkToProfileId, 'FOR UPDATE');
       if (!target) return { status: 404, body: { error: 'not_found' } };
       if (target.archived_at) {
-        return { status: 409, body: { error: 'archived', message: 'That contact is archived. Restore it first, then attach this source.' } };
+        return { status: 409, body: { error: 'archived', message: 'That contact is in the trash. Put it back first, then attach this source.' } };
       }
       const apply = (Array.isArray(body.applyFields) ? body.applyFields : [])
         .filter((f) => f in proposed && !['kind', 'views', 'parent_id', 'status'].includes(f));

@@ -153,7 +153,7 @@ async function save(confirmDistinct) {
     const [r] = await portal({ path: '/api/referrals/profiles', body: { ...details(f), confirmDistinct } });
     if (r.status === 201) { saved(r.data.profile); return; }
     if (r.status === 409 && r.data.duplicates) {
-      problem.append(el('p', {}, el('b', {}, 'This may already be in your list')), ...r.data.duplicates.map((d) => el('p', {}, `${d.name} (${d.archived ? 'archived, ' : ''}${d.reasons.join(', ')})`)),
+      problem.append(el('p', {}, el('b', {}, 'This may already be in your list')), ...r.data.duplicates.map((d) => el('p', {}, `${d.name} (${d.archived ? 'in the trash, ' : ''}${d.reasons.join(', ')})`)),
         el('button', { type: 'button', on: ['click', () => save(true)] }, 'They are different, save anyway'));
     } else if (r.status === 401) signIn();
     else if (r.status === 403) problem.append(NO_ACCESS);

@@ -176,6 +176,7 @@
     meta: null, screen: 'list', f: null, list: null, candidates: null, runs: null,
     zones: null, signals: null, access: null, error: null, brief: null, imp: null, detail: null, poll: null, seq: 0,
     fill: null, filling: false, ticked: {}, added: '', waitOpen: false, filtersOpen: false, links: { avenue: 'support_coordinator', region: '' },
+    tagging: null, marking: false, trashing: false,
   };
   function freshFilters() { return { view: '', q: '', role: '', status: '', ot: '', kind: '', due: '', archived: '', regions: [], basis: 'coverage', offset: 0 }; }
   S.f = freshFilters();
@@ -376,7 +377,7 @@
     return waitingHtml() + (S.candidates && S.candidates.length ? '' : '<div class="rf-start"><h3>No contacts yet</h3><p>This is where you keep the support coordinators, plan managers, GPs and organisations who refer to Opal, or could.</p>'
       + (can.manage ? '' : '<p>Somebody who can edit the list needs to add the first contacts.</p>') + '</div>')
       + (can.manage ? fillHtml() : '') + linksHtml()
-      + (S.meta.contacts.archived ? '<p>' + btn('show-archived', 'Show ' + S.meta.contacts.archived + ' archived', 'is-link') + '</p>' : '');
+      + (S.meta.contacts.archived ? '<p>' + btn('show-archived', 'Open the trash (' + S.meta.contacts.archived + ')', 'is-link') + '</p>' : '');
   }
 
   function unfiltered() { return JSON.stringify(Object.assign({}, S.f, { basis: '' })) === JSON.stringify(Object.assign(freshFilters(), { basis: '' })); }
@@ -384,21 +385,21 @@
   function listHtml() {
     var f = S.f, m = S.meta;
     if (!m.contacts.active && unfiltered()) return startHtml();
+    if (f.archived) return '<p>' + btn('clear', '← Back to the list', 'is-link') + '</p><h3>Trash</h3><p class="rf-hint">Nothing here is deleted. Put anybody back whenever you like.</p><div id="rf-results">' + resultsHtml() + '</div>';
     var views = Object.assign({ '': 'Everyone' }, m.views), regions = {};
     m.regions.forEach(function (x) { regions[x.key] = x.label; });
-    var more = [f.ot, f.status, f.kind, f.due, f.archived, f.view].filter(Boolean).length + (f.regions.length > 1 ? 1 : 0);
+    var more = [f.ot, f.status, f.kind, f.due, f.view].filter(Boolean).length + (f.regions.length > 1 ? 1 : 0);
     return waitingHtml() + linksHtml() + '<div class="rf-filters">'
       + '<input type="search" id="rf-q" data-f="q" aria-label="Search people and organisations" placeholder="Search name, organisation, specialty…" value="' + esc(f.q) + '">'
       + '<select data-f="role" aria-label="Role">' + options(m.roleTypes, f.role, 'Any role') + '</select>'
       + '<select id="rf-area" data-area aria-label="Area">' + (f.regions.length > 1 ? '<option value="*" selected>' + f.regions.length + ' areas</option>' : '') + options(regions, f.regions.length === 1 ? f.regions[0] : '', 'Any area') + '</select>'
-      + (unfiltered() ? '' : btn('clear', 'Clear', 'is-link')) + '</div>'
+      + (unfiltered() ? '' : btn('clear', 'Clear', 'is-link')) + (m.contacts.archived ? btn('show-archived', 'Trash (' + m.contacts.archived + ')', 'is-link') : '') + '</div>'
       + '<details class="rf-more" data-keep="filtersOpen"' + (S.filtersOpen ? ' open' : '') + '><summary>More filters and map' + (more ? ' (' + more + ' on)' : '') + '</summary><div class="rf-filters">'
       + '<select data-f="view" aria-label="How they know Opal">' + options(views, f.view) + '</select>'
       + '<select data-f="ot" aria-label="In-house OT">' + options(m.otStatuses, f.ot, 'Any OT status') + '</select>'
       + '<select data-f="status" aria-label="Status">' + options(m.statuses, f.status, 'Any status') + '</select>'
       + '<select data-f="kind" aria-label="People or organisations">' + options({ person: 'People', organisation: 'Organisations' }, f.kind, 'People and organisations') + '</select>'
-      + '<label class="rf-check"><input type="checkbox" data-f="due"' + (f.due ? ' checked' : '') + '> Action due</label>'
-      + '<label class="rf-check"><input type="checkbox" data-f="archived"' + (f.archived ? ' checked' : '') + '> Archived</label></div>'
+      + '<label class="rf-check"><input type="checkbox" data-f="due"' + (f.due ? ' checked' : '') + '> Action due</label></div>'
       + regionPanel() + '</details><div id="rf-results">' + resultsHtml() + '</div>';
   }
 
@@ -433,22 +434,55 @@
       + '</div></div></div>';
   }
 
-  function resultsHtml() {
-    if (!S.list) return '<div class="rf-empty">Loading…</div>';
-    var L = S.list;
-    if (!L.profiles.length) {
-      return '<div class="rf-empty">Nobody matches these filters.<br>' + btn('clear', 'Clear filters') + '</div>';
-    }
-    return '<p class="rf-hint">' + L.total + (L.total === 1 ? ' contact' : ' contacts') + ', highest priority first</p><ul class="rf-list">' + L.profiles.map(function (p) {
-      return '<li><button type="button" class="rf-row" data-act="open" data-v="' + p.id + '"><span class="rf-row-main"><strong>' + esc(p.name) + '</strong>'
+  // ── Quick marks ────────────────────────────────────────────────────────────
+
+  var STAR = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z"/></svg>';
+  var BIN = '<svg viewBox="0 0 24 24" aria-hidden="true" class="rf-bin-svg"><g class="rf-lid"><path d="M4 6.5h16M9.5 6.5V4.2h5v2.3"/></g><path d="M6 8.5l1 11.3h10l1-11.3M10 11.5v5M14 11.5v5"/></svg>';
+  var EMOJI = { called: '📞', emailed: '✉️', message_left: '💬', met: '☕', waiting: '⏳', keen: '🎉' };
+
+  function tagHtml(p, k, press) {
+    var on = p.tags.indexOf(k) >= 0, words = '<span class="rf-emoji" aria-hidden="true">' + (EMOJI[k] || '') + '</span>' + esc(S.meta.tags[k]);
+    return press ? '<button type="button" class="rf-tag rf-tag-' + k + (on ? ' is-on' : '') + '" aria-pressed="' + on + '" data-act="mark" data-v="' + p.id + '" data-mark="' + k + '">' + words + '</button>'
+      : '<span class="rf-tag is-on rf-tag-' + k + '">' + words + '</span>';
+  }
+
+  /** The strip under each contact. Somebody who can only look sees the tags alone. */
+  function marksHtml(p) {
+    var can = S.meta.can.manage, open = S.tagging === p.id, keys = Object.keys(S.meta.tags);
+    if (p.archived_at) return can ? '<div class="rf-marks">' + btn('restore', 'Put back', '', 'data-v="' + p.id + '" aria-label="Put ' + esc(p.name) + ' back"') + '</div>' : '';
+    var tags = keys.filter(function (k) { return (can && open) || p.tags.indexOf(k) >= 0; }).map(function (k) { return tagHtml(p, k, can); }).join('');
+    if (!can) return tags ? '<div class="rf-marks">' + tags + '</div>' : '';
+    return '<div class="rf-marks">' + tags
+      + '<button type="button" class="rf-tag rf-tag-add" data-act="tagging" data-v="' + p.id + '" aria-expanded="' + open + '" aria-label="' + (open ? 'Done tagging ' : 'Tag ') + esc(p.name) + '">' + (open ? 'Done' : '+ Tag') + '</button>'
+      + '<span class="rf-marks-end"><button type="button" class="rf-quiet" data-act="mark" data-v="' + p.id + '" data-mark="not_relevant" aria-label="' + esc(p.name) + (p.not_relevant ? ' is relevant after all' : ' is not relevant') + '">' + (p.not_relevant ? 'Relevant after all' : 'Not relevant') + '</button>'
+      + '<button type="button" class="rf-quiet rf-to-bin" data-act="archive" data-v="' + p.id + '" aria-label="Move ' + esc(p.name) + ' to the trash" title="Move to trash">' + BIN + '</button></span></div>';
+  }
+
+  function rowHtml(p) {
+    var star = p.archived_at ? '' : S.meta.can.manage ? '<button type="button" class="rf-star" data-act="mark" data-v="' + p.id + '" data-mark="favourite" aria-pressed="' + p.favourite + '" aria-label="Favourite ' + esc(p.name) + '" title="' + (p.favourite ? 'Remove from favourites' : 'Keep at the top') + '">' + STAR + '</button>'
+      : p.favourite ? '<span class="rf-star" role="img" aria-label="Favourite">' + STAR + '</span>' : '';
+    return '<li data-row="' + p.id + '" class="' + (p.favourite ? 'is-fav' : '') + (p.not_relevant ? ' is-not' : '') + '">' + star + rowBody(p) + marksHtml(p) + '</li>';
+  }
+
+  function rowBody(p) {
+      return '<button type="button" class="rf-row" data-act="open" data-v="' + p.id + '"><span class="rf-row-main"><strong>' + esc(p.name) + '</strong>'
         + '<span class="rf-sub">' + esc([S.meta.roleTypes[p.role_type], p.parent_name || p.affiliation, p.branch].filter(Boolean).join(' · ')) + '</span>'
         + (p.business_phone || p.business_email ? '<span class="rf-sub rf-reach">' + esc([p.business_phone, p.business_email].filter(Boolean).join(' · ')) + '</span>' : '')
         + '<span class="rf-sub">Covers: ' + esc(regionNames(p.coverage_regions)) + '</span></span>'
         + '<span class="rf-row-side">' + otChip(p.ot_status) + '<span class="rf-chip">' + esc(S.meta.statuses[p.status]) + '</span></span>'
         + '<span class="rf-row-next">' + (p.next_action ? '<b>' + esc(p.next_action) + '</b>' + (p.next_action_due ? ' by ' + fmtDate(p.next_action_due) : '') : 'No next action') + '</span>'
         + '<span class="rf-row-pri"><span class="rf-pri rf-pri-' + p.priority.band + '">' + ({ high: 'High', medium: 'Medium', low: 'Low', none: 'Paused' })[p.priority.band] + '</span>'
-        + '<span class="rf-sub">' + esc(p.priority.reasons.slice(0, 2).join(', ')) + '</span></span></button></li>';
-    }).join('') + '</ul>' + (L.total > L.limit ? '<div class="rf-page">' + (L.offset ? btn('page', 'Previous', '', 'data-v="' + (L.offset - L.limit) + '"') : '')
+        + '<span class="rf-sub">' + esc(p.priority.reasons.slice(0, 2).join(', ')) + '</span></span></button>';
+  }
+
+  function resultsHtml() {
+    if (!S.list) return '<div class="rf-empty">Loading…</div>';
+    var L = S.list;
+    if (!L.profiles.length && S.f.archived) return '<div class="rf-empty">The trash is empty.</div>';
+    if (!L.profiles.length) {
+      return '<div class="rf-empty">Nobody matches these filters.<br>' + btn('clear', 'Clear filters') + '</div>';
+    }
+    return '<p class="rf-hint">' + L.total + (L.total === 1 ? ' contact' : ' contacts') + (S.f.archived ? '' : ', favourites first, then highest priority') + '</p><ul class="rf-list">' + L.profiles.map(rowHtml).join('') + '</ul>' + (L.total > L.limit ? '<div class="rf-page">' + (L.offset ? btn('page', 'Previous', '', 'data-v="' + (L.offset - L.limit) + '"') : '')
       + (L.offset + L.limit < L.total ? btn('page', 'Next', '', 'data-v="' + (L.offset + L.limit) + '"') : '') + '</div>' : '');
   }
 
@@ -509,7 +543,7 @@
   }
   function dupHtml(list, act, id) {
     return list.map(function (d) {
-      return '<li><b>' + esc(d.name) + '</b>' + (d.branch ? ' · ' + esc(d.branch) : '') + (d.archived ? ' (archived)' : '') + ' <span class="rf-sub">' + esc(d.reasons.join(', ')) + '</span> '
+      return '<li><b>' + esc(d.name) + '</b>' + (d.branch ? ' · ' + esc(d.branch) : '') + (d.archived ? ' (in the trash)' : '') + ' <span class="rf-sub">' + esc(d.reasons.join(', ')) + '</span> '
         + (act && !d.archived ? btn(act, 'This is them', 'is-link', 'data-v="' + esc(d.id) + '" data-id="' + esc(id) + '"') : btn('open', 'Open', 'is-link', 'data-v="' + esc(d.id) + '"')) + '</li>';
     }).join('');
   }
@@ -519,7 +553,8 @@
       var d = S.detail = await api('/profiles/' + id), p = d.profile, can = S.meta.can.manage;
       openDialog(p.name,
         '<p class="rf-chips">' + p.views.map(function (v) { return '<span class="rf-chip">' + esc(S.meta.views[v]) + '</span>'; }).join('')
-        + '<span class="rf-chip">' + esc(S.meta.statuses[p.status]) + '</span>' + (p.archived_at ? '<span class="rf-chip">Archived</span>' : '') + '</p>'
+        + '<span class="rf-chip">' + esc(S.meta.statuses[p.status]) + '</span>' + (p.archived_at ? '<span class="rf-chip">In the trash</span>' : '') + (p.not_relevant ? '<span class="rf-chip">Not relevant</span>' : '')
+        + p.tags.map(function (k) { return tagHtml(p, k); }).join('') + '</p>'
         + '<div class="rf-next"><b>Next action</b> ' + (p.next_action ? esc(p.next_action) + (p.next_action_due ? ', by ' + fmtDate(p.next_action_due) : '') : 'None set')
         + '<div class="rf-sub">Priority: ' + esc(p.priority.reasons.join(', ') || 'nothing pressing') + '</div></div>'
         + (p.blurb ? '<p>' + esc(p.blurb) + '</p>' : '')
@@ -531,12 +566,12 @@
           ['Last verified', esc(fmtDate(p.last_verified_on) || 'Never')]])
         + '<p class="rf-lookup">Look them up: ' + lookupLinks(p).map(function (l) { return link(l.url, l.label); }).join(' · ') + '</p>'
         + (d.people.length ? '<h4>People</h4><ul class="rf-plain">' + d.people.map(function (x) { return '<li>' + btn('open', x.name, 'is-link', 'data-v="' + x.id + '"') + ' <span class="rf-sub">' + esc(S.meta.roleTypes[x.role_type]) + '</span></li>'; }).join('') + '</ul>' : '')
-        + (d.duplicates.length ? '<h4>Possible duplicates</h4><p class="rf-hint">Compare them. If they are the same, keep one and archive the other.</p><ul class="rf-plain">' + dupHtml(d.duplicates) + '</ul>' : '')
+        + (d.duplicates.length ? '<h4>Possible duplicates</h4><p class="rf-hint">Compare them. If they are the same, keep one and put the other in the trash.</p><ul class="rf-plain">' + dupHtml(d.duplicates) + '</ul>' : '')
         + '<h4>Sources</h4><ul class="rf-plain">' + d.sources.map(function (s) {
           return '<li><b>' + esc(s.source_label) + '</b> ' + link(s.source_url, 'open') + '<div class="rf-sub">' + esc([S.meta.sourceQuality[s.source_quality],
             s.source_date ? 'dated ' + fmtDate(s.source_date) : 'no source date', 'collected ' + fmtDate(s.collected_at), s.verified_by_name && 'checked by ' + s.verified_by_name].filter(Boolean).join(' · ')) + '</div>' + evidenceHtml(s.evidence) + '</li>';
         }).join('') + '</ul>'
-        + (can ? '<div class="rf-actions">' + btn('edit', 'Edit', 'is-primary') + btn(p.archived_at ? 'restore' : 'archive', p.archived_at ? 'Restore' : 'Archive', '', 'data-v="' + p.id + '"')
+        + (can ? '<div class="rf-actions">' + btn('edit', 'Edit', 'is-primary') + btn(p.archived_at ? 'restore' : 'archive', p.archived_at ? 'Put back' : 'Move to trash', '', 'data-v="' + p.id + '"')
           + (p.archived_at && S.meta.can.restricted ? btn('erase', 'Delete for good', 'is-link', 'data-v="' + p.id + '"') : '') + '</div>' : ''));
     } catch (e) { toast('Could not open that profile', e.message, 'warn'); }
   }
@@ -837,7 +872,9 @@
     region: toggleRegion,
     fill: fillList,
     chrome: chromeDialog,
-    'show-archived': function () { S.f.archived = '1'; refilter(); },
+    'show-archived': function () { S.f = freshFilters(); S.f.archived = '1'; refilter(); },
+    mark: mark,
+    tagging: function (v) { var was = S.tagging; S.tagging = was === v ? null : v; if (was && was !== v) redrawRow(was); redrawRow(v, '[data-act=tagging]'); },
     'add-ticked': async function (v, el) {
       el.disabled = true;
       try {
@@ -853,8 +890,8 @@
     close: closeDialog,
     add: function () { profileForm({}, 'add'); },
     edit: function () { profileForm(S.detail.profile, 'edit'); },
-    archive: function (v) { changeProfile(v, 'archive'); },
-    restore: function (v) { changeProfile(v, 'restore'); },
+    archive: trash,
+    restore: putBack,
     distinct: function () { submitForm(byId('rf-form'), true); },
     check: function (v) { var c = S.candidates.find(function (x) { return x.id === v; }); if (c) profileForm(c.proposed, 'accept', c.id, c.content_hash); },
     link: function (v, el) { linkDialog(v, el.dataset.id); },
@@ -888,8 +925,162 @@
     },
   };
 
-  async function changeProfile(id, verb) {
-    try { await api('/profiles/' + id + '/' + verb, { method: 'POST' }); closeDialog(); await afterChange(); } catch (e) { dialogError(e.message); }
+  // ── Marks, trash and the movement that goes with them ──────────────────────
+
+  function still() { return !!(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) || !document.body.animate; }
+  /** Runs one movement and always comes back, even from a tab nobody is looking at. */
+  function move(el, frames, opts) {
+    if (still() || !el) return Promise.resolve();
+    var a = el.animate(frames, opts);
+    return Promise.race([a.finished.catch(function () {}), new Promise(function (ok) { setTimeout(ok, opts.duration + (opts.delay || 0) + 150); })]);
+  }
+  function rowEl(id) { return root().querySelector('[data-row="' + id + '"]'); }
+  function rowOf(id) { return S.list && S.list.profiles.find(function (p) { return p.id === id; }); }
+  function redrawRow(id, focus) {
+    var li = rowEl(id), p = rowOf(id);
+    if (!li || !p) return;
+    li.outerHTML = rowHtml(p);
+    var next = focus && rowEl(id).querySelector(focus);
+    if (next) next.focus();
+  }
+
+  /** Gone from the list on screen at once, so it cannot flash back while the new one loads. */
+  function dropRow(id) {
+    if (!S.list || !rowOf(id)) return;
+    S.list.profiles = S.list.profiles.filter(function (p) { return p.id !== id; });
+    S.list.total -= 1;
+  }
+
+  /** Bits of colour from the thing just pressed. Decoration only. */
+  function burst(from, bits) {
+    if (still() || !from) return;
+    var box = from.getBoundingClientRect();
+    for (var i = 0; i < 9; i += 1) {
+      var bit = document.createElement('span'), a = (i / 9) * Math.PI * 2, far = 26 + (i % 3) * 12;
+      bit.className = 'rf-bit'; bit.setAttribute('aria-hidden', 'true'); bit.textContent = bits[i % bits.length];
+      bit.style.left = box.left + box.width / 2 + 'px'; bit.style.top = box.top + box.height / 2 + 'px';
+      document.body.appendChild(bit);
+      move(bit, [{ transform: 'translate(-50%,-50%) scale(.3)', opacity: 1 },
+        { transform: 'translate(calc(-50% + ' + Math.cos(a) * far + 'px), calc(-50% + ' + Math.sin(a) * far + 'px)) scale(1) rotate(' + i * 40 + 'deg)', opacity: 0 }], { duration: 650, easing: 'cubic-bezier(.2,.8,.3,1)' }).then(bit.remove.bind(bit));
+    }
+  }
+
+  async function mark(id, el) {
+    var key = el.dataset.mark, p = rowOf(id);
+    if (!p || S.marking) return;
+    var on = key === 'favourite' || key === 'not_relevant' ? !p[key] : p.tags.indexOf(key) < 0;
+    S.marking = true;
+    try {
+      var r = await api('/profiles/' + id + '/mark', { method: 'POST', body: { mark: key, on: on } });
+      Object.assign(p, r.profile);
+      var pick = '[data-mark="' + key + '"]';
+      redrawRow(id, pick);
+      var li = rowEl(id), now = li && li.querySelector(pick);
+      if (key === 'not_relevant') { if (on && li) li.classList.add('is-striking'); say(p.name + (on ? ' marked not relevant' : ' is relevant again')); }
+      else if (key === 'favourite') { if (on) burst(now, ['★', '✦', '★']); await resort(id); say(p.name + (on ? ' is a favourite, at the top' : ' is no longer a favourite')); }
+      else { if (on) { burst(now, [EMOJI[key], '✦', '•']); move(now, [{ transform: 'scale(.8)' }, { transform: 'scale(1.18) rotate(-3deg)' }, { transform: 'scale(1)' }], { duration: 320, easing: 'ease-out' }); } say(p.name + ': ' + S.meta.tags[key] + (on ? ' added' : ' removed')); }
+    } catch (e) { toast('Could not change that', e.message, 'warn'); }
+    S.marking = false;
+  }
+
+  /** The server's order again, with each row gliding from where it was. */
+  async function resort(id) {
+    var was = {}, seq = S.seq;
+    root().querySelectorAll('[data-row]').forEach(function (li) { was[li.dataset.row] = li.getBoundingClientRect().top; });
+    await loadList();
+    var box = byId('rf-results');
+    if (!box || seq !== S.seq) return;
+    box.innerHTML = resultsHtml();
+    root().querySelectorAll('[data-row]').forEach(function (li) {
+      var by = was[li.dataset.row] - li.getBoundingClientRect().top;
+      if (by && li.dataset.row === id) li.classList.add('is-rising');
+      if (by) move(li, [{ transform: 'translateY(' + by + 'px)' }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    });
+    var star = rowEl(id) && rowEl(id).querySelector('.rf-star');
+    if (star) star.focus({ preventScroll: true });
+  }
+
+  var binTimer;
+  function showBin(open) {
+    var bin = byId('rf-bin');
+    if (!bin) {
+      bin = document.createElement('div');
+      bin.id = 'rf-bin'; bin.className = 'rf-bin';
+      document.body.appendChild(bin); wire(bin);
+    }
+    clearTimeout(binTimer);
+    bin.innerHTML = '<span class="rf-bin-can' + (open ? ' is-open' : '') + '">' + BIN + '</span><span id="rf-bin-text"></span>';
+    return bin;
+  }
+  function hideBin() {
+    clearTimeout(binTimer);
+    var bin = byId('rf-bin');
+    if (!bin) return;
+    if (bin.contains(document.activeElement)) { var q = byId('rf-q'); if (q) q.focus({ preventScroll: true }); }
+    bin.remove();
+  }
+
+  /** Crumple the row, throw it in the bin, close the lid. */
+  async function throwAway(li, bin) {
+    if (still() || !li) return;
+    var from = li.getBoundingClientRect(), to = bin.querySelector('.rf-bin-can').getBoundingClientRect();
+    var paper = document.createElement('ul');
+    paper.className = 'rf-list rf-paper'; paper.setAttribute('aria-hidden', 'true'); paper.inert = true;
+    paper.appendChild(li.cloneNode(true));
+    paper.style.left = from.left + 'px'; paper.style.top = from.top + 'px'; paper.style.width = from.width + 'px';
+    document.body.appendChild(paper);
+    li.style.overflow = 'hidden'; li.style.visibility = 'hidden';
+    move(li, [{ height: from.height + 'px' }, { height: 0 }], { duration: 380, delay: 120, easing: 'ease-in-out', fill: 'forwards' });
+    var x = to.left + to.width / 2 - (from.left + from.width / 2), y = to.top + to.height / 2 - (from.top + from.height / 2);
+    await move(paper, [
+      { transform: 'none', borderRadius: '14px', offset: 0 },
+      { transform: 'translateY(-10px) scale(.55,.9) rotate(-3deg)', borderRadius: '40px', offset: .28 },
+      { transform: 'translate(' + x * .5 + 'px,' + (y * .35 - 60) + 'px) scale(.2,.5) rotate(120deg)', borderRadius: '50%', offset: .65 },
+      { transform: 'translate(' + x + 'px,' + y + 'px) scale(.02,.06) rotate(320deg)', borderRadius: '50%', offset: 1 },
+    ], { duration: 780, easing: 'cubic-bezier(.45,.05,.6,1)', fill: 'forwards' });
+    paper.remove();
+  }
+
+  async function trash(id, el) {
+    if (S.trashing) return;
+    var p = rowOf(id) || (S.detail && S.detail.profile), li = rowEl(id), fromDialog = el && el.closest('#rf-dialog');
+    S.trashing = true;
+    try {
+      await api('/profiles/' + id + '/archive', { method: 'POST' });
+      if (fromDialog) closeDialog();
+      var bin = showBin(true), can = bin.querySelector('.rf-bin-can');
+      await throwAway(li, bin);
+      can.classList.remove('is-open');
+      move(can, [{ transform: 'none' }, { transform: 'translateY(3px) scale(1.12,.86)' }, { transform: 'rotate(-9deg)' }, { transform: 'rotate(7deg)' }, { transform: 'none' }], { duration: 420, easing: 'ease-out' });
+      if (!still()) burst(can, ['•', '·', '✦']);
+      byId('rf-bin-text').innerHTML = '<b>' + esc(p ? p.name : 'Contact') + '</b> is in the trash ' + btn('restore', 'Undo', 'is-link', 'data-v="' + id + '"');
+      dropRow(id);
+      await afterChange();
+      var undo = bin.querySelector('button');
+      if (undo) undo.focus({ preventScroll: true });
+      say((p ? p.name : 'Contact') + ' moved to the trash. Undo is available.');
+      binTimer = setTimeout(hideBin, 10000);
+    } catch (e) { hideBin(); if (fromDialog) dialogError(e.message); else toast('Could not move it to the trash', e.message, 'warn'); }
+    S.trashing = false;
+  }
+
+  async function putBack(id, el) {
+    var li = rowEl(id), fromDialog = el && el.closest('#rf-dialog');
+    try {
+      await api('/profiles/' + id + '/restore', { method: 'POST' });
+      if (fromDialog) closeDialog();
+      if (li && S.f.archived) await move(li, [{ transform: 'none', opacity: 1 }, { transform: 'translateY(-24px) scale(.97)', opacity: 0 }], { duration: 260, easing: 'ease-in' });
+      hideBin();
+      if (S.f.archived) dropRow(id);
+      await afterChange();
+      li = rowEl(id);
+      if (li && !S.f.archived) {
+        li.scrollIntoView({ block: 'nearest' });
+        move(li, [{ transform: 'translateY(40px) scale(.6)', opacity: 0 }, { transform: 'translateY(-6px) scale(1.02)', opacity: 1, offset: .7 }, { transform: 'none', opacity: 1 }], { duration: 460, easing: 'ease-out' });
+        li.querySelector('.rf-row').focus({ preventScroll: true });
+      } else if (S.f.archived) toast('Back in the list');
+      say('Back in the list');
+    } catch (e) { if (fromDialog) dialogError(e.message); else toast('Could not put it back', e.message, 'warn'); }
   }
 
   function onClick(e) {
