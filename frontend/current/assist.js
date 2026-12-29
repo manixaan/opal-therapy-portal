@@ -10,10 +10,9 @@
  * when it renders, in both directions. A reply that mentions [CLIENT_1] is
  * shown with the client's name; the model never had it.
  *
- * CLIENT CHATS. The side panel lists the person's own clients. Picking one
- * files every new chat under that client: the client is pinned as
- * [CLIENT_1] from the first message (the server pins it too), and the
- * panel shows only that client's earlier chats. The map is kept in
+ * CLIENT CHATS. The side panel (assist-sidebar.js) has a folder for each of the
+ * person's clients. Starting in one files the new chat under that client: the client is pinned as
+ * [CLIENT_1] from the first message (the server pins it too). The map is kept in
  * localStorage for the 30 days a chat lives, so a chat reopened tomorrow —
  * in the portal's tab or the installed Opal Assist app — still shows names.
  *
@@ -51,61 +50,7 @@
     return { names: { CLIENT_1: client.name }, known: [{ token: 'CLIENT_1', ref: client.ref, role: 'client' }] };
   }
 
-  /** Clients whose name (or suburb) matches every typed word. */
-  function filterClients(list, q) {
-    var words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
-    return (list || []).filter(function (c) {
-      var hay = (String(c.name || '') + ' ' + String(c.suburb || '')).toLowerCase();
-      return words.every(function (w) { return hay.indexOf(w) >= 0; });
-    });
-  }
-
-  /**
-   * The sidebar, one group per client (Claude-project style): each group holds
-   * that client's chats, newest first. Groups are ordered by their latest chat,
-   * so opening a chat never reorders the list; a client just picked shows (on
-   * top) even before its first chat. "General"
-   * (no client) is a group like any other. A search shows every matching
-   * client, with or without chats, so a new one can be started from there.
-   *
-   * @returns [{ ref: '' | clientRef, name, suburb, chats: [...], latest: ms }]
-   */
-  function groupThreads(conversations, clients, opts) {
-    opts = opts || {};
-    var byRef = {};
-    (clients || []).forEach(function (c) { byRef[c.ref] = c; });
-    var groups = {};
-    var group = function (ref) {
-      if (!groups[ref]) {
-        var c = byRef[ref];
-        groups[ref] = { ref: ref, name: ref ? (c ? c.name : 'Former client') : 'General', suburb: c ? c.suburb || '' : '', chats: [], latest: 0 };
-      }
-      return groups[ref];
-    };
-    (conversations || []).forEach(function (cv) {
-      var g = group(cv.client_ref || '');
-      g.chats.push(cv);
-      g.latest = Math.max(g.latest, new Date(cv.updated_at).getTime() || 0);
-    });
-    var q = String(opts.query || '').trim();
-    if (q) {
-      var keep = {};
-      filterClients(clients, q).forEach(function (c) { group(c.ref); keep[c.ref] = true; });
-      Object.keys(groups).forEach(function (ref) { if (!keep[ref] && filterClients([{ name: groups[ref].name, suburb: groups[ref].suburb }], q).length === 0) delete groups[ref]; });
-    } else {
-      group('');
-      if (opts.current) group(opts.current);
-    }
-    return Object.keys(groups).map(function (k) { return groups[k]; }).sort(function (a, b) {
-      // A client just picked, with no chats yet, sits on top; otherwise nothing jumps when a chat is opened.
-      var aNew = !q && opts.current && a.ref === opts.current && !a.chats.length;
-      var bNew = !q && opts.current && b.ref === opts.current && !b.chats.length;
-      if (aNew !== bNew) return aNew ? -1 : 1;
-      return (b.latest - a.latest) || a.name.localeCompare(b.name);
-    });
-  }
-
-  if (typeof module !== 'undefined' && module.exports) module.exports = { splitTokens, restoreTokens, clientSeed, filterClients, groupThreads };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { splitTokens, restoreTokens, clientSeed };
   if (!global.document) return;
 
   // ── State ─────────────────────────────────────────────────────────────────
@@ -115,6 +60,7 @@
     enabled: false,
     user: null,
     conversationId: null,
+    view: 0,             // goes up each time another chat takes the screen
     title: 'New chat',
     messages: [],        // [{ role:'user'|'assistant', text (tokenised), error?, live? }]
     names: {},           // token → display name (this browser only)
@@ -169,16 +115,21 @@
   };
 
   // ── Per-conversation map, this browser only ───────────────────────────────
-  function saveMap() {
-    if (!S.conversationId) return;
-    try { localStorage.setItem('oa.map.' + S.conversationId, JSON.stringify({ names: S.names, known: S.known, ignoredWords: S.ignoredWords, at: Date.now() })); } catch (e) { /* private mode */ }
+  function writeMap(id, m) {
+    if (!id) return;
+    try { localStorage.setItem('oa.map.' + id, JSON.stringify({ names: m.names, known: m.known, ignoredWords: m.ignoredWords, at: Date.now() })); } catch (e) { /* private mode */ }
   }
-  function loadMap(id) {
-    try {
-      var raw = localStorage.getItem('oa.map.' + id) || sessionStorage.getItem('oa.map.' + id);
-      if (raw) { var m = JSON.parse(raw); S.names = m.names || {}; S.known = m.known || []; S.ignoredWords = m.ignoredWords || []; return; }
-    } catch (e) { /* ignore */ }
-    S.names = {}; S.known = []; S.ignoredWords = [];
+  function saveMap() { writeMap(S.conversationId, S); }
+  /** Any chat's map: the open chat's own, or the one this browser kept. */
+  function mapOf(id) {
+    var m = {};
+    if (id === S.conversationId) m = S;
+    else { try { m = JSON.parse(localStorage.getItem('oa.map.' + id) || sessionStorage.getItem('oa.map.' + id)) || {}; } catch (e) { m = {}; } }
+    return { names: m.names || {}, known: m.known || [], ignoredWords: m.ignoredWords || [] };
+  }
+  function setMap(id, m) {
+    writeMap(id, m);
+    if (id === S.conversationId) { S.names = m.names; S.known = m.known; S.ignoredWords = m.ignoredWords; }
   }
   /** Names are kept no longer than the chat itself. */
   function pruneMaps() {
@@ -382,6 +333,7 @@
   function scheduleRender() { if (renderQueued) return; renderQueued = true; requestAnimationFrame(function () { renderQueued = false; renderStack(); }); }
 
   var OFFLINE = global.OpalAssistOffline;
+  var SIDEBAR = global.OpalAssistSidebar;
   function setStatus(text, cls) { var p = $('oa-status'); if (OFFLINE.isLocked()) { text = 'Offline selected'; cls = 'warn'; } p.textContent = text; p.className = 'oa-pill' + (cls ? ' ' + cls : ''); }
   /** The side-panel mark breathes faster while a reply is being written. */
   function setThinking(on) {
@@ -498,6 +450,19 @@
     renderStack();
     setBusy(true); setStatus('Thinking…'); setThinking(true);
     var ctrl = new AbortController(); S.abort = ctrl;
+    // The reply belongs to the chat it was asked in, whatever is on screen when it arrives.
+    var view = S.view; var map = { names: S.names, known: S.known, ignoredWords: S.ignoredWords };
+    var turn = {
+      id: S.conversationId,
+      here: function () { return S.view === view; },
+      arrived: function (id) {
+        if (!id) return;
+        turn.id = id;
+        if (!turn.here()) return;
+        S.conversationId = id;
+        if (S.title === 'New chat') { S.title = cleanTitle(shown(S.messages[0].text).slice(0, 60)); $('oa-title').textContent = S.title; }
+      },
+    };
     var body = { message: r.text, conversationId: S.conversationId, surface: S.surface, hiddenCount: r.hidden.length, known: S.known };
     if (S.client) body.clientRef = S.client.ref;
     if (r.selectionText) body.selection = r.selectionText;
@@ -518,28 +483,36 @@
         if (j.document) { live.doc = j.document; live.kind = j.kind; }
         if (j.document && j.document.report && live.reportMeta && j.conversationId) S.reportMeta[j.conversationId] = live.reportMeta;
         if (j.messageId) live.id = j.messageId;
-        if (j.conversationId) { S.conversationId = j.conversationId; if (S.title === 'New chat') { S.title = shown(S.messages[0].text).slice(0, 60); $('oa-title').textContent = S.title; } }
+        turn.arrived(j.conversationId);
       });
-      return readSse(res, live);
+      return readSse(res, live, turn);
     }).catch(function (err) {
       live.live = false;
       if (!live.text) { live.text = err && err.name === 'AbortError' ? 'Stopped.' : 'Opal Assist is unavailable right now.'; live.error = true; }
       if (!err || err.name !== 'AbortError') OFFLINE.offer();
     }).then(function () {
-      live.live = false; S.abort = null; setBusy(false); setStatus('Ready'); setThinking(false);
+      live.live = false;
+      if (!turn.here()) {
+        writeMap(turn.id, map); loadThreads();
+        // They came back to this chat before its reply was stored: show it now.
+        if (turn.id && turn.id === S.conversationId && !S.busy && !S.review) openThread(turn.id);
+        return;
+      }
+      S.abort = null; setBusy(false); setStatus('Ready'); setThinking(false);
       saveMap(); renderStack(); loadThreads(); $('oa-input').focus();
     });
   }
 
-  function readSse(res, live) {
+  function readSse(res, live, turn) {
+    var redraw = function () { if (turn.here()) scheduleRender(); };
     var reader = res.body.getReader(); var dec = new TextDecoder(); var buf = '';
     function handle(ev, data) {
-      if (ev === 'delta') { live.text += (data.t || ''); scheduleRender(); }
-      else if (ev === 'done') { if (data.answer) live.text = data.answer; if (data.conversationId) { S.conversationId = data.conversationId; if (S.title === 'New chat') S.title = shown(S.messages[0].text).slice(0, 60); $('oa-title').textContent = S.title; } }
-      else if (ev === 'shape') { live.format = data.kind || 'document'; scheduleRender(); }
+      if (ev === 'delta') { live.text += (data.t || ''); redraw(); }
+      else if (ev === 'done') { if (data.answer) live.text = data.answer; turn.arrived(data.conversationId); }
+      else if (ev === 'shape') { live.format = data.kind || 'document'; redraw(); }
       else if (ev === 'document') {
         live.doc = data.document; live.kind = data.kind; live.id = data.messageId; live.text = DOC().docToPlainTokens(data.document);
-        if (data.conversationId) { S.conversationId = data.conversationId; if (S.title === 'New chat') { S.title = shown(S.messages[0].text).slice(0, 60); $('oa-title').textContent = S.title; } }
+        turn.arrived(data.conversationId);
       }
       else if (ev === 'blocked' || ev === 'unavailable') { live.text = data.answer; live.error = true; live.doc = null; }
     }
@@ -560,14 +533,12 @@
   }
 
   // ── Threads ───────────────────────────────────────────────────────────────
-  /** Thread titles are stored tokenised: show them with this client's name, other tokens as roles. */
+  /** One line, without the half token a cut-off first message can end in. */
+  function cleanTitle(t) { return String(t || '').replace(/\s+/g, ' ').replace(/\[[A-Z0-9_]*$/, '').trim() || 'Chat'; }
   /** A chat's title with names put back: this browser's map for that chat, plus its client. */
-  function threadTitle(c, clientName) {
-    var names = {};
-    if (c.id === S.conversationId) names = S.names;
-    else { try { var raw = localStorage.getItem('oa.map.' + c.id); if (raw) names = JSON.parse(raw).names || {}; } catch (e) { /* ignore */ } }
-    names = Object.assign({}, names, clientName ? { CLIENT_1: clientName } : {});
-    return DOC().restoreText(c.title || 'Chat', names, S.nameStyle);
+  function threadTitle(c, clientName, style) {
+    var names = Object.assign({}, mapOf(c.id).names, clientName ? { CLIENT_1: clientName } : {});
+    return DOC().restoreText(cleanTitle(c.title), names, style || S.nameStyle);
   }
   function loadThreads() {
     return api('/api/assist/conversations').then(function (r) { return r.ok ? r.json() : { conversations: [] }; }).then(function (d) {
@@ -575,78 +546,47 @@
       renderSidebar();
     }).catch(function () {});
   }
+  var renderSidebar = function () { if (SIDEBAR) SIDEBAR.render(); };
 
-  // ── Sidebar: chats grouped under each client ──────────────────────────────
-  var GROUP_PREVIEW = 5;
-  function loadCollapsed() { try { return JSON.parse(localStorage.getItem('oa.collapsed') || '{}') || {}; } catch (e) { return {}; } }
-  function threadRow(c, clientName) {
-    var when = new Date(c.updated_at).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' });
-    return '<button class="oa-thread' + (c.id === S.conversationId ? ' active' : '') + '" type="button" data-open="' + esc(c.id) + '" title="' + esc(when + (c.surface && c.surface !== 'web' ? ' · ' + c.surface : '')) + '">'
-      + '<span class="oa-dot" aria-hidden="true"></span><span class="oa-thread-title">' + esc(threadTitle(c, clientName)) + '</span></button>';
+  /**
+   * Leave the chat on screen for another. Anything half done stays behind: a
+   * name check still running, a report about to be asked for, and files taken
+   * from one client's records must not land in the next client's chat.
+   */
+  function leaveChat(client) {
+    S.view += 1; S.checkSeq = (S.checkSeq || 0) + 1; clearTimeout(S.recheckTimer);
+    if (S.busy) { S.abort = null; setBusy(false); setStatus('Ready'); setThinking(false); } // its reply still arrives, in its own chat
+    if (S.client && (!client || client.ref !== S.client.ref) && COMPOSER()) COMPOSER().clearAttachments();
+    S.pendingConfirmed = []; S.pendingReport = null; renderPendingReport();
+    S.review = null; renderReview(); editors = {};
   }
-  function renderSidebar() {
-    var el = $('oa-threads');
-    if (!el) return;
-    var threads = S.threads || [];
-    if (S.surface !== 'web') {
-      el.innerHTML = threads.map(function (c) { return threadRow(c, ''); }).join('') || '<p class="oa-side-empty">No chats yet.</p>';
-      return;
-    }
-    var q = $('oa-client-search').value;
-    var current = S.client ? S.client.ref : '';
-    var groups = groupThreads(threads, S.clients, { query: q, current: current });
-    var collapsed = loadCollapsed();
-    S.showAll = S.showAll || {};
-    el.innerHTML = (S.clientsError ? '<p class="oa-side-empty">' + esc(S.clientsError) + '</p>' : '')
-      + groups.map(function (g) {
-        var isOpen = !!q || !collapsed[g.ref || 'general'];
-        var clientName = g.ref ? g.name : '';
-        var shown = isOpen ? (S.showAll[g.ref] ? g.chats : g.chats.slice(0, GROUP_PREVIEW)) : [];
-        var more = isOpen && !S.showAll[g.ref] && g.chats.length > GROUP_PREVIEW ? g.chats.length - GROUP_PREVIEW : 0;
-        var label = g.ref ? g.name : 'General — no client';
-        return '<section class="oa-group' + (g.ref === current ? ' current' : '') + (g.ref ? '' : ' general') + '">'
-          + '<div class="oa-group-head">'
-          + '<button class="oa-group-toggle" type="button" data-toggle="' + esc(g.ref || 'general') + '" aria-expanded="' + isOpen + '">'
-          + '<span class="oa-group-name">' + esc(label) + '</span>' + (g.suburb ? '<small>' + esc(g.suburb) + '</small>' : '')
-          + '<span class="oa-caret" aria-hidden="true"></span></button>'
-          + '<button class="oa-group-new" type="button" data-client="' + esc(g.ref) + '" title="New chat' + (g.ref ? ' about ' + esc(g.name) : '') + '" aria-label="New chat' + (g.ref ? ' about ' + esc(g.name) : ' with no client') + '">+</button>'
-          + '</div>'
-          + (isOpen ? '<div class="oa-group-chats">'
-            + shown.map(function (c) { return threadRow(c, clientName); }).join('')
-            + (more ? '<button class="oa-group-more" type="button" data-more="' + esc(g.ref) + '">Show ' + more + ' more</button>' : '')
-            + (!g.chats.length ? '<p class="oa-side-empty">No chats yet — press + to start one.</p>' : '')
-            + '</div>' : '')
-          + '</section>';
-      }).join('')
-      + (q && !groups.length ? '<p class="oa-side-empty">No client matches “' + esc(q) + '”.</p>' : '');
-  }
-  function toggleGroup(key) {
-    var collapsed = loadCollapsed();
-    if (collapsed[key]) delete collapsed[key]; else collapsed[key] = true;
-    try { localStorage.setItem('oa.collapsed', JSON.stringify(collapsed)); } catch (e) { /* ignore */ }
-    renderSidebar();
-  }
+  function clientFor(ref) { return ref ? (S.clients.filter(function (c) { return c.ref === ref; })[0] || { ref: ref, name: '' }) : null; }
   function openThread(id) {
-    api('/api/assist/conversations/' + id).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-      if (!d) return;
-      S.conversationId = id; loadMap(id);
-      var ref = d.conversation.client_ref || null;
-      S.client = ref ? (S.clients.filter(function (c) { return c.ref === ref; })[0] || { ref: ref, name: '' }) : null;
-      // Parts written offline used codes this browser has never seen.
-      S.names = Object.assign({}, d.offlineNames, S.names);
+    var want = S.opening = (S.opening || 0) + 1;
+    return api('/api/assist/conversations/' + id).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (want !== S.opening) return; // another chat was picked meanwhile
+      if (!d) { setStatus('That chat is no longer there', 'warn'); loadThreads(); return; }
+      var client = clientFor(d.conversation.client_ref);
+      leaveChat(client);
+      var map = mapOf(id);
+      S.conversationId = id; S.client = client;
+      // Parts written offline, and renamed titles, can use codes this browser has never seen.
+      S.names = Object.assign({}, d.offlineNames, map.names); S.known = map.known; S.ignoredWords = map.ignoredWords;
       (d.offlineKnown || []).forEach(function (k) { if (!S.known.some(function (x) { return x.token === k.token; })) S.known.push(k); });
-      pinClientName(); saveMap(); renderClientChip(); renderSidebar();
-      S.title = d.conversation.title || 'Chat'; $('oa-title').textContent = S.title;
-      editors = {};
+      pinClientName(); saveMap(); renderClientChip();
+      S.title = threadTitle(d.conversation, client ? client.name : ''); $('oa-title').textContent = S.title;
       S.messages = d.messages.map(function (m) { return { role: m.role, text: m.content, id: m.id, kind: m.kind, doc: m.document || null, offline: !!m.written_offline_at }; });
-      S.review = null; renderReview(); renderStack(); loadThreads();
-    });
+      renderStack(); renderSidebar(); loadThreads();
+    }).catch(function () { if (want === S.opening) setStatus('Could not open that chat', 'warn'); });
   }
-  function newChat() {
-    var seed = clientSeed(S.client);
-    editors = {};
-    S.conversationId = null; S.messages = []; S.names = seed.names; S.known = seed.known; S.ignoredWords = []; S.review = null; S.title = 'New chat';
-    $('oa-title').textContent = S.title; renderClientChip(); renderReview(); renderStack(); loadThreads(); $('oa-input').focus();
+  function newChat(client) {
+    S.opening = (S.opening || 0) + 1;
+    if (client === undefined || (client && !client.ref)) client = S.client;
+    leaveChat(client);
+    S.client = client;
+    var seed = clientSeed(client);
+    S.conversationId = null; S.messages = []; S.names = seed.names; S.known = seed.known; S.ignoredWords = []; S.title = 'New chat';
+    $('oa-title').textContent = S.title; renderClientChip(); renderStack(); renderSidebar(); loadThreads(); $('oa-input').focus();
   }
 
   // ── Clients (web page only) ───────────────────────────────────────────────
@@ -663,21 +603,54 @@
     if (!S.client || !global.OpalAssistClientFile) return;
     global.OpalAssistClientFile.open({ client: S.client, api: api, composer: COMPOSER() });
   }
+  /** A new chat about one client, or about nobody (no ref). */
   function selectClient(ref) {
     var c = ref ? S.clients.filter(function (x) { return x.ref === ref; })[0] : null;
-    if (ref && !c) return;
-    S.client = c || null;
+    if (ref && !c) return false;
     try { localStorage.setItem('oa.client', c ? c.ref : ''); } catch (e) { /* ignore */ }
-    $('oa-client-search').value = '';
-    newChat();
-    if (global.innerWidth < 760) $('oa-side').classList.remove('open');
+    newChat(c || null);
+    return true;
+  }
+  /** The side panel's New chat, and a folder's +. */
+  function startChat(ref, what) {
+    if (!selectClient(ref)) return;
+    var ta = $('oa-input');
+    if (what === 'attach') $('oa-file').click();
+    else if (what === 'file') openClientFile();
+    else if (what === 'report') openReport();
+    else if (what === 'note' && !ta.value.trim()) { ta.value = 'Write this up as a case note:\n\n'; COMPOSER().autosize(); updateContext(); ta.focus(); }
+  }
+  /** The names behind a chat changed: a rename met a new person, or the chat changed folder. */
+  function renamed(c, j) {
+    var m = mapOf(c.id);
+    setMap(c.id, { names: Object.assign({}, m.names, j.names), known: (j.known || []).concat(m.known.filter(function (k) { return !(j.known || []).some(function (x) { return x.token === k.token; }); })), ignoredWords: m.ignoredWords });
+    if (c.id === S.conversationId) { S.title = threadTitle({ id: c.id, title: j.title }, S.client ? S.client.name : ''); $('oa-title').textContent = S.title; }
+    loadThreads();
+  }
+  function moved(c, ref) {
+    var m = mapOf(c.id); var names = Object.assign({}, m.names); var known = m.known;
+    // The old client was [CLIENT_1] only because of the folder; the server checked nothing in the chat says so.
+    if (c.client_ref) { delete names.CLIENT_1; known = known.filter(function (k) { return k.token !== 'CLIENT_1'; }); }
+    setMap(c.id, { names: names, known: known, ignoredWords: m.ignoredWords });
+    if (c.id === S.conversationId) {
+      // Whatever was being prepared was checked against the old folder.
+      S.checkSeq = (S.checkSeq || 0) + 1; S.review = null; renderReview(); S.pendingReport = null; renderPendingReport();
+      if (c.client_ref) COMPOSER().clearAttachments();
+      S.client = clientFor(ref); pinClientName(); saveMap(); renderClientChip(); renderStack();
+    }
+    loadThreads();
+  }
+  function deleted(c) {
+    try { localStorage.removeItem('oa.map.' + c.id); sessionStorage.removeItem('oa.map.' + c.id); } catch (e) { /* ignore */ }
+    S.threads = (S.threads || []).filter(function (x) { return x.id !== c.id; });
+    if (c.id === S.conversationId) newChat(); else { renderSidebar(); loadThreads(); }
   }
   function loadClients(initialRef) {
     return api('/api/assist/clients').then(function (r) {
       return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Could not load your clients.'); return j; });
     }).then(function (d) {
-      S.clients = d.clients || []; S.clientsError = '';
-      if (initialRef) { var c = S.clients.filter(function (x) { return x.ref === initialRef; })[0]; if (c && !S.conversationId) { S.client = c; newChat(); } }
+      S.clients = d.clients || []; S.clientsError = ''; S.clientsLoaded = true;
+      if (initialRef) { var c = S.clients.filter(function (x) { return x.ref === initialRef; })[0]; if (c && !S.conversationId && !S.messages.length) newChat(c); }
       if (S.client && !S.client.name) { var m = S.clients.filter(function (x) { return x.ref === S.client.ref; })[0]; if (m) { S.client = m; pinClientName(); renderClientChip(); renderStack(); loadThreads(); } }
       renderSidebar();
     }).catch(function (err) { S.clients = []; S.clientsError = (err && err.message) || 'Could not load your clients.'; renderSidebar(); });
@@ -750,8 +723,6 @@
     var t = e.target.closest('button, a'); if (!t) return;
     if (t.id === 'oa-send') return onSend();
     if (t.id === 'oa-stop') { if (S.abort) S.abort.abort(); return; }
-    if (t.id === 'oa-new') return newChat();
-    if (t.id === 'oa-menu') { $('oa-side').classList.toggle('open'); return; }
     if (t.id === 'oa-review-send') return confirmSend();
     if (t.id === 'oa-review-edit') { clearTimeout(S.recheckTimer); S.review = null; renderReview(); $('oa-input').focus(); return; }
     if (t.id === 'oa-addname-btn') { var v = $('oa-addname').value.trim(); if (v) decide(v, true); return; }
@@ -759,10 +730,6 @@
     if (t.id === 'oa-use-selection') { if (office()) office().readSelection().then(function (txt) { setSelection(txt); if (!txt) setStatus('Nothing selected', 'warn'); }); return; }
     if (t.dataset.hide) return decide(t.dataset.hide, true);
     if (t.dataset.ignore) return decide(t.dataset.ignore, false);
-    if (t.dataset.open) return openThread(t.dataset.open);
-    if (t.dataset.toggle) return toggleGroup(t.dataset.toggle);
-    if (t.dataset.more !== undefined) { S.showAll = S.showAll || {}; S.showAll[t.dataset.more] = true; renderSidebar(); return; }
-    if (t.dataset.client !== undefined) return selectClient(t.dataset.client || null);
     if (t.id === 'oa-install') { if (installPrompt) { installPrompt.prompt(); installPrompt.userChoice.then(function () { installPrompt = null; t.hidden = true; }); } return; }
     if (t.dataset.chip) { $('oa-input').value = t.dataset.chip + ':\n\n'; $('oa-input').focus(); return; }
     if (t.dataset.copy !== undefined) { var m = S.messages[+t.dataset.copy]; navigator.clipboard.writeText(shown(m.text)).then(function () { t.textContent = 'Copied'; setTimeout(function () { t.textContent = 'Copy'; }, 1200); }); return; }
@@ -774,11 +741,10 @@
     }
   });
   $('oa-input').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSend(); } });
-  $('oa-client-search').addEventListener('input', renderSidebar);
   $('oa-client-file').addEventListener('click', openClientFile);
   $('oa-report').addEventListener('click', function () { openReport(); });
   // Plan reviews: plans ending soon, funding used, report started (assist-plan-radar.js).
-  function plansCount(n) { var b = $('oa-plans'); if (!b || n === null || n === undefined) return; b.textContent = global.OpalAssistPlanRadar.buttonLabel(n); b.classList.toggle('due', n > 0); }
+  function plansCount(n) { var b = $('oa-plans'); if (!b || n === null || n === undefined) return; b.querySelector('span').textContent = global.OpalAssistPlanRadar.buttonLabel(n); b.classList.toggle('due', n > 0); }
   $('oa-plans').addEventListener('click', function () {
     if (!global.OpalAssistPlanRadar) return;
     global.OpalAssistPlanRadar.open({
@@ -792,7 +758,7 @@
   });
   $('oa-report-cancel').addEventListener('click', function () { S.pendingReport = null; renderPendingReport(); });
   // Notes owing: finished sessions with no case note, written from here (assist-notes-owing.js).
-  function owingCount(n) { var b = $('oa-owing'); if (!b || n === null || n === undefined) return; b.textContent = global.OpalAssistNotesOwing.buttonLabel(n); b.classList.toggle('due', n > 0); }
+  function owingCount(n) { var b = $('oa-owing'); if (!b || n === null || n === undefined) return; b.querySelector('span').textContent = global.OpalAssistNotesOwing.buttonLabel(n); b.classList.toggle('due', n > 0); }
   $('oa-owing').addEventListener('click', function () {
     if (!global.OpalAssistNotesOwing) return;
     global.OpalAssistNotesOwing.open({ api: api, composer: COMPOSER(), onCount: owingCount });
@@ -802,7 +768,7 @@
     S.nameStyle = e.target.value === 'full' ? 'full' : 'first';
     try { localStorage.setItem('oa.nameStyle', S.nameStyle); } catch (x) { /* ignore */ }
     Object.keys(editors).forEach(function (k) { editors[k].rerender(); });
-    renderStack();
+    renderStack(); renderSidebar();
   });
 
   // Inside Office, Microsoft 365 sign-in is tried first. When Office cannot
@@ -849,14 +815,17 @@
   // ── Boot ──────────────────────────────────────────────────────────────────
   function boot() {
     if (S.surface !== 'web') { document.body.classList.add('oa-pane'); $('oa-hint').textContent = 'Names and contact details are hidden before sending.'; $('oa-input').placeholder = 'Ask Opal Assist…'; }
-    if (global.innerWidth < 760) $('oa-menu').style.display = '';
     pruneMaps(); wirePortalButton();
     OFFLINE.attach({ isBusy: function () { return S.busy; }, onChange: onModeChange, isIdle: isIdle, draft: unsentText });
     COMPOSER().init({ attachments: S.surface === 'web', onChange: updateContext });
     // The client comes from the link (?client=splose:patient:<id>), else the last one picked in this browser.
     var startRef = params.get('client');
     if (startRef === null) { try { startRef = localStorage.getItem('oa.client') || ''; } catch (e) { startRef = ''; } }
-    if (S.surface !== 'web') { $('oa-client').style.display = 'none'; startRef = ''; }
+    if (S.surface !== 'web') { startRef = ''; }
+    SIDEBAR.init({
+      state: S, api: api, status: setStatus, mapOf: mapOf, titleOf: threadTitle, reload: loadThreads,
+      start: startChat, open: openThread, renamed: renamed, moved: moved, deleted: deleted,
+    });
     renderStack(); updateSelectionBar(); renderSidebar();
     api('/api/auth/me').then(function (r) { return r.ok ? r.json() : null; }).then(function (u) { S.user = u; }).catch(function () {});
     if (office()) { $('oa-use-selection').style.display = ''; }

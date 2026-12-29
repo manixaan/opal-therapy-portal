@@ -18,33 +18,40 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assist.css?v=20">
+  <link rel="stylesheet" href="/assist.css?v=21">
   <link rel="stylesheet" href="/theme.css?v=6">
 </head>
 <body>
   <div class="oa-app">
-    <aside class="oa-side" id="oa-side">
+    <!-- Pinned chats, a folder per client, general chats: assist-sidebar.js -->
+    <aside class="oa-side" id="oa-side" aria-label="Chats">
       <div class="oa-brand">
         <img src="/icons/opal-assist-live.svg?v=1" alt="" id="oa-brand-mark">
-        <div><strong>Opal Assist</strong><span>Opal Therapy's own AI</span></div>
+        <strong>Opal Assist</strong>
+        <button class="oa-icon-btn" id="oa-side-toggle" type="button" aria-label="Hide the side panel" title="Hide the side panel"><svg class="oa-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button>
       </div>
-      <div class="oa-side-actions">
-        <button class="oa-btn primary" id="oa-new" type="button">+ New chat</button>
-        <a class="oa-btn ghost" href="/" id="oa-portal" title="Back to the portal">Portal</a>
-      </div>
-      <button class="oa-btn ghost oa-owing" id="oa-owing" type="button" title="Finished sessions with no case note yet — write them here" hidden>Notes owing</button>
-      <button class="oa-btn ghost oa-owing" id="oa-plans" type="button" title="NDIS plans ending in the next 8 weeks: funding used and the progress report" hidden>Plan reviews</button>
-      <div class="oa-client" id="oa-client">
-        <label class="sr-only" for="oa-client-search">Find a client</label>
-        <input class="oa-client-search" id="oa-client-search" type="search" placeholder="Find a client to start a chat…" autocomplete="off">
+      <div class="oa-nav">
+        <button class="oa-nav-item new" id="oa-new" type="button"><svg class="oa-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New chat</span></button>
+        <div class="oa-nav-item oa-search"><svg class="oa-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><label class="sr-only" for="oa-client-search">Search chats and clients</label><input id="oa-client-search" type="search" placeholder="Search chats and clients" autocomplete="off"></div>
+        <button class="oa-nav-item oa-owing" id="oa-owing" type="button" title="Finished sessions with no case note yet — write them here" hidden><svg class="oa-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM8.5 9h7M8.5 13h7M8.5 17h4"/></svg><span>Notes owing</span></button>
+        <button class="oa-nav-item oa-owing" id="oa-plans" type="button" title="NDIS plans ending in the next 8 weeks: funding used and the progress report" hidden><svg class="oa-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v14H4zM4 10.5h16M8.5 3.5V8M15.5 3.5V8"/></svg><span>Plan reviews</span></button>
       </div>
       <nav class="oa-threads" id="oa-threads" aria-label="Chats by client"></nav>
-      <div class="oa-side-foot" id="oa-foot">Names and contact details are hidden before anything leaves. Chats are kept for 30 days.<label class="oa-namestyle">Show names as <select id="oa-namestyle"><option value="first">First name</option><option value="full">Full name</option></select></label><a class="oa-install" id="oa-saved-chats" href="/opa-offline-link.html" hidden>Save chats for offline use</a><button class="oa-install" id="oa-install" type="button" hidden>Install Opal Assist as an app</button></div>
+      <div class="oa-side-foot" id="oa-foot">
+        <p>Names and contact details are hidden before anything leaves. Chats are kept for 30 days.</p>
+        <label class="oa-namestyle">Show names as <select id="oa-namestyle"><option value="first">First name</option><option value="full">Full name</option></select></label>
+        <div class="oa-foot-links">
+          <a href="/" id="oa-portal" title="Back to the portal">Portal</a>
+          <a class="oa-install" id="oa-saved-chats" href="/opa-offline-link.html" hidden>Save chats for offline use</a>
+          <button class="oa-install" id="oa-install" type="button" hidden>Install Opal Assist as an app</button>
+        </div>
+      </div>
     </aside>
+    <div class="oa-scrim" id="oa-scrim"></div>
 
     <main class="oa-main">
       <header class="oa-head">
-        <button class="oa-btn ghost sm" id="oa-menu" type="button" aria-label="Chats" style="display:none;">☰</button>
+        <button class="oa-icon-btn" id="oa-menu" type="button" aria-label="Show the side panel" title="Show the side panel" aria-controls="oa-side"><svg class="oa-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button>
         <div class="oa-title" id="oa-title">New chat</div>
         <span class="oa-client-chip" id="oa-client-chip" hidden></span>
         <button class="oa-btn ghost sm oa-cf-open" id="oa-client-file" type="button" title="Look up this client's case, sessions and your notes, and tick what to attach" hidden>Client file</button>
@@ -118,7 +125,8 @@
   <script src="/assist-report.js?v=2"></script>
   <script src="/assist-plan-radar.js?v=1"></script>
   <script src="/assist-outlook.js?v=1"></script>
+  <script src="/assist-sidebar.js?v=1"></script>
   <script src="/assist-composer.js?v=7"></script>
-  <script src="/assist.js?v=25"></script>
+  <script src="/assist.js?v=26"></script>
 </body>
 </html>
