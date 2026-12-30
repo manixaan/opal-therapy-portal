@@ -34,12 +34,13 @@ describe('a grant only counts while the person is an administrator', () => {
 });
 
 describe('regions', () => {
-  test('are exactly the ten program regions', () => {
+  test('are exactly the fifteen program regions', () => {
     expect(m.REGIONS.map((r) => r.label)).toEqual(['North of river', 'South of river', 'Central Perth', 'Kununurra',
-      'Halls Creek', 'Derby', 'Broome', 'Fitzroy Crossing', 'Wheatbelt', 'Peel']);
+      'Halls Creek', 'Derby', 'Broome', 'Fitzroy Crossing', 'Wheatbelt', 'Peel', 'Albany', 'South West', 'Goldfields', 'Mid West', 'Pilbara']);
   });
-  test('only the five named towns are placed automatically; a suburb never is', () => {
+  test('only the six named towns are placed automatically; a suburb never is', () => {
     expect(m.townRegion('BROOME')).toBe('broome');
+    expect(m.townRegion('Albany')).toBe('albany');
     expect(m.townRegion('Fitzroy  Crossing')).toBe('fitzroy_crossing');
     for (const s of ['Joondalup', 'Fremantle', 'Perth', 'Mandurah', 'Northam', 'Cable Beach', '']) expect(m.townRegion(s)).toBeNull();
   });

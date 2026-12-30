@@ -5,7 +5,7 @@
   --rm-green: #33524d; --rm-ink: #12302b; --rm-paper: #fffdf8; --rm-sea: #f1f8f2; --rm-sea-2: #fdf9f1;
   --rm-land: #f7f4ea; --rm-active: #b0dbd6; --rm-mint: #bfe7d8; --rm-peach: #f6d6bc; --rm-lilac: #d9d3ea; --rm-gold: #fbe7b8; --rm-glow: #e8a566;
   --rm-line: rgba(255, 255, 255, .95); --rm-on: #6fb3a9; --rm-office: #f3c1a8; --rm-office-on: #e08e67; --rm-pin: #c4572f;
-  position: relative; height: 100%; min-height: 420px; overflow: hidden; border-radius: var(--radius-lg);
+  position: relative; height: 100%; min-height: 260px; overflow: hidden; border-radius: var(--radius-lg);
   background: radial-gradient(120% 90% at 0 20%, var(--rm-sea), var(--rm-sea-2)); color: var(--rm-ink); }
 :root[data-theme="dark"] .rm {
   --rm-green: #a9d6cc; --rm-ink: #e6f1ec; --rm-paper: #26302d; --rm-sea: #1c2624; --rm-sea-2: #22211e;
@@ -32,17 +32,27 @@
 .rm-wheatbelt { fill: color-mix(in oklab, var(--rm-mint) 22%, var(--rm-land)); }
 .rm-s.has { fill: var(--rm-active); }
 .rm-s.maybe { fill: color-mix(in oklab, var(--rm-active) 45%, var(--rm-land)); }
-.rm-s.is-on { fill: var(--rm-on); }
+/* Chosen is the outline. The colour still says what is recorded, so a chosen
+   suburb with nobody in it is plain, never the colour of "confirmed". */
+.rm .rm-s.is-on { fill: var(--rm-paper); }
+.rm .rm-s.has.is-on { fill: var(--rm-on); }
+.rm .rm-s.maybe.is-on { fill: color-mix(in oklab, var(--rm-on) 45%, var(--rm-land)); }
 .is-office .rm-s.has { fill: var(--rm-office); }
 .is-office .rm-s.maybe { fill: color-mix(in oklab, var(--rm-office) 45%, var(--rm-land)); }
-.is-office .rm-s.is-on { fill: var(--rm-office-on); }
+.rm.is-office .rm-s.has.is-on { fill: var(--rm-office-on); }
+.rm.is-office .rm-s.maybe.is-on { fill: color-mix(in oklab, var(--rm-office-on) 45%, var(--rm-land)); }
 .rm-border { fill: none; stroke: var(--rm-green); stroke-width: 1px; stroke-dasharray: 4 5; stroke-linejoin: round; opacity: .5; pointer-events: none; }
 /* One company lit up: everything else steps back. */
 .rm-sure, .rm-check { pointer-events: none; stroke-linejoin: round; }
 .rm-sure { fill: var(--rm-glow); fill-opacity: 1; stroke: var(--rm-green); stroke-width: 2px; }
 .rm-check { fill: var(--rm-glow); fill-opacity: .25; stroke: var(--rm-green); stroke-width: 1.6px; stroke-dasharray: 5 4; }
 .has-company .rm-s { fill-opacity: .45; }
-.has-company .rm-s.has, .has-company .rm-s.maybe { fill: var(--rm-land); }
+.rm.has-company .rm-s.has, .rm.has-company .rm-s.maybe, .rm.has-company .rm-s.is-on { fill: var(--rm-land); }
+/* A broad area: soft, round and dashed, so it never reads as real suburb edges. */
+.rm-zones { pointer-events: none; }
+.rm-zone { fill: var(--rm-glow); fill-opacity: .2; stroke: var(--rm-green); stroke-width: 1.8px; stroke-dasharray: 2 7; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.rm-zone-name text { text-anchor: middle; font-weight: 700; paint-order: stroke; stroke: var(--rm-paper); stroke-opacity: .85; stroke-width: 3.5px; stroke-linejoin: round; }
+.rm-zone-name .is-soft { font-weight: 500; }
 .rm-spark { fill: var(--rm-glow); stroke: var(--rm-green); stroke-width: 2; }
 .rm-spark.maybe { fill: var(--rm-paper); stroke-dasharray: 2.5 2; }
 .rm-glow, .rm-ring, .rm-hover { fill: none; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
@@ -66,7 +76,6 @@
 .is-office .rm-badge:not(.maybe) { fill: var(--rm-pin); }
 .rm-top .rm-n { font-size: 11px; font-weight: 700; text-anchor: middle; fill: var(--rm-paper); }
 .rm-top .rm-n.maybe { fill: var(--rm-ink); }
-.rm-pin { fill: var(--rm-pin); stroke: var(--rm-paper); stroke-width: 1.4; }
 .rm-top .rm-sea { font-size: 12px; font-style: italic; letter-spacing: .32em; text-anchor: middle; fill: var(--rm-green); opacity: .75; }
 .rm-wave { fill: none; stroke: var(--rm-green); stroke-width: 1.4; stroke-linecap: round; opacity: .26; }
 
@@ -85,9 +94,4 @@
 .rm-note { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px); padding: 7px 14px; border-radius: 999px; background: var(--ink); color: var(--panel); font-size: 13px; pointer-events: none; }
 .rm.is-broken .rm-svg, .rm.is-broken .rm-tools, .rm.is-broken .rm-jump { display: none; }
 .rm.is-broken .rm-note { bottom: auto; top: 50%; border-radius: var(--radius-md); }
-/* Arriving at an office: two rings spread from it once. */
-.rm-rings { pointer-events: none; }
-.rm-rings circle { fill: none; stroke: var(--rm-pin); stroke-width: 3; opacity: 0; transform-box: fill-box; transform-origin: center; animation: rm-ripple 1.1s cubic-bezier(.2, .7, .3, 1); }
-.rm-rings .is-second { animation-delay: .3s; }
-@keyframes rm-ripple { from { transform: scale(.15); opacity: .9; } to { transform: scale(1); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .rm-rings circle { animation: none; } .rm-s { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .rm-s { transition: none; } }

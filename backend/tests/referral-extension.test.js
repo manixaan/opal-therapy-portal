@@ -39,6 +39,11 @@ describe('reading a company’s page', () => {
     for (const [, k] of src.matchAll(/^\s+\['(\w+)', \/|\], \['(\w+)', \//gm)) if (k) expect(Object.keys(model.ROLE_TYPES)).toContain(k);
     for (const k of page.areas) expect(model.REGION_KEYS).toContain(k);
   });
+  test('Albany the town is an area; Albany Highway in Perth is not', () => {
+    const areas = (t) => read(`<title>Sample</title><body><p>${t}</p></body>`, 'https://sample.example.test/').areas;
+    expect(areas('We work in Albany and the Pilbara.')).toEqual(['albany', 'pilbara']);
+    expect(areas('Visit 12 Albany Highway, or the south west corner.')).toEqual([]);
+  });
   test('a bare page still gives something to edit', () => {
     expect(read('<title></title><body></body>', 'https://plain.example.test/')).toMatchObject({ name: 'plain.example.test', role: 'other', emails: [], phones: [], areas: [], ot: '', notes: [] });
   });

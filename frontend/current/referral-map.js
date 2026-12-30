@@ -78,6 +78,24 @@
   }
 
   /** What one suburb or council holds, in words. */
+  /**
+   * The portal's broad areas, roughly: the middle, then half the width and
+   * height, in map units of about 10 m. Round on purpose. A broad area has no
+   * agreed edge, so it must never look like a list of suburbs.
+   */
+  var ZONES = {
+    north_of_river: [29900, 196700, 2000, 2500], south_of_river: [30300, 201500, 2100, 2200], central_perth: [30150, 199180, 380, 380],
+    peel: [32800, 207000, 4200, 4600], wheatbelt: [52000, 196000, 20000, 21000], south_west: [31500, 221000, 9500, 9500], goldfields: [107000, 160000, 46000, 46000],
+    mid_west: [55000, 135000, 45000, 40000], pilbara: [85000, 87000, 65000, 20000], albany: [50008, 235000, 3000, 3000],
+    kununurra: [158097, 22475, 3000, 3000], halls_creek: [146292, 49396, 3000, 3000], derby: [107006, 40922, 3000, 3000], broome: [92848, 46684, 3000, 3000], fitzroy_crossing: [125722, 48947, 3000, 3000] };
+  var PERTH = ['north_of_river', 'south_of_river', 'central_perth'];
+  /** [{ key, label }] → the circles to draw. All three parts of Perth are one. An area with no place here is left to the words, never guessed. */
+  function zonesOf(areas) {
+    var list = (areas || []).filter(function (a) { return ZONES[a.key]; }), has = function (k) { return list.some(function (a) { return a.key === k; }); };
+    var out = list.map(function (a) { return { key: a.key, label: a.label, at: ZONES[a.key] }; });
+    if (!PERTH.every(has)) return out;
+    return [{ key: 'perth_metro', label: 'Perth metro', at: [30000, 199000, 2600, 5000] }].concat(out.filter(function (z) { return PERTH.indexOf(z.key) < 0; }));
+  }
   function describe(name, cover, office) {
     var parts = [], c = cover || [0, 0], o = office || [0, 0];
     if (c[0]) parts.push(c[0] + (c[0] === 1 ? ' covers it' : ' cover it'));
@@ -86,7 +104,7 @@
     return { name: name, text: parts.join(' · ') || 'Nobody recorded here' };
   }
 
-  var api = { decode: decode, search: search, outline: outline, describe: describe, isOpen: isOpen };
+  var api = { decode: decode, search: search, outline: outline, describe: describe, isOpen: isOpen, zonesOf: zonesOf };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document === 'undefined') return;
 
@@ -106,7 +124,6 @@
   var NS = 'http://www.w3.org/2000/svg';
   // The towns named on the website's map.
   var TOWNS = { Perth: 2, Broome: 1, Kununurra: 1, Derby: 1, 'Halls Creek': 1, 'Fitzroy Crossing': 0, Wyndham: 0, 'Port Hedland': 0, Karratha: 0, Newman: 0, Exmouth: 0, Carnarvon: 0, Meekatharra: 0, Geraldton: 0, Northam: 0, Kalgoorlie: 0, Bunbury: 0, Albany: 0, Esperance: 0 };
-  var PIN = 'M0 8C-4 3-6 0-6-3A6 6 0 0 1 6-3C6 0 4 3 0 8Z';
 
   function node(tag, attrs, parent) {
     var el = document.createElementNS(NS, tag);
@@ -126,8 +143,8 @@
     var svg = node('svg', { id: 'rm-svg', class: 'rm-svg', tabindex: '0', role: 'group', 'aria-label': 'Map of Western Australia by suburb. It shows councils first, and their suburbs closer in. Arrow keys move it, plus and minus zoom. To choose a suburb with the keyboard, use the suburb search.' });
     el.insertBefore(svg, el.firstChild);
     var tip = el.querySelector('.rm-tip'), note = el.querySelector('.rm-note'), bar = el.querySelector('.rm-bar');
-    var world = node('g', {}, svg), rings = node('g', { class: 'rm-rings' }, svg), top = node('g', { class: 'rm-top' }, svg);
-    var data = null, paths = {}, ring, glow, hover, halo, sure, check, opened = {}, size = [0, 0], view = null, before = null, frame = 0, anim = 0;
+    var world = node('g', {}, svg), top = node('g', { class: 'rm-top' }, svg);
+    var data = null, paths = {}, ring, glow, hover, halo, sure, check, areas, circles = [], opened = {}, size = [0, 0], view = null, before = null, frame = 0, anim = 0;
     var state = { selected: [], counts: null, basis: 'coverage', company: null };
 
     function build(d) {
@@ -135,6 +152,7 @@
       halo = node('path', { class: 'rm-halo', d: '' }, world);
       var land = node('g', {}, world);
       d.list.forEach(function (s) { paths[s.code] = node('path', { d: ringPath(d, s.rings), 'data-c': s.code, class: 'rm-s rm-' + s.region }, land); });
+      areas = node('g', { class: 'rm-zones' }, world);
       sure = node('path', { class: 'rm-sure' }, world); check = node('path', { class: 'rm-check' }, world);
       node('path', { class: 'rm-council', d: d.lines.map(function (i) { return line(d.arcs[i], true); }).join('') }, world);
       node('path', { class: 'rm-border', d: d.borders.map(function (i) { return line(d.arcs[i], true); }).join('') }, world);
@@ -147,6 +165,7 @@
 
     function fitK() { return Math.min(size[0] / (data.box[2] - data.box[0]), size[1] / (data.box[3] - data.box[1])) * 0.94; }
     function fitTo(b, pad) {
+      if (!(b[2] >= b[0] && b[3] >= b[1])) return view; // a box round nothing: stay, never fly off the map
       var k = Math.min(size[0] / Math.max(1, b[2] - b[0]), size[1] / Math.max(1, b[3] - b[1])) * (pad || 0.9);
       return clamp({ k: k, x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2 });
     }
@@ -156,7 +175,8 @@
       var hold = function (at, lo, hi, half) { return hi - lo <= half * 2 ? (lo + hi) / 2 : Math.max(lo + half * 0.5, Math.min(hi - half * 0.5, at)); };
       return { k: k, x: hold(v.x, data.box[0], data.box[2], hw), y: hold(v.y, data.box[1], data.box[3], hh) };
     }
-    function show(v) { view = clamp(v); if (!frame) frame = requestAnimationFrame(function () { frame = 0; draw(); }); }
+    /** Any movement puts the label away: it belonged to what was under the pointer. */
+    function show(v) { tipFor(null); view = clamp(v); if (!frame) frame = requestAnimationFrame(function () { frame = 0; draw(); }); }
     function still() { return !!(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) || document.hidden; }
     function glide(to) {
       if (!view) return;
@@ -176,11 +196,11 @@
      * A longer trip: out, across and in again, so it is clear where the place is.
      * The path is van Wijk and Nuij's "smooth and efficient zooming and panning".
      */
-    function fly(to, then) {
+    function fly(to) {
       if (!view) return;
       cancelAnimationFrame(anim);
       to = clamp(to);
-      if (still()) { show(to); if (then) then(); return; }
+      if (still()) { show(to); return; }
       var r = 1.3, from = view, w0 = size[0] / from.k, w1 = size[0] / to.k, dx = to.x - from.x, dy = to.y - from.y, d2 = dx * dx + dy * dy, d = Math.sqrt(d2), path, S;
       if (d < w1 * 1e-3) { S = Math.log(w1 / w0) / r; path = function (s) { return [0, w0 * Math.exp(r * s)]; }; }
       else {
@@ -193,7 +213,7 @@
       (function step(now) {
         var t = Math.max(0, Math.min(1, (now - began) / ms)), e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2, at = path(S * e);
         show(t < 1 ? { k: size[0] / at[1], x: from.x + dx * at[0], y: from.y + dy * at[0] } : to);
-        if (t < 1) anim = requestAnimationFrame(step); else if (then) then();
+        if (t < 1) anim = requestAnimationFrame(step);
       })(began);
     }
     function toWorld(px, py) { return [view.x + (px - size[0] / 2) / view.k, view.y + (py - size[1] / 2) / view.k]; }
@@ -218,11 +238,14 @@
     function countsFor(kind) { return (state.counts && state.counts[kind]) || { suburbs: {}, councils: {}, regions: {} }; }
 
     function shapes(codes) { return codes.map(function (c) { return paths[c] ? paths[c].getAttribute('d') : ''; }).join(''); }
-    /** One company, everywhere it is recorded. Broad areas are said in words by the page: there is no line to draw. */
+    /** One company, everywhere it works. Suburbs are drawn as they are; a broad area is only a soft dashed circle. */
     function light() {
       var c = state.company;
       el.classList.toggle('has-company', !!c);
       sure.setAttribute('d', c ? shapes(c.sure) : ''); check.setAttribute('d', c ? shapes(c.check) : '');
+      circles = c ? zonesOf(c.areas) : [];
+      areas.replaceChildren();
+      circles.forEach(function (z) { z.el = node('ellipse', { class: 'rm-zone', cx: z.at[0], cy: z.at[1] }, areas); });
     }
 
     /** Colours. Only when the numbers or the choice change, never while moving. */
@@ -263,6 +286,16 @@
       };
       taken.push([size[0] - 48, 0, size[0], 88], [0, 0, 168, 42]); // the buttons
 
+      // A town's circle never shrinks to nothing, and its label says what it is.
+      circles.forEach(function (z) {
+        z.el.setAttribute('rx', Math.max(z.at[2], 15 / k)); z.el.setAttribute('ry', Math.max(z.at[3], 15 / k));
+        var p = at(z.at), w = Math.max(widthOf(z.label, 13), widthOf('broad area, not exact', 11)), half = w / 2 + 6, r = Math.max(z.at[3] * k, 15);
+        var spot = [0, -r - 20, r + 20].find(function (d) { return (d || r > 26) && free([p[0] - half, p[1] + d - 17, p[0] + half, p[1] + d + 17]); });
+        if (spot === undefined) return;
+        var g = node('g', { class: 'rm-zone-name', transform: 'translate(' + Math.max(half, Math.min(size[0] - half, p[0])) + ' ' + (p[1] + spot) + ')' }, out);
+        node('text', { y: -2, 'font-size': 13 }, g).textContent = z.label;
+        node('text', { y: 12, 'font-size': 11, class: 'is-soft' }, g).textContent = 'broad area, not exact';
+      });
       if (far) sea(out, at);
       if (far && !state.company) {
         // Regions with contacts get their label first, nudged up or down when it is tight.
@@ -280,19 +313,16 @@
         });
       }
 
-      var cover = countsFor('coverage').suburbs, office = countsFor('office').suburbs, here = state.basis === 'office' ? office : cover, chosen = {};
+      var here = countsFor(state.basis).suburbs, chosen = {};
       state.selected.forEach(function (c) { chosen[c] = 1; });
       var lit = {};
-      if (state.company) state.company.sure.concat(state.company.check, state.company.office).forEach(function (c) { lit[c] = 1; });
-      var based = {};
-      if (state.company) state.company.office.forEach(function (c) { based[c] = 1; });
-      // A company's small suburbs still show from far out, as a dot each. Its office is a pin.
-      if (state.company) [['sure', 'rm-spark'], ['check', 'rm-spark maybe'], ['office', 'rm-pin']].forEach(function (x) {
+      if (state.company) state.company.sure.concat(state.company.check).forEach(function (c) { lit[c] = 1; });
+      // A company's small suburbs still show from far out, as a dot each.
+      if (state.company) [['sure', 'rm-spark'], ['check', 'rm-spark maybe']].forEach(function (x) {
         state.company[x[0]].forEach(function (c) {
           var s = data.byCode[c], p = s && at(s.at);
           if (!s || p[0] < 0 || p[1] < 0 || p[0] > size[0] || p[1] > size[1]) return;
-          if (x[0] === 'office') { taken.push([p[0] - 9, p[1] - 27, p[0] + 9, p[1] - 5]); node('path', { class: 'rm-pin', d: PIN, transform: 'translate(' + p[0] + ' ' + (p[1] - 15) + ') scale(1.4)' }, out); }
-          else if (Math.min(s.box[2] - s.box[0], s.box[3] - s.box[1]) * k < 14) node('circle', { class: x[1], cx: p[0], cy: p[1], r: 6.5 }, out);
+          if (Math.min(s.box[2] - s.box[0], s.box[3] - s.box[1]) * k < 14) node('circle', { class: x[1], cx: p[0], cy: p[1], r: 6.5 }, out);
         });
       });
 
@@ -311,30 +341,27 @@
       });
 
       var seen = data.list.filter(function (s) { var a = at([s.box[0], s.box[1]]), b = at([s.box[2], s.box[3]]); s._w = Math.min(b[0] - a[0], (b[1] - a[1]) * 1.6); return b[0] > 0 && b[1] > 0 && a[0] < size[0] && a[1] < size[1]; });
-      var weight = function (s) { return (lit[s.code] ? 2e6 : 0) + (chosen[s.code] ? 1e6 : 0) + (here[s.code] ? 1e5 : 0) + (TOWNS[s.name] !== undefined ? 5e4 + TOWNS[s.name] * 1e4 : 0) + (office[s.code] ? 1e4 : 0) + Math.min(9000, s._w * 10); };
+      var weight = function (s) { return (lit[s.code] ? 2e6 : 0) + (chosen[s.code] ? 1e6 : 0) + (here[s.code] ? 1e5 : 0) + (TOWNS[s.name] !== undefined ? 5e4 + TOWNS[s.name] * 1e4 : 0) + Math.min(9000, s._w * 10); };
       seen.sort(function (a, b) { return weight(b) - weight(a); }).slice(0, far ? 90 : 420).forEach(function (s) {
         // While its council is closed a town is one dot: the council or region carries the number.
         var city = (far || !opened[s.councils[0]]) && !chosen[s.code];
-        var p = at(s.at), n = !city && here[s.code], pin = !city && state.basis === 'coverage' && office[s.code], town = TOWNS[s.name] !== undefined, chosenOne = chosen[s.code];
-        var big = town && TOWNS[s.name], text = Math.min(13, big || chosenOne ? 13 : 11.5), w = widthOf(s.name, text), mark = n || pin;
+        var p = at(s.at), n = !city && here[s.code], town = TOWNS[s.name] !== undefined, chosenOne = chosen[s.code];
+        var big = town && TOWNS[s.name], text = Math.min(13, big || chosenOne ? 13 : 11.5), w = widthOf(s.name, text);
         var shut = !opened[s.councils[0]];
         if (named[s.name] || (shut && !chosenOne && !lit[s.code] && !(far && town))) return;
         // While one company is lit, only its own suburbs are named beside the towns.
-        if (state.company) { n = null; pin = false; mark = false; }
+        if (state.company) n = null;
         var fits = s._w > w * 0.86 || town && far || chosenOne || lit[s.code] || n;
-        if (!mark && !fits) return;
+        if (!fits) return;
         // Number or dot at the place itself, name under it.
-        var r = mark ? 10 : based[s.code] ? 0 : lit[s.code] ? 7 : town && far ? 4 : 0, half = pin && n ? 18 : r;
-        if (r && !free([p[0] - half, p[1] - r, p[0] + half, p[1] + r])) return;
+        var r = n ? 10 : lit[s.code] ? 7 : town && far ? 4 : 0;
+        if (r && !free([p[0] - r, p[1] - r, p[0] + r, p[1] + r])) return;
         var g = node('g', { class: 'rm-place' + (chosenOne ? ' is-on' : '') + (big || lit[s.code] ? ' is-big' : ''), transform: 'translate(' + p[0] + ' ' + p[1] + ')' }, out);
         if (n) {
-          var cx = pin ? -8 : 0;
-          node('circle', { class: 'rm-badge' + (n[0] ? '' : ' maybe'), cx: cx, cy: 0, r: 9.5 }, g);
-          node('text', { class: 'rm-n' + (n[0] ? '' : ' maybe'), x: cx, y: 3.8 }, g).textContent = n[0] ? n[0] + n[1] : n[1] + '?';
-        } else if (r && !pin && !lit[s.code]) node('circle', { class: 'rm-dot', r: big ? 4 : 2.6 }, g);
-        if (pin) node('path', { class: 'rm-pin', d: PIN, transform: 'translate(' + (n ? 9 : 0) + ' -1)' }, g);
-        if (!fits) return;
-        var spots = r ? [[0, r + 11, 'middle', -w / 2], [half + 5, 4, 'start', 0], [-half - 5, 4, 'end', -w]] : [[0, based[s.code] ? 13 : 4, 'middle', -w / 2]];
+          node('circle', { class: 'rm-badge' + (n[0] ? '' : ' maybe'), cx: 0, cy: 0, r: 9.5 }, g);
+          node('text', { class: 'rm-n' + (n[0] ? '' : ' maybe'), x: 0, y: 3.8 }, g).textContent = n[0] ? n[0] + n[1] : n[1] + '?';
+        } else if (r && !lit[s.code]) node('circle', { class: 'rm-dot', r: big ? 4 : 2.6 }, g);
+        var spots = r ? [[0, r + 11, 'middle', -w / 2], [r + 5, 4, 'start', 0], [-r - 5, 4, 'end', -w]] : [[0, 4, 'middle', -w / 2]];
         for (var i = 0; i < spots.length; i += 1) {
           var t = spots[i], x0 = p[0] + t[0] + t[3];
           if (x0 < 2 || x0 + w > size[0] - 2 || !free([x0 - 2, p[1] + t[1] - 11, x0 + w + 2, p[1] + t[1] + 3])) continue;
@@ -343,7 +370,6 @@
         }
       });
       top.replaceChildren(out);
-      Array.prototype.forEach.call(rings.children, function (c) { var p = at(c._at); c.setAttribute('transform', 'translate(' + p[0] + ' ' + p[1] + ')'); });
     }
 
     /** The same open spots the website uses, off the towns. */
@@ -370,33 +396,19 @@
 
     // ── One company ──────────────────────────────────────────────────────────
 
-    /** Its office, else what it covers; suburbs before broad areas. Null when nothing is recorded. */
+    /**
+     * Where it works: every suburb it is recorded as covering and every broad
+     * area. Never its office. Null, and the map stays put, when neither is known.
+     */
     function placeOf(c) {
-      var known = function (codes) { return codes.filter(function (x) { return data.byCode[x]; }); };
-      var office = known(c.office), cover = known(c.sure.concat(c.check));
-      if (!office.length && (c.officeRegions || []).length) return regionsView(c.officeRegions);
-      if (!office.length && !cover.length) return (c.regions || []).length ? regionsView(c.regions) : null;
-      var codes = office.length ? office : cover, v = fitTo(boxOf(codes), codes.length > 1 ? 0.78 : 0.3);
-      if (codes.length > 1) return v;
+      var codes = c.sure.concat(c.check).filter(function (x) { return data.byCode[x]; }), zones = zonesOf(c.areas);
+      if (!codes.length && !zones.length) return null;
+      var b = zones.reduce(function (o, z) { var a = z.at; return [Math.min(o[0], a[0] - a[2]), Math.min(o[1], a[1] - a[3]), Math.max(o[2], a[0] + a[2]), Math.max(o[3], a[1] + a[3])]; }, boxOf(codes));
+      var one = codes.length === 1 && !zones.length, v = fitTo(b, one ? 0.3 : zones.length ? 0.7 : 0.78);
+      if (!one) return v;
       // Close enough that the suburb is drawn, not only its council.
       var a = data.areas[data.byCode[codes[0]].councils[0]];
       return isOpen(a, v.k) ? v : { k: 34.5 / a.usual, x: v.x, y: v.y };
-    }
-    function regionsView(keys) {
-      if (keys.length === 1 && keys[0] === 'perth_metro') return perth();
-      return fitTo(keys.map(regionBox).reduce(function (b, x) { return [Math.min(b[0], x[0]), Math.min(b[1], x[1]), Math.max(b[2], x[2]), Math.max(b[3], x[3])]; }), 0.92);
-    }
-    /** Two rings spread from the office on arrival. Decoration only. */
-    function ripple(codes) {
-      rings.replaceChildren();
-      if (still()) return;
-      codes.slice(0, 6).forEach(function (code) {
-        if (!data.byCode[code]) return;
-        var g = node('g', {}, rings);
-        g._at = data.byCode[code].at;
-        node('circle', { r: 30 }, g); node('circle', { r: 30, class: 'is-second' }, g);
-      });
-      draw();
     }
 
     // ── Hands ────────────────────────────────────────────────────────────────
@@ -407,7 +419,7 @@
     function tipFor(code, p) {
       if (!code) { tip.hidden = true; hover.removeAttribute('d'); hover._c = null; return; }
       var s = data.byCode[code], area = data.areas[s.councils[0]], shut = !opened[area.name], level = shut ? 'councils' : 'suburbs', key = shut ? area.name : code;
-      var t = describe(shut ? area.name + ' council' : s.name, countsFor('coverage')[level][key], countsFor('office')[level][key]);
+      var t = describe(shut ? area.name + ' council' : s.name, state.basis === 'coverage' && countsFor('coverage')[level][key], state.basis === 'office' && countsFor('office')[level][key]);
       if (shut) t.text += ' · press to see its ' + area.codes.length + ' suburbs';
       if (hover._c !== key) { hover._c = key; hover.setAttribute('d', shut ? outline(data, area.codes) : paths[code].getAttribute('d')); tip.innerHTML = '<b></b><span></span>'; tip.firstChild.textContent = t.name; tip.lastChild.textContent = t.text; }
       tip.hidden = false;
@@ -495,10 +507,10 @@
 
     return {
       el: el,
-      set: function (next) { Object.assign(state, next); paint(); },
+      set: function (next) { tipFor(null); Object.assign(state, next); paint(); }, // redrawn under a still pointer, no "leave" arrives
       /**
-       * Light one company up, or none: { sure, check, office } as suburb codes,
-       * and { regions, officeRegions } for what is only known broadly. With
+       * Light one company up, or none: { sure, check } as suburb codes, and
+       * areas, its broad ones, as [{ key, label }]. With
        * `look` the map flies to it, and back again when it is let go, unless
        * the map has been moved by hand since.
        */
@@ -506,11 +518,10 @@
         state.company = c;
         if (!data) return;
         light();
-        rings.replaceChildren();
         if (look && c && view) {
           var to = placeOf(c);
           bar.hidden = true;
-          if (to) { before = before || view; fly(to, function () { if (state.company === c) ripple(c.office); }); }
+          if (to) { before = before || view; fly(to); }
           else if (before) { fly(before); before = null; } // nothing to show: not left on somebody else's area
         } else if (!c) {
           if (look && before) fly(before);

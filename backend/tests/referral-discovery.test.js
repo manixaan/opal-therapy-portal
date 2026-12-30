@@ -145,6 +145,11 @@ describe('coverage', () => {
     expect(at('We support people across Broome.').office).toEqual([]);
     expect(at('We do not service Broome.').coverage).toEqual([]);
   });
+  test('the regional areas are named, not guessed from a street or a direction', () => {
+    expect(at('We support people across Albany, the Goldfields and the Pilbara.').coverage).toEqual(['albany', 'goldfields', 'pilbara']);
+    expect(at('We cover the South West region and the Mid West region.').coverage).toEqual(['south_west', 'mid_west']);
+    expect(at('Our office is at 12 Albany Highway, Victoria Park. We work across the south west side of Perth.')).toMatchObject({ coverage: [], office: [] });
+  });
   test('a suburb, "Peel Street" or Derby in England places nothing', () => {
     expect(at('We service Joondalup and Fremantle. Office on Peel Street.').coverage).toEqual([]);
     expect(d.namedRegions([{ url: 'u', text: 'We support people across Derby and Nottingham.' }]).coverage).toEqual([]);

@@ -110,6 +110,7 @@ function opalReadPage(doc, href, selected) {
     kununurra: /\bKununurra\b/i, halls_creek: /\bHalls Creek\b/i, derby: /\bDerby\b/, broome: /\bBroome\b|\bCable Beach\b/i, fitzroy_crossing: /\bFitzroy Crossing\b/i,
     wheatbelt: /\bWheatbelt\b/i, peel: /\bPeel\b|\bMandurah\b/, north_of_river: /\bnorth(?:ern)? (?:of the river|suburbs)\b|\bJoondalup\b/i,
     south_of_river: /\bsouth(?:ern)? (?:of the river|suburbs)\b|\bRockingham\b/i, central_perth: /\b(?:central|east|west) Perth\b|\bPerth CBD\b/i,
+    albany: /\bAlbany\b(?! (?:Highway|Hwy))/i, south_west: /\bSouth[- ]West (?:region|WA\b|of W)/i, goldfields: /\bGoldfields\b/i, mid_west: /\bMid[- ]?West (?:region|WA\b|of W)/i, pilbara: /\bPilbara\b/i,
   };
   const areas = Object.keys(AREAS).filter((k) => AREAS[k].test(text));
   const ot = sentences.find((s) => /occupational therap/i.test(s) && s.length <= 400) || '';

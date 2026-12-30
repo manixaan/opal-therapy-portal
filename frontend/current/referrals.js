@@ -165,7 +165,19 @@
     return out.length ? 'These might also ' + (basis === 'office' ? 'be there' : 'cover it') + ', but nobody has confirmed it: ' + out.join(', ') + '.' : '';
   }
 
-  var api_ = { fillLine: fillLine, addedLine: addedLine, linkSet: linkSet, lookupLinks: lookupLinks, isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, someOf: someOf, nextChoice: nextChoice, standingsLine: standingsLine, IMPORT_LABELS: IMPORT_LABELS };
+  /** What is known of a service area, and how sure it is. `broad` is the areas' names, `note` their own words. */
+  function serviceLine(cover, broad, note) {
+    var n = function (k, w) { return k + (k === 1 ? ' suburb ' : ' suburbs ') + w; };
+    var said = [cover.confirmed.length && n(cover.confirmed.length, 'confirmed'), cover.to_check.length && n(cover.to_check.length, 'to check (dashed)')].filter(Boolean).join(', ');
+    var out = [];
+    if (said) out.push('Covers ' + said + '.');
+    if (broad) out.push((said ? 'Also broadly' : 'Covers broadly') + ' ' + broad + ': a rough circle, suburbs not confirmed.');
+    if (note) out.push('In their words: “' + note + '”.');
+    if (!said && !broad) out.push(note ? 'Not on the map until a broad area or suburb is recorded.' : 'Service area not recorded, so there is nothing to show on the map.');
+    return out.join(' ');
+  }
+
+  var api_ = { fillLine: fillLine, addedLine: addedLine, linkSet: linkSet, lookupLinks: lookupLinks, isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, someOf: someOf, nextChoice: nextChoice, standingsLine: standingsLine, serviceLine: serviceLine, IMPORT_LABELS: IMPORT_LABELS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api_;
   if (typeof document === 'undefined') return;
 
@@ -436,7 +448,7 @@
     return '<section class="rf-map-card" aria-label="Suburb map"><div class="rf-map-top">' + basisHtml() + '<div class="rf-find">' + pickerHtml('map', 'Find a suburb or council area')
       + '<button type="button" class="rf-btn rf-multi" data-act="multi" aria-pressed="' + S.multi + '">Select multiple</button></div></div>'
       + '<div id="rf-lit">' + companyHtml() + '</div><div id="rf-map-slot"></div><ul class="rf-key">'
-      + (office ? '<li><i class="is-office"></i>Office confirmed</li><li><i class="is-office is-maybe"></i>Office to check</li>' : '<li><i></i>Coverage confirmed</li><li><i class="is-maybe"></i>To check</li><li><i class="is-pin"></i>Office here</li>')
+      + (office ? '<li><i class="is-office"></i>Office confirmed</li><li><i class="is-office is-maybe"></i>Office to check</li>' : '<li><i></i>Coverage confirmed</li><li><i class="is-maybe"></i>To check</li><li><i class="is-broad"></i>Broad area, suburbs not confirmed</li>')
       + '<li><i class="is-ring"></i>Chosen</li></ul>'
       + '<p class="rf-hint">Zoom in, or press a council, to see its suburbs. <span id="rf-multi-hint">' + multiHint() + '</span> Suburb shapes: ' + esc(src.name) + ', ' + esc(src.licence) + '. Newer suburbs are not drawn.</p></section>';
   }
@@ -513,16 +525,15 @@
 
   // ── One company across the map ─────────────────────────────────────────────
 
-  function footprint(p) { return { sure: p.suburbs.coverage.confirmed, check: p.suburbs.coverage.to_check, office: p.suburbs.office.confirmed.concat(p.suburbs.office.to_check), regions: p.coverage_regions, officeRegions: p.office_regions }; }
+  /** Where it works, never where its office is. */
+  function footprint(p) {
+    return { sure: p.suburbs.coverage.confirmed, check: p.suburbs.coverage.to_check, areas: S.meta.regions.filter(function (r) { return p.coverage_regions.indexOf(r.key) >= 0; }) };
+  }
   /** What the lit shapes mean, and what could not be drawn. */
   function companyHtml() {
     var p = S.company && rowOf(S.company);
     if (!p) return '';
-    var c = p.suburbs.coverage, broad = [p.coverage_regions.length && regionNames(p.coverage_regions), p.coverage_note && '“' + p.coverage_note + '”'].filter(Boolean).join(' and '), n = function (k, w) { return k + (k === 1 ? ' suburb ' : ' suburbs ') + w; };
-    var said = [c.confirmed.length && n(c.confirmed.length, 'confirmed'), c.to_check.length && n(c.to_check.length, 'to check')].filter(Boolean).join(', ');
-    var o = p.suburbs.office, at = o.confirmed.concat(o.to_check);
-    var office = at.length ? 'Office in ' + namesLine(at, 3) + (o.confirmed.length ? '' : ' (to check)') + '. ' : p.office_regions.length ? 'Office somewhere in ' + regionNames(p.office_regions) + '. ' : 'Office not recorded. ';
-    return '<div class="rf-lit" role="status"><span><b>' + esc(p.name) + '</b> · <span>' + esc(office) + esc(said ? 'Covers ' + said + ', in orange' + (c.to_check.length ? ' (dashed is to check)' : '') : 'No covered suburbs recorded') + '.' + (broad ? ' Also a broad area, not drawn: ' + esc(broad) + '.' : '') + '</span></span>' + btn('company', 'Stop showing', 'is-link', 'data-v="' + p.id + '"') + '</div>';
+    return '<div class="rf-lit" role="status"><span><b>' + esc(p.name) + '</b> · <span>' + esc(serviceLine(p.suburbs.coverage, p.coverage_regions.length ? regionNames(p.coverage_regions) : '', p.coverage_note)) + '</span></span>' + btn('company', 'Stop showing', 'is-link', 'data-v="' + p.id + '"') + '</div>';
   }
   function showCompany(id) {
     S.company = S.company === id ? null : id;

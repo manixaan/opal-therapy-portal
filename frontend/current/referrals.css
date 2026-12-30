@@ -190,7 +190,7 @@ button.rf-tag:hover { border-color: currentColor; color: var(--ink); }
 .rf-key i.is-office { background: color-mix(in oklab, var(--accent-2) 45%, var(--panel)); }
 .rf-key i.is-maybe { border: 1px dashed var(--ink-soft); background: color-mix(in oklab, var(--accent) 14%, var(--panel)); }
 .rf-key i.is-office.is-maybe { background: color-mix(in oklab, var(--accent-2) 16%, var(--panel)); }
-.rf-key i.is-pin { width: 11px; height: 11px; border: 0; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--accent-2-deep); }
+.rf-key i.is-broad { border: 1.5px dotted var(--ink-soft); border-radius: 50%; background: var(--warn-soft); }
 .rf-key i.is-ring { background: none; border: 2px solid var(--ink); }
 .rf-side { container-type: inline-size; min-width: 0; }
 .rf-chosen-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); min-height: 36px; }

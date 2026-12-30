@@ -177,6 +177,16 @@ describe('one set, three overlapping views', () => {
     expect((await owner.get(`${API}/profiles`)).body.total).toBe(1);
   });
 
+  test('every broad area can be saved, for coverage, an office and a locality', async () => {
+    // The database keeps its own list of allowed areas, beside REGION_KEYS.
+    const { REGION_KEYS } = require('../../referral-model');
+    await create({ name: 'Everywhere', coverage_regions: [...REGION_KEYS], office_regions: [...REGION_KEYS] });
+    const { regionCounts } = (await owner.get(`${API}/profiles?regions=albany`)).body;
+    for (const k of REGION_KEYS) expect([k, regionCounts[k]]).toEqual([k, 1]);
+    for (const k of REGION_KEYS) await db.pool.query('INSERT INTO referral_locality_regions (locality, region) VALUES ($1, $1)', [k]);
+    await expect(db.pool.query(`INSERT INTO referral_locality_regions (locality, region) VALUES ('x', 'nowhere')`)).rejects.toThrow(/check/);
+  });
+
   test('regions: many at once, office apart from coverage, unmapped selectable', async () => {
     await create({ name: 'Alpha Org', office_regions: ['central_perth'], coverage_regions: ['broome'] });
     await create({ name: 'Bravo Group', coverage_regions: ['peel'] });

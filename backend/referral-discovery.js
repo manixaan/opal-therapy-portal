@@ -306,11 +306,17 @@ const REGION_PHRASES = {
   broome: /\bbroome\b/i,
   fitzroy_crossing: /\bfitzroy crossing\b/i,
   wheatbelt: /\bwheatbelt\b/i,
+  albany: /\balbany\b/i,
+  // Bare "south west" is a direction, and often a side of Perth or Sydney.
+  south_west: /\bsouth[- ]west (?:region|wa\b|of (?:wa\b|western australia)|western australia)/i,
+  goldfields: /\bgoldfields\b/i,
+  mid_west: /\bmid[- ]?west (?:region|wa\b|of (?:wa\b|western australia)|western australia)/i,
+  pilbara: /\bpilbara\b/i,
   // "Peel" alone is a street, a surname and a verb.
   peel: /\bpeel region\b|\bpeel and\b|\band peel\b|\bmandurah (?:and|&) (?:the )?peel\b/i,
 };
 /** "12 Broome Street" is in Highgate; "Derby Road" is in Shenton Park. */
-const TOWN = '(?:kununurra|halls creek|derby|broome|fitzroy crossing)';
+const TOWN = '(?:kununurra|halls creek|derby|broome|fitzroy crossing|albany)';
 const TOWN_STREET = new RegExp(`\\b${TOWN}\\s+(?:st|street|road|rd|avenue|ave|highway|hwy|crescent|cres|terrace|tce|parade|pde|boulevard|blvd|lane|drive|mews|grove|circuit|esplanade|promenade)\\b`
   + `|\\d[a-z]?\\s+${TOWN}\\s+(?:dr|way|place|pl|court|ct|close|cl|loop|ln|gr|cct|square|sq|rise|view|gardens|walk|link|bend|turn|retreat)\\b`, 'gi');
 const namesRegion = (key, s) => REGION_PHRASES[key].test(s.replace(TOWN_STREET, ' '));

@@ -127,7 +127,7 @@ waits once, as the Splose contact.
 
 ## Regions
 
-Ten regions plus Unknown / unmapped. Three things are kept apart: where the
+Fifteen regions plus Unknown / unmapped. Three things are kept apart: where the
 office is, what the contact says they cover, and (owner only) where Opal's
 current clients live. Regions are the broad areas in “More filters”; they have no
 boundaries, because no source for them was supplied, and do not use MMM zones.
@@ -141,10 +141,17 @@ its suburbs. Press a suburb to choose it; the next press replaces it. Turn on
 “Select multiple” to add and remove suburbs one by one. “Choose all” takes the
 whole council.
 The list and counts follow at once, together with search, role, OT and workflow
-filters. Pressing a contact in the list chooses it: the map flies to its **office** and
-lights up every suburb it is recorded as covering. With no office suburb it goes
-to the office's broad area, then to what it covers, and the line above the map
-says which is known. With nothing recorded the map stays put. Pressing it again
+filters. Pressing a contact in the list chooses it: the map flies to its **service
+area** and never to its office. The line above the map says how sure it is.
+
+| What is recorded | What the map shows |
+|---|---|
+| Suburbs | Their real shapes, solid if confirmed and dashed if to check |
+| A broad area | A soft dashed circle labelled “broad area, not exact” |
+| Only their own words | The words. Nothing is drawn, and the map stays put |
+| Nothing | “Service area not recorded”. The map stays put |
+
+Pressing it again
 lets it go and returns the map to where it was, unless the map was moved by hand.
 **Show details** opens everything about the contact.
 
@@ -159,7 +166,8 @@ we know, who said so and when) or *to check*.
 | Nothing | The same, as “not recorded” |
 | Confirmed suburbs elsewhere, no broad area | Left out |
 
-Broad areas are named in words, never drawn or turned into suburbs. Existing
+A broad area's circle is a rough place, not a boundary, and is never turned into
+suburbs. For all of Perth, tick its three parts: they are drawn as one. Existing
 contacts keep everything; none was given a suburb by the change.
 
 **Checking coverage:** Referrals → More → “Check suburb coverage”, or “Check

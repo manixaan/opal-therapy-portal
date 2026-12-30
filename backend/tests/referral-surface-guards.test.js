@@ -58,8 +58,37 @@ describe('suburb map', () => {
     expect(js).toMatch(/var picks = S\.mapOpen && !p\.archived_at;/);
     expect(js).toMatch(/data-act="' \+ \(picks \? 'company' : 'open'\)/);
     expect(js).toMatch(/rf-details" data-act="open"[^\n]*>Show details</);
-    // Office first; a broad area is never turned into a suburb.
-    expect(MAP_JS).toMatch(/if \(!office\.length && \(c\.officeRegions \|\| \[\]\)\.length\) return regionsView\(c\.officeRegions\);/);
+  });
+  test('the map shows where they work, never where their office is', () => {
+    expect(MAP_JS).toContain('if (!codes.length && !zones.length) return null;'); // unknown: the map stays put
+    expect(MAP_JS).not.toMatch(/\.office\b|officeAreas|rm-pin'/);
+    const foot = JS.slice(JS.indexOf('function footprint(p)'), JS.indexOf('function companyHtml()'));
+    expect(foot).toContain('p.coverage_regions');
+    expect(foot).not.toMatch(/office_regions|suburbs\.office/);
+    // regionNames([]) says "Unknown / unmapped": never pass that off as an area they cover.
+    expect(JS).toContain("p.coverage_regions.length ? regionNames(p.coverage_regions) : ''");
+  });
+  test('every broad area has a place on the map, as a circle and not as suburbs', () => {
+    // An area the map did not know flew it to a blank view (30 Dec 2026).
+    const { REGIONS } = require('../referral-model');
+    for (const r of REGIONS) {
+      const [z] = M.zonesOf([r]);
+      expect([r.key, z && z.label]).toEqual([r.key, r.label]);
+      const [x, y, w, h] = z.at;
+      expect([r.key, x > data.box[0] && x < data.box[2] && y > data.box[1] && y < data.box[3] && w > 0 && h > 0]).toEqual([r.key, true]);
+    }
+    const pick = (...keys) => M.zonesOf(REGIONS.filter((r) => keys.includes(r.key))).map((z) => z.label);
+    expect(pick('north_of_river', 'south_of_river', 'central_perth', 'albany')).toEqual(['Perth metro', 'Albany']);
+    expect(pick('north_of_river', 'albany')).toEqual(['North of river', 'Albany']);
+    expect(M.zonesOf([{ key: 'somewhere_new', label: 'New' }])).toEqual([]);
+    expect(M.zonesOf(undefined)).toEqual([]);
+  });
+  test('the words above the map say how sure a service area is', () => {
+    const cover = (a, b) => ({ confirmed: Array(a).fill('x'), to_check: Array(b).fill('x') });
+    expect(R.serviceLine(cover(2, 1), '', null)).toBe('Covers 2 suburbs confirmed, 1 suburb to check (dashed).');
+    expect(R.serviceLine(cover(0, 0), 'Albany', 'Albany and Perth Metro')).toBe('Covers broadly Albany: a rough circle, suburbs not confirmed. In their words: “Albany and Perth Metro”.');
+    expect(R.serviceLine(cover(0, 0), '', 'All of WA')).toBe('In their words: “All of WA”. Not on the map until a broad area or suburb is recorded.');
+    expect(R.serviceLine(cover(0, 0), '', null)).toBe('Service area not recorded, so there is nothing to show on the map.');
   });
   test('two neighbours are ringed as one patch', () => {
     const of = (n) => data.list.find((s) => s.name === n).code;

@@ -32,6 +32,11 @@ const REGIONS = Object.freeze([
   { key: 'fitzroy_crossing', label: 'Fitzroy Crossing', search: 'Fitzroy Crossing WA', locality: 'fitzroy crossing' },
   { key: 'wheatbelt',        label: 'Wheatbelt',        search: 'Wheatbelt WA' },
   { key: 'peel',             label: 'Peel',             search: 'Peel region Mandurah WA' },
+  { key: 'albany',           label: 'Albany',           search: 'Albany WA', locality: 'albany' },
+  { key: 'south_west',       label: 'South West',       search: 'South West region Bunbury WA' },
+  { key: 'goldfields',       label: 'Goldfields',       search: 'Goldfields Kalgoorlie WA' },
+  { key: 'mid_west',         label: 'Mid West',         search: 'Mid West region Geraldton WA' },
+  { key: 'pilbara',          label: 'Pilbara',          search: 'Pilbara WA' },
 ]);
 const REGION_KEYS = Object.freeze(REGIONS.map((r) => r.key));
 /** Never stored. An empty region list IS "unknown / unmapped". */

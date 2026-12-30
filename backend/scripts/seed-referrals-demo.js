@@ -49,6 +49,10 @@ const CONTACTS = [
   ['Boab Outreach', 'community', 'unknown', {}, ['Kununurra', 'Halls Creek', 'Wyndham'], [], ['Kununurra']],
   ['Example School Network', 'education', 'unknown', {}, [], [], []],
   ['Sandplain Services', 'disability_provider', 'offered', { coverage_regions: ['wheatbelt'] }, ['Northam', 'Merredin'], ['York'], ['Northam']],
+  ['Wattle Broad Supports', 'support_coordinator', 'unknown', { coverage_regions: ['north_of_river', 'south_of_river', 'central_perth'] }, [], [], []],
+  ['Tuart Regional Supports', 'support_coordinator', 'unknown', { coverage_regions: ['albany', 'north_of_river', 'south_of_river', 'central_perth'], coverage_note: 'Albany and Perth Metro' }, [], [], []],
+  ['Hakea Words Only', 'support_coordinator', 'unknown', { coverage_note: 'Regional WA by arrangement' }, [], [], ['Bunbury']],
+  ['Zamia Therapy Brokers', 'support_coordinator', 'unknown', { office_regions: ['central_perth'] }, [], [], []],
   ['Riverside Specialists', 'medical_specialist', 'unknown', {}, ['Joondalup', 'Subiaco', 'Nedlands', 'Perth'], [], ['Subiaco', 'Joondalup']],
 ];
 
@@ -57,9 +61,9 @@ async function addContacts(org, user) {
   const code = (n) => [...SUBURBS.values()].find((s) => s.name === n).code;
   for (const [name, role, ot, more, covers, check, office] of CONTACTS) {
     const { rows: [p] } = await pool.query(
-      `INSERT INTO referral_profiles (organisation_id, kind, views, name, role_type, coverage_regions, coverage_note, blurb, ot_status, ot_evidence, ot_checked_on)
-       VALUES ($1,'organisation','{prospect}',$2,$3,$4,$5,$6,$7::varchar,$8,CASE WHEN $7::varchar = 'unknown' THEN NULL ELSE CURRENT_DATE - 1 END) RETURNING id`,
-      [org, name, role, more.coverage_regions || [], more.coverage_note || null, more.blurb || null, ot, ot === 'unknown' ? null : 'Invented for the demo']);
+      `INSERT INTO referral_profiles (organisation_id, kind, views, name, role_type, coverage_regions, office_regions, coverage_note, blurb, ot_status, ot_evidence, ot_checked_on)
+       VALUES ($1,'organisation','{prospect}',$2,$3,$4,$9,$5,$6,$7::varchar,$8,CASE WHEN $7::varchar = 'unknown' THEN NULL ELSE CURRENT_DATE - 1 END) RETURNING id`,
+      [org, name, role, more.coverage_regions || [], more.coverage_note || null, more.blurb || null, ot, ot === 'unknown' ? null : 'Invented for the demo', more.office_regions || []]);
     for (const [kind, state, list] of [['coverage', 'confirmed', covers], ['coverage', 'to_check', check], ['office', 'confirmed', office]]) {
       for (const n of list) {
         await pool.query(
