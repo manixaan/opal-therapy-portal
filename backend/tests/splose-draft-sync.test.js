@@ -468,6 +468,25 @@ describe('createAutoSync — a quiet period, then one paced run', () => {
     h.auto.stop();
   });
 
+  test('a countdown left running when the database closes does nothing and says nothing', async () => {
+    // It fired on a closed pool after its test file ended, and failed a whole CI run (30 Dec 2026).
+    const said = []; let reads = 0;
+    const db = { pool: { ending: false, query: async () => { reads += 1; throw new Error('Cannot use a pool after calling end on the pool'); } } };
+    const auto = createAutoSync({ db, publisher: { status: () => null }, delayMs: 15, maxWaitMs: 200, minGapMs: 0, log: (m) => said.push(m) });
+    auto.touch('u1');
+    db.pool.ending = true;
+    await wait(50);
+    expect([reads, said]).toEqual([0, []]);
+    auto.touch('u2');                       // nor does a late change start another
+    expect(auto.status('u2')).toBeNull();
+    // With the database open, a real failure is still reported.
+    db.pool.ending = false;
+    auto.touch('u1');
+    await wait(50);
+    expect([reads, said.length]).toEqual([1, 1]);
+    auto.stop();
+  });
+
   test('a calendar that never goes quiet still syncs by the maximum wait', async () => {
     const h = harness([pend('q1', 'u1')], { delayMs: 30, maxWaitMs: 90 });
     const started = Date.now();

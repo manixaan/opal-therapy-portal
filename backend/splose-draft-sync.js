@@ -1319,19 +1319,22 @@ function createAutoSync(deps) {
   let chain = Promise.resolve();
   let lastRunEndedAt = 0;
   let stopped = false;
+  // The database is closing (a restart, or a test file finishing): nothing can
+  // be read or claimed any more. The changes stay queued, as after any restart.
+  const over = () => stopped || !!(db.pool && db.pool.ending);
 
   function schedule(userId, waitMs, firstTouchAt) {
     const key = String(userId);
     const cur = timers.get(key);
     if (cur && cur.handle) clearTimeout(cur.handle);
-    const handle = setTimeout(() => { fire(key).catch((e) => log('Splose auto-sync: ' + e.message)); }, Math.max(0, waitMs));
+    const handle = setTimeout(() => { fire(key).catch((e) => { if (!over()) log('Splose auto-sync: ' + e.message); }); }, Math.max(0, waitMs));
     if (handle && typeof handle.unref === 'function') handle.unref();
     timers.set(key, { handle, firstTouchAt, dueAt: now() + Math.max(0, waitMs) });
   }
 
   /** A change was queued for this user: (re)start their quiet-period timer. */
   function touch(userId) {
-    if (stopped) return;
+    if (over()) return;
     const key = String(userId);
     const cur = timers.get(key);
     const first = cur && cur.firstTouchAt ? cur.firstTouchAt : now();
@@ -1342,7 +1345,7 @@ function createAutoSync(deps) {
 
   async function fire(key) {
     timers.delete(key);
-    if (stopped) return null;
+    if (over()) return null;
     // Someone is already publishing this user (a manual Sync Splose, say):
     // come back after another quiet period rather than colliding.
     if (publisher.status(key)) { schedule(key, delayMs, now()); return null; }
@@ -1350,7 +1353,7 @@ function createAutoSync(deps) {
     if (sinceLast < minGapMs) { schedule(key, minGapMs - sinceLast, now()); return null; }
 
     const run = chain.then(async () => {
-      if (stopped) return null;
+      if (over()) return null;
       const { rows } = await db.pool.query(
         `SELECT id, action, status, attempts, payload FROM splose_sync_queue
           WHERE user_id = $1 AND status IN ('pending', 'failed')`, [key]
