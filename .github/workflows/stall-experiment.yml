@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        jit: ['on', 'off']
-        copy: [1, 2, 3]
+        jit: ['on']
+        copy: [1, 2, 3, 4, 5, 6]
     defaults:
       run:
         working-directory: backend
@@ -25,7 +25,6 @@ jobs:
       DB_NAME: therapy_scheduler
       SESSION_SECRET: ci-only-session-secret-at-least-32-characters-long
       TZ: UTC
-      SLOW_PROBE: "1"
     services:
       postgres:
         image: postgres:16
