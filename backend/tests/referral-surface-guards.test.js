@@ -58,6 +58,19 @@ describe('suburb map', () => {
     expect(edges([of('Joondalup'), of('Edgewater')])).toBeLessThan(edges([of('Joondalup')]) + edges([of('Edgewater')]));
     expect(M.outline(data, [])).toBe('');
   });
+  test('one suburb at a time, unless "Select multiple" is on', () => {
+    const n = R.nextChoice;
+    expect(n([], ['a'], false)).toEqual(['a']);
+    expect(n(['a'], ['b'], false)).toEqual(['b']);
+    expect(n(['a', 'b'], ['b'], false)).toEqual(['b']);
+    expect(n(['a'], ['a'], false)).toEqual([]);
+    expect(n(['a'], ['b'], true)).toEqual(['a', 'b']);
+    expect(n(['a', 'b'], ['a'], true)).toEqual(['b']);
+    // A whole council: added in one press, never half-removed.
+    expect(n(['a', 'x'], ['a', 'b'], true, true)).toEqual(['x', 'a', 'b']);
+    expect(n(['x'], ['a', 'b'], false, true)).toEqual(['a', 'b']);
+    expect(JS).toContain('multi: false,');
+  });
   test('says what is confirmed, to check, and an office, apart', () => {
     expect(M.describe('X', [2, 1], [1, 0]).text).toBe('2 cover it · 1 to check · 1 office here');
     expect(M.describe('X').text).toBe('Nobody recorded here');

@@ -165,7 +165,7 @@
     return out.length ? 'These might also ' + (basis === 'office' ? 'be there' : 'cover it') + ', but nobody has confirmed it: ' + out.join(', ') + '.' : '';
   }
 
-  var api_ = { fillLine: fillLine, addedLine: addedLine, linkSet: linkSet, lookupLinks: lookupLinks, isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, someOf: someOf, standingsLine: standingsLine, IMPORT_LABELS: IMPORT_LABELS };
+  var api_ = { fillLine: fillLine, addedLine: addedLine, linkSet: linkSet, lookupLinks: lookupLinks, isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, someOf: someOf, nextChoice: nextChoice, standingsLine: standingsLine, IMPORT_LABELS: IMPORT_LABELS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api_;
   if (typeof document === 'undefined') return;
 
@@ -176,7 +176,7 @@
     zones: null, signals: null, access: null, error: null, brief: null, imp: null, detail: null, poll: null, seq: 0,
     fill: null, filling: false, ticked: {}, added: '', waitOpen: false, filtersOpen: false, links: { avenue: 'support_coordinator', region: '' },
     tagging: null, marking: false, trashing: false,
-    geo: null, map: null, mapOpen: true, pick: {}, company: null, cov: null, todo: null, listSeq: 0,
+    geo: null, map: null, mapOpen: true, multi: false, pick: {}, company: null, cov: null, todo: null, listSeq: 0,
   };
   function freshFilters() { return { view: '', q: '', role: '', status: '', ot: '', kind: '', due: '', archived: '', detail: '', regions: [], suburbs: [], also: [], basis: 'coverage', offset: 0 }; }
   S.f = freshFilters();
@@ -428,14 +428,17 @@
     }).join('') + '</div>';
   }
 
+  function multiHint() { return S.multi ? 'Press suburbs to add them, and again to remove them.' : 'Press a suburb to choose it. To choose more than one, turn on “Select multiple”.'; }
+
   function mapPanel() {
     if (!S.mapOpen) return '';
     var office = S.f.basis === 'office', src = S.meta.suburbSource;
-    return '<section class="rf-map-card" aria-label="Suburb map"><div class="rf-map-top">' + basisHtml() + pickerHtml('map', 'Find a suburb or council area') + '</div>'
+    return '<section class="rf-map-card" aria-label="Suburb map"><div class="rf-map-top">' + basisHtml() + '<div class="rf-find">' + pickerHtml('map', 'Find a suburb or council area')
+      + '<button type="button" class="rf-btn rf-multi" data-act="multi" aria-pressed="' + S.multi + '">Select multiple</button></div></div>'
       + '<div id="rf-lit">' + companyHtml() + '</div><div id="rf-map-slot"></div><ul class="rf-key">'
       + (office ? '<li><i class="is-office"></i>Office confirmed</li><li><i class="is-office is-maybe"></i>Office to check</li>' : '<li><i></i>Coverage confirmed</li><li><i class="is-maybe"></i>To check</li><li><i class="is-pin"></i>Office here</li>')
       + '<li><i class="is-ring"></i>Chosen</li></ul>'
-      + '<p class="rf-hint">Zoom in, or press a council, to see its suburbs. Press a suburb to choose it, and again to let it go. Suburb shapes: ' + esc(src.name) + ', ' + esc(src.licence) + '. Newer suburbs are not drawn.</p></section>';
+      + '<p class="rf-hint">Zoom in, or press a council, to see its suburbs. <span id="rf-multi-hint">' + multiHint() + '</span> Suburb shapes: ' + esc(src.name) + ', ' + esc(src.licence) + '. Newer suburbs are not drawn.</p></section>';
   }
 
   function chosenHtml() {
@@ -476,17 +479,26 @@
     byId('rf-pick-' + where).value = '';
     drawFound(where);
     if (where === 'map') {
-      var on = !o.codes.every(function (c) { return S.f.suburbs.indexOf(c) >= 0; });
-      chooseSuburbs(o.codes, on);
-      if (on && S.map) S.map.reveal(o.codes);
+      pickSuburbs(o.codes, !S.multi);
+      if (S.map && S.f.suburbs.indexOf(o.codes[0]) >= 0) S.map.reveal(o.codes);
     } else covAdd(where, o.codes);
     say(o.name + (o.codes.length > 1 ? ', ' + o.codes.length + ' suburbs' : ''));
   }
 
+  /** What a press leaves chosen: one place at a time, or added to the rest when "Select multiple" is on. */
+  function nextChoice(now, codes, multi, keep) {
+    var has = codes.every(function (c) { return now.indexOf(c) >= 0; }), rest = now.filter(function (c) { return codes.indexOf(c) < 0; });
+    if (multi) return has && !keep ? rest : rest.concat(codes);
+    return has && !rest.length && !keep ? [] : codes.slice();
+  }
+  function pickSuburbs(codes, keep) { return setSuburbs(nextChoice(S.f.suburbs, codes, S.multi, keep)); }
+
   var MOST = 800; // a longer list would not fit in one request
   function chooseSuburbs(codes, on) {
     var next = S.f.suburbs.filter(function (c) { return codes.indexOf(c) < 0; });
-    if (on) next = next.concat(codes);
+    return setSuburbs(on ? next.concat(codes) : next);
+  }
+  function setSuburbs(next) {
     if (next.length > MOST) return toast('That is too many suburbs', 'Choose up to ' + MOST + ' at once.', 'warn');
     S.f.suburbs = next; S.f.offset = 0;
     if (!next.length) S.f.also = [];
@@ -534,7 +546,7 @@
   function mountMap() {
     var slot = byId('rf-map-slot');
     if (!slot || !global.ReferralMap) return;
-    if (!S.map) S.map = global.ReferralMap.create({ toggle: function (c) { chooseSuburbs([c], S.f.suburbs.indexOf(c) < 0); }, choose: function (codes) { chooseSuburbs(codes, true); } });
+    if (!S.map) S.map = global.ReferralMap.create({ toggle: function (c) { pickSuburbs([c]); }, choose: function (codes) { pickSuburbs(codes, true); } });
     slot.appendChild(S.map.el);
     syncMap();
   }
@@ -1098,6 +1110,7 @@
     view: function (v) { S.f.view = v; S.f.offset = 0; refilter(); },
     region: toggleRegion,
     suburb: function (v) { chooseSuburbs([v], S.f.suburbs.indexOf(v) < 0); },
+    multi: function (v, el) { S.multi = !S.multi; el.setAttribute('aria-pressed', String(S.multi)); byId('rf-multi-hint').textContent = multiHint(); },
     'suburbs-clear': function () { chooseSuburbs(S.f.suburbs.slice(), false); },
     company: showCompany,
     basis: function (v) { S.f.basis = v; S.f.offset = 0; syncMap(); refilter(); },

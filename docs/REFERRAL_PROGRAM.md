@@ -137,7 +137,9 @@ to a region; until then it counts as unmapped.
 ## Suburb map
 
 The map shows WA in council areas. Zoom in, or press a council, and it opens into
-its suburbs. Press suburbs to choose them, or “Choose all” for the whole council.
+its suburbs. Press a suburb to choose it; the next press replaces it. Turn on
+“Select multiple” to add and remove suburbs one by one. “Choose all” takes the
+whole council.
 The list and counts follow at once, together with search, role, OT and workflow
 filters. “Show on map” on a row lights up everywhere that company is recorded.
 

@@ -167,12 +167,17 @@ button.rf-tag:hover { border-color: currentColor; color: var(--ink); }
 .rf-split.is-plain { grid-template-columns: minmax(0, 1fr); }
 .rf-map-card { position: sticky; top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
 .rf-map-top { display: grid; gap: var(--space-2); }
-#rf-map-slot { height: clamp(440px, calc(100vh - 300px), 720px); }
+/* Always wholly in view: the map gives way to whatever else the panel shows. 142px is the top bar and gaps. */
+.rf-map-card { height: clamp(460px, calc(100vh - 142px), 900px); }
+#rf-map-slot { flex: 1; min-height: 0; }
 .rf-map-card .rf-hint { margin: 0; font-size: 12px; }
 .rf-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--panel); }
 .rf-seg button { min-height: 36px; padding: 6px 10px; border: 0; background: none; color: var(--ink-soft); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .rf-seg button:hover { background: var(--border-soft); }
 .rf-seg button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-deep); }
+.rf-find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+.rf-multi { min-height: 36px; white-space: nowrap; }
+.rf-root .rf-multi[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-deep); border-color: var(--accent); }
 .rf-pick { position: relative; }
 .rf-pick input { width: 100%; }
 .rf-pick ul { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); max-height: 320px; overflow-y: auto; margin: 0; padding: var(--space-1); list-style: none; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
@@ -218,7 +223,7 @@ button.rf-tag:hover { border-color: currentColor; color: var(--ink); }
 .rf-next .rf-field { margin: var(--space-2) 0 0; }
 @media (max-width: 1020px) {
   .rf-split { grid-template-columns: minmax(0, 1fr); }
-  .rf-map-card { position: static; }
-  #rf-map-slot { height: min(560px, 74vh); }
+  .rf-map-card { position: static; height: auto; }
+  #rf-map-slot { flex: none; height: min(560px, 74vh); }
   .rf-todo li { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); justify-items: start; }
 }
