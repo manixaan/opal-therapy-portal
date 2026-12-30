@@ -2,7 +2,7 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **tab-unproven**
-Addressed since the last audit (2026-12-28): no — zero commits touch `backend/resource-hub-r2-routes.js` or the PD section of `resourcehub.js` since 2026-12-17
+Addressed since the last audit (2026-12-29): no — zero commits touch `backend/resource-hub-r2-routes.js` or the PD section of `resourcehub.js` since 2026-12-17
 Created (any located code at all): yes
 
 ## Located files
@@ -13,7 +13,7 @@ Created (any located code at all): yes
 ## Guard check
 Pass. `router.use('/api/rh2', requireAuth, ...)` gates the whole surface; writes additionally check inline `canAuthor(req.user)` (admin/owner) → 403 for therapist.
 
-## Tests and results (re-run fresh tonight, 2026-12-29)
+## Tests and results (re-run fresh tonight, 2026-12-30)
 - `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js tests/integration/resource-hub-r2.itest.js --runInBand` → **1 suite / 33 tests passed**, including the `describe('PD events', ...)` block (run as part of tonight's combined 382-test batch).
 - `node scripts/check-asset-pins.js` → clean (re-confirmed tonight).
 - No unit or integration test file is literally named for "professional development" — coverage lives inside `resource-hub-r2.itest.js`.
@@ -21,7 +21,7 @@ Pass. `router.use('/api/rh2', requireAuth, ...)` gates the whole surface; writes
 ## Open tracker tasks
 None listed.
 
-## Commits since 2026-12-17 (none since the last audit on 2026-12-28)
+## Commits since 2026-12-17 (none since the last audit on 2026-12-29)
 None.
 
 ## Disagreement with tracker

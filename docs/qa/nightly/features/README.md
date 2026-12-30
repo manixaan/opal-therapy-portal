@@ -4,7 +4,7 @@ One folder per tracker idea, rewritten nightly. `STATUS.md` is the evidence;
 `START.md` is the starter prompt (replaced with a two-line confirmation once
 a feature reaches `proven`).
 
-| Folder | Tracker stage | Evidence label | Addressed since 2026-12-28 | START.md |
+| Folder | Tracker stage | Evidence label | Addressed since 2026-12-29 | START.md |
 |---|---|---|---|---|
 | [opa-mobile-companion](opa-mobile-companion/STATUS.md) | idea | **proven** | no | [start](opa-mobile-companion/START.md) |
 | [clinical-resources](clinical-resources/STATUS.md) | idea | tab-unproven | no | [start](clinical-resources/START.md) |
@@ -20,13 +20,15 @@ a feature reaches `proven`).
 | [automated-reminders](automated-reminders/STATUS.md) | idea | needs-refinement (bundled card, split by task) | no | [start](automated-reminders/START.md) |
 | [portal-onboarding-workflow](portal-onboarding-workflow/STATUS.md) | idea | **broken** | no | [start](portal-onboarding-workflow/START.md) |
 
-No label moved tonight. Every classification matches the 2026-12-28 audit exactly — this is a
-re-confirmation night: `origin/develop` is unchanged since 2026-12-17 (the twelfth consecutive
+No label moved tonight. Every classification matches the 2026-12-29 audit exactly — this is a
+re-confirmation night: `origin/develop` is unchanged since 2026-12-17 (the thirteenth consecutive
 audit to find this), and every test command cited in each `STATUS.md` above was re-run fresh
-tonight (not copied forward) with identical results.
+tonight (not copied forward) with identical results, including the two integration files
+(`documents.itest.js`, `audit.itest.js`) run alongside Employee Personal Page's usual set for the
+first time tonight as extra reconfirmation.
 
 The whole `backend`/`frontend/current` tree has been unchanged since 2026-12-17. Tonight is a
-Tuesday, so no weekly full-suite run (last ran 2026-12-27, next due 2027-01-03). See
-`../2026-12-29.md` for the brief.
+Wednesday, so no weekly full-suite run (last ran 2026-12-27, next due 2027-01-03). See
+`../2026-12-30.md` for the brief.
 
-Last rewritten: 2026-12-29.
+Last rewritten: 2026-12-30.

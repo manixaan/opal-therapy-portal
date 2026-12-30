@@ -2,7 +2,7 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **tab-unproven**
-Addressed since the last audit (2026-12-28): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
+Addressed since the last audit (2026-12-29): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
 Created (any located code at all): yes
 
 ## Located files
@@ -13,7 +13,7 @@ Created (any located code at all): yes
 ## Guard check
 Pass. Every route checked sits behind `requireAuth` plus `requireRole`/`requireAnyPermission`/a router-level `denyReadOnly` gate. No unguarded endpoint. `node --check` clean on all files.
 
-## Tests run tonight (re-run fresh, 2026-12-29)
+## Tests run tonight (re-run fresh, 2026-12-30)
 Unit (32 files): `npx jest tests/block-review*.test.js tests/calendar-travel-minutes.test.js tests/assist-outlook-draft.test.js tests/outlook-*.test.js tests/split-travel-invoice.test.js tests/splose-*.test.js tests/travel-*.test.js tests/invoicing-calendar-toasts.test.js` → **32 suites, 536 passed**.
 
 Integration (`DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit`, 15 files): → **15 suites, 154 passed** (run as part of tonight's combined 25-suite/352-test batch, which also surfaced the known D-6/D-7 failure elsewhere, not in this feature's files).
@@ -27,7 +27,7 @@ Same results as prior nights, re-confirmed fresh rather than assumed.
 - Multi Calendar Rules — todo (6 checklist items, all unchecked)
 
 ## Commits in the window
-None since the last audit (2026-12-28); none since 2026-12-17.
+None since the last audit (2026-12-29); none since 2026-12-17.
 
 ## Disagreement with tracker
 None formally — a much larger, more mature subsystem than the "idea" stage label suggests, but the end-to-end workflow proof has not been logged because the Travel & Flights tab is still switched off.

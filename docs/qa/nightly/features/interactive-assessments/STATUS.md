@@ -4,7 +4,7 @@
 - Tracker environment: none
 - Evidence label: **tab-unproven**
 - Created: yes (code exists)
-- Addressed since the last audit (2026-12-28): no — zero commits touch this subsystem since 2026-12-17
+- Addressed since the last audit (2026-12-29): no — zero commits touch this subsystem since 2026-12-17
 
 ## Located files
 
@@ -20,7 +20,7 @@ The tracker's own note (only WHODAS 2.0 is fully configured) checks out against 
 
 Pass. `/api/whodas` routes sit behind `requireAuth` then a per-route `requireClinicalRead` / `requireClinicalWrite`. `/api/assessments` sits behind `requireAuth`. No unguarded endpoint found.
 
-## Tests run tonight (re-run fresh, 2026-12-29, all passed)
+## Tests run tonight (re-run fresh, 2026-12-30, all passed)
 
 | File | Kind | Result |
 |---|---|---|
@@ -44,7 +44,7 @@ No `e2e/tests/*.spec.js` file exercises the Assessment or WHODAS tab, and `docs/
 
 - "Assessment Review" (status: todo) — a documentation/sorting task for Ann, not a coding task.
 
-## Commits since the last audit (2026-12-28)
+## Commits since the last audit (2026-12-29)
 
 None. `whodas-routes.js`, `backend/whodas/`, `assessments-routes.js` and `backend/assessments/` do not appear anywhere in the history since 2026-12-17.
 

@@ -4,7 +4,7 @@
 - Tracker environment: none
 - Evidence label: **proven**
 - Created (any located code): yes
-- Addressed since the last audit (2026-12-28): no — zero commits touch this subsystem since 2026-12-17
+- Addressed since the last audit (2026-12-29): no — zero commits touch this subsystem since 2026-12-17
 
 ## Located files
 - `backend/mobile-routes.js` — thin, read-mostly API for the Opa Mobile app. Header documents it is deliberately self-scoped by design; guard is `requireAuth` alone (matches the documented exception for personal-data files).
@@ -17,17 +17,19 @@
 ## Guard check
 No unguarded endpoint found. `mobile-routes.js` and the `/api/mobile/*` paths in `case-note-routes.js` are self-scoped by design — matches the documented exception, not a defect.
 
-## Tests run tonight (re-run fresh, 2026-12-29)
+## Tests run tonight (re-run fresh, 2026-12-30)
 | Suite | Result |
 |---|---|
 | Unit (`tests/case-note-routes.test.js tests/mobile-calendar.test.js tests/mobile-event-edit.test.js tests/mobile-move.test.js tests/mobile-routes.test.js tests/clinical-note-provider.test.js` + `tests/ai-gateway-boundary.test.js`) | ✅ 7 suites / 192 tests passed (183 + 9, isolated and re-summed tonight) |
 | Integration (`tests/integration/case-note-approval-edit.itest.js tests/integration/case-note-client-link.itest.js tests/integration/case-note-deidentification.itest.js tests/integration/case-note-workspace.itest.js tests/integration/mobile-crm.itest.js tests/integration/mobile-event-edit.itest.js tests/integration/mobile-move.itest.js tests/integration/opa.itest.js`) | ✅ 8 suites / 55 tests passed |
 
+Also re-confirmed tonight: `tests/casenotes-compose.test.js`, `tests/casenotes-workspace.test.js` and `tests/ai-single-gateway-guards.test.js` (additional AI-boundary guard, companion to `ai-gateway-boundary.test.js`) all pass — extra coverage, not folded into the 192/55 figures above to avoid double-counting against prior nights' baseline.
+
 ## Open tracker tasks
 - **Case Noting** (todo) — large checklist, all items unchecked: device/usability testing, not code.
 - **Calendar View** (todo) — no checklist yet.
 
-## Commits since 2026-12-17 (none since the last audit on 2026-12-28)
+## Commits since 2026-12-17 (none since the last audit on 2026-12-29)
 None touched `mobile-routes.js`, `case-note-routes.js`, `clinical-note-provider.js` or `opa-routes.js`.
 
 ## Classification note

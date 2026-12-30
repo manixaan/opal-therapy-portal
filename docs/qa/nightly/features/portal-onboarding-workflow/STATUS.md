@@ -2,7 +2,7 @@
 
 Tracker stage: idea · Tracker environment: none
 Evidence label: **broken**
-Addressed since the last audit (2026-12-28): no — zero commits touch any onboarding/letter-of-offer/contract/invite/register file since 2026-12-17
+Addressed since the last audit (2026-12-29): no — zero commits touch any onboarding/letter-of-offer/contract/invite/register file since 2026-12-17
 Created (any located code at all): yes
 
 ## Located files
@@ -15,7 +15,7 @@ Created (any located code at all): yes
 ## Guard check
 Pass. Workflow/pack/package-docs routes gate every route behind `requireAuth` + `requirePermission('onboarding.view'|'onboarding.assign'|'onboarding.review'|'onboarding.manage_packages')`. `onboarding-employee-routes.js:292` guards `/api/onboarding/me` with `requireAuth` only — self-scoped by design, documented in its own header.
 
-## Tests and results (re-run fresh tonight, 2026-12-29)
+## Tests and results (re-run fresh tonight, 2026-12-30)
 - `npx jest tests/onboarding-*.test.js` (all 28 files) → **28 suites: 1 failed, 27 passed; tests: 1 failed, 702 passed, 703 total.** The one failure is unchanged from every prior night: `Cannot find module '@tesseract.js-data/eng/package.json'` — confirmed again tonight that `backend/node_modules/@tesseract.js-data` does not exist. Environmental (missing npm dependency this audit may not install), not a logic bug.
 - No full suite ran tonight (Tuesday; weekly full-suite rule is Sunday-only, last ran 2026-12-27).
 - Integration, run directly tonight: `DB_NAME=therapy_scheduler_audit DB_PASSWORD=audit npx jest --config jest.integration.config.js tests/integration/onboarding-defaults.itest.js tests/integration/onboarding-induction.itest.js tests/integration/onboarding-journey.itest.js tests/integration/onboarding-pack.itest.js tests/integration/onboarding-portal-route.itest.js tests/integration/onboarding-returns.itest.js tests/integration/onboarding-wizard-link.itest.js tests/integration/onboarding-workflow.itest.js tests/integration/onboarding.itest.js --runInBand` → **9 suites / 217 tests passed** (run as part of a combined 15-suite/382-test batch tonight; every suite in that batch passed with no cross-contamination between files).
@@ -25,7 +25,7 @@ Pass. Workflow/pack/package-docs routes gate every route behind `requireAuth` + 
 - Stage 2 — todo
 - stage 3 — todo
 
-## Commits since 2026-12-17 (none since the last audit on 2026-12-28)
+## Commits since 2026-12-17 (none since the last audit on 2026-12-29)
 None. `origin/develop` is still at `b8dbc2e`, the same commit audited every night since 2026-12-17.
 
 ## Disagreement with tracker

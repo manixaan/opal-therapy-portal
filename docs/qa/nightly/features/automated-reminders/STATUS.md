@@ -3,7 +3,7 @@
 Tracker idea title: "24Hr Automatic Client Appt Reminders"
 Tracker stage: idea · Tracker environment: none
 Evidence label: **needs-refinement** (this card bundles two tasks at very different states; see the per-task split below)
-Addressed since the last audit (2026-12-28): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
+Addressed since the last audit (2026-12-29): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
 Created (any located code at all): partially — see split
 
 ## Split by task
@@ -32,7 +32,7 @@ table, not client-facing. No code anywhere sends an appointment-confirmation mes
 - Therapist Snapshot — todo (checklist: 2 of 7 top-level items marked done — see disagreement)
 
 ## Commits in the window
-None since the last audit (2026-12-28); none since 2026-12-17.
+None since the last audit (2026-12-29); none since 2026-12-17.
 
 ## Disagreement with tracker
 Unchanged from last night: the Therapist Snapshot task's checklist marks "Create minimise function

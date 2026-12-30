@@ -31,9 +31,12 @@ Client Agreement Form: no confirmed location — closest candidate is the
 the Resource Hub's Templates destination.
 
 ## Start here
-FCA and Progress Letter are well tested and under heavy active development
-(16+ commits in the last 14 days) — no action needed there beyond normal
-feature work. The concrete gap: confirm whether "Client Agreement Form"
+FCA and Progress Letter are well tested and guarded — no action needed there
+beyond normal feature work. (A stale claim about recent commit activity here
+was corrected 2026-12-30: zero commits have touched any FCA/letter/templates
+file since 2026-12-17, the thirteenth consecutive night of that being true —
+re-confirmed by `git log --since="14 days ago"` against these paths.) The
+concrete gap: confirm whether "Client Agreement Form"
 means the `service_agreement` template in `backend/templates/catalogue.js`
 (open it and read `backend/templates/service-agreement-map.js` next to the
 FCA/progress-report maps to compare shape) — if it does, say so in the

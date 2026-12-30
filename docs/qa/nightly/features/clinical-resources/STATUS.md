@@ -4,7 +4,7 @@
 - Tracker environment: none
 - Evidence label: **tab-unproven**
 - Created (any located code): yes
-- Addressed since the last audit (2026-12-28): no — zero commits touch this subsystem since 2026-12-17
+- Addressed since the last audit (2026-12-29): no — zero commits touch this subsystem since 2026-12-17
 
 ## Located files
 - `backend/resources-routes.js` — Resource Hub R1 (basic resources list).
@@ -15,7 +15,7 @@
 ## Guard check
 No unguarded endpoint found. `router.use('/api/rh2/library', requireAuth, ...)` plus `requireManager`/`requireOwnerOnly` on the relevant writes.
 
-## Tests run tonight (re-run fresh, 2026-12-29)
+## Tests run tonight (re-run fresh, 2026-12-30)
 | Suite | Result |
 |---|---|
 | Unit (`tests/resource-file-delivery.test.js tests/resource-file-quality.test.js tests/resource-governance.test.js tests/resource-hub-badge-guards.test.js tests/resource-hub-final.test.js tests/resource-ingestion.test.js tests/resource-library-frontend-guards.test.js tests/resource-library-rules.test.js tests/resource-privacy-reasons.test.js tests/resource-privacy-scan.test.js tests/resource-seed-guards.test.js tests/resource-source-scan.test.js`) | ✅ 12 suites / 398 passed, 12 skipped, 410 total |
@@ -26,7 +26,7 @@ The privacy-refusal override itself is covered by `tests/integration/resource-li
 ## Open tracker tasks
 None recorded for this feature.
 
-## Commits since 2026-12-17 (none since the last audit on 2026-12-28)
+## Commits since 2026-12-17 (none since the last audit on 2026-12-29)
 None touched `resource-library-routes.js`, `resource-hub-r2-routes.js`, `resources-routes.js` or `resourcehub.js`.
 
 ## Disagreement note

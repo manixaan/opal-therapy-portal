@@ -4,7 +4,7 @@
 - Tracker environment: none
 - Evidence label: **tab-unproven**
 - Created (any located code): yes
-- Addressed since the last audit (2026-12-28): no — zero commits touch this subsystem since 2026-12-17
+- Addressed since the last audit (2026-12-29): no — zero commits touch this subsystem since 2026-12-17
 
 ## Located files
 
@@ -18,7 +18,7 @@
 
 Pass. Admin/owner-only induction authoring and the AI assistant are `requireAuth` + `requireRole('owner')`; per-user tutorial/walkthrough progress is self-scoped by design. No unguarded endpoint found. `node --check` clean on all route files.
 
-## Tests and results (re-run fresh tonight, 2026-12-29)
+## Tests and results (re-run fresh tonight, 2026-12-30)
 
 | File | Kind | Result |
 |---|---|---|
@@ -41,7 +41,7 @@ Induction-specific unit tests: 6 suites / 251 tests pass (isolated this figure t
 - Portal Inductions — todo (empty placeholder)
 - Splose Inductions — todo (empty placeholder)
 
-## Commits since 2026-12-17 (none since the last audit on 2026-12-28)
+## Commits since 2026-12-17 (none since the last audit on 2026-12-29)
 
 None touch `learning-routes.js`, `induction-assistant-routes.js`, `tutorial-routes.js`, `walkthrough-routes.js` or the frontend induction files.
 

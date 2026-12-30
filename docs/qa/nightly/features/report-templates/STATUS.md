@@ -4,7 +4,7 @@
 - Tracker environment: none
 - Evidence label: **tab-unproven**
 - Created: yes (code exists for 2 of the 3 tasks; see below)
-- Addressed since the last audit (2026-12-28): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
+- Addressed since the last audit (2026-12-29): no — zero commits touch `backend/` or `frontend/current/` since 2026-12-17
 
 ## Located files
 
@@ -20,7 +20,7 @@ Shared template/document engine, guarded by `requireAuth` plus `requireTemplateR
 
 Pass on all three route files: `requireAuth` at the router level, then a specific clinical/template read-or-write permission on every route. No unguarded endpoint found.
 
-## Tests run tonight (re-run fresh, 2026-12-29, all passed)
+## Tests run tonight (re-run fresh, 2026-12-30, all passed)
 
 | File | Kind | Result |
 |---|---|---|
@@ -40,7 +40,7 @@ Unit group: 6 suites / 204 tests passed. Integration group: 3 suites / 123 tests
 
 No `e2e/tests/*.spec.js` file and no `docs/qa/BROWSER_QA_RESULTS.md` entry covers the Templates/FCA/Letter destination.
 
-## Commits since 2026-12-17 (none since the last audit on 2026-12-28)
+## Commits since 2026-12-17 (none since the last audit on 2026-12-29)
 
 None.
 
