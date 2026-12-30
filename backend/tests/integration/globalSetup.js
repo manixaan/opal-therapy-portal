@@ -10,6 +10,24 @@
  *   3. Applies the full application schema (INIT_QUERIES via initializeDatabase).
  */
 
+/**
+ * CI only: this test database logs lock waits and any statement over a second,
+ * with its plan (see stall-watch.js). Set on the *_test database alone, never on
+ * the server. A server that will not allow it runs the tests without it.
+ */
+async function traceSlowStatements(admin) {
+  const settings = { log_lock_waits: 'on', log_min_duration_statement: '1000',
+    session_preload_libraries: 'auto_explain', 'auto_explain.log_min_duration': '1000' };
+  try {
+    await admin.query(`LOAD 'auto_explain'`); // its settings are unknown until it is loaded
+    for (const [name, value] of Object.entries(settings)) {
+      await admin.query(`ALTER DATABASE "${process.env.DB_NAME}" SET ${name} = '${value}'`);
+    }
+  } catch (err) {
+    console.warn(`[integration] slow statements will not be logged: ${err.message}`);
+  }
+}
+
 module.exports = async function globalSetup() {
   require('./env'); // env + hard safety guards
 
@@ -25,10 +43,13 @@ module.exports = async function globalSetup() {
 
   await admin.connect();
   try {
-    await admin.query(`CREATE DATABASE "${process.env.DB_NAME}"`);
-    console.log(`[integration] created test database ${process.env.DB_NAME}`);
-  } catch (err) {
-    if (err.code !== '42P04') throw err; // 42P04 = already exists
+    try {
+      await admin.query(`CREATE DATABASE "${process.env.DB_NAME}"`);
+      console.log(`[integration] created test database ${process.env.DB_NAME}`);
+    } catch (err) {
+      if (err.code !== '42P04') throw err; // 42P04 = already exists
+    }
+    if (process.env.CI === 'true' || process.env.TEST_DB_TRACE === '1') await traceSlowStatements(admin);
   } finally {
     await admin.end();
   }

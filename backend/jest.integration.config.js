@@ -13,6 +13,7 @@ module.exports = {
   testEnvironment: 'node',
   testMatch: ['<rootDir>/tests/integration/**/*.itest.js'],
   setupFiles: ['<rootDir>/tests/integration/env.js'],
+  setupFilesAfterEnv: ['<rootDir>/tests/integration/stall-watch.js'], // a test nearing the limit says what it is waiting for
   globalSetup: '<rootDir>/tests/integration/globalSetup.js',
   testTimeout: 20000,
   maxWorkers: 1, // serial — test files share one database and truncate between tests
