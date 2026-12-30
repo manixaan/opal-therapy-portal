@@ -1,0 +1,48 @@
+# TEMPORARY, draft PR only. Never deploys, uses no secrets.
+name: Stall experiment
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: jit ${{ matrix.jit }} (${{ matrix.copy }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        jit: ['on', 'off']
+        copy: [1, 2, 3]
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASSWORD: ci_only_password
+      PGPASSWORD: ci_only_password
+      DB_NAME: therapy_scheduler
+      SESSION_SECRET: ci-only-session-secret-at-least-32-characters-long
+      TZ: UTC
+      SLOW_PROBE: "1"
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_only_password
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: |
+          psql -h localhost -U postgres -c "ALTER SYSTEM SET jit = ${{ matrix.jit }}" -c "ALTER SYSTEM SET log_autovacuum_min_duration = 0" -c "SELECT pg_reload_conf()" -c "SELECT pg_jit_available()"
+      - run: npx jest --config jest.integration.config.js tests/integration/invoicing-audit-fixes.itest.js --runInBand --verbose
