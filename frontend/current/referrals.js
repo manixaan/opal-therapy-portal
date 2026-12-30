@@ -513,21 +513,23 @@
 
   // ── One company across the map ─────────────────────────────────────────────
 
-  function footprint(p) { return { sure: p.suburbs.coverage.confirmed, check: p.suburbs.coverage.to_check, office: p.suburbs.office.confirmed.concat(p.suburbs.office.to_check) }; }
+  function footprint(p) { return { sure: p.suburbs.coverage.confirmed, check: p.suburbs.coverage.to_check, office: p.suburbs.office.confirmed.concat(p.suburbs.office.to_check), regions: p.coverage_regions, officeRegions: p.office_regions }; }
   /** What the lit shapes mean, and what could not be drawn. */
   function companyHtml() {
     var p = S.company && rowOf(S.company);
     if (!p) return '';
     var c = p.suburbs.coverage, broad = [p.coverage_regions.length && regionNames(p.coverage_regions), p.coverage_note && '“' + p.coverage_note + '”'].filter(Boolean).join(' and '), n = function (k, w) { return k + (k === 1 ? ' suburb ' : ' suburbs ') + w; };
     var said = [c.confirmed.length && n(c.confirmed.length, 'confirmed'), c.to_check.length && n(c.to_check.length, 'to check')].filter(Boolean).join(', ');
-    return '<div class="rf-lit" role="status"><span><b>' + esc(p.name) + '</b> <span>' + esc(said ? said + ', in orange' + (c.to_check.length ? ' (dashed is to check)' : '') : 'No suburbs recorded to show') + '.' + (broad ? ' Also a broad area, not drawn: ' + esc(broad) + '.' : '') + '</span></span>' + btn('company', 'Stop showing', 'is-link', 'data-v="' + p.id + '"') + '</div>';
+    var o = p.suburbs.office, at = o.confirmed.concat(o.to_check);
+    var office = at.length ? 'Office in ' + namesLine(at, 3) + (o.confirmed.length ? '' : ' (to check)') + '. ' : p.office_regions.length ? 'Office somewhere in ' + regionNames(p.office_regions) + '. ' : 'Office not recorded. ';
+    return '<div class="rf-lit" role="status"><span><b>' + esc(p.name) + '</b> · <span>' + esc(office) + esc(said ? 'Covers ' + said + ', in orange' + (c.to_check.length ? ' (dashed is to check)' : '') : 'No covered suburbs recorded') + '.' + (broad ? ' Also a broad area, not drawn: ' + esc(broad) + '.' : '') + '</span></span>' + btn('company', 'Stop showing', 'is-link', 'data-v="' + p.id + '"') + '</div>';
   }
   function showCompany(id) {
     S.company = S.company === id ? null : id;
     var p = S.company && rowOf(id), box = byId('rf-lit');
     if (S.map) S.map.company(p ? footprint(p) : null, true);
     if (box) box.innerHTML = companyHtml();
-    root().querySelectorAll('[data-row]').forEach(function (li) { var on = li.dataset.row === S.company, b = li.querySelector('.rf-where'); li.classList.toggle('is-lit', on); if (b) { b.setAttribute('aria-pressed', String(on)); b.textContent = on ? 'On the map' : 'Show on map'; } });
+    root().querySelectorAll('[data-row]').forEach(function (li) { var on = li.dataset.row === S.company; li.classList.toggle('is-lit', on); li.querySelector('.rf-row').setAttribute('aria-pressed', String(on)); });
     if (p && global.innerWidth <= 1020) byId('rf-map-slot').scrollIntoView({ block: 'center' });
   }
   /** Pointing at a row lights it for a moment, without moving the map. */
@@ -579,13 +581,12 @@
     var can = S.meta.can.manage, open = S.tagging === p.id, keys = Object.keys(S.meta.tags);
     if (p.archived_at) return can ? '<div class="rf-marks">' + btn('restore', 'Put back', '', 'data-v="' + p.id + '" aria-label="Put ' + esc(p.name) + ' back"') + '</div>' : '';
     var tags = keys.filter(function (k) { return (can && open) || p.tags.indexOf(k) >= 0; }).map(function (k) { return tagHtml(p, k, can); }).join('');
-    var on = S.company === p.id, where = !p.archived_at && S.mapOpen && p.suburbs && placeParts(p, 'coverage').concat(placeParts(p, 'office')).length
-      ? '<button type="button" class="rf-quiet rf-where" data-act="company" data-v="' + p.id + '" aria-pressed="' + on + '" aria-label="Show ' + esc(p.name) + ' on the map">' + (on ? 'On the map' : 'Show on map') + '</button>' : '';
-    if (!can) return tags || where ? '<div class="rf-marks">' + tags + '<span class="rf-marks-end">' + where + '</span></div>' : '';
+    var details = '<button type="button" class="rf-btn rf-details" data-act="open" data-v="' + p.id + '" aria-haspopup="dialog" aria-label="Show details of ' + esc(p.name) + '">Show details</button>';
+    if (!can) return '<div class="rf-marks">' + tags + '<span class="rf-marks-end">' + details + '</span></div>';
     return '<div class="rf-marks">' + tags
       + '<button type="button" class="rf-tag rf-tag-add" data-act="tagging" data-v="' + p.id + '" aria-expanded="' + open + '" aria-label="' + (open ? 'Done tagging ' : 'Tag ') + esc(p.name) + '">' + (open ? 'Done' : '+ Tag') + '</button>'
-      + '<span class="rf-marks-end">' + where + '<button type="button" class="rf-quiet" data-act="mark" data-v="' + p.id + '" data-mark="not_relevant" aria-label="' + esc(p.name) + (p.not_relevant ? ' is relevant after all' : ' is not relevant') + '">' + (p.not_relevant ? 'Relevant after all' : 'Not relevant') + '</button>'
-      + '<button type="button" class="rf-quiet rf-to-bin" data-act="archive" data-v="' + p.id + '" aria-label="Move ' + esc(p.name) + ' to the trash" title="Move to trash">' + BIN + '</button></span></div>';
+      + '<span class="rf-marks-end">' + '<button type="button" class="rf-quiet" data-act="mark" data-v="' + p.id + '" data-mark="not_relevant" aria-label="' + esc(p.name) + (p.not_relevant ? ' is relevant after all' : ' is not relevant') + '">' + (p.not_relevant ? 'Relevant after all' : 'Not relevant') + '</button>'
+      + '<button type="button" class="rf-quiet rf-to-bin" data-act="archive" data-v="' + p.id + '" aria-label="Move ' + esc(p.name) + ' to the trash" title="Move to trash">' + BIN + '</button>' + details + '</span></div>';
   }
 
   function rowHtml(p) {
@@ -611,7 +612,9 @@
   }
 
   function rowBody(p) {
-      return '<button type="button" class="rf-row" data-act="open" data-v="' + p.id + '"><span class="rf-row-main"><strong>' + esc(p.name) + '</strong>'
+      // Beside the map a row chooses its organisation; with no map to look at, it opens the details.
+      var picks = S.mapOpen && !p.archived_at;
+      return '<button type="button" class="rf-row" data-act="' + (picks ? 'company' : 'open') + '" data-v="' + p.id + '"' + (picks ? ' aria-pressed="' + (S.company === p.id) + '"' : '') + '><span class="rf-row-main"><strong>' + esc(p.name) + '</strong>'
         + '<span class="rf-sub">' + esc([S.meta.roleTypes[p.role_type], p.parent_name || p.affiliation, p.branch].filter(Boolean).join(' · ')) + '</span>'
         + (p.business_phone || p.business_email ? '<span class="rf-sub rf-reach">' + esc([p.business_phone, p.business_email].filter(Boolean).join(' · ')) + '</span>' : '')
         + placesHtml(p) + '</span>'
@@ -1112,7 +1115,7 @@
     suburb: function (v) { chooseSuburbs([v], S.f.suburbs.indexOf(v) < 0); },
     multi: function (v, el) { S.multi = !S.multi; el.setAttribute('aria-pressed', String(S.multi)); byId('rf-multi-hint').textContent = multiHint(); },
     'suburbs-clear': function () { chooseSuburbs(S.f.suburbs.slice(), false); },
-    company: showCompany,
+    company: function (v, el) { showCompany(v); if (!el.isConnected && rowEl(v)) rowEl(v).querySelector('.rf-row').focus({ preventScroll: true }); },
     basis: function (v) { S.f.basis = v; S.f.offset = 0; syncMap(); refilter(); },
     'map-toggle': function () { S.mapOpen = !S.mapOpen; renderBody(); var b = root().querySelector('[data-act="map-toggle"]'); if (b) b.focus(); },
     'cov-open': covOpen,

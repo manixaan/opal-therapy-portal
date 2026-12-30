@@ -126,8 +126,8 @@
     var svg = node('svg', { id: 'rm-svg', class: 'rm-svg', tabindex: '0', role: 'group', 'aria-label': 'Map of Western Australia by suburb. It shows councils first, and their suburbs closer in. Arrow keys move it, plus and minus zoom. To choose a suburb with the keyboard, use the suburb search.' });
     el.insertBefore(svg, el.firstChild);
     var tip = el.querySelector('.rm-tip'), note = el.querySelector('.rm-note'), bar = el.querySelector('.rm-bar');
-    var world = node('g', {}, svg), top = node('g', { class: 'rm-top' }, svg);
-    var data = null, paths = {}, ring, glow, hover, halo, sure, check, opened = {}, size = [0, 0], view = null, frame = 0, anim = 0;
+    var world = node('g', {}, svg), rings = node('g', { class: 'rm-rings' }, svg), top = node('g', { class: 'rm-top' }, svg);
+    var data = null, paths = {}, ring, glow, hover, halo, sure, check, opened = {}, size = [0, 0], view = null, before = null, frame = 0, anim = 0;
     var state = { selected: [], counts: null, basis: 'coverage', company: null };
 
     function build(d) {
@@ -170,6 +170,30 @@
         var m = Math.abs(zoom) < 0.01 ? e : (1 / from.k - 1 / k) / (1 / from.k - 1 / to.k);
         show({ k: k, x: from.x + (to.x - from.x) * m, y: from.y + (to.y - from.y) * m });
         if (t < 1) anim = requestAnimationFrame(step);
+      })(began);
+    }
+    /**
+     * A longer trip: out, across and in again, so it is clear where the place is.
+     * The path is van Wijk and Nuij's "smooth and efficient zooming and panning".
+     */
+    function fly(to, then) {
+      if (!view) return;
+      cancelAnimationFrame(anim);
+      to = clamp(to);
+      if (still()) { show(to); if (then) then(); return; }
+      var r = 1.3, from = view, w0 = size[0] / from.k, w1 = size[0] / to.k, dx = to.x - from.x, dy = to.y - from.y, d2 = dx * dx + dy * dy, d = Math.sqrt(d2), path, S;
+      if (d < w1 * 1e-3) { S = Math.log(w1 / w0) / r; path = function (s) { return [0, w0 * Math.exp(r * s)]; }; }
+      else {
+        var b0 = (w1 * w1 - w0 * w0 + Math.pow(r, 4) * d2) / (2 * w0 * r * r * d), b1 = (w1 * w1 - w0 * w0 - Math.pow(r, 4) * d2) / (2 * w1 * r * r * d);
+        var r0 = -Math.asinh(b0), r1 = -Math.asinh(b1);
+        S = (r1 - r0) / r;
+        path = function (s) { return [w0 / (r * r * d) * (Math.cosh(r0) * Math.tanh(r * s + r0) - Math.sinh(r0)), w0 * Math.cosh(r0) / Math.cosh(r * s + r0)]; };
+      }
+      var began = performance.now(), ms = Math.max(450, Math.min(1300, Math.abs(S) * 380));
+      (function step(now) {
+        var t = Math.max(0, Math.min(1, (now - began) / ms)), e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2, at = path(S * e);
+        show(t < 1 ? { k: size[0] / at[1], x: from.x + dx * at[0], y: from.y + dy * at[0] } : to);
+        if (t < 1) anim = requestAnimationFrame(step); else if (then) then();
       })(began);
     }
     function toWorld(px, py) { return [view.x + (px - size[0] / 2) / view.k, view.y + (py - size[1] / 2) / view.k]; }
@@ -259,7 +283,9 @@
       var cover = countsFor('coverage').suburbs, office = countsFor('office').suburbs, here = state.basis === 'office' ? office : cover, chosen = {};
       state.selected.forEach(function (c) { chosen[c] = 1; });
       var lit = {};
-      if (state.company) state.company.sure.concat(state.company.check).forEach(function (c) { lit[c] = 1; });
+      if (state.company) state.company.sure.concat(state.company.check, state.company.office).forEach(function (c) { lit[c] = 1; });
+      var based = {};
+      if (state.company) state.company.office.forEach(function (c) { based[c] = 1; });
       // A company's small suburbs still show from far out, as a dot each. Its office is a pin.
       if (state.company) [['sure', 'rm-spark'], ['check', 'rm-spark maybe'], ['office', 'rm-pin']].forEach(function (x) {
         state.company[x[0]].forEach(function (c) {
@@ -298,7 +324,7 @@
         var fits = s._w > w * 0.86 || town && far || chosenOne || lit[s.code] || n;
         if (!mark && !fits) return;
         // Number or dot at the place itself, name under it.
-        var r = mark ? 10 : lit[s.code] ? 7 : town && far ? 4 : 0, half = pin && n ? 18 : r;
+        var r = mark ? 10 : based[s.code] ? 0 : lit[s.code] ? 7 : town && far ? 4 : 0, half = pin && n ? 18 : r;
         if (r && !free([p[0] - half, p[1] - r, p[0] + half, p[1] + r])) return;
         var g = node('g', { class: 'rm-place' + (chosenOne ? ' is-on' : '') + (big || lit[s.code] ? ' is-big' : ''), transform: 'translate(' + p[0] + ' ' + p[1] + ')' }, out);
         if (n) {
@@ -308,7 +334,7 @@
         } else if (r && !pin && !lit[s.code]) node('circle', { class: 'rm-dot', r: big ? 4 : 2.6 }, g);
         if (pin) node('path', { class: 'rm-pin', d: PIN, transform: 'translate(' + (n ? 9 : 0) + ' -1)' }, g);
         if (!fits) return;
-        var spots = r ? [[0, r + 11, 'middle', -w / 2], [half + 5, 4, 'start', 0], [-half - 5, 4, 'end', -w]] : [[0, 4, 'middle', -w / 2]];
+        var spots = r ? [[0, r + 11, 'middle', -w / 2], [half + 5, 4, 'start', 0], [-half - 5, 4, 'end', -w]] : [[0, based[s.code] ? 13 : 4, 'middle', -w / 2]];
         for (var i = 0; i < spots.length; i += 1) {
           var t = spots[i], x0 = p[0] + t[0] + t[3];
           if (x0 < 2 || x0 + w > size[0] - 2 || !free([x0 - 2, p[1] + t[1] - 11, x0 + w + 2, p[1] + t[1] + 3])) continue;
@@ -317,6 +343,7 @@
         }
       });
       top.replaceChildren(out);
+      Array.prototype.forEach.call(rings.children, function (c) { var p = at(c._at); c.setAttribute('transform', 'translate(' + p[0] + ' ' + p[1] + ')'); });
     }
 
     /** The same open spots the website uses, off the towns. */
@@ -341,6 +368,37 @@
       return codes.map(function (c) { return data.byCode[c]; }).filter(Boolean).reduce(function (b, s) { return [Math.min(b[0], s.box[0]), Math.min(b[1], s.box[1]), Math.max(b[2], s.box[2]), Math.max(b[3], s.box[3])]; }, [1e9, 1e9, -1e9, -1e9]);
     }
 
+    // ── One company ──────────────────────────────────────────────────────────
+
+    /** Its office, else what it covers; suburbs before broad areas. Null when nothing is recorded. */
+    function placeOf(c) {
+      var known = function (codes) { return codes.filter(function (x) { return data.byCode[x]; }); };
+      var office = known(c.office), cover = known(c.sure.concat(c.check));
+      if (!office.length && (c.officeRegions || []).length) return regionsView(c.officeRegions);
+      if (!office.length && !cover.length) return (c.regions || []).length ? regionsView(c.regions) : null;
+      var codes = office.length ? office : cover, v = fitTo(boxOf(codes), codes.length > 1 ? 0.78 : 0.3);
+      if (codes.length > 1) return v;
+      // Close enough that the suburb is drawn, not only its council.
+      var a = data.areas[data.byCode[codes[0]].councils[0]];
+      return isOpen(a, v.k) ? v : { k: 34.5 / a.usual, x: v.x, y: v.y };
+    }
+    function regionsView(keys) {
+      if (keys.length === 1 && keys[0] === 'perth_metro') return perth();
+      return fitTo(keys.map(regionBox).reduce(function (b, x) { return [Math.min(b[0], x[0]), Math.min(b[1], x[1]), Math.max(b[2], x[2]), Math.max(b[3], x[3])]; }), 0.92);
+    }
+    /** Two rings spread from the office on arrival. Decoration only. */
+    function ripple(codes) {
+      rings.replaceChildren();
+      if (still()) return;
+      codes.slice(0, 6).forEach(function (code) {
+        if (!data.byCode[code]) return;
+        var g = node('g', {}, rings);
+        g._at = data.byCode[code].at;
+        node('circle', { r: 30 }, g); node('circle', { r: 30, class: 'is-second' }, g);
+      });
+      draw();
+    }
+
     // ── Hands ────────────────────────────────────────────────────────────────
 
     var fingers = {}, drag = null, noteTimer;
@@ -359,7 +417,7 @@
 
     svg.addEventListener('pointerdown', function (e) {
       if (!view || e.button) return;
-      cancelAnimationFrame(anim);
+      cancelAnimationFrame(anim); before = null;
       fingers[e.pointerId] = place(e);
       drag = { from: place(e), view: view, moved: Object.keys(fingers).length > 1, target: e.target, gap: 0 };
       var two = Object.keys(fingers).map(function (k) { return fingers[k]; });
@@ -402,12 +460,13 @@
       if (!view) return;
       // Plain scrolling belongs to the page. A pinch on a trackpad arrives with ctrlKey.
       if (!e.ctrlKey && !e.metaKey) { hint((/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl') + ' and scroll to zoom the map'); return; }
-      e.preventDefault(); cancelAnimationFrame(anim); note.hidden = true;
+      e.preventDefault(); cancelAnimationFrame(anim); before = null; note.hidden = true;
       var p = place(e), by = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
       zoomAt(p[0], p[1], Math.exp(-Math.max(-60, Math.min(60, by)) * 0.012));
     }, { passive: false });
     svg.addEventListener('keydown', function (e) {
       if (!view || e.metaKey || e.ctrlKey || e.altKey) return;
+      before = null;
       var step = 70 / view.k, go = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
       if (go) glide({ k: view.k, x: view.x + go[0], y: view.y + go[1] });
       else if (e.key === '+' || e.key === '=') button('in'); else if (e.key === '-') button('out'); else if (e.key === '0') button('all'); else return;
@@ -425,6 +484,7 @@
     bar.addEventListener('click', function (e) { if (e.target.closest('[data-all]')) on.choose(bar._codes); if (e.target.closest('button')) { bar.hidden = true; svg.focus({ preventScroll: true }); } });
     function button(z) {
       if (!view) return;
+      before = null;
       if (z === 'all' || z === 'perth') bar.hidden = true;
       if (z === 'all') glide({ k: 0, x: 0, y: 0 }); else if (z === 'perth') glide(perth());
       else zoomAt(size[0] / 2, size[1] / 2, z === 'in' ? 2 : 0.5, true);
@@ -436,12 +496,26 @@
     return {
       el: el,
       set: function (next) { Object.assign(state, next); paint(); },
-      /** Light one company up, or none: { sure, check, office } as suburb codes. */
+      /**
+       * Light one company up, or none: { sure, check, office } as suburb codes,
+       * and { regions, officeRegions } for what is only known broadly. With
+       * `look` the map flies to it, and back again when it is let go, unless
+       * the map has been moved by hand since.
+       */
       company: function (c, look) {
         state.company = c;
         if (!data) return;
         light();
-        if (look && c) { bar.hidden = true; var all = c.sure.concat(c.check, c.office); if (all.length) glide(fitTo(boxOf(all), all.length > 1 ? 0.78 : 0.3)); }
+        rings.replaceChildren();
+        if (look && c && view) {
+          var to = placeOf(c);
+          bar.hidden = true;
+          if (to) { before = before || view; fly(to, function () { if (state.company === c) ripple(c.office); }); }
+          else if (before) { fly(before); before = null; } // nothing to show: not left on somebody else's area
+        } else if (!c) {
+          if (look && before) fly(before);
+          before = null;
+        }
         if (view) draw();
       },
       /** Bring these into view, when they are not already easy to see. */

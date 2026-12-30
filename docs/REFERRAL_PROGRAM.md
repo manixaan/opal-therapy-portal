@@ -141,7 +141,12 @@ its suburbs. Press a suburb to choose it; the next press replaces it. Turn on
 “Select multiple” to add and remove suburbs one by one. “Choose all” takes the
 whole council.
 The list and counts follow at once, together with search, role, OT and workflow
-filters. “Show on map” on a row lights up everywhere that company is recorded.
+filters. Pressing a contact in the list chooses it: the map flies to its **office** and
+lights up every suburb it is recorded as covering. With no office suburb it goes
+to the office's broad area, then to what it covers, and the line above the map
+says which is known. With nothing recorded the map stays put. Pressing it again
+lets it go and returns the map to where it was, unless the map was moved by hand.
+**Show details** opens everything about the contact.
 
 A contact has two separate suburb lists: what it **covers** and where its
 **office** is. One never fills in the other. Each suburb is *confirmed* (with how

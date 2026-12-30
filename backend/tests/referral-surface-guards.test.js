@@ -52,6 +52,15 @@ describe('suburb map', () => {
     const all = Object.values(data.areas).flatMap((a) => a.codes);
     expect([all.length, new Set(all).size]).toEqual([data.list.length, data.list.length]);
   });
+  test('pressing a contact chooses it on the map; "Show details" opens the popup', () => {
+    const js = fs.readFileSync(path.join(__dirname, '../../frontend/current/referrals.js'), 'utf8');
+    // With the map hidden, or in the trash, there is nothing to choose: the row opens the details.
+    expect(js).toMatch(/var picks = S\.mapOpen && !p\.archived_at;/);
+    expect(js).toMatch(/data-act="' \+ \(picks \? 'company' : 'open'\)/);
+    expect(js).toMatch(/rf-details" data-act="open"[^\n]*>Show details</);
+    // Office first; a broad area is never turned into a suburb.
+    expect(MAP_JS).toMatch(/if \(!office\.length && \(c\.officeRegions \|\| \[\]\)\.length\) return regionsView\(c\.officeRegions\);/);
+  });
   test('two neighbours are ringed as one patch', () => {
     const of = (n) => data.list.find((s) => s.name === n).code;
     const edges = (codes) => M.outline(data, codes).split('M').length - 1;

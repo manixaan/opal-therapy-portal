@@ -849,7 +849,7 @@ describe('changed assets are cache-busted', () => {
       // Referral program: first pins.
       // 2: partial-read warning, stale-decision check, permanent delete, stray-access removal.
       // 3, css 2: a start screen that finds contacts Opal holds; add several from Review.
-      ['referrals.js', 6], ['referrals.css', 5], ['referral-map.js', 1], ['referral-map.css', 1],
+      ['referrals.js', 7], ['referrals.css', 6], ['referral-map.js', 2], ['referral-map.css', 2],
     ]) {
       const ext = file.endsWith('.css') ? 'href' : 'src';
       expect(`${file}:${SHELL.includes(`${ext}="/${file}?v=${version}"`)}`).toBe(`${file}:true`);
