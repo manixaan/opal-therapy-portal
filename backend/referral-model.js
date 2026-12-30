@@ -174,6 +174,8 @@ function phoneKey(v) {
  */
 const NDIS_NUMBER_RE = /(?<![\d+])(?<!61[\s-]?)43\d[\s-]?\d{3}[\s-]?\d{3}(?!\d)/;
 
+const looksLikeNdisNumber = (v) => NDIS_NUMBER_RE.test(String(v || ''));
+
 function regionList(v) {
   if (v === undefined || v === null) return { value: [], bad: null };
   const list = Array.isArray(v) ? v : String(v).split(',');
@@ -193,7 +195,7 @@ function townRegion(locality) {
 
 const PROFILE_FIELDS = Object.freeze([
   'kind', 'views', 'name', 'role_type', 'parent_id', 'affiliation', 'branch', 'specialty', 'blurb',
-  'business_email', 'business_phone', 'website', 'office_regions', 'coverage_regions',
+  'business_email', 'business_phone', 'website', 'office_regions', 'coverage_regions', 'coverage_note',
   'ot_status', 'ot_evidence', 'ot_source_url', 'ot_checked_on',
   'status', 'next_action', 'next_action_due', 'last_verified_on',
 ]);
@@ -231,6 +233,7 @@ function cleanProfile(input = {}) {
   v.specialty = text(input.specialty, 300);
   v.blurb = text(input.blurb, 2000);
   v.next_action = text(input.next_action, 500);
+  v.coverage_note = text(input.coverage_note, 300);
 
   v.business_email = text(input.business_email, 255);
   if (v.business_email && !/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(v.business_email)) {
@@ -267,7 +270,7 @@ function cleanProfile(input = {}) {
     if (!v.ot_checked_on) fail('ot_checked_on', 'Record the date this was checked.');
   }
 
-  for (const f of ['name', 'affiliation', 'branch', 'specialty', 'blurb', 'next_action', 'ot_evidence']) {
+  for (const f of ['name', 'affiliation', 'branch', 'specialty', 'blurb', 'next_action', 'ot_evidence', 'coverage_note']) {
     if (v[f] && NDIS_NUMBER_RE.test(v[f])) {
       fail(f, 'This looks like it contains an NDIS number. Client details do not belong on a referral profile.');
     }
@@ -318,7 +321,7 @@ const STALE_DAYS = 180;
  * check; there is no hidden score. A profile marked do-not-contact or on hold
  * is never recommended, whatever else is true.
  */
-function priority(p, { regions = [], now = new Date() } = {}) {
+function priority(p, { regions = [], suburb = null, now = new Date() } = {}) {
   const day = today(now);
   if (p.not_relevant) return { score: 0, band: 'none', reasons: ['Not relevant'] };
   if (p.status === 'do_not_contact') return { score: 0, band: 'none', reasons: ['Do not contact'] };
@@ -339,7 +342,8 @@ function priority(p, { regions = [], now = new Date() } = {}) {
   if (p.ot_status === 'reported_none') add(30, 'Reported no in-house OT');
   else if (p.ot_status === 'offered') add(-15, 'Already offers OT');
 
-  if (regions.length) {
+  if (suburb) add(suburb === 'office' ? 5 : 15, suburb === 'office' ? 'Office in a selected suburb' : 'Covers a selected suburb');
+  else if (regions.length) {
     if (regions.some((r) => (p.coverage_regions || []).includes(r))) add(15, 'Covers a selected region');
     else if (regions.some((r) => (p.office_regions || []).includes(r))) add(5, 'Office in a selected region');
   }
@@ -557,6 +561,6 @@ module.exports = {
   REGIONS, REGION_KEYS, UNMAPPED, VIEWS, ROLE_TYPES, STATUSES, TAGS, applyMark, OT_STATUSES, SOURCE_QUALITY,
   PROFILE_FIELDS, IMPORT_FIELDS, SHARED_HOSTS, STALE_DAYS,
   text, isoDate, today, webUrl, hostOf, phoneKey, regionList, townRegion,
-  cleanProfile, findDuplicates, priority, queueKey, contentHash,
+  looksLikeNdisNumber, cleanProfile, findDuplicates, priority, queueKey, contentHash,
   roleFromText, proposalFromRow, proposalFromPlanManager, referrersFromWaitlist, compact,
 };

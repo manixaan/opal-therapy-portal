@@ -94,21 +94,6 @@
     }).filter(function (r) { return Object.keys(r).length; });
   }
 
-  /**
-   * Town positions come from their public coordinates. The Perth-area panel is
-   * a diagram: it shows which area is which, and draws no boundary because the
-   * practice has not defined one.
-   */
-  var MAP = {
-    outline: '297,28 284,26 257,6 236,16 216,40 189,58 200,78 176,70 175,90 160,110 135,128 110,136 81,144 45,164 29,166 22,190 20,228 14,254 29,284 38,306 45,336 58,368 56,400 45,416 76,430 99,432 133,410 169,408 198,408 212,384 245,374 297,364',
-    spots: {
-      kununurra: [292, 45, 'end', -14, 4], halls_creek: [273, 100, 'start', 14, 4],
-      derby: [200, 74, 'middle', 4, -14], broome: [175, 92, 'end', -14, 4], fitzroy_crossing: [233, 92, 'middle', -8, 26],
-      north_of_river: [420, 236, 'start', 16, 4], central_perth: [420, 282, 'start', 16, 4],
-      south_of_river: [420, 328, 'start', 16, 4], peel: [420, 384, 'start', 16, 4], wheatbelt: [546, 236, 'middle', 0, 28],
-    },
-  };
-
   /** An Opal-served mark that is missing may only mean Splose was not read in full. */
   function zonesWarning(z) {
     return z && !z.complete ? 'Splose returned only part of the client list, so some Opal-served regions may be missing.' : '';
@@ -166,7 +151,21 @@
     })).join(' ');
   }
 
-  var api_ = { fillLine: fillLine, addedLine: addedLine, linkSet: linkSet, lookupLinks: lookupLinks, isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, MAP: MAP, IMPORT_LABELS: IMPORT_LABELS };
+  /** "Joondalup, Wanneroo and 3 more". The first ones given are the ones named. */
+  function someOf(names, most) {
+    if (names.length <= most + 1) return names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0] || '';
+    return names.slice(0, most).join(', ') + ' and ' + (names.length - most) + ' more';
+  }
+  /** Who the chosen suburbs leave out, and why. Never counted as a match. */
+  function standingsLine(st, basis) {
+    if (!st) return '';
+    var out = [];
+    if (st.broad) out.push(st.broad + (st.broad === 1 ? ' has' : ' have') + ' only a broad area recorded');
+    if (st.unknown) out.push(st.unknown + (st.unknown === 1 ? ' has' : ' have') + ' no ' + (basis === 'office' ? 'office' : 'area') + ' recorded');
+    return out.length ? 'These might also ' + (basis === 'office' ? 'be there' : 'cover it') + ', but nobody has confirmed it: ' + out.join(', ') + '.' : '';
+  }
+
+  var api_ = { fillLine: fillLine, addedLine: addedLine, linkSet: linkSet, lookupLinks: lookupLinks, isStale: isStale, queueNotice: queueNotice, zonesWarning: zonesWarning, searchLine: searchLine, esc: esc, safeUrl: safeUrl, fmtDate: fmtDate, parseTable: parseTable, guessColumn: guessColumn, mapRows: mapRows, someOf: someOf, standingsLine: standingsLine, IMPORT_LABELS: IMPORT_LABELS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api_;
   if (typeof document === 'undefined') return;
 
@@ -177,8 +176,9 @@
     zones: null, signals: null, access: null, error: null, brief: null, imp: null, detail: null, poll: null, seq: 0,
     fill: null, filling: false, ticked: {}, added: '', waitOpen: false, filtersOpen: false, links: { avenue: 'support_coordinator', region: '' },
     tagging: null, marking: false, trashing: false,
+    geo: null, map: null, mapOpen: true, pick: {}, company: null, cov: null, todo: null, listSeq: 0,
   };
-  function freshFilters() { return { view: '', q: '', role: '', status: '', ot: '', kind: '', due: '', archived: '', regions: [], basis: 'coverage', offset: 0 }; }
+  function freshFilters() { return { view: '', q: '', role: '', status: '', ot: '', kind: '', due: '', archived: '', detail: '', regions: [], suburbs: [], also: [], basis: 'coverage', offset: 0 }; }
   S.f = freshFilters();
 
   function root() { return document.getElementById('rf-root'); }
@@ -216,11 +216,11 @@
 
   // ── Shell ──────────────────────────────────────────────────────────────────
 
-  var SCREENS = { list: 'Referrals', find: 'Find contacts Opal already has', import: 'Import a list', discover: 'Read websites for me', restricted: 'Splose checks', access: 'Who can use this page' };
+  var SCREENS = { list: 'Referrals', coverage: 'Check suburb coverage', find: 'Find contacts Opal already has', import: 'Import a list', discover: 'Read websites for me', restricted: 'Splose checks', access: 'Who can use this page' };
 
   function moreMenu() {
     var can = S.meta.can, items = [];
-    if (can.manage) items.push('find', 'import');
+    if (can.manage) items.push('coverage', 'find', 'import');
     if (can.discover) items.push('discover');
     if (can.restricted) items.push('restricted', 'access');
     return items.length ? '<details class="rf-menu"><summary class="rf-btn">More</summary><div>' + items.map(function (k) { return btn('screen', SCREENS[k], 'is-link', 'data-v="' + k + '"'); }).join('') + '</div></details>' : '';
@@ -243,7 +243,8 @@
     var b = byId('rf-body');
     if (!b) return;
     b.innerHTML = S.error ? '<div class="rf-empty" role="alert">' + esc(S.error) + '<br>' + btn('retry', 'Try again') + '</div>'
-      : ({ list: listHtml, find: fillHtml, discover: discoverHtml, import: importHtml, restricted: restrictedHtml, access: accessHtml })[S.screen]();
+      : ({ list: listHtml, coverage: todoHtml, find: fillHtml, discover: discoverHtml, import: importHtml, restricted: restrictedHtml, access: accessHtml })[S.screen]();
+    mountMap();
   }
 
   async function load(name, fn) {
@@ -254,7 +255,8 @@
   }
 
   var LOADERS = {
-    list: async function () { await Promise.all([loadList(), loadWaiting()]); },
+    list: async function () { await Promise.all([loadList(), loadWaiting(), loadGeo()]); },
+    coverage: async function () { await Promise.all([loadGeo(), api('/profiles?detail=todo').then(function (r) { S.todo = r; })]); },
     find: async function () {},
     discover: loadRuns,
     import: async function () {},
@@ -285,13 +287,19 @@
   // ── People & organisations ─────────────────────────────────────────────────
 
   async function loadList() {
-    var f = S.f, p = new URLSearchParams();
-    ['view', 'q', 'role', 'status', 'ot', 'kind', 'due', 'archived'].forEach(function (k) { if (f[k]) p.set(k, f[k]); });
+    var f = S.f, p = new URLSearchParams(), seq = ++S.listSeq;
+    ['view', 'q', 'role', 'status', 'ot', 'kind', 'due', 'archived', 'detail'].forEach(function (k) { if (f[k]) p.set(k, f[k]); });
     if (f.regions.length) p.set('regions', f.regions.join(','));
     p.set('basis', f.basis);
     if (f.offset) p.set('offset', f.offset);
-    S.list = await api('/profiles?' + p);
+    if (f.suburbs.length) { p.set('suburbs', f.suburbs.join(',')); if (f.also.length) p.set('also', f.also.join(',')); }
+    var got = await api('/profiles?' + p);
+    // Suburbs can be clicked faster than answers arrive: only the latest one counts.
+    if (seq === S.listSeq) S.list = got;
   }
+
+  /** The suburb names and shapes. Without them the rest of the page still works. */
+  async function loadGeo() { if (!S.geo) { try { S.geo = await global.ReferralMap.load(); } catch (e) { S.geo = null; } } }
 
   /** The places Opal already holds business contacts, for this person's role. */
   function fillSources() {
@@ -388,50 +396,158 @@
     if (f.archived) return '<p>' + btn('clear', '← Back to the list', 'is-link') + '</p><h3>Trash</h3><p class="rf-hint">Nothing here is deleted. Put anybody back whenever you like.</p><div id="rf-results">' + resultsHtml() + '</div>';
     var views = Object.assign({ '': 'Everyone' }, m.views), regions = {};
     m.regions.forEach(function (x) { regions[x.key] = x.label; });
-    var more = [f.ot, f.status, f.kind, f.due, f.view].filter(Boolean).length + (f.regions.length > 1 ? 1 : 0);
+    var more = [f.ot, f.status, f.kind, f.due, f.view, f.detail].filter(Boolean).length + (f.regions.length > 1 ? 1 : 0);
     return waitingHtml() + linksHtml() + '<div class="rf-filters">'
       + '<input type="search" id="rf-q" data-f="q" aria-label="Search people and organisations" placeholder="Search name, organisation, specialty…" value="' + esc(f.q) + '">'
       + '<select data-f="role" aria-label="Role">' + options(m.roleTypes, f.role, 'Any role') + '</select>'
-      + '<select id="rf-area" data-area aria-label="Area">' + (f.regions.length > 1 ? '<option value="*" selected>' + f.regions.length + ' areas</option>' : '') + options(regions, f.regions.length === 1 ? f.regions[0] : '', 'Any area') + '</select>'
+      + '<select id="rf-area" data-area aria-label="Broad area">' + (f.regions.length > 1 ? '<option value="*" selected>' + f.regions.length + ' areas</option>' : '') + options(regions, f.regions.length === 1 ? f.regions[0] : '', 'Any broad area') + '</select>'
       + (unfiltered() ? '' : btn('clear', 'Clear', 'is-link')) + (m.contacts.archived ? btn('show-archived', 'Trash (' + m.contacts.archived + ')', 'is-link') : '') + '</div>'
-      + '<details class="rf-more" data-keep="filtersOpen"' + (S.filtersOpen ? ' open' : '') + '><summary>More filters and map' + (more ? ' (' + more + ' on)' : '') + '</summary><div class="rf-filters">'
+      + '<details class="rf-more" data-keep="filtersOpen"' + (S.filtersOpen ? ' open' : '') + '><summary>More filters' + (more ? ' (' + more + ' on)' : '') + '</summary><div class="rf-filters">'
       + '<select data-f="view" aria-label="How they know Opal">' + options(views, f.view) + '</select>'
       + '<select data-f="ot" aria-label="In-house OT">' + options(m.otStatuses, f.ot, 'Any OT status') + '</select>'
       + '<select data-f="status" aria-label="Status">' + options(m.statuses, f.status, 'Any status') + '</select>'
       + '<select data-f="kind" aria-label="People or organisations">' + options({ person: 'People', organisation: 'Organisations' }, f.kind, 'People and organisations') + '</select>'
+      + '<select data-f="detail" aria-label="How well their suburbs are known">' + options(m.coverageDetails, f.detail, 'Any suburb coverage') + '</select>'
       + '<label class="rf-check"><input type="checkbox" data-f="due"' + (f.due ? ' checked' : '') + '> Action due</label></div>'
-      + regionPanel() + '</details><div id="rf-results">' + resultsHtml() + '</div>';
+      + regionPanel() + '</details><div class="rf-split' + (S.mapOpen ? '' : ' is-plain') + '">' + mapPanel() + '<div class="rf-side"><div id="rf-chosen">' + chosenHtml() + '</div><div id="rf-results">' + resultsHtml() + '</div></div></div>';
+  }
+
+  // ── Suburbs ────────────────────────────────────────────────────────────────
+
+  function suburbName(c) { return S.geo && S.geo.byCode[c] ? S.geo.byCode[c].name : ''; }
+  function suburbNames(codes) { return codes.map(suburbName).filter(Boolean).sort(function (a, b) { return a.localeCompare(b); }); }
+  /** Names, with the chosen suburbs first. A count when the names could not be loaded. */
+  function namesLine(codes, most) {
+    var on = codes.filter(function (c) { return S.f.suburbs.indexOf(c) >= 0; }), rest = codes.filter(function (c) { return on.indexOf(c) < 0; });
+    return S.geo ? someOf(suburbNames(on).concat(suburbNames(rest)), most) : codes.length + (codes.length === 1 ? ' suburb' : ' suburbs');
+  }
+
+  function basisHtml() {
+    return '<div class="rf-seg" role="group" aria-label="Show on the map">' + [['coverage', 'Suburbs they cover'], ['office', 'Where their office is']].map(function (b) {
+      return '<button type="button" data-act="basis" data-v="' + b[0] + '" aria-pressed="' + (S.f.basis === b[0]) + '">' + b[1] + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function mapPanel() {
+    if (!S.mapOpen) return '';
+    var office = S.f.basis === 'office', src = S.meta.suburbSource;
+    return '<section class="rf-map-card" aria-label="Suburb map"><div class="rf-map-top">' + basisHtml() + pickerHtml('map', 'Find a suburb or council area') + '</div>'
+      + '<div id="rf-lit">' + companyHtml() + '</div><div id="rf-map-slot"></div><ul class="rf-key">'
+      + (office ? '<li><i class="is-office"></i>Office confirmed</li><li><i class="is-office is-maybe"></i>Office to check</li>' : '<li><i></i>Coverage confirmed</li><li><i class="is-maybe"></i>To check</li><li><i class="is-pin"></i>Office here</li>')
+      + '<li><i class="is-ring"></i>Chosen</li></ul>'
+      + '<p class="rf-hint">Zoom in, or press a council, to see its suburbs. Press a suburb to choose it, and again to let it go. Suburb shapes: ' + esc(src.name) + ', ' + esc(src.licence) + '. Newer suburbs are not drawn.</p></section>';
+  }
+
+  function chosenHtml() {
+    var f = S.f, n = f.suburbs.length, toggle = btn('map-toggle', S.mapOpen ? 'Hide map' : 'Show map', 'is-link');
+    if (!n) return '<div class="rf-chosen-head"><span class="rf-hint">' + (S.mapOpen ? 'Choose suburbs on the map to see who ' + (f.basis === 'office' ? 'has an office there.' : 'covers them.') : '') + '</span>' + toggle + '</div>';
+    var names = S.geo ? f.suburbs.slice().sort(function (a, b) { return suburbName(a).localeCompare(suburbName(b)); }) : f.suburbs, st = S.list && S.list.standings, line = standingsLine(st, f.basis);
+    return '<div class="rf-chosen-head"><b>' + (f.basis === 'office' ? 'Office in ' : 'Covers ') + (n === 1 ? esc(suburbName(names[0]) || '1 suburb') : 'any of ' + n + ' suburbs') + '</b><span>'
+      + (n === 1 && S.geo ? link('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(suburbName(names[0]) + ', Western Australia'), 'See it on Google Maps') + ' ' : '') + btn('suburbs-clear', 'Clear suburbs', 'is-link') + ' ' + toggle + '</span></div>'
+      + (n > 1 ? '<ul class="rf-picked">' + names.slice(0, 12).map(function (c) { return '<li><button type="button" data-act="suburb" data-v="' + c + '" aria-label="Remove ' + esc(suburbName(c)) + '">' + esc(suburbName(c) || c) + '<span aria-hidden="true">×</span></button></li>'; }).join('') + (n > 12 ? '<li class="rf-sub">and ' + (n - 12) + ' more</li>' : '') + '</ul>' : '')
+      + (line ? '<div class="rf-might"><p>' + esc(line) + '</p>' + [['broad', 'Show broad areas'], ['unknown', 'Show not recorded']].filter(function (x) { return st[x[0]]; }).map(function (x) {
+        return '<label class="rf-check"><input type="checkbox" data-also="' + x[0] + '"' + (f.also.indexOf(x[0]) >= 0 ? ' checked' : '') + '> ' + x[1] + ' (' + st[x[0]] + ')</label>';
+      }).join('') + '</div>' : '');
+  }
+
+  // One search box, used beside the map and again when confirming coverage.
+  function pickerHtml(where, label) {
+    var p = S.pick[where] = S.pick[where] || { q: '', at: 0 };
+    return '<div class="rf-pick" data-pick="' + where + '"><input type="text" id="rf-pick-' + where + '" role="combobox" autocomplete="off" aria-expanded="false" aria-autocomplete="list" aria-controls="rf-found-' + where + '" aria-label="' + esc(label) + '" placeholder="' + esc(label) + '" value="' + esc(p.q) + '"><ul id="rf-found-' + where + '" role="listbox" aria-label="Suburbs found" hidden></ul></div>';
+  }
+  function drawFound(where) {
+    var box = byId('rf-found-' + where), input = byId('rf-pick-' + where), p = S.pick[where];
+    if (!box || !input) return;
+    p.found = S.geo && p.q ? global.ReferralMap.search(S.geo, p.q) : [];
+    p.at = Math.min(p.at, Math.max(0, p.found.length - 1));
+    var chosen = where === 'map' ? S.f.suburbs : covCodes(where);
+    box.hidden = !p.q;
+    input.setAttribute('aria-expanded', String(!!p.q));
+    input.setAttribute('aria-activedescendant', p.found.length ? 'rf-o-' + where + '-' + p.at : '');
+    box.innerHTML = p.found.length ? p.found.map(function (o, i) {
+      var on = o.codes.every(function (c) { return chosen.indexOf(c) >= 0; });
+      return '<li role="option" id="rf-o-' + where + '-' + i + '" data-o="' + i + '" aria-selected="' + on + '" class="' + (i === p.at ? 'is-at' : '') + '"><b>' + esc(o.name) + '</b><span class="rf-sub">' + esc(o.hint) + (on ? ' · chosen' : '') + '</span></li>';
+    }).join('') : '<li class="rf-sub">' + (S.geo ? 'No WA suburb by that name. A newer suburb may not be listed.' : 'The suburb list could not be loaded. Refresh the page to try again.') + '</li>';
+  }
+  function pickFound(where, i) {
+    var o = S.pick[where].found && S.pick[where].found[i];
+    if (!o) return;
+    S.pick[where].q = ''; S.pick[where].at = 0;
+    byId('rf-pick-' + where).value = '';
+    drawFound(where);
+    if (where === 'map') {
+      var on = !o.codes.every(function (c) { return S.f.suburbs.indexOf(c) >= 0; });
+      chooseSuburbs(o.codes, on);
+      if (on && S.map) S.map.reveal(o.codes);
+    } else covAdd(where, o.codes);
+    say(o.name + (o.codes.length > 1 ? ', ' + o.codes.length + ' suburbs' : ''));
+  }
+
+  var MOST = 800; // a longer list would not fit in one request
+  function chooseSuburbs(codes, on) {
+    var next = S.f.suburbs.filter(function (c) { return codes.indexOf(c) < 0; });
+    if (on) next = next.concat(codes);
+    if (next.length > MOST) return toast('That is too many suburbs', 'Choose up to ' + MOST + ' at once.', 'warn');
+    S.f.suburbs = next; S.f.offset = 0;
+    if (!next.length) S.f.also = [];
+    // The map answers at once; the list follows as soon as the server does.
+    syncMap();
+    var c = byId('rf-chosen'), r = byId('rf-results');
+    if (S.list) S.list.standings = null;
+    if (c) c.innerHTML = chosenHtml();
+    if (r) r.classList.add('is-loading');
+    return refilter();
+  }
+
+  // ── One company across the map ─────────────────────────────────────────────
+
+  function footprint(p) { return { sure: p.suburbs.coverage.confirmed, check: p.suburbs.coverage.to_check, office: p.suburbs.office.confirmed.concat(p.suburbs.office.to_check) }; }
+  /** What the lit shapes mean, and what could not be drawn. */
+  function companyHtml() {
+    var p = S.company && rowOf(S.company);
+    if (!p) return '';
+    var c = p.suburbs.coverage, broad = [p.coverage_regions.length && regionNames(p.coverage_regions), p.coverage_note && '“' + p.coverage_note + '”'].filter(Boolean).join(' and '), n = function (k, w) { return k + (k === 1 ? ' suburb ' : ' suburbs ') + w; };
+    var said = [c.confirmed.length && n(c.confirmed.length, 'confirmed'), c.to_check.length && n(c.to_check.length, 'to check')].filter(Boolean).join(', ');
+    return '<div class="rf-lit" role="status"><span><b>' + esc(p.name) + '</b> <span>' + esc(said ? said + ', in orange' + (c.to_check.length ? ' (dashed is to check)' : '') : 'No suburbs recorded to show') + '.' + (broad ? ' Also a broad area, not drawn: ' + esc(broad) + '.' : '') + '</span></span>' + btn('company', 'Stop showing', 'is-link', 'data-v="' + p.id + '"') + '</div>';
+  }
+  function showCompany(id) {
+    S.company = S.company === id ? null : id;
+    var p = S.company && rowOf(id), box = byId('rf-lit');
+    if (S.map) S.map.company(p ? footprint(p) : null, true);
+    if (box) box.innerHTML = companyHtml();
+    root().querySelectorAll('[data-row]').forEach(function (li) { var on = li.dataset.row === S.company, b = li.querySelector('.rf-where'); li.classList.toggle('is-lit', on); if (b) { b.setAttribute('aria-pressed', String(on)); b.textContent = on ? 'On the map' : 'Show on map'; } });
+    if (p && global.innerWidth <= 1020) byId('rf-map-slot').scrollIntoView({ block: 'center' });
+  }
+  /** Pointing at a row lights it for a moment, without moving the map. */
+  function peek(id) {
+    if (!S.map || !S.mapOpen || S.company) return;
+    var p = id && rowOf(id);
+    S.map.company(p ? footprint(p) : null);
+  }
+
+  function syncMap() {
+    var p = S.company && rowOf(S.company);
+    if (S.company && !p) S.company = null; // filtered out, or in the trash
+    if (S.map) { S.map.company(p ? footprint(p) : null); S.map.set({ selected: S.f.suburbs, basis: S.f.basis, counts: S.list && S.list.placeCounts }); }
+  }
+  /** The map outlives each redraw of the page, so its place and zoom are kept. */
+  function mountMap() {
+    var slot = byId('rf-map-slot');
+    if (!slot || !global.ReferralMap) return;
+    if (!S.map) S.map = global.ReferralMap.create({ toggle: function (c) { chooseSuburbs([c], S.f.suburbs.indexOf(c) < 0); }, choose: function (codes) { chooseSuburbs(codes, true); } });
+    slot.appendChild(S.map.el);
+    syncMap();
   }
 
   function regionPanel() {
     var f = S.f, counts = (S.list && S.list.regionCounts) || {};
     var served = S.zones ? S.zones.zones.reduce(function (o, z) { o[z.region] = z.served; return o; }, {}) : null;
-    var basis = f.basis === 'office' ? 'office' : 'coverage';
-    var spots = Object.keys(MAP.spots).map(function (k) {
-      var s = MAP.spots[k], on = f.regions.indexOf(k) >= 0;
-      return '<g class="rf-spot' + (on ? ' is-on' : '') + '" role="checkbox" tabindex="0" aria-checked="' + on + '" data-act="region" data-v="' + k + '" aria-label="'
-        + esc(regionLabel(k)) + ', ' + (counts[k] || 0) + ' by ' + basis + (served && served[k] ? ', Opal-served' : '') + '">'
-        + '<circle class="rf-hit" cx="' + s[0] + '" cy="' + s[1] + '" r="17"/>'
-        + (served && served[k] ? '<circle class="rf-served" cx="' + s[0] + '" cy="' + s[1] + '" r="15"/>' : '')
-        + '<circle class="rf-dot" cx="' + s[0] + '" cy="' + s[1] + '" r="11"/>'
-        + '<text class="rf-count" x="' + s[0] + '" y="' + (s[1] + 4) + '" text-anchor="middle">' + (counts[k] || 0) + '</text>'
-        + '<text class="rf-name" x="' + (s[0] + s[3]) + '" y="' + (s[1] + s[4]) + '" text-anchor="' + s[2] + '">' + esc(regionLabel(k)) + '</text></g>';
-    }).join('');
-    return '<div class="rf-regions"><div class="rf-region-grid"><div><svg viewBox="0 0 600 440" class="rf-map" role="group" aria-label="Map of program regions. The same choices are in the list beside it.">'
-      + '<polygon class="rf-land" points="' + MAP.outline + '"/><rect class="rf-inset" x="386" y="190" width="206" height="232" rx="12"/>'
-      + '<text class="rf-inset-title" x="400" y="211">Perth and nearby</text><path class="rf-river" d="M398 259 C 425 250, 460 268, 505 257"/>'
-      + '<line class="rf-lead" x1="60" y1="369" x2="386" y2="306"/><circle class="rf-perth" cx="60" cy="369" r="4"/>' + spots + '</svg>'
-      + '<p class="rf-hint">A guide to choose from. It does not show boundaries.</p></div>'
-      + '<div><fieldset class="rf-basis"><legend>Match on</legend>'
-      + '<label><input type="radio" name="rf-basis" data-f="basis" value="coverage"' + (basis === 'coverage' ? ' checked' : '') + '> Areas they cover</label>'
-      + '<label><input type="radio" name="rf-basis" data-f="basis" value="office"' + (basis === 'office' ? ' checked' : '') + '> Where their office is</label></fieldset>'
-      + '<fieldset class="rf-region-list"><legend>Regions</legend>' + S.meta.regions.map(function (r) {
+    return '<div class="rf-regions"><fieldset class="rf-region-list"><legend>Broad areas ' + (f.basis === 'office' ? 'their office is in' : 'they cover') + '</legend>' + S.meta.regions.map(function (r) {
         return '<label><input type="checkbox" data-region="' + r.key + '"' + (f.regions.indexOf(r.key) >= 0 ? ' checked' : '') + '> ' + esc(r.label)
           + ' <span class="rf-n">' + (counts[r.key] || 0) + '</span>' + (served && served[r.key] ? '<span class="rf-chip rf-served-chip">Opal-served</span>' : '') + '</label>';
       }).join('') + '</fieldset>'
       + (zonesWarning(S.zones) ? '<p class="rf-warn" role="status">' + esc(zonesWarning(S.zones)) + '</p>' : '')
-      + (S.meta.can.restricted ? (S.zones ? btn('zones-off', 'Hide Opal-served zones', 'is-link') : btn('zones-on', 'Show Opal-served zones (restricted)', 'is-link')) : '')
-      + '</div></div></div>';
+      + (S.meta.can.restricted ? (S.zones ? btn('zones-off', 'Hide Opal-served zones', 'is-link') : btn('zones-on', 'Show Opal-served zones (restricted)', 'is-link')) : '') + '</div>';
   }
 
   // ── Quick marks ────────────────────────────────────────────────────────────
@@ -451,28 +567,53 @@
     var can = S.meta.can.manage, open = S.tagging === p.id, keys = Object.keys(S.meta.tags);
     if (p.archived_at) return can ? '<div class="rf-marks">' + btn('restore', 'Put back', '', 'data-v="' + p.id + '" aria-label="Put ' + esc(p.name) + ' back"') + '</div>' : '';
     var tags = keys.filter(function (k) { return (can && open) || p.tags.indexOf(k) >= 0; }).map(function (k) { return tagHtml(p, k, can); }).join('');
-    if (!can) return tags ? '<div class="rf-marks">' + tags + '</div>' : '';
+    var on = S.company === p.id, where = !p.archived_at && S.mapOpen && p.suburbs && placeParts(p, 'coverage').concat(placeParts(p, 'office')).length
+      ? '<button type="button" class="rf-quiet rf-where" data-act="company" data-v="' + p.id + '" aria-pressed="' + on + '" aria-label="Show ' + esc(p.name) + ' on the map">' + (on ? 'On the map' : 'Show on map') + '</button>' : '';
+    if (!can) return tags || where ? '<div class="rf-marks">' + tags + '<span class="rf-marks-end">' + where + '</span></div>' : '';
     return '<div class="rf-marks">' + tags
       + '<button type="button" class="rf-tag rf-tag-add" data-act="tagging" data-v="' + p.id + '" aria-expanded="' + open + '" aria-label="' + (open ? 'Done tagging ' : 'Tag ') + esc(p.name) + '">' + (open ? 'Done' : '+ Tag') + '</button>'
-      + '<span class="rf-marks-end"><button type="button" class="rf-quiet" data-act="mark" data-v="' + p.id + '" data-mark="not_relevant" aria-label="' + esc(p.name) + (p.not_relevant ? ' is relevant after all' : ' is not relevant') + '">' + (p.not_relevant ? 'Relevant after all' : 'Not relevant') + '</button>'
+      + '<span class="rf-marks-end">' + where + '<button type="button" class="rf-quiet" data-act="mark" data-v="' + p.id + '" data-mark="not_relevant" aria-label="' + esc(p.name) + (p.not_relevant ? ' is relevant after all' : ' is not relevant') + '">' + (p.not_relevant ? 'Relevant after all' : 'Not relevant') + '</button>'
       + '<button type="button" class="rf-quiet rf-to-bin" data-act="archive" data-v="' + p.id + '" aria-label="Move ' + esc(p.name) + ' to the trash" title="Move to trash">' + BIN + '</button></span></div>';
   }
 
   function rowHtml(p) {
     var star = p.archived_at ? '' : S.meta.can.manage ? '<button type="button" class="rf-star" data-act="mark" data-v="' + p.id + '" data-mark="favourite" aria-pressed="' + p.favourite + '" aria-label="Favourite ' + esc(p.name) + '" title="' + (p.favourite ? 'Remove from favourites' : 'Keep at the top') + '">' + STAR + '</button>'
       : p.favourite ? '<span class="rf-star" role="img" aria-label="Favourite">' + STAR + '</span>' : '';
-    return '<li data-row="' + p.id + '" class="' + (p.favourite ? 'is-fav' : '') + (p.not_relevant ? ' is-not' : '') + '">' + star + rowBody(p) + marksHtml(p) + '</li>';
+    return '<li data-row="' + p.id + '" class="' + (p.favourite ? 'is-fav' : '') + (p.not_relevant ? ' is-not' : '') + (S.company === p.id ? ' is-lit' : '') + '">' + star + rowBody(p) + marksHtml(p) + '</li>';
+  }
+
+  /** Everything known about one side, confirmed first. Broad areas are always named as broad. */
+  function placeParts(p, kind) {
+    var on = p.suburbs[kind], broad = kind === 'office' ? p.office_regions : p.coverage_regions, out = [];
+    if (on.confirmed.length) out.push(namesLine(on.confirmed, 3));
+    if (on.to_check.length) out.push(namesLine(on.to_check, 3) + ' (to check)');
+    if (broad.length) out.push(regionNames(broad) + ' (broad area)');
+    if (kind === 'coverage' && p.coverage_note) out.push('“' + p.coverage_note + '”');
+    return out;
+  }
+  var MIGHT = { to_check: 'To check', broad: 'Broad area only', unknown: 'Not recorded' };
+  function placesHtml(p) {
+    var c = placeParts(p, 'coverage'), o = placeParts(p, 'office');
+    return '<span class="rf-sub"><b>Covers</b> ' + esc(c.join(' · ') || 'not known') + '</span>' + (o.length ? '<span class="rf-sub"><b>Office</b> ' + esc(o.join(' · ')) + '</span>' : '')
+      + (MIGHT[p.standing] ? '<span class="rf-chip rf-might-chip">' + MIGHT[p.standing] + '</span>' : '');
   }
 
   function rowBody(p) {
       return '<button type="button" class="rf-row" data-act="open" data-v="' + p.id + '"><span class="rf-row-main"><strong>' + esc(p.name) + '</strong>'
         + '<span class="rf-sub">' + esc([S.meta.roleTypes[p.role_type], p.parent_name || p.affiliation, p.branch].filter(Boolean).join(' · ')) + '</span>'
         + (p.business_phone || p.business_email ? '<span class="rf-sub rf-reach">' + esc([p.business_phone, p.business_email].filter(Boolean).join(' · ')) + '</span>' : '')
-        + '<span class="rf-sub">Covers: ' + esc(regionNames(p.coverage_regions)) + '</span></span>'
+        + placesHtml(p) + '</span>'
         + '<span class="rf-row-side">' + otChip(p.ot_status) + '<span class="rf-chip">' + esc(S.meta.statuses[p.status]) + '</span></span>'
         + '<span class="rf-row-next">' + (p.next_action ? '<b>' + esc(p.next_action) + '</b>' + (p.next_action_due ? ' by ' + fmtDate(p.next_action_due) : '') : 'No next action') + '</span>'
         + '<span class="rf-row-pri"><span class="rf-pri rf-pri-' + p.priority.band + '">' + ({ high: 'High', medium: 'Medium', low: 'Low', none: 'Paused' })[p.priority.band] + '</span>'
         + '<span class="rf-sub">' + esc(p.priority.reasons.slice(0, 2).join(', ')) + '</span></span></button>';
+  }
+
+  /** Anybody who only might cover the chosen suburbs sits under their own heading. */
+  function listsHtml(all) {
+    var might = all.filter(function (p) { return p.standing === 'broad' || p.standing === 'unknown'; }), sure = all.filter(function (p) { return might.indexOf(p) < 0; });
+    var ul = function (list) { return list.length ? '<ul class="rf-list">' + list.map(rowHtml).join('') + '</ul>' : ''; };
+    return ul(sure) + (might.length ? '<h3 class="rf-might-head">Might ' + (S.f.basis === 'office' ? 'be there' : 'cover it') + ', not confirmed</h3>' + ul(might) : '');
   }
 
   function resultsHtml() {
@@ -480,9 +621,9 @@
     var L = S.list;
     if (!L.profiles.length && S.f.archived) return '<div class="rf-empty">The trash is empty.</div>';
     if (!L.profiles.length) {
-      return '<div class="rf-empty">Nobody matches these filters.<br>' + btn('clear', 'Clear filters') + '</div>';
+      return '<div class="rf-empty">' + (S.f.suburbs.length ? 'Nobody is recorded ' + (S.f.basis === 'office' ? 'with an office there' : 'as covering that') + ', with these filters.' : 'Nobody matches these filters.') + '<br>' + btn('clear', 'Clear filters') + '</div>';
     }
-    return '<p class="rf-hint">' + L.total + (L.total === 1 ? ' contact' : ' contacts') + (S.f.archived ? '' : ', favourites first, then highest priority') + '</p><ul class="rf-list">' + L.profiles.map(rowHtml).join('') + '</ul>' + (L.total > L.limit ? '<div class="rf-page">' + (L.offset ? btn('page', 'Previous', '', 'data-v="' + (L.offset - L.limit) + '"') : '')
+    return '<p class="rf-hint">' + L.total + (L.total === 1 ? ' contact' : ' contacts') + (S.f.archived ? '' : ', favourites first, then highest priority') + '</p>' + listsHtml(L.profiles) + (L.total > L.limit ? '<div class="rf-page">' + (L.offset ? btn('page', 'Previous', '', 'data-v="' + (L.offset - L.limit) + '"') : '')
       + (L.offset + L.limit < L.total ? btn('page', 'Next', '', 'data-v="' + (L.offset + L.limit) + '"') : '') + '</div>' : '');
   }
 
@@ -490,15 +631,17 @@
   function refilter(delay) {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(async function () {
-      var active = document.activeElement, key = active && (active.id || active.dataset && (active.dataset.region || active.dataset.v || active.dataset.f));
-      var pos = active && active.id === 'rf-q' ? active.selectionStart : null, isMap = active && active.tagName === 'g';
+      var active = document.activeElement;
+      if (active && active.id === 'rm-svg' && !active.matches(':focus-visible')) active = null; // a mouse needs no ring
+      var key = active && (active.id || active.dataset && (active.dataset.region || active.dataset.v || active.dataset.f || active.dataset.also));
+      var pos = active && active.id === 'rf-q' ? active.selectionStart : null;
       await load('list', loadList);
       // The whole panel is redrawn; put the keyboard back where it was.
       if (key && S.screen === 'list') {
-        var sel = active.id ? '#' + active.id : isMap ? 'g[data-v="' + key + '"]' : active.dataset.region ? '[data-region="' + key + '"]'
-          : active.dataset.f === 'basis' ? '[data-f="basis"]:checked' : active.dataset.f ? '[data-f="' + key + '"]' : '[data-act="' + active.dataset.act + '"][data-v="' + key + '"]';
+        var sel = active.id ? '#' + active.id : active.dataset.also ? '[data-also="' + key + '"]' : active.dataset.region ? '[data-region="' + key + '"]'
+          : active.dataset.f ? '[data-f="' + key + '"]' : '[data-act="' + active.dataset.act + '"][data-v="' + key + '"]';
         var el = root().querySelector(sel);
-        if (el) { el.focus(); if (pos !== null && el.setSelectionRange) el.setSelectionRange(pos, pos); }
+        if (el) { el.focus({ preventScroll: true }); if (pos !== null && el.setSelectionRange) el.setSelectionRange(pos, pos); }
       }
       if (S.list) say(S.list.total + ' contacts');
     }, delay || 0);
@@ -548,6 +691,89 @@
     }).join('');
   }
 
+  function placesDetail(d, kind) {
+    var p = d.profile, list = d.places.filter(function (x) { return x.kind === kind; }), of = function (state) { return list.filter(function (x) { return x.state === state; }).map(function (x) { return x.name; }); };
+    var sure = of('confirmed'), check = of('to_check'), broad = kind === 'office' ? p.office_regions : p.coverage_regions, out = [];
+    if (sure.length) out.push('<div>' + esc(someOf(sure, 20)) + '</div>');
+    if (check.length) out.push('<div>To check: ' + esc(someOf(check, 20)) + '</div>');
+    if (broad.length) out.push('<div>Broad area: ' + esc(regionNames(broad)) + '</div>');
+    if (kind === 'coverage' && p.coverage_note) out.push('<div>In their words: “' + esc(p.coverage_note) + '”</div>');
+    return out.join('') || 'Not known';
+  }
+
+  // ── Checking which suburbs a contact covers ────────────────────────────────
+
+  function todoHtml() {
+    var t = S.todo;
+    if (!t) return '<div class="rf-empty">Loading…</div>';
+    if (!t.profiles.length) return '<div class="rf-empty">Every contact has confirmed suburbs.</div>';
+    return '<p class="rf-hint">' + t.total + (t.total === 1 ? ' contact has' : ' contacts have') + ' no confirmed suburbs, or some still to check. Broad areas stay as they are until you know more.' + (t.total > t.limit ? ' The first ' + t.limit + ' are shown.' : '') + '</p>'
+      + '<ul class="rf-list rf-todo">' + t.profiles.map(function (p) {
+        return '<li><span><strong>' + esc(p.name) + '</strong><span class="rf-sub">' + esc([S.meta.roleTypes[p.role_type], p.parent_name || p.affiliation].filter(Boolean).join(' · ')) + '</span></span><span>' + placesHtml(p) + '</span><span class="rf-chip">' + esc(S.meta.coverageDetails[p.coverage_detail]) + '</span>'
+          + btn('cov-open', 'Check suburbs', '', 'data-v="' + p.id + '" aria-label="Check suburbs for ' + esc(p.name) + '"') + '</li>';
+      }).join('') + '</ul>';
+  }
+
+  function covCodes(kind) { return S.cov ? Object.keys(S.cov.set[kind]) : []; }
+  async function covOpen(id) {
+    try {
+      var results = await Promise.all([api('/profiles/' + id), loadGeo()]), d = results[0];
+      if (!S.geo) { toast('Could not load the suburb list', 'Refresh the page to try again.', 'warn'); return; }
+      S.cov = { id: id, version: d.profile.version, name: d.profile.name, profile: d.profile, mentions: d.mentions, was: { office: {}, coverage: {} }, set: { office: {}, coverage: {} }, note: d.profile.coverage_note || '', how: '', url: '', all: {} };
+      d.places.forEach(function (x) { S.cov.was[x.kind][x.code] = x; S.cov.set[x.kind][x.code] = x.state; });
+      S.pick.coverage = S.pick.office = null;
+      covDraw();
+    } catch (e) { toast('Could not open that contact', e.message, 'warn'); }
+  }
+  function covNew() { return ['coverage', 'office'].reduce(function (n, k) { return n + covCodes(k).filter(function (c) { return S.cov.set[k][c] === 'confirmed' && !(S.cov.was[k][c] && S.cov.was[k][c].state === 'confirmed'); }).length; }, 0); }
+
+  function covSide(kind, title, hint) {
+    var c = S.cov, codes = covCodes(kind).sort(function (a, b) { return suburbName(a).localeCompare(suburbName(b)); }), check = codes.filter(function (x) { return c.set[kind][x] === 'to_check'; }).length;
+    var most = c.all[kind] ? codes.length : 12, onMap = S.f.suburbs.filter(function (x) { return !c.set[kind][x]; });
+    return '<section class="rf-cov"><h4>' + title + '</h4><p class="rf-hint">' + hint + '</p>' + pickerHtml(kind, 'Add a suburb or council area')
+      + (onMap.length ? btn('cov-map', 'Add ' + (onMap.length === 1 ? suburbName(onMap[0]) : 'the ' + onMap.length + ' suburbs') + ' chosen on the map', 'is-link', 'data-v="' + kind + '"') : '')
+      + (codes.length ? '<ul class="rf-cov-list">' + codes.slice(0, most).map(function (x) {
+        var sure = c.set[kind][x] === 'confirmed', w = c.was[kind][x], name = suburbName(x) || x;
+        return '<li><span><b>' + esc(name) + '</b>' + (sure && w && w.state === 'confirmed' ? '<span class="rf-sub">' + esc([w.how_known, fmtDate(w.confirmed_at), w.confirmed_by_name].filter(Boolean).join(' · ')) + ' ' + link(w.source_url, 'source') + '</span>' : '') + '</span>'
+          + '<label class="rf-check"><input type="checkbox" data-cov="' + kind + '" value="' + x + '"' + (sure ? ' checked' : '') + ' aria-label="' + esc(name) + ' is confirmed"> Confirmed</label>'
+          + '<button type="button" class="rf-quiet" data-act="cov-off" data-v="' + x + '" data-kind="' + kind + '" aria-label="Remove ' + esc(name) + '">Remove</button></li>';
+      }).join('') + '</ul>' + (codes.length > most ? btn('cov-all', 'Show all ' + codes.length, 'is-link', 'data-v="' + kind + '"') : '')
+        + (check > 1 ? ' ' + btn('cov-confirm', 'Confirm all ' + check, 'is-link', 'data-v="' + kind + '"') : '') : '') + '</section>';
+  }
+
+  function covDraw(focus) {
+    var c = S.cov, p = c.profile, n = covNew(), top = byId('rf-dialog') && byId('rf-dialog').scrollTop;
+    var said = c.mentions.filter(function (m) { return !c.set[m.kind][m.code]; });
+    openDialog('Suburbs for ' + c.name, '<form id="rf-cov" novalidate>'
+      + (p.coverage_regions.length || p.office_regions.length ? '<div class="rf-next"><b>Already recorded, and kept</b><div class="rf-sub">' + esc([p.coverage_regions.length && 'Covers ' + regionNames(p.coverage_regions), p.office_regions.length && 'Office in ' + regionNames(p.office_regions)].filter(Boolean).join(' · ')) + '. A broad area does not say which suburbs.</div></div>' : '')
+      + (said.length ? '<section class="rf-cov"><h4>Suburbs named in their details</h4><p class="rf-hint">Read the words first. A name can be an address, or somewhere they do not go.</p><ul class="rf-plain">' + said.map(function (m) {
+        return '<li><b>' + esc(m.name) + '</b> <span class="rf-sub">“' + esc(m.quote) + '” ' + link(m.url, 'source') + '</span>' + btn('cov-take', 'They cover it', 'is-link', 'data-v="' + m.code + '" data-kind="coverage"') + ' ' + btn('cov-take', 'Their office is there', 'is-link', 'data-v="' + m.code + '" data-kind="office"') + '</li>';
+      }).join('') + '</ul></section>' : '')
+      + covSide('coverage', 'Suburbs they cover', 'Add what you know. Anything not ticked as confirmed is saved as to check.')
+      + covSide('office', 'Suburb their office is in', 'Where they work from. This does not say what they cover.')
+      + '<div class="rf-field"><label for="rf-cov-note">Coverage in their words</label><input id="rf-cov-note" value="' + esc(c.note) + '"><div class="rf-hint">For anything that is not a list of suburbs, such as “All of WA”.</div></div>'
+      + (n ? '<div class="rf-next"><b>You are confirming ' + n + (n === 1 ? ' suburb' : ' suburbs') + '</b><div class="rf-field"><label for="rf-cov-how">How do you know?</label><input id="rf-cov-how" value="' + esc(c.how) + '" placeholder="Their website, or a phone call"></div><div class="rf-field"><label for="rf-cov-url">Link, if there is one</label><input id="rf-cov-url" type="url" value="' + esc(c.url) + '"></div></div>' : '')
+      + '<div class="rf-err" role="alert" id="rf-cov-err"></div><div class="rf-actions"><button type="submit" class="rf-btn is-primary">Save suburbs</button>' + btn('close', 'Cancel') + '</div></form>');
+    byId('rf-dialog').scrollTop = top || 0;
+    var el = focus && byId('rf-dialog').querySelector(focus);
+    if (el) el.focus({ preventScroll: true });
+  }
+  function covAdd(kind, codes) { codes.forEach(function (x) { if (!S.cov.set[kind][x]) S.cov.set[kind][x] = 'to_check'; }); covDraw('#rf-pick-' + kind); }
+
+  async function covSave() {
+    var c = S.cov, rows = function (k) { return covCodes(k).map(function (x) { return { code: x, state: c.set[k][x] }; }); };
+    try {
+      await api('/profiles/' + c.id + '/suburbs', { method: 'PUT', body: { version: c.version, coverage: rows('coverage'), office: rows('office'), coverage_note: c.note, how_known: c.how, source_url: c.url } });
+    } catch (e) {
+      byId('rf-cov-err').textContent = e.message;
+      var bad = { how_known: 'rf-cov-how', source_url: 'rf-cov-url', coverage_note: 'rf-cov-note' }[e.data && e.data.errors && e.data.errors[0].field];
+      if (bad && byId(bad)) byId(bad).focus();
+      return;
+    }
+    S.cov = null; closeDialog(); toast('Suburbs saved');
+    await afterChange();
+  }
+
   async function openProfile(id) {
     try {
       var d = S.detail = await api('/profiles/' + id), p = d.profile, can = S.meta.can.manage;
@@ -560,7 +786,7 @@
         + (p.blurb ? '<p>' + esc(p.blurb) + '</p>' : '')
         + dl([['Role', esc(S.meta.roleTypes[p.role_type])], ['Organisation', esc(p.parent_name || p.affiliation)], ['Branch', esc(p.branch)], ['Specialty', esc(p.specialty)],
           ['Email', reach('mailto:', p.business_email)], ['Phone', reach('tel:', p.business_phone)], ['Website', link(p.website)],
-          ['Office', esc(regionNames(p.office_regions))], ['Covers', esc(regionNames(p.coverage_regions))],
+          ['Covers', placesDetail(d, 'coverage') + (can && !p.archived_at ? ' ' + btn('cov-open', 'Check suburbs', 'is-link', 'data-v="' + p.id + '"') : '')], ['Office', placesDetail(d, 'office')],
           ['In-house OT', otChip(p.ot_status) + (p.ot_checked_on ? ' checked ' + fmtDate(p.ot_checked_on) : ' never checked')
             + (p.ot_evidence ? '<div class="rf-sub">“' + esc(p.ot_evidence) + '” ' + link(p.ot_source_url, 'source') + '</div>' : '')],
           ['Last verified', esc(fmtDate(p.last_verified_on) || 'Never')]])
@@ -611,8 +837,9 @@
       + checks('views', 'Show in', Object.keys(S.meta.views).map(function (k) { return { key: k, label: S.meta.views[k] }; }), p.views || ['prospect'])
       + field('business_email', 'Business email', p.business_email, 'email') + field('business_phone', 'Business phone', p.business_phone, 'tel') + field('website', 'Website', p.website, 'url')
       + field('specialty', 'Specialty', p.specialty) + field('blurb', 'Notes', p.blurb, 'area')
-      + checks('office_regions', 'Office is in', regions, p.office_regions) + checks('coverage_regions', 'Areas they cover', regions, p.coverage_regions)
-      + '<p class="rf-hint">Leave a set blank if it is unknown. An office in a region does not mean they cover it.</p>'
+      + checks('office_regions', 'Office is in (broad area)', regions, p.office_regions) + checks('coverage_regions', 'Broad areas they cover', regions, p.coverage_regions)
+      + '<p class="rf-hint">Leave a set blank if it is unknown. An office in a region does not mean they cover it. Suburbs are added separately, from “Check suburbs”.</p>'
+      + field('coverage_note', 'Coverage in their words', p.coverage_note, 'text', 'Such as “All of WA”.')
       + select('ot_status', 'In-house OT', S.meta.otStatuses, p.ot_status || 'unknown')
       + field('ot_evidence', 'What the source said about OT', p.ot_evidence, 'area', 'Needed unless the status is Unknown. No mention of OT is not evidence of no OT.')
       + field('ot_source_url', 'OT source link', p.ot_source_url, 'url') + field('ot_checked_on', 'OT checked on', p.ot_checked_on, 'date')
@@ -870,6 +1097,17 @@
     screen: function (v) { S.added = ''; go(v); },
     view: function (v) { S.f.view = v; S.f.offset = 0; refilter(); },
     region: toggleRegion,
+    suburb: function (v) { chooseSuburbs([v], S.f.suburbs.indexOf(v) < 0); },
+    'suburbs-clear': function () { chooseSuburbs(S.f.suburbs.slice(), false); },
+    company: showCompany,
+    basis: function (v) { S.f.basis = v; S.f.offset = 0; syncMap(); refilter(); },
+    'map-toggle': function () { S.mapOpen = !S.mapOpen; renderBody(); var b = root().querySelector('[data-act="map-toggle"]'); if (b) b.focus(); },
+    'cov-open': covOpen,
+    'cov-map': function (kind) { covAdd(kind, S.f.suburbs); },
+    'cov-off': function (v, el) { delete S.cov.set[el.dataset.kind][v]; covDraw('#rf-pick-' + el.dataset.kind); },
+    'cov-take': function (v, el) { covAdd(el.dataset.kind, [v]); },
+    'cov-all': function (kind) { S.cov.all[kind] = true; covDraw(); },
+    'cov-confirm': function (kind) { covCodes(kind).forEach(function (x) { S.cov.set[kind][x] = 'confirmed'; }); covDraw('#rf-cov-how'); },
     fill: fillList,
     chrome: chromeDialog,
     'show-archived': function () { S.f = freshFilters(); S.f.archived = '1'; refilter(); },
@@ -1106,6 +1344,8 @@
     }
     if (el.hasAttribute('data-area')) { if (el.value !== '*') { S.f.regions = el.value ? [el.value] : []; S.f.offset = 0; refilter(); } return undefined; }
     if (el.dataset.region) return toggleRegion(el.dataset.region);
+    if (el.dataset.also) { S.f.also = S.f.also.filter(function (x) { return x !== el.dataset.also; }).concat(el.checked ? el.dataset.also : []); S.f.offset = 0; return refilter(); }
+    if (el.dataset.cov) { S.cov.set[el.dataset.cov][el.value] = el.checked ? 'confirmed' : 'to_check'; return covDraw('[data-cov="' + el.dataset.cov + '"][value="' + el.value + '"]'); }
     if (el.dataset.f && el.dataset.f !== 'q') { S.f[el.dataset.f] = el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value; S.f.offset = 0; return refilter(); }
     if (el.closest('#rf-brief')) return saveBrief();
     if (el.dataset.loc) {
@@ -1140,6 +1380,7 @@
     button.disabled = true;
     try {
       if (form.id === 'rf-form') await submitForm(form, false);
+      else if (form.id === 'rf-cov') await covSave();
       else if (form.id === 'rf-link') {
         var fd = new FormData(form);
         try {
@@ -1168,12 +1409,27 @@
     el.addEventListener('click', onClick);
     el.addEventListener('change', onChange);
     el.addEventListener('submit', onSubmit);
-    el.addEventListener('input', function (e) { if (e.target.id === 'rf-q') { S.f.q = e.target.value; S.f.offset = 0; refilter(300); } });
+    el.addEventListener('input', function (e) { if (e.target.id === 'rf-q') { S.f.q = e.target.value; S.f.offset = 0; refilter(300); }
+      var where = e.target.closest('[data-pick]');
+      if (where) { S.pick[where.dataset.pick].q = e.target.value; S.pick[where.dataset.pick].at = 0; drawFound(where.dataset.pick); }
+      var kept = { 'rf-cov-note': 'note', 'rf-cov-how': 'how', 'rf-cov-url': 'url' }[e.target.id];
+      if (kept) S.cov[kept] = e.target.value;
+    });
+    el.addEventListener('mouseover', function (e) { var li = e.target.closest('[data-row]'), was = e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('[data-row]'); if (li !== was) peek(li && li.dataset.row); });
+    el.addEventListener('mouseleave', function () { peek(null); });
+    el.addEventListener('mousedown', function (e) { var o = e.target.closest('[data-o]'); if (o) { e.preventDefault(); pickFound(o.closest('[data-pick]').dataset.pick, Number(o.dataset.o)); } });
+    el.addEventListener('focusout', function (e) { var w = e.target.closest('[data-pick]'), box = w && byId('rf-found-' + w.dataset.pick); if (box) { box.hidden = true; e.target.setAttribute('aria-expanded', 'false'); } });
+    el.addEventListener('focusin', function (e) { var w = e.target.closest('[data-pick]'); if (w && S.pick[w.dataset.pick].q) drawFound(w.dataset.pick); });
     // "toggle" does not bubble. Keep the panel as it was left when it is redrawn.
     el.addEventListener('toggle', function (e) { if (e.target.dataset.keep) S[e.target.dataset.keep] = e.target.open; }, true);
     el.addEventListener('keydown', function (e) {
-      var spot = e.target.closest && e.target.closest('.rf-spot');
-      if (spot && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); toggleRegion(spot.dataset.v); }
+      var w = e.target.closest && e.target.closest('[data-pick]');
+      if (!w) return;
+      var where = w.dataset.pick, p = S.pick[where], n = (p.found || []).length;
+      // Enter in this box never sends the form around it.
+      if (e.key === 'Enter') { e.preventDefault(); if (p.q) pickFound(where, p.at); }
+      else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) { e.preventDefault(); p.at = (p.at + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; drawFound(where); }
+      else if (e.key === 'Escape' && p.q) { e.preventDefault(); e.stopPropagation(); p.q = ''; e.target.value = ''; drawFound(where); }
     });
   }
 

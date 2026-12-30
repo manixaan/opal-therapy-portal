@@ -22,10 +22,58 @@ describe('shell', () => {
   });
 });
 
-describe('region map and list', () => {
-  test('the map has a spot for every region and the list is drawn from the same keys', () => {
-    expect(Object.keys(R.MAP.spots).sort()).toEqual([...model.REGION_KEYS].sort());
-    expect(JS).toContain('role="checkbox" tabindex="0"');
+describe('suburb map', () => {
+  const M = require(path.join(FRONTEND, 'referral-map.js'));
+  const MAP_JS = fs.readFileSync(path.join(FRONTEND, 'referral-map.js'), 'utf8');
+  const MAP_CSS = fs.readFileSync(path.join(FRONTEND, 'referral-map.css'), 'utf8');
+  const data = M.decode(JSON.parse(fs.readFileSync(path.join(FRONTEND, 'referral-suburbs.json'), 'utf8')));
+  test('needs no key and asks nobody outside the portal', () => {
+    const code = MAP_JS.replace(/http:\/\/www\.w3\.org\/2000\/svg/, '');
+    expect(code).not.toMatch(/https?:\/\/|googleapis|localStorage|sessionStorage/);
+    expect(MAP_JS).toMatch(/FILE = '\/referral-suburbs\.json\?v=\d+'/);
+  });
+  test('its file is served fresh when it changes', () => {
+    // Cached for a year by its ?v=. Rebuilt the file? Raise v in referral-map.js, its pin, and this print.
+    const print = require('crypto').createHash('sha256').update(fs.readFileSync(path.join(FRONTEND, 'referral-suburbs.json'))).digest('hex').slice(0, 12);
+    expect([MAP_JS.match(/referral-suburbs\.json\?v=(\d+)/)[1], print]).toEqual(['1', '4c2471e8f9b3']);
+  });
+  test('finds a suburb or a whole council area by name', () => {
+    expect(M.search(data, 'mt haw')[0]).toMatchObject({ kind: 'suburb', name: 'Mount Hawthorn' });
+    expect(M.search(data, 'joondalup').map((x) => [x.kind, x.name, x.codes.length > 1])).toEqual([['suburb', 'Joondalup', false], ['council', 'Joondalup', true]]);
+    expect(M.search(data, 'zzz')).toEqual([]);
+    expect(M.search(data, ' ')).toEqual([]);
+  });
+  test('councils show first and open into their suburbs closer in', () => {
+    const c = data.areas.Joondalup;
+    expect(c.codes.length).toBeGreaterThan(20);
+    expect(M.isOpen(c, 0.03)).toBe(false);
+    expect(M.isOpen(c, 1)).toBe(true);
+    // Every suburb belongs to exactly one council, so nothing is lost or counted twice.
+    const all = Object.values(data.areas).flatMap((a) => a.codes);
+    expect([all.length, new Set(all).size]).toEqual([data.list.length, data.list.length]);
+  });
+  test('two neighbours are ringed as one patch', () => {
+    const of = (n) => data.list.find((s) => s.name === n).code;
+    const edges = (codes) => M.outline(data, codes).split('M').length - 1;
+    expect(edges([of('Joondalup'), of('Edgewater')])).toBeLessThan(edges([of('Joondalup')]) + edges([of('Edgewater')]));
+    expect(M.outline(data, [])).toBe('');
+  });
+  test('says what is confirmed, to check, and an office, apart', () => {
+    expect(M.describe('X', [2, 1], [1, 0]).text).toBe('2 cover it · 1 to check · 1 office here');
+    expect(M.describe('X').text).toBe('Nobody recorded here');
+  });
+  test('every map region has a colour, and night has its own', () => {
+    for (const r of Object.keys(data.regions)) expect(MAP_CSS).toContain(`.rm-${r}`);
+    expect(MAP_CSS).toContain(':root[data-theme="dark"] .rm {');
+  });
+  test('the list says who might cover a suburb, and why that is not known', () => {
+    expect(R.standingsLine({ confirmed: 1, to_check: 0, broad: 1, unknown: 2, elsewhere: 4 }, 'coverage'))
+      .toBe('These might also cover it, but nobody has confirmed it: 1 has only a broad area recorded, 2 have no area recorded.');
+    expect(R.standingsLine({ confirmed: 1, to_check: 0, broad: 0, unknown: 0, elsewhere: 4 }, 'coverage')).toBe('');
+    expect(R.someOf(['A', 'B', 'C', 'D', 'E'], 3)).toBe('A, B, C and 2 more');
+    expect(R.someOf(['A', 'B', 'C', 'D'], 3)).toBe('A, B, C and D');
+  });
+  test('broad areas are still a list, drawn from the server’s own keys', () => {
     expect(JS).toContain('S.meta.regions.map(function (r) {');
   });
 });

@@ -129,9 +129,45 @@ waits once, as the Splose contact.
 
 Ten regions plus Unknown / unmapped. Three things are kept apart: where the
 office is, what the contact says they cover, and (owner only) where Opal's
-current clients live. The map is a picker. It shows no boundaries, because no source
-for them was supplied, and does not use MMM zones. The owner assigns each client locality
+current clients live. Regions are the broad areas in “More filters”; they have no
+boundaries, because no source for them was supplied, and do not use MMM zones.
+The owner assigns each client locality
 to a region; until then it counts as unmapped.
+
+## Suburb map
+
+The map shows WA in council areas. Zoom in, or press a council, and it opens into
+its suburbs. Press suburbs to choose them, or “Choose all” for the whole council.
+The list and counts follow at once, together with search, role, OT and workflow
+filters. “Show on map” on a row lights up everywhere that company is recorded.
+
+A contact has two separate suburb lists: what it **covers** and where its
+**office** is. One never fills in the other. Each suburb is *confirmed* (with how
+we know, who said so and when) or *to check*.
+
+| What is recorded | When its suburb is chosen |
+|---|---|
+| Confirmed or to check there | Listed, and marked if to check |
+| Only a broad area, or only their own words | Left out, counted under “might also cover it”, shown on request |
+| Nothing | The same, as “not recorded” |
+| Confirmed suburbs elsewhere, no broad area | Left out |
+
+Broad areas are named in words, never drawn or turned into suburbs. Existing
+contacts keep everything; none was given a suburb by the change.
+
+**Checking coverage:** Referrals → More → “Check suburb coverage”, or “Check
+suburbs” on a contact. Suburb names found in their saved details are offered with
+the words around them, and are only added when somebody chooses them. Confirming
+needs a reason. New ones start as to check.
+
+**Where the shapes come from:** ABS Suburbs and Localities and Local Government
+Areas, 2021, CC BY 4.0, simplified. 1,699 suburbs. Compared with OpenStreetMap, 16
+newer or renamed names are missing, such as Lakewood and Yilkari. A suburb across
+two councils sits in the one holding most of it. Google’s own boundaries are not
+used: its terms do not allow copying them, and showing them needs a key and billing.
+To refresh, run `backend/scripts/build-wa-suburb-map.js`, then raise the version
+in `referral-map.js` and its guard test. Suburb codes are ABS codes, so a newer
+edition needs the saved ones checked first.
 
 ## Restricted side (owner only)
 

@@ -48,27 +48,8 @@
 .rf-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; min-height: 28px; }
 
 .rf-regions, .rf-card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-4); margin-bottom: var(--space-4); }
-.rf-region-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(220px, 1fr); gap: var(--space-5); margin-top: var(--space-3); }
-.rf-map { width: 100%; height: auto; display: block; max-height: 400px; }
-.rf-land { fill: var(--border-soft); stroke: var(--border); stroke-width: 1.5; stroke-linejoin: round; }
-.rf-inset { fill: var(--bg); stroke: var(--border); }
-.rf-inset-title { font-size: 12px; font-weight: 700; fill: var(--ink-soft); }
-.rf-river { fill: none; stroke: var(--info); stroke-width: 3; opacity: .45; }
-.rf-lead { stroke: var(--muted); stroke-dasharray: 3 4; }
-.rf-perth { fill: var(--muted); }
-.rf-spot { cursor: pointer; outline: none; }
-.rf-hit { fill: transparent; }
-.rf-dot { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
-.rf-served { fill: none; stroke: var(--accent-2); stroke-width: 2.5; }
-.rf-count { font-size: 11px; font-weight: 700; fill: var(--accent-deep); pointer-events: none; }
-.rf-name { font-size: 12.5px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
-.rf-spot:hover .rf-dot { fill: var(--accent-soft); }
-.rf-spot.is-on .rf-dot { fill: var(--accent); }
-.rf-spot.is-on .rf-count { fill: #fff; }
-.rf-root .rf-spot:focus-visible { box-shadow: none; }
-.rf-spot:focus-visible .rf-hit { stroke: var(--ink); stroke-width: 2.5; }
-.rf-basis, .rf-region-list, .rf-field { border: 0; padding: 0; margin: 0 0 var(--space-3); min-width: 0; }
-.rf-basis label, .rf-region-list label { display: flex; align-items: center; gap: var(--space-2); min-height: 28px; }
+.rf-region-list, .rf-field { border: 0; padding: 0; margin: 0 0 var(--space-3); min-width: 0; }
+.rf-region-list label { display: flex; align-items: center; gap: var(--space-2); min-height: 28px; }
 .rf-root legend, .rf-dialog legend, .rf-field > label { font-size: 13px; font-weight: 700; padding: 0; margin-bottom: var(--space-1); display: block; }
 .rf-n { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 
@@ -134,7 +115,7 @@
 
 @media (max-width: 800px) {
   .rf-quick li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-  .rf-region-grid, .rf-two, .rf-even { grid-template-columns: minmax(0, 1fr); }
+  .rf-two, .rf-even { grid-template-columns: minmax(0, 1fr); }
   .rf-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .rf-row-side { flex-direction: row; flex-wrap: wrap; }
   .rf-dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -179,3 +160,65 @@ button.rf-tag:hover { border-color: currentColor; color: var(--ink); }
 .rf-paper { position: fixed; z-index: 1190; pointer-events: none; }
 .rf-bit { position: fixed; z-index: 1210; pointer-events: none; font-size: 14px; color: var(--warn); }
 @media (prefers-reduced-motion: reduce) { .rf-bin, .is-striking .rf-row strong { animation: none; } .rf-lid, .rf-star path { transition: none; } }
+
+/* Suburb map beside the list, as on the website: map left, details right. */
+.rf-root { max-width: 1360px; }
+.rf-split { display: grid; grid-template-columns: minmax(380px, 5fr) minmax(0, 7fr); gap: var(--space-4); align-items: start; }
+.rf-split.is-plain { grid-template-columns: minmax(0, 1fr); }
+.rf-map-card { position: sticky; top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+.rf-map-top { display: grid; gap: var(--space-2); }
+#rf-map-slot { height: clamp(440px, calc(100vh - 300px), 720px); }
+.rf-map-card .rf-hint { margin: 0; font-size: 12px; }
+.rf-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--panel); }
+.rf-seg button { min-height: 36px; padding: 6px 10px; border: 0; background: none; color: var(--ink-soft); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rf-seg button:hover { background: var(--border-soft); }
+.rf-seg button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-deep); }
+.rf-pick { position: relative; }
+.rf-pick input { width: 100%; }
+.rf-pick ul { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); max-height: 320px; overflow-y: auto; margin: 0; padding: var(--space-1); list-style: none; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
+.rf-pick li { padding: 7px 10px; border-radius: var(--radius-sm); }
+.rf-pick li[data-o] { cursor: pointer; }
+.rf-pick li.is-at, .rf-pick li[data-o]:hover { background: var(--border-soft); }
+.rf-key { display: flex; flex-wrap: wrap; gap: 4px var(--space-4); margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.rf-key li { display: inline-flex; align-items: center; gap: 6px; }
+.rf-key i { width: 16px; height: 12px; border-radius: 3px; background: color-mix(in oklab, var(--accent) 38%, var(--panel)); border: 1px solid var(--border); box-sizing: border-box; }
+.rf-key i.is-office { background: color-mix(in oklab, var(--accent-2) 45%, var(--panel)); }
+.rf-key i.is-maybe { border: 1px dashed var(--ink-soft); background: color-mix(in oklab, var(--accent) 14%, var(--panel)); }
+.rf-key i.is-office.is-maybe { background: color-mix(in oklab, var(--accent-2) 16%, var(--panel)); }
+.rf-key i.is-pin { width: 11px; height: 11px; border: 0; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--accent-2-deep); }
+.rf-key i.is-ring { background: none; border: 2px solid var(--ink); }
+.rf-side { container-type: inline-size; min-width: 0; }
+.rf-chosen-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); min-height: 36px; }
+.rf-chosen-head .rf-hint { margin: 0; }
+.rf-chosen-head b { font-size: 16px; }
+.rf-lit { display: flex; align-items: start; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--warn-soft); font-size: 13px; }
+.rf-lit .rf-btn { white-space: nowrap; }
+.rf-list li.is-lit { background: var(--warn-soft); }
+.rf-where[aria-pressed=true] { color: var(--accent-deep); font-weight: 600; }
+.rf-picked { display: flex; flex-wrap: wrap; gap: 6px; margin: var(--space-2) 0; padding: 0; list-style: none; }
+.rf-picked button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 10px; border: 0; border-radius: 999px; background: var(--accent-soft); color: var(--accent-deep); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rf-picked button:hover { text-decoration: line-through; }
+.rf-might { margin: var(--space-2) 0 var(--space-3); padding: var(--space-2) var(--space-3); border: 1px dashed var(--border); border-radius: var(--radius-md); font-size: 13px; }
+.rf-might p { margin: 0 0 4px; }
+.rf-might .rf-check { margin-right: var(--space-4); }
+.rf-might-head { margin-top: var(--space-4) !important; }
+.rf-might-chip { margin-top: 5px; border: 1px dashed currentColor; }
+#rf-results { transition: opacity .15s; }
+#rf-results.is-loading { opacity: .55; }
+@container (max-width: 860px) {
+  .rf-row { grid-template-columns: minmax(0, 1.7fr) minmax(130px, 1fr); gap: var(--space-2) var(--space-4); }
+}
+@container (max-width: 480px) { .rf-row { grid-template-columns: minmax(0, 1fr); } .rf-row-side { flex-direction: row; flex-wrap: wrap; } }
+.rf-regions .rf-region-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.rf-todo li { justify-items: start; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 2fr) 140px 130px; gap: var(--space-4); align-items: center; padding: var(--space-3) var(--space-4); }
+.rf-cov { margin-bottom: var(--space-4); }
+.rf-cov h4 { margin-top: var(--space-3); }
+.rf-cov-list { list-style: none; margin: var(--space-2) 0; padding: 0; }
+.rf-cov-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: var(--space-3); align-items: center; padding: 5px 0; border-top: 1px solid var(--border-soft); }
+.rf-next .rf-field { margin: var(--space-2) 0 0; }
+@media (max-width: 1020px) {
+  .rf-split { grid-template-columns: minmax(0, 1fr); }
+  .rf-map-card { position: static; }
+  #rf-map-slot { height: min(560px, 74vh); }
+  .rf-todo li { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); justify-items: start; }
+}

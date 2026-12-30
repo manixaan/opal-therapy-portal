@@ -1,0 +1,88 @@
+/* REFERRAL MAP — the look of the service map on opaltherapy.com.au/locations.
+   The land colours are the website's own; every other colour is the shell's.
+   Class prefix `rm-`. */
+.rm {
+  --rm-green: #33524d; --rm-ink: #12302b; --rm-paper: #fffdf8; --rm-sea: #f1f8f2; --rm-sea-2: #fdf9f1;
+  --rm-land: #f7f4ea; --rm-active: #b0dbd6; --rm-mint: #bfe7d8; --rm-peach: #f6d6bc; --rm-lilac: #d9d3ea; --rm-gold: #fbe7b8; --rm-glow: #e8a566;
+  --rm-line: rgba(255, 255, 255, .95); --rm-on: #6fb3a9; --rm-office: #f3c1a8; --rm-office-on: #e08e67; --rm-pin: #c4572f;
+  position: relative; height: 100%; min-height: 420px; overflow: hidden; border-radius: var(--radius-lg);
+  background: radial-gradient(120% 90% at 0 20%, var(--rm-sea), var(--rm-sea-2)); color: var(--rm-ink); }
+:root[data-theme="dark"] .rm {
+  --rm-green: #a9d6cc; --rm-ink: #e6f1ec; --rm-paper: #26302d; --rm-sea: #1c2624; --rm-sea-2: #22211e;
+  --rm-land: #2d302d; --rm-active: #2f6d65; --rm-mint: #335f51; --rm-peach: #6b4d38; --rm-lilac: #4b4663; --rm-gold: #655833; --rm-glow: #b87a45;
+  --rm-line: rgba(20, 26, 24, .9); --rm-on: #3f968a; --rm-office: #75452f; --rm-office-on: #ad6242; --rm-pin: #f0906b; }
+.rm-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; border-radius: inherit; }
+.rm.is-dragging .rm-svg { cursor: grabbing; }
+.rf-root .rm-svg:focus-visible { box-shadow: none; }
+.rm:has(.rm-svg:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.rm-svg path { vector-effect: non-scaling-stroke; }
+
+.rm-halo { fill: none; stroke: var(--rm-mint); stroke-width: 26px; stroke-linejoin: round; opacity: .28; }
+.rm-s { fill: var(--rm-land); stroke: var(--rm-line); stroke-width: .35px; stroke-linejoin: round; cursor: pointer; transition: fill .2s; }
+.is-near .rm-s { stroke-width: 1.1px; }
+.rm .rm-s.is-shut { stroke-width: 0; }
+.rm-council { fill: none; stroke: var(--rm-green); stroke-width: .7px; stroke-linejoin: round; opacity: .3; pointer-events: none; }
+.is-near .rm-council { stroke-width: 1.3px; opacity: .5; }
+.rm-pilbara, .rm-south_west { fill: color-mix(in oklab, var(--rm-peach) 42%, var(--rm-land)); }
+.rm-mid_west, .rm-west_kimberley { fill: color-mix(in oklab, var(--rm-mint) 38%, var(--rm-land)); }
+.rm-goldfields { fill: color-mix(in oklab, var(--rm-gold) 42%, var(--rm-land)); }
+.rm-east_kimberley, .rm-south_coast { fill: color-mix(in oklab, var(--rm-lilac) 42%, var(--rm-land)); }
+.rm-perth_metro { fill: color-mix(in oklab, var(--rm-gold) 26%, var(--rm-land)); }
+.rm-peel { fill: color-mix(in oklab, var(--rm-lilac) 30%, var(--rm-land)); }
+.rm-wheatbelt { fill: color-mix(in oklab, var(--rm-mint) 22%, var(--rm-land)); }
+.rm-s.has { fill: var(--rm-active); }
+.rm-s.maybe { fill: color-mix(in oklab, var(--rm-active) 45%, var(--rm-land)); }
+.rm-s.is-on { fill: var(--rm-on); }
+.is-office .rm-s.has { fill: var(--rm-office); }
+.is-office .rm-s.maybe { fill: color-mix(in oklab, var(--rm-office) 45%, var(--rm-land)); }
+.is-office .rm-s.is-on { fill: var(--rm-office-on); }
+.rm-border { fill: none; stroke: var(--rm-green); stroke-width: 1px; stroke-dasharray: 4 5; stroke-linejoin: round; opacity: .5; pointer-events: none; }
+/* One company lit up: everything else steps back. */
+.rm-sure, .rm-check { pointer-events: none; stroke-linejoin: round; }
+.rm-sure { fill: var(--rm-glow); fill-opacity: 1; stroke: var(--rm-green); stroke-width: 2px; }
+.rm-check { fill: var(--rm-glow); fill-opacity: .25; stroke: var(--rm-green); stroke-width: 1.6px; stroke-dasharray: 5 4; }
+.has-company .rm-s { fill-opacity: .45; }
+.has-company .rm-s.has, .has-company .rm-s.maybe { fill: var(--rm-land); }
+.rm-spark { fill: var(--rm-glow); stroke: var(--rm-green); stroke-width: 2; }
+.rm-spark.maybe { fill: var(--rm-paper); stroke-dasharray: 2.5 2; }
+.rm-glow, .rm-ring, .rm-hover { fill: none; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.rm-glow { stroke: var(--rm-glow); stroke-width: 10px; opacity: .34; }
+.rm-ring { stroke: var(--rm-green); stroke-width: 2.6px; }
+.rm-hover { stroke: var(--rm-green); stroke-width: 1.8px; }
+
+.rm-top { pointer-events: none; }
+.rm-top text { font-family: Inter, system-ui, sans-serif; fill: var(--rm-ink); }
+.rm-pill { pointer-events: auto; cursor: zoom-in; }
+.rm-pill rect { fill: var(--rm-paper); fill-opacity: .9; stroke: var(--rm-green); stroke-opacity: .6; stroke-width: 1.2; stroke-dasharray: 4 3; }
+.rm-pill.has rect { stroke-dasharray: none; }
+.rm-pill:hover rect { fill-opacity: 1; stroke-opacity: 1; }
+.rm-pill > text:not(.rm-n) { font-size: 10.5px; font-weight: 700; letter-spacing: 1.3px; }
+.rm-pill circle { fill: var(--rm-green); }
+.rm-place .rm-name, .rm-area .rm-name { font-weight: 600; paint-order: stroke; stroke: var(--rm-paper); stroke-opacity: .85; stroke-width: 3.5px; stroke-linejoin: round; }
+.rm-area .rm-name, .rm-place.is-big .rm-name, .rm-place.is-on .rm-name { font-weight: 700; }
+.rm-dot { fill: var(--rm-green); stroke: var(--rm-paper); stroke-width: 1.6; }
+.rm-badge { fill: var(--rm-green); stroke: var(--rm-paper); stroke-width: 1.6; }
+.rm-badge.maybe { fill: var(--rm-paper); stroke: var(--rm-green); stroke-dasharray: 3 2; }
+.is-office .rm-badge:not(.maybe) { fill: var(--rm-pin); }
+.rm-top .rm-n { font-size: 11px; font-weight: 700; text-anchor: middle; fill: var(--rm-paper); }
+.rm-top .rm-n.maybe { fill: var(--rm-ink); }
+.rm-pin { fill: var(--rm-pin); stroke: var(--rm-paper); stroke-width: 1.4; }
+.rm-top .rm-sea { font-size: 12px; font-style: italic; letter-spacing: .32em; text-anchor: middle; fill: var(--rm-green); opacity: .75; }
+.rm-wave { fill: none; stroke: var(--rm-green); stroke-width: 1.4; stroke-linecap: round; opacity: .26; }
+
+.rm-tools { position: absolute; right: 10px; top: 10px; display: grid; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--panel); }
+.rm-tools button { width: 36px; height: 36px; border: 0; background: none; color: var(--ink); font: 600 20px/1 system-ui, sans-serif; cursor: pointer; }
+.rm-tools button + button { border-top: 1px solid var(--border-soft); }
+.rm-jump { position: absolute; left: 10px; top: 10px; display: flex; gap: 6px; }
+.rm-jump button { min-height: 32px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rm-tools button:hover, .rm-jump button:hover { background: var(--border-soft); }
+.rm-bar { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 1; display: flex; align-items: center; gap: var(--space-2); width: fit-content; max-width: calc(100% - 20px); box-sizing: border-box; margin: 0 auto; padding: 6px 6px 6px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); color: var(--ink); font-size: 13px; }
+.rm-bar[hidden] { display: none; }
+.rm-bar button { min-height: 32px; padding: 4px 12px; border: 0; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-deep); font: inherit; font-weight: 600; cursor: pointer; }
+.rm-bar button[data-shut] { background: none; color: var(--ink-soft); font-size: 18px; padding: 0 10px; }
+.rm-tip { position: absolute; z-index: 2; max-width: 230px; padding: 7px 11px; border-radius: var(--radius-md); background: var(--ink); color: var(--panel); font-size: 13px; pointer-events: none; }
+.rm-tip b, .rm-tip span { display: block; }
+.rm-note { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px); padding: 7px 14px; border-radius: 999px; background: var(--ink); color: var(--panel); font-size: 13px; pointer-events: none; }
+.rm.is-broken .rm-svg, .rm.is-broken .rm-tools, .rm.is-broken .rm-jump { display: none; }
+.rm.is-broken .rm-note { bottom: auto; top: 50%; border-radius: var(--radius-md); }
+@media (prefers-reduced-motion: reduce) { .rm-s { transition: none; } }

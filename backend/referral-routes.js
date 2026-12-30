@@ -35,6 +35,7 @@ const log = require('./logger').createLogger('referrals');
 const model = require('./referral-model');
 const discovery = require('./referral-discovery');
 const spl = require('./referral-splose');
+const suburbs = require('./referral-suburbs');
 const { normName } = require('./contact-matching');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -109,9 +110,19 @@ function dates(row) {
 }
 
 const PROFILE_COLUMNS = `p.id, p.kind, p.views, p.name, p.role_type, p.parent_id, p.affiliation, p.branch,
-  p.specialty, p.blurb, p.business_email, p.business_phone, p.website, p.office_regions, p.coverage_regions,
+  p.specialty, p.blurb, p.business_email, p.business_phone, p.website, p.office_regions, p.coverage_regions, p.coverage_note,
   p.ot_status, p.ot_evidence, p.ot_source_url, p.ot_checked_on, p.status, p.next_action, p.next_action_due,
   p.last_verified_on, p.favourite, p.not_relevant, p.tags, p.version, p.archived_at, p.created_at, p.updated_at`;
+
+/** { office: { confirmed: [code], to_check: [code] }, coverage: … } for each contact. */
+async function withSuburbs(q, profiles) {
+  const { rows } = await q.query(
+    'SELECT profile_id, kind, state, suburb_code FROM referral_profile_suburbs WHERE profile_id = ANY($1::uuid[]) ORDER BY suburb_code',
+    [profiles.map((p) => p.id)]);
+  const by = new Map(profiles.map((p) => [p.id, { office: { confirmed: [], to_check: [] }, coverage: { confirmed: [], to_check: [] } }]));
+  for (const r of rows) by.get(r.profile_id)[r.kind][r.state].push(r.suburb_code);
+  return profiles.map((p) => { const out = { ...p, suburbs: by.get(p.id) }; return { ...out, coverage_detail: suburbs.detail(out) }; });
+}
 
 async function loadProfile(q, req, id, lock = '') {
   if (!isUuid(id)) return null;
@@ -183,7 +194,7 @@ router.get('/api/referrals/meta', safe(async (req, res) => {
     contacts: held[0],
     regions: model.REGIONS.map(({ key, label, search }) => ({ key, label, search })).concat({ key: model.UNMAPPED, label: 'Unknown / unmapped' }),
     views: model.VIEWS, roleTypes: model.ROLE_TYPES, statuses: model.STATUSES, tags: model.TAGS,
-    otStatuses: model.OT_STATUSES, sourceQuality: model.SOURCE_QUALITY,
+    otStatuses: model.OT_STATUSES, sourceQuality: model.SOURCE_QUALITY, coverageDetails: suburbs.DETAILS, suburbSource: suburbs.SOURCE,
     avenues: Object.entries(discovery.AVENUES).map(([key, a]) => ({ key, label: a.label, search: a.search })),
     limits: discovery.LIMITS,
     pendingCandidates: hasPermission(req.user, 'referrals.manage') ? rows[0].n : null,
@@ -212,7 +223,15 @@ router.get('/api/referrals/profiles', safe(async (req, res) => {
   const { value: regions, bad } = model.regionList(req.query.regions);
   if (bad) return invalid(res, [{ field: 'regions', message: `Unknown region: ${bad}` }]);
   const wantsUnmapped = String(req.query.regions || '').split(',').includes(model.UNMAPPED);
-  const basis = req.query.basis === 'office' ? 'office_regions' : 'coverage_regions';
+  const kind = req.query.basis === 'office' ? 'office' : 'coverage';
+  const basis = `${kind}_regions`;
+  const picked = suburbs.codeList(req.query.suburbs);
+  if (picked.bad) return invalid(res, [{ field: 'suburbs', message: 'One of those suburbs is not in the WA list.' }]);
+  const chosen = new Set(picked.value);
+  // Asked for by name: a contact that only might cover these suburbs is never mixed in unasked.
+  const also = String(req.query.also || '').split(',').filter((x) => ['broad', 'unknown'].includes(x));
+  const wanted = req.query.detail || null;
+  if (wanted && wanted !== 'todo' && !inKeys(wanted, suburbs.DETAILS)) return invalid(res, [{ field: 'detail', message: 'Unknown coverage detail.' }]);
 
   const where = ['p.organisation_id IS NOT DISTINCT FROM $1', `p.archived_at IS ${req.query.archived === '1' ? 'NOT NULL' : 'NULL'}`];
   const args = [orgOf(req)];
@@ -231,37 +250,45 @@ router.get('/api/referrals/profiles', safe(async (req, res) => {
     add(`(CONCAT_WS(' ', p.name, p.affiliation, p.branch, p.specialty, p.blurb, p.business_email,
           p.business_phone, p.website, o.name) ILIKE ? ESCAPE '\\')`, `%${q.replace(/[\\%_]/g, '\\$&')}%`);
   }
-  // Counted before the region filter, so the map shows every region's total.
-  const { rows: counted } = await pool.query(
-    `SELECT p.office_regions, p.coverage_regions FROM referral_profiles p
-       LEFT JOIN referral_profiles o ON o.id = p.parent_id WHERE ${where.join(' AND ')}`, args);
-  const regionCounts = Object.fromEntries([...model.REGION_KEYS, model.UNMAPPED].map((k) => [k, 0]));
-  for (const r of counted) {
-    if (!r[basis].length) regionCounts[model.UNMAPPED] += 1;
-    for (const k of r[basis]) regionCounts[k] += 1;
-  }
-
-  if (regions.length || wantsUnmapped) {
-    args.push(regions);
-    where.push(`(p.${basis} && $${args.length}::text[]${wantsUnmapped ? ` OR cardinality(p.${basis}) = 0` : ''})`);
-  }
   const { rows } = await pool.query(
     `SELECT ${PROFILE_COLUMNS}, o.name AS parent_name FROM referral_profiles p
        LEFT JOIN referral_profiles o ON o.id = p.parent_id WHERE ${where.join(' AND ')}`, args);
+  const everyone = (await withSuburbs(pool, rows.map(dates)))
+    .filter((p) => !wanted || (wanted === 'todo' ? p.coverage_detail !== 'confirmed' : p.coverage_detail === wanted));
 
-  const profiles = rows.map(dates).map((p) => ({ ...p, priority: model.priority(p, { regions }) }));
+  const inRegion = (p) => !(regions.length || wantsUnmapped)
+    || p[basis].some((r) => regions.includes(r)) || (wantsUnmapped && !p[basis].length);
+  const standing = new Map(chosen.size ? everyone.map((p) => [p.id, suburbs.standing(p, kind, chosen)]) : []);
+  const inSuburb = (p) => !chosen.size || ['confirmed', 'to_check', ...also].includes(standing.get(p.id));
+
+  // Each place is counted with every filter but its own, so choosing one still shows the others.
+  const regionCounts = Object.fromEntries([...model.REGION_KEYS, model.UNMAPPED].map((k) => [k, 0]));
+  for (const p of everyone.filter(inSuburb)) {
+    if (!p[basis].length) regionCounts[model.UNMAPPED] += 1;
+    for (const k of p[basis]) regionCounts[k] += 1;
+  }
+  const placed = everyone.filter(inRegion);
+  const standings = { confirmed: 0, to_check: 0, broad: 0, unknown: 0, elsewhere: 0 };
+  if (chosen.size) for (const p of placed) standings[standing.get(p.id)] += 1;
+
+  const profiles = placed.filter(inSuburb).map((p) => ({ ...p,
+    standing: standing.get(p.id) || null,
+    priority: model.priority(p, { regions, suburb: standing.get(p.id) === 'confirmed' ? kind : null }) }));
   const byName = (a, b) => a.name.localeCompare(b.name);
-  // Favourites first, not-relevant last, and the usual order within each.
-  const rank = (p) => (p.not_relevant ? 2 : p.favourite ? 0 : 1);
+  // Favourites first, not-relevant last, and the usual order within each. Anybody
+  // who only might cover the chosen suburbs comes after everybody recorded for them.
+  const rank = (p) => (['broad', 'unknown'].includes(p.standing) ? 10 : 0) + (p.not_relevant ? 2 : p.favourite ? 0 : 1);
   profiles.sort(req.query.sort === 'name' ? byName : (a, b) => rank(a) - rank(b) || b.priority.score - a.priority.score || byName(a, b));
   const limit = 200;
   const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
-  res.json({ profiles: profiles.slice(offset, offset + limit), total: profiles.length, offset, limit, regionCounts });
+  res.json({ profiles: profiles.slice(offset, offset + limit), total: profiles.length, offset, limit, regionCounts,
+    placeCounts: suburbs.tally(placed), standings: chosen.size ? standings : null });
 }));
 
 router.get('/api/referrals/profiles/:id', safe(async (req, res) => {
-  const profile = await loadProfile(pool, req, req.params.id);
-  if (!profile) return notFound(res);
+  const found = await loadProfile(pool, req, req.params.id);
+  if (!found) return notFound(res);
+  const [profile] = await withSuburbs(pool, [found]);
   const { rows: sources } = await pool.query(
     `SELECT s.id, s.origin, s.source_label, s.source_url, s.source_ref, s.source_date, s.source_quality,
             s.evidence, s.collected_at, s.created_at, u.name AS verified_by_name
@@ -271,9 +298,14 @@ router.get('/api/referrals/profiles/:id', safe(async (req, res) => {
     `SELECT id, name, role_type FROM referral_profiles
       WHERE parent_id = $1 AND archived_at IS NULL ORDER BY name`, [profile.id]);
   const parent = profile.parent_id ? await loadProfile(pool, req, profile.parent_id) : null;
+  const { rows: places } = await pool.query(
+    `SELECT s.kind, s.suburb_code AS code, s.state, s.how_known, s.source_url, s.confirmed_at, u.name AS confirmed_by_name
+       FROM referral_profile_suburbs s LEFT JOIN users u ON u.id = s.confirmed_by WHERE s.profile_id = $1`, [profile.id]);
   res.json({
     profile: { ...profile, parent_name: parent ? parent.name : null, priority: model.priority(profile) },
     people,
+    places: places.map((x) => ({ ...x, name: suburbs.nameOf(x.code) })).sort((a, b) => a.name.localeCompare(b.name)),
+    mentions: suburbs.mentions(profile, sources),
     // The Splose id is a key into the client system. Only the Owner has a use for it.
     sources: sources.map(dates).map((s) => (isOwner(req) ? s : { ...s, source_ref: null })),
     duplicates: model.findDuplicates(profile, await comparable(pool, req)),
@@ -326,6 +358,70 @@ router.patch('/api/referrals/profiles/:id', manage, safe(async (req, res) => {
   res.json({ profile: await loadProfile(pool, req, req.params.id) });
 }));
 
+/**
+ * The suburbs of one contact, saved as a whole. A suburb already confirmed
+ * keeps who confirmed it, when and how; only what is newly confirmed takes
+ * this save's answer, which has to be given.
+ */
+router.put('/api/referrals/profiles/:id/suburbs', manage, safe(async (req, res) => {
+  const body = req.body || {};
+  const { value, errors } = suburbs.cleanSave(body);
+  if (errors.length) return invalid(res, errors);
+  const how = model.text(body.how_known, 300);
+  const link = body.source_url ? model.webUrl(body.source_url) : null;
+  if (body.source_url && String(body.source_url).trim() && !link) return invalid(res, [{ field: 'source_url', message: 'Use a full http or https web address.' }]);
+  const out = await inTransaction(async (c) => {
+    const current = await loadProfile(c, req, req.params.id, 'FOR UPDATE');
+    if (!current) return { missing: true };
+    if (current.archived_at) return { archived: true };
+    if (body.version !== current.version) return { stale: true };
+    // The same checks as the full form, for the one field of it shown here.
+    const note = 'coverage_note' in body ? body.coverage_note : current.coverage_note;
+    const checked = model.cleanProfile({ ...current, coverage_note: note, blurb: null, next_action: null });
+    const wrong = checked.errors.filter((e) => e.field === 'coverage_note');
+    if (how && model.looksLikeNdisNumber(how)) wrong.push({ field: 'how_known', message: 'This looks like it contains an NDIS number. Client details do not belong on a referral profile.' });
+    if (wrong.length) return { errors: wrong };
+
+    const { rows } = await c.query('SELECT kind, suburb_code, state FROM referral_profile_suburbs WHERE profile_id = $1', [current.id]);
+    const was = new Map(rows.map((r) => [`${r.kind}:${r.suburb_code}`, r.state]));
+    const counts = { confirmed: 0, to_check: 0, removed: 0 }, gone = [], put = [];
+    for (const r of rows) if (!value[r.kind].has(r.suburb_code)) { gone.push(r); counts.removed += 1; }
+    for (const kind of suburbs.KINDS) for (const [code, state] of value[kind]) {
+      if (was.get(`${kind}:${code}`) === state) continue;
+      put.push({ kind, code, state }); counts[state] += 1;
+    }
+    if (counts.confirmed && !how) return { errors: [{ field: 'how_known', message: 'Say how you know, so the next person can rely on it.' }] };
+    for (const kind of suburbs.KINDS) {
+      const codes = gone.filter((g) => g.kind === kind).map((g) => g.suburb_code);
+      if (codes.length) await c.query('DELETE FROM referral_profile_suburbs WHERE profile_id = $1 AND kind = $2 AND suburb_code = ANY($3::text[])', [current.id, kind, codes]);
+    }
+    if (put.length) {
+      await c.query(
+        `INSERT INTO referral_profile_suburbs (profile_id, kind, suburb_code, state, how_known, source_url, confirmed_by, confirmed_at, added_by)
+         SELECT $1, k, code, s, CASE WHEN s = 'confirmed' THEN $5 END, CASE WHEN s = 'confirmed' THEN $6 END,
+                CASE WHEN s = 'confirmed' THEN $7::uuid END, CASE WHEN s = 'confirmed' THEN CURRENT_TIMESTAMP END, $7::uuid
+           FROM UNNEST($2::text[], $3::text[], $4::text[]) AS t(k, code, s)
+         ON CONFLICT (profile_id, kind, suburb_code) DO UPDATE SET state = EXCLUDED.state, how_known = EXCLUDED.how_known,
+           source_url = EXCLUDED.source_url, confirmed_by = EXCLUDED.confirmed_by, confirmed_at = EXCLUDED.confirmed_at`,
+        [current.id, put.map((x) => x.kind), put.map((x) => x.code), put.map((x) => x.state), how, link, req.user.id]);
+    }
+    const noted = (checked.value.coverage_note || null) !== (current.coverage_note || null);
+    if (put.length || gone.length || noted) {
+      await c.query(
+        `UPDATE referral_profiles SET coverage_note = $3, updated_by = $2, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [current.id, req.user.id, checked.value.coverage_note]);
+    }
+    return { counts: { ...counts, note: noted } };
+  });
+  if (out.missing) return notFound(res);
+  if (out.archived) return res.status(409).json({ error: 'archived', message: 'This contact is in the trash. Put it back first.' });
+  if (out.stale) return res.status(409).json({ error: 'stale', message: 'Somebody else changed this contact. Close this and open it again.' });
+  if (out.errors) return invalid(res, out.errors);
+  await audit(req, 'REFERRAL_SUBURBS_SAVED', req.params.id, out.counts);
+  const [profile] = await withSuburbs(pool, [await loadProfile(pool, req, req.params.id)]);
+  res.json({ profile: { ...profile, priority: model.priority(profile) } });
+}));
+
 /** One quick mark from the list. The row is locked, so two people tagging at once both count. */
 router.post('/api/referrals/profiles/:id/mark', manage, safe(async (req, res) => {
   const out = await inTransaction(async (c) => {
@@ -345,7 +441,7 @@ router.post('/api/referrals/profiles/:id/mark', manage, safe(async (req, res) =>
   if (out.archived) return res.status(409).json({ error: 'archived', message: 'This contact is in the trash. Put it back first.' });
   if (out.bad) return invalid(res, [{ field: 'mark', message: 'Unknown mark.' }]);
   await audit(req, 'REFERRAL_PROFILE_MARKED', req.params.id, { mark: req.body.mark, on: req.body.on });
-  const profile = await loadProfile(pool, req, req.params.id);
+  const [profile] = await withSuburbs(pool, [await loadProfile(pool, req, req.params.id)]);
   res.json({ profile: { ...profile, priority: model.priority(profile) } });
 }));
 
