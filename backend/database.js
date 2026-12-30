@@ -57,7 +57,13 @@ const pool = new Pool({
   // Using options= is cleaner than pool.on('connect') + client.query() which
   // can trigger the pg@9 deprecation warning if the SET runs while pg's own
   // connection-init query is still in flight.
-  options: '-c TimeZone=UTC',
+  //
+  // jit=off: PostgreSQL compiles a query before running it when it *guesses* the
+  // query is very large. For the invoice run's calendar reads that guess is far
+  // too high at times, and each read then spent up to half a second compiling to
+  // fetch a few rows (a run went from 1 s to over 20 s, 30 Dec 2026). Compiling
+  // only pays for very long reports; it never changes what a query returns.
+  options: '-c TimeZone=UTC -c jit=off',
 });
 
 pool.on('error', (err) => {
