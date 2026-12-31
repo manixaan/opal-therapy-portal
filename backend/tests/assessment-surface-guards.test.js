@@ -834,7 +834,8 @@ describe('changed assets are cache-busted', () => {
       // 93 (js): Finalized hours section; the Practitioner filter fills once its list arrives.
       // 91 (js): merge of bulk actions/fast Finalise (90) with split-screen travel → Open invoice (9 Dec 2026).
       // 95 (js): Bulk send's Send ticked has its own action name (31 Dec 2026).
-      ['invoicing.js', 95], ['invoicing.css', 39], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      // 96 (js): the list's last column shows errors only (31 Dec 2026).
+      ['invoicing.js', 96], ['invoicing.css', 39], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

@@ -861,7 +861,7 @@
       // list as it is now; a second press sends nothing twice (BATCH_RUNNING / already sent are refused).
       var noAnswer = e.status === 0 || e.status === 502 || e.status === 503 || e.status === 504;
       out.innerHTML = '<div class="inv-error" role="alert">' + esc(noAnswer
-        ? 'The page stopped waiting for an answer, but the server may still be sending. Close this and check each invoice\'s Sent column in a minute before sending again — nothing is ever emailed twice.'
+        ? 'The page stopped waiting for an answer, but the server may still be sending. Close this and check each invoice\'s Status in a minute before sending again — nothing is ever emailed twice.'
         : e.message) + '</div>';
       btn.disabled = false; btn.textContent = btn.dataset.label || 'Finalise & send';   // Bulk send keeps "Send ticked" (audit E9)
       if (cancel) cancel.disabled = false;
@@ -871,7 +871,31 @@
 
   // Status comes from Xero once an invoice is there (paid / part paid follow the
   // bank reconciliation in Xero), so there is no separate outstanding column.
-  var COLS = [['number', 'Invoice #'], [null, 'To'], ['client', 'Client'], [null, 'Practitioner'], ['issue', 'Issue date'], ['due', 'Due date'], ['total', 'Amount', 'num'], [null, 'Status'], [null, 'Sent / Xero']];
+  var COLS = [['number', 'Invoice #'], [null, 'To'], ['client', 'Client'], [null, 'Practitioner'], ['issue', 'Issue date'], ['due', 'Due date'], ['total', 'Amount', 'num'], [null, 'Status'], [null, 'Errors']];
+
+  /* The Errors column (owner, 31 Dec 2026): only what went wrong — an email or a
+     Xero copy that failed, never finished, or never happened. Whether it was
+     sent is the Status column's job. Each: [label, what to do about it]. */
+  function listErrors(i) {
+    var out = [];
+    if (['READY', 'SENT', 'PART_PAID', 'PAID'].indexOf(i.status) < 0) return out;   // a draft or voided invoice has nothing out to go wrong
+    if (i.sent_status === 'FAILED') out.push(['Email failed', i.email_last_error || 'The email could not be sent']);
+    else if (i.send_unfinished) out.push(['Email not confirmed', 'The send did not finish, so it may or may not have been emailed. Check with the payer before sending again.']);
+    if (i.xero_state === 'FAILED') out.push([i.xero_held ? 'Check Xero' : 'Xero copy failed', i.xero_error || 'The copy to Xero failed']);
+    else if (i.xero_unfinished) out.push(['Check Xero', 'The copy to Xero did not finish. Open the invoice to finish it.']);
+    else if (i.xero_state === 'VOIDED') out.push(['Voided in Xero', 'Xero\'s copy is voided but this invoice is not']);
+    else if (i.xero_state === 'PUSHED' && i.xero_error) out.push(['Check Xero', i.xero_error]);
+    else if (!i.xero_state && i.status !== 'READY') {
+      out.push(['Not in Xero', canCopyToXero(i) ? 'It was sent but never copied to Xero. Open it and press Copy to Xero.'
+        : 'It was sent but never copied to Xero, and it has a payment recorded here, so add it in Xero by hand.']);
+    }
+    return out;
+  }
+  function errorCell(i) {
+    var errs = listErrors(i);
+    return errs.length ? errs.map(function (x) { return '<span class="inv-pill BLOCKING" title="' + esc(x[1]) + '">' + esc(x[0]) + '</span>'; }).join(' ')
+      : '<span class="inv-dim">No errors</span>';
+  }
 
   async function loadInvoiceList() {
     var el = document.getElementById('inv-list');
@@ -913,10 +937,7 @@
           '<td>' + dmy(i.issue_date) + '</td><td>' + dmy(i.due_date) + '</td>' +
           '<td class="num">' + money(i.total) + '</td>' +
           '<td>' + pill(i.display_status) + (i.open_issues ? ' <span class="inv-pill NEEDS_ATTENTION" title="Open this invoice to see what needs attention">⚠ ' + i.open_issues + ' to fix</span>' : '') + '</td>' +
-          '<td>' + (i.xero_state === 'PUSHED' ? '<span class="inv-pill xero" title="Copied to Xero">Xero</span> ' : i.xero_state === 'FAILED' ? '<span class="inv-pill NEEDS_ATTENTION" title="Not copied to Xero">Xero ✕</span> ' : '') +
-            (i.sent_status === 'SENT' ? '<span class="inv-pill SENT">Sent</span>'
-            : i.sent_status === 'FAILED' ? '<span class="inv-pill NEEDS_ATTENTION" title="' + esc(i.email_last_error || '') + '">Send failed</span>'
-            : '<span class="inv-dim">Not sent</span>') + '</td></tr>';
+          '<td>' + errorCell(i) + '</td></tr>';
       }).join('') + '</tbody></table></div><div class="inv-send-bar" id="inv-send-bar" hidden></div>' + listFooter(r);
       renderSendBar();
     } catch (e) { if (seq === listSeq) denied(el, e); }
@@ -1591,7 +1612,8 @@
     else if (inv.xero_state === 'FAILED') bits.push('<span class="inv-save-bad">Not in Xero: ' + esc(inv.xero_error || 'copy failed') + '</span>');
     else if (inv.xero_state === 'PENDING') bits.push('Being copied to Xero');
     else if (inv.xero_state === 'VOIDED') bits.push('Voided in Xero');
-    else if (['READY', 'SENT', 'PART_PAID', 'PAID'].indexOf(inv.status) >= 0) bits.push('Not in Xero yet');
+    else if (inv.status === 'READY') bits.push('Not in Xero yet — it is copied when you send it');
+    else if (['SENT', 'PART_PAID', 'PAID'].indexOf(inv.status) >= 0) bits.push('<span class="inv-save-bad">Not in Xero: it was sent without a copy' + (canCopyToXero(inv) ? '. Press Copy to Xero' : '') + '</span>');
     return bits.length ? '<div class="inv-xero-strip">' + bits.join(' · ') + '</div>' : '';
   }
 

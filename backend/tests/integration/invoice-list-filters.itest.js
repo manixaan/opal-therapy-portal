@@ -66,6 +66,26 @@ test('due date, payer type, sent, Xero and amount filters', async () => {
   expect(numbers(await Life.listInvoices(db.pool, org.id, { minTotal: '100', maxTotal: '500' }))).toEqual(['INV-2']);
 });
 
+test('each row says why its Xero copy failed, and whether a send or copy started and never finished', async () => {
+  const org = await seedOrganisation();
+  const link = (id, n, state, error, age) => db.pool.query(
+    `INSERT INTO xero_invoice_links (organisation_id, invoice_id, xero_tenant_id, invoice_number, idempotency_key, state, last_error, updated_at)
+     VALUES ($1, $2, 't1', $3, $3, $4, $5, NOW() - $6::interval)`, [org.id, id, n, state, error, age]);
+  const sending = (id, age) => db.pool.query(`UPDATE invoices SET email_attempted_at = NOW() - $2::interval WHERE id = $1`, [id, age]);
+  await link(await invoice(org.id, 'INV-1'), 'INV-1', 'FAILED', 'Set the code', '1 minute');
+  await link(await invoice(org.id, 'INV-2'), 'INV-2', 'PENDING', null, '1 minute');
+  await link(await invoice(org.id, 'INV-3'), 'INV-3', 'PENDING', null, '6 minutes');
+  await sending(await invoice(org.id, 'INV-4', { sent: 'SENDING' }), '1 minute');
+  await sending(await invoice(org.id, 'INV-5', { sent: 'SENDING' }), '11 minutes');
+  await invoice(org.id, 'INV-6', { sent: 'SENT' });
+  const r = await Life.listInvoices(db.pool, org.id, {});
+  const by = Object.fromEntries(r.invoices.map(i => [i.invoice_number, [i.xero_error, i.xero_unfinished, i.send_unfinished]]));
+  expect(by).toEqual({
+    'INV-1': ['Set the code', false, false], 'INV-2': [null, false, false], 'INV-3': [null, true, false],
+    'INV-4': [null, false, false], 'INV-5': [null, false, true], 'INV-6': [null, false, false],
+  });
+});
+
 describe('route', () => {
   function buildApp() {
     const app = express();

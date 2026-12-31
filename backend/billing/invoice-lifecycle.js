@@ -221,6 +221,10 @@ async function listInvoices(q, orgId, f = {}, { tz = 'Australia/Perth' } = {}) {
             (SELECT u.name FROM users u WHERE u.id = i.voided_by_user_id) AS voided_by_name,
             (SELECT r.invoice_number FROM invoices r WHERE r.reissue_of_invoice_id = i.id AND r.status <> 'VOID' ORDER BY r.created_at DESC LIMIT 1) AS replaced_by_number,
             (SELECT xl.state FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_state,
+            -- The list's Errors column: why a copy failed, and a send or copy that started and never finished.
+            (SELECT xl.last_error FROM xero_invoice_links xl WHERE xl.invoice_id = i.id) AS xero_error,
+            EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = i.id AND xl.state = 'PENDING' AND xl.updated_at < NOW() - INTERVAL '5 minutes') AS xero_unfinished,
+            (i.sent_status = 'SENDING' AND COALESCE(i.email_attempted_at < NOW() - INTERVAL '10 minutes', TRUE)) AS send_unfinished,
             EXISTS (SELECT 1 FROM xero_invoice_links xl WHERE xl.invoice_id = i.id AND ${HELD_LINK('xl')}) AS xero_held,
             i.source_changed_after_finalise, i.trip_id, t.name AS trip_name,
             (SELECT array_agg(DISTINCT l.mmm_zone) FROM invoice_lines l WHERE l.invoice_id = i.id AND l.line_status = 'ACTIVE' AND l.mmm_zone IS NOT NULL) AS mmm_zones,
