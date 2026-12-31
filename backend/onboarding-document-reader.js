@@ -356,7 +356,10 @@ async function readDocument({ buffer, mime, kindHint = null }) {
   else if (kind === 'contract') reading = readContract(type === DOCX_MIME ? (await nedEntriesFromDocx(buffer)).map((e) => e.para || `${e.label || e.question || ''} ${e.value || e.answer || ''}`).join('\n') : body, text.source);
   else if (kind) reading = readCertificate(kind, body, text.source);
   if (reading) { reading.check.textSource = text.source; if (text.confidence != null) reading.check.ocrConfidence = text.confidence; }
-  return { text: meta, reading };
+  // Recognised by its own heading, though none of its details could be read (a first aid card, say): what it is still
+  // helps place it. Only the heading counts: a CV that mentions AHPRA further down is not a registration certificate.
+  const heading = reading ? null : KIND_BY_TEXT.find(([re]) => re.test(body.slice(0, 160)));
+  return heading && CERTIFICATE_RULES[heading[1]] ? { text: meta, reading, headed: heading[1] } : { text: meta, reading };
 }
 
 module.exports = { readDocument, _internals: { kindOf, readCertificate, readNed, readContract, nedEntriesFromDocx, nedEntriesFromText, labelledValue } };

@@ -193,6 +193,26 @@ async function setDocumentCheck(docId, check, q = pool) {
   await q.query(`UPDATE onboarding_returned_documents SET check_result = $2 WHERE id = $1`, [docId, check ? JSON.stringify(check) : null]);
 }
 
+/**
+ * Not read yet: just uploaded, or put back to be read again. Nothing is
+ * matched, ticked off or verified on the strength of an unread document.
+ */
+const isUnread = (d) => !!d && (d.text_status === 'pending' || (d.match_status === 'pending' && !d.document_kind));
+
+/** What the reading said the document is. A document nothing recognised is 'unrecognised', never blank: blank means unread. */
+async function setDocumentReading(docId, { kind, signed }, q = pool) {
+  await q.query(
+    `UPDATE onboarding_returned_documents SET document_kind = $2, signature_status = COALESCE($3, signature_status),
+        match_confidence = CASE WHEN $4::boolean AND match_status <> 'manual' THEN 'high' ELSE match_confidence END WHERE id = $1`,
+    [docId, str(kind, 40) || 'unrecognised', signed || null, !!kind]
+  );
+}
+
+/** Put every active document back to be read again. */
+async function markAllUnread(assignmentId, q = pool) {
+  await q.query(`UPDATE onboarding_returned_documents SET text_status = 'pending' WHERE assignment_id = $1 AND status = 'active'`, [assignmentId]);
+}
+
 async function setDocumentMatch(docId, { packItemId, matchStatus, matchConfidence, documentKind, signatureStatus }, q = pool) {
   const { rows } = await q.query(
     `UPDATE onboarding_returned_documents
@@ -365,6 +385,7 @@ async function getPayrollApproval(userId, q = pool) {
 }
 
 module.exports = {
+  isUnread, setDocumentReading, markAllUnread,
   setDocumentCheck, unassignDocument,
   upsertCandidate, listCandidates, revealCandidate,
   upsertResolved, listResolved, getResolvedRaw, revealResolved, resolveByOwner, markFieldsApplied,

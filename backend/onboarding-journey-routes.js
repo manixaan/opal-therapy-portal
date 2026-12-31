@@ -371,6 +371,8 @@ async function recordDetail(req, assignment) {
 
   const packRoutes = require('./onboarding-pack-routes');
   const packDetail = await packRoutes._internals.packDetail(req, assignment, 'documentation');
+  // The button is only offered where it would be accepted; the route decides again.
+  for (const i of packDetail.items || []) i.canSetAside = !require('./onboarding-lifecycle').waiverRefusal(req.user, assignment, i.code);
   const inductionDetail = await packRoutes._internals.packDetail(req, assignment, 'induction');
   const readiness = await packRoutes._internals.readinessFor(req, assignment);
   let payrollSetup = null;
@@ -384,7 +386,7 @@ async function recordDetail(req, assignment) {
   const returnedDocs = (await require('./onboarding-returns-db').listReturns(assignment.id, { includeArchived: true })).map((d) => ({
     id: d.id, title: d.title, fileName: d.file_name, mime: d.file_mime, size: d.file_size_bytes, status: d.status, uploadedAt: d.uploaded_at,
     textStatus: d.text_status, packItemId: d.pack_item_id || null, matchStatus: d.match_status || 'pending', documentKind: d.document_kind || null,
-    signatureStatus: d.signature_status || 'unknown',
+    signatureStatus: d.signature_status || 'unknown', reading: require('./onboarding-returns-db').isUnread(d),
     check: d.check_result || null, checkSummary: documentCheck.summarise(d.check_result),
     previewKind: d.file_mime === 'application/pdf' ? 'pdf' : String(d.file_mime || '').includes('wordprocessingml') ? 'docx' : /^image\/(png|jpe?g)$/.test(String(d.file_mime || '')) ? 'image' : null,
     previewUrl: `/api/onboarding/assignments/${assignment.id}/returned-documents/${d.id}/preview`,

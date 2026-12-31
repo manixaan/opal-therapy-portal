@@ -688,3 +688,27 @@ html:where([data-theme="dark"]) .oj-stepper-step.is-attention .oj-stepper-n { co
 .oj-mlist { padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
 .oj-mlist ul { margin: 6px 0 0; padding-left: 18px; }
 .oj-mlist.is-missing { border-color: #ecc668; background: var(--warn-soft); }
+
+/* Uploads: a box outside the page, so it stays while the person moves around. */
+.oj-up { position: fixed; right: 20px; bottom: 20px; z-index: 1500; width: 340px; max-width: calc(100vw - 32px); background: var(--panel); color: var(--ink); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 30px rgba(15, 23, 20, .18); font-size: 13px; }
+.oj-up header { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 4px 8px 4px 14px; border-bottom: 1px solid var(--border); font-weight: 600; }
+.oj-up-x { font: inherit; font-weight: 500; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--accent); cursor: pointer; }
+.oj-up ul { list-style: none; margin: 0; padding: 4px 0; max-height: 260px; overflow-y: auto; }
+.oj-up li { display: flex; align-items: center; gap: 10px; padding: 7px 14px; }
+.oj-up li > div { flex: 1; min-width: 0; }
+.oj-up li strong { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oj-up li span { color: var(--muted); font-size: 12.5px; }
+.oj-up li.is-failed span { color: var(--danger, #b3261e); }
+.oj-up li > i { flex: none; width: 16px; height: 16px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--border); font: 700 11px/12px inherit; text-align: center; }
+.oj-spin, .oj-up li.is-sending > i, .oj-up li.is-reading > i { display: inline-block; flex: none; width: 16px; height: 16px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--accent); animation: oj-spin .8s linear infinite; }
+.oj-spin { width: 12px; height: 12px; vertical-align: -1px; }
+.oj-up li.is-done > i { border-color: var(--accent); background: var(--accent); }
+.oj-up li.is-done > i::before { content: '\2713'; color: #fff; font-style: normal; display: block; }
+.oj-up li.is-failed > i { border-color: var(--danger, #b3261e); background: var(--danger, #b3261e); }
+.oj-up li.is-failed > i::before { content: '!'; color: #fff; font-style: normal; display: block; }
+.oj-reading { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 13px; }
+.oj-attach-item.is-leaving { overflow: hidden; max-height: 0 !important; margin-bottom: 0; padding-top: 0; padding-bottom: 0; border-width: 0; opacity: 0; pointer-events: none; transition: max-height .28s ease, padding .28s ease, margin .28s ease, opacity .2s ease; }
+.oj-aside ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.oj-aside li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; font-size: 13px; }
+@keyframes oj-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .oj-attach-item.is-leaving { transition: none; } .oj-spin, .oj-up li > i { animation-duration: 2.4s !important; } }

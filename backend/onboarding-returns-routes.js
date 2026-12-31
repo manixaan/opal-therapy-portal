@@ -3,7 +3,8 @@
 /**
  * THE RETURN LEG — routes.
  *
- *   POST …/returns                 upload returned documents (base64), then PROCESS
+ *   POST …/returns                 upload returned documents (base64), then PROCESS; { background: true } answers once stored
+ *   GET  …/returns/status          which documents are still being read
  *   POST …/returns/process         read (fixed rules, no model) → match → reconcile → apply
  *   POST …/returns/:docId/assign   the Owner says which pack item a document answers
  *   POST …/returns/:docId/archive  not one of ours
@@ -128,50 +129,109 @@ const ITEM_FIELDS = {
   REQ_QUALIFICATION: ['qualification'],
 };
 
+const { createQueue, createLocks } = require('./onboarding-returns-queue');
+const withRecordLock = createLocks();
+const MAX_READ_ATTEMPTS = 2;
+
+/** Read ONE document and keep everything the reading said on its row. Its text status is written last: until then it is unread. */
+async function readOne(assignment, d) {
+  const out = { read: 0, unreadable: 0, candidates: 0 };
+  const full = await wdb.getReturnedDocument(assignment.id, d.id);
+  if (!full) return out;
+  const bytes = await wdb.readReturnedDocumentBytes(full).catch(() => null);
+  if (!bytes) {
+    await giveUpReading(full.id, 'The stored file could not be opened — upload it again');
+    out.unreadable = 1;
+    return out;
+  }
+  // Whatever shape it came back in — the fillable PDF, the Word copy, a print, a scan, a photo — it is read: by its
+  // fields, its text layer, or local OCR (onboarding-document-reader). The file name only hints at what it is.
+  const hint = FILENAME_HINTS.find(([re]) => re.test(`${full.title || ''} ${full.file_name || ''}`));
+  const read = await documentReader.readDocument({ buffer: bytes, mime: full.file_mime, kindHint: hint ? hint[1] : null }).catch((err) => { log.warn('document reading failed', { error: err && err.message, documentId: full.id }); return null; });
+  const reading = read && read.reading;
+  if (reading) {
+    for (const c of reading.candidates) {
+      await rdb.upsertCandidate({ organisationId: assignment.organisation_id, assignmentId: assignment.id, runId: null, field: { key: c.key, value: c.value, confidence: c.confidence, sourceDocumentId: full.id, sourceLabel: full.title || full.file_name, sourcePage: c.page } });
+      out.candidates += 1;
+    }
+    await rdb.setDocumentCheck(full.id, reading.check);
+  } else if (!full.check_result || full.check_result.reading || full.check_result.status === 'unreadable') {
+    // A check that failed (or never ran) is worth another go: the reader may have been fixed since the upload.
+    await rdb.setDocumentCheck(full.id, await documentCheck.checkDocument({ buffer: bytes, mime: full.file_mime }));
+  }
+  const text = await extraction.readDocumentText(bytes, full.file_mime);
+  await rdb.setDocumentReading(full.id, { kind: reading ? reading.kind : (!hint && read && read.headed) || null, signed: reading ? reading.signed : null });
+  await wdb.setReturnedDocumentText(full.id, { textStatus: text.status, textChars: text.chars, pageCount: text.pages.length });
+  if (text.status === 'extracted' || reading || (read && read.text.source === 'ocr')) out.read = 1; else out.unreadable = 1;
+  return out;
+}
+
+/** A document that cannot be read is said to be so, and left for a person: it is never read forever. */
+async function giveUpReading(docId, message) {
+  await rdb.setDocumentCheck(docId, { status: 'unreadable', method: 'none', fields: [], issues: [{ code: 'unreadable', message }], checkedAt: new Date().toISOString() });
+  await rdb.setDocumentReading(docId, { kind: null, signed: null });
+  await wdb.setReturnedDocumentText(docId, { textStatus: 'failed' });
+}
+
 /**
- * THE PROCESS. Reads every active returned document, classifies and matches
- * them, keeps every reading as a candidate, reconciles, applies what is
- * reliable to the profile, and verifies items the automation can vouch for.
+ * THE PROCESS. Reads the documents that have not been read, then settles the
+ * record (settleReturns). A document is read ONCE: reading every file again for
+ * each new one is what made uploads slower with every document added.
+ *
+ *   read  'unread' (default) | 'all' (read everything again) | 'none' (settle only)
  */
-async function processReturns(req, assignment) {
-  const out = { read: 0, unreadable: 0, matched: 0, unrecognised: 0, candidates: 0, reliable: 0, review: 0, conflict: 0, applied: [], autoVerified: 0, aiUsed: false };
+async function processReturns(req, assignment, { read = 'unread' } = {}) {
+  const totals = { read: 0, unreadable: 0, candidates: 0 };
+  if (read !== 'none') {
+    if (read === 'all') await rdb.markAllUnread(assignment.id);
+    for (const d of (await rdb.listReturns(assignment.id)).filter(rdb.isUnread)) {
+      const one = await readOne(assignment, d);
+      totals.read += one.read; totals.unreadable += one.unreadable; totals.candidates += one.candidates;
+    }
+  }
+  return withRecordLock(assignment.id, () => settleReturns(req, assignment, totals));
+}
+
+/** The background worker: one document, then settle so it shows up straight away. True while more are waiting. */
+async function readNext(assignmentId, ctx) {
+  const assignment = await odb.getAssignment(ctx.organisationId, assignmentId);
+  if (!assignment) return false;
+  const waiting = (await rdb.listReturns(assignmentId)).filter(rdb.isUnread);
+  if (!waiting.length) return false;
+  const d = waiting[0];
+  // Counted before the attempt: a file that brings the server down is not retried without end.
+  const attempts = d.check_result && d.check_result.reading ? Number(d.check_result.attempts) || 1 : 0;
+  let one = { read: 0, unreadable: 1, candidates: 0 };
+  if (attempts >= MAX_READ_ATTEMPTS) await giveUpReading(d.id, 'This file could not be read automatically — check it by eye');
+  else {
+    await rdb.setDocumentCheck(d.id, { status: 'unchecked', method: 'none', reading: true, attempts: attempts + 1, fields: [], issues: [] });
+    try { one = await readOne(assignment, d); } catch (err) {
+      log.warn('background reading gave up on a document', { error: err && err.message, documentId: d.id });
+      await giveUpReading(d.id, 'This file could not be read automatically — check it by eye');
+    }
+  }
+  const processed = await withRecordLock(assignmentId, () => settleReturns(ctx, assignment, one));
+  if (waiting.length === 1) await auditOnboarding(ctx, 'returns_processed', { targetType: 'onboarding_assignment', targetId: assignmentId, metadata: { assignmentId, ...summaryMeta(processed) } });
+  return true;
+}
+const readingQueue = createQueue(readNext);
+
+/** Start reading in the background, as the person who asked. Only who they are is kept, never their request. */
+function readInBackground(user, ip, assignment) {
+  readingQueue.add(assignment.id, { user, ip, organisationId: assignment.organisation_id });
+}
+
+/**
+ * Matches the documents that have been read to their pack items, reconciles
+ * every reading, applies what is reliable to the profile, and verifies items
+ * the automation can vouch for.
+ */
+async function settleReturns(req, assignment, totals) {
+  const out = { read: totals.read, unreadable: totals.unreadable, matched: 0, unrecognised: 0, candidates: totals.candidates, reliable: 0, review: 0, conflict: 0, applied: [], autoVerified: 0, aiUsed: false };
   const docs = await rdb.listReturns(assignment.id);
   const packItems = await pdb.listItems(assignment.id);
   if (!docs.length) return out;
-
-  // 1. Read. Every document is read by fixed rules — the pack's own forms by
-  //    their field names and printed labels (onboarding-form-reader), anything
-  //    else by the generic blank-field check. No model is involved.
-  const readable = [];
-  const classifications = new Map();
-  let runId = null;
-  for (const d of docs) {
-    const full = await wdb.getReturnedDocument(assignment.id, d.id);
-    const bytes = await wdb.readReturnedDocumentBytes(full).catch(() => null);
-    if (!bytes) { out.unreadable += 1; continue; }
-    // Whatever shape it came back in — the fillable PDF, the Word copy, a print, a scan, a photo — it is read: by its
-    // fields, its text layer, or local OCR (onboarding-document-reader). The file name only hints at what it is.
-    const hint = FILENAME_HINTS.find(([re]) => re.test(`${full.title || ''} ${full.file_name || ''}`));
-    const read = await documentReader.readDocument({ buffer: bytes, mime: full.file_mime, kindHint: hint ? hint[1] : null }).catch((err) => { log.warn('document reading failed', { error: err && err.message, documentId: full.id }); return null; });
-    const reading = read && read.reading;
-    if (reading) {
-      await rdb.setDocumentCheck(full.id, reading.check);
-      full.check_result = reading.check;
-      classifications.set(full.id, { kind: reading.kind, confidence: 'high', signed: reading.signed });
-      for (const c of reading.candidates) {
-        await rdb.upsertCandidate({ organisationId: assignment.organisation_id, assignmentId: assignment.id, runId, field: { key: c.key, value: c.value, confidence: c.confidence, sourceDocumentId: full.id, sourceLabel: full.title || full.file_name, sourcePage: c.page } });
-        out.candidates += 1;
-      }
-    } else if (!full.check_result || full.check_result.status === 'unreadable') {
-      // A check that failed (or never ran) is worth another go: the reader may have been fixed since the upload.
-      const check = await documentCheck.checkDocument({ buffer: bytes, mime: full.file_mime });
-      await rdb.setDocumentCheck(full.id, check);
-      full.check_result = check;
-    }
-    const text = await extraction.readDocumentText(bytes, full.file_mime);
-    if (text.status !== full.text_status) await wdb.setReturnedDocumentText(full.id, { textStatus: text.status, textChars: text.chars, pageCount: text.pages.length });
-    if (text.status === 'extracted' || reading || (read && read.text.source === 'ocr')) { readable.push({ index: readable.length + 1, id: full.id, title: full.title || full.file_name, row: full }); out.read += 1; } else out.unreadable += 1;
-  }
+  const runId = null;
 
   // 2. A form the rules did not recognise keeps whatever was read before;
   //    a recognised one replaces its earlier readings (upsertCandidate is per
@@ -180,19 +240,23 @@ async function processReturns(req, assignment) {
 
   // 3. Match every active document to its pack item.
   for (const d of docs) {
-    const c = classifications.get(d.id) || null;
+    if (rdb.isUnread(d)) continue;
+    // What the reading said it is (or, failing that, what its name said last time).
+    const c = d.document_kind && d.document_kind !== 'unrecognised' ? { kind: d.document_kind, confidence: d.match_confidence || 'medium', signed: null } : null;
     // Held by the Owner (taken out of a slot): the automation does not put it back.
     if (d.match_status === 'manual' && !d.pack_item_id) { out.unrecognised += 1; continue; }
     const m = matchDocument(d, c, packItems);
-    if (m.item) {
-      await rdb.setDocumentMatch(d.id, { packItemId: m.item.id, matchStatus: d.match_status === 'manual' ? 'manual' : 'matched', matchConfidence: m.confidence, documentKind: m.kind, signatureStatus: c ? c.signed : null });
+    // Placed by a person: it stays where they put it, whatever its name suggests.
+    if (d.match_status === 'manual') {
+      await rdb.setDocumentMatch(d.id, { matchStatus: 'manual', matchConfidence: 'high', documentKind: m.kind, signatureStatus: null });
+      await rdb.markItemReturned(d.pack_item_id, d.id);
+      out.matched += 1;
+    } else if (m.item) {
+      await rdb.setDocumentMatch(d.id, { packItemId: m.item.id, matchStatus: 'matched', matchConfidence: m.confidence, documentKind: m.kind, signatureStatus: null });
       await rdb.markItemReturned(m.item.id, d.id);
       out.matched += 1;
-    } else if (d.match_status === 'manual' && d.pack_item_id) {
-      await rdb.setDocumentMatch(d.id, { matchStatus: 'manual', matchConfidence: 'high', documentKind: m.kind, signatureStatus: c ? c.signed : null });
-      out.matched += 1;
     } else {
-      await rdb.setDocumentMatch(d.id, { matchStatus: 'unrecognised', matchConfidence: 'low', documentKind: m.kind, signatureStatus: c ? c.signed : null });
+      await rdb.setDocumentMatch(d.id, { matchStatus: 'unrecognised', matchConfidence: 'low', documentKind: m.kind, signatureStatus: null });
       out.unrecognised += 1;
     }
   }
@@ -229,7 +293,7 @@ async function processReturns(req, assignment) {
   for (const item of await pdb.listItems(assignment.id)) {
     if (item.status !== 'included' || !item.employee_returns) continue;
     const doc = docsByItem.get(item.id);
-    if (!doc) continue;
+    if (!doc || rdb.isUnread(doc)) continue;
     if (item.verification_status === 'verified' && item.verification_mode === 'owner') continue;
     const keys = [...new Set([...(ITEM_FIELDS[item.code] || []), ...(keysByDoc.get(doc.id) || [])])];
     const readings = keys.map((k) => byKey.get(k)).filter(Boolean);
@@ -263,7 +327,7 @@ async function processReturns(req, assignment) {
   if (fresh.user_id && docsNow.some((d) => d.document_kind === 'tax_summary')) {
     const taxDoc = docsNow.find((d) => d.document_kind === 'tax_summary');
     const documentId = await rdb.attachOriginal(taxDoc, { userId: fresh.user_id, organisationId: fresh.organisation_id, title: 'Employee Tax Details Summary', documentType: 'tax_summary' });
-    await odb.savePayrollTax(fresh.user_id, fresh.organisation_id, { assignmentId: fresh.id, taxSetupStatus: 'employee_completed', taxSubmissionMethod: 'ato_online_services', taxSummaryDocumentId: documentId }, req.user.id).catch((err) => log.warn('tax summary not recorded', { error: err }));
+    await odb.savePayrollTax(fresh.user_id, fresh.organisation_id, { assignmentId: fresh.id, taxSetupStatus: 'employee_completed', taxSubmissionMethod: 'ato_online_services', taxSummaryDocumentId: documentId }, req.user ? req.user.id : null).catch((err) => log.warn('tax summary not recorded', { error: err }));
   }
 
   // 7. The record moves.
@@ -295,7 +359,7 @@ async function syncProgress(req, assignment) {
     } else if (it.item_kind === 'document' && it.employee_returns && !it.requires_verification && it.returned_at && it.verification_status === 'pending') {
       // An acknowledgement that came back (signed) is complete on return.
       const doc = (await rdb.listReturns(assignment.id)).find((d) => d.id === it.returned_document_id);
-      if (doc && doc.signature_status !== 'missing' && !(doc.check_result && doc.check_result.status === 'attention')) await rdb.setItemVerification(it.id, { status: 'verified', mode: 'auto', reason: null, note: 'Returned and acknowledged' });
+      if (doc && !rdb.isUnread(doc) && doc.signature_status !== 'missing' && !(doc.check_result && doc.check_result.status === 'attention')) await rdb.setItemVerification(it.id, { status: 'verified', mode: 'auto', reason: null, note: 'Returned and acknowledged' });
     }
   }
   const after = await pdb.listItems(assignment.id);
@@ -404,18 +468,26 @@ router.post('/api/onboarding/journey/records/:id/returns', requirePermission('on
     }
     incoming.push({ buffer: up.buffer, fileName: up.fileName, fileMime: up.fileMime, title: str(f.title, 250) || up.fileName, packItemId: f.packItemId, fromZip: null });
   }
+  const background = req.body?.background === true;
   for (const f of incoming) {
-    const { row, duplicate } = await wdb.createReturnedDocument({
+    const store = () => wdb.createReturnedDocument({
       organisationId: orgOf(req), assignmentId: assignment.id, title: f.title, fileName: f.fileName, fileMime: f.fileMime,
       buffer: f.buffer, uploadedBy: req.user.id, textStatus: 'pending',
     });
-    if (f.packItemId && isUuid(f.packItemId) && !duplicate) await rdb.assignDocumentToItem(row.id, f.packItemId);
-    // Read the fillable parts before anything is ticked off: blank fields are flagged, not assumed.
-    if (!duplicate) await rdb.setDocumentCheck(row.id, await documentCheck.checkDocument({ buffer: f.buffer, mime: f.fileMime }));
+    // The same file sent twice at once: the second is the duplicate of the first.
+    const { row, duplicate } = await store().catch((err) => { if (err.code === '23505') return store(); throw err; });
+    // Only a slot on THIS record; a file already placed somewhere stays there.
+    const slot = f.packItemId && isUuid(f.packItemId) && (!duplicate || !row.pack_item_id) ? await pdb.getItem(assignment.id, f.packItemId) : null;
+    if (slot) { await rdb.assignDocumentToItem(row.id, slot.id); await rdb.markItemReturned(slot.id, row.id); }
     stored.push({ id: row.id, fileName: row.file_name, duplicate, fromZip: f.fromZip });
     if (!duplicate) await auditOnboarding(req, 'returned_document_uploaded', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: row.id, sha256: row.file_sha256, bytes: row.file_size_bytes, fromZip: !!f.fromZip } });
   }
   if (!incoming.length) return res.status(400).json({ error: rejected[0] ? rejected[0].reason : 'No files were received.', rejected });
+  // Stored is safe: answer now, read afterwards.
+  if (background) {
+    readInBackground(req.user, req.ip, assignment);
+    return res.status(202).json({ ok: true, stored, rejected, background: true });
+  }
   let processed = null;
   try { processed = await processReturns(req, assignment); } catch (err) {
     if (err.code === 'ENCRYPTION_UNAVAILABLE') return res.status(503).json({ error: 'Field encryption is not configured.', code: 'ENCRYPTION_UNAVAILABLE' });
@@ -430,13 +502,37 @@ const summaryMeta = (p) => (p ? { read: p.read, matched: p.matched, unrecognised
 router.post('/api/onboarding/journey/records/:id/returns/process', requirePermission('onboarding.review'), safe(async (req, res) => {
   const assignment = await loadRecord(req);
   if (!assignment) return notFound(res);
+  if (req.body?.background === true) {
+    await rdb.markAllUnread(assignment.id);
+    readInBackground(req.user, req.ip, assignment);
+    return res.status(202).json({ ok: true, background: true });
+  }
   let processed;
-  try { processed = await processReturns(req, assignment); } catch (err) {
+  try { processed = await processReturns(req, assignment, { read: 'all' }); } catch (err) {
     if (err.code === 'ENCRYPTION_UNAVAILABLE') return res.status(503).json({ error: 'Field encryption is not configured.', code: 'ENCRYPTION_UNAVAILABLE' });
     throw err;
   }
   await auditOnboarding(req, 'returns_processed', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, ...summaryMeta(processed) } });
   res.json({ ok: true, processed, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
+}));
+
+/**
+ * How the reading is going. Also what restarts it: documents left unread by a
+ * server restart are picked up here, in the name of whoever uploaded them.
+ */
+router.get('/api/onboarding/journey/records/:id/returns/status', requirePermission('onboarding.view'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const [docs, items] = await Promise.all([rdb.listReturns(assignment.id), pdb.listItems(assignment.id)]);
+  const unread = docs.filter(rdb.isUnread);
+  if (unread.length && !readingQueue.has(assignment.id)) {
+    const { rows } = await odb.pool.query('SELECT id, name, email, role, organisation_id FROM users WHERE id = $1', [unread[0].uploaded_by]);
+    readInBackground(rows[0] || null, null, assignment);
+  }
+  const titles = new Map(items.map((i) => [i.id, i.title]));
+  res.json({ ok: true, reading: unread.length, documents: docs.map((d) => ({
+    id: d.id, reading: rdb.isUnread(d), placedAs: titles.get(d.pack_item_id) || null, unreadable: !rdb.isUnread(d) && !!d.check_result && d.check_result.status === 'unreadable',
+  })) });
 }));
 
 router.get('/api/onboarding/journey/records/:id/attention', requirePermission('onboarding.view'), safe(async (req, res) => {
@@ -455,7 +551,7 @@ router.post('/api/onboarding/journey/records/:id/returns/:docId/assign', require
   await rdb.assignDocumentToItem(doc.id, item.id);
   await rdb.markItemReturned(item.id, doc.id);
   await auditOnboarding(req, 'returned_document_assigned', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id, itemId: item.id } });
-  const processed = await processReturns(req, assignment).catch((err) => { log.warn('reprocess after assign failed', { error: err }); return null; });
+  const processed = await processReturns(req, assignment, { read: 'none' }).catch((err) => { log.warn('reprocess after assign failed', { error: err }); return null; });
   res.json({ ok: true, processed, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
 }));
 
@@ -467,7 +563,7 @@ router.post('/api/onboarding/journey/records/:id/returns/:docId/unassign', requi
   if (!doc) return notFound(res);
   await rdb.unassignDocument(doc.id);
   await auditOnboarding(req, 'returned_document_unassigned', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id, previousItemId: doc.pack_item_id || null } });
-  const processed = await processReturns(req, assignment).catch((err) => { log.warn('reprocess after unassign failed', { error: err }); return null; });
+  const processed = await processReturns(req, assignment, { read: 'none' }).catch((err) => { log.warn('reprocess after unassign failed', { error: err }); return null; });
   res.json({ ok: true, processed, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
 }));
 
@@ -568,7 +664,7 @@ router.post('/api/onboarding/journey/records/:id/returns/:docId/reading/fields',
   if (value === null || value === undefined || value === '') return res.status(400).json({ error: 'That value is not valid for this field.', code: 'invalid_value' });
   try {
     await rdb.upsertCandidate({ organisationId: assignment.organisation_id, assignmentId: assignment.id, runId: null, field: { key, value, confidence: 'high', sourceDocumentId: doc.id, sourceLabel: doc.title || doc.file_name, sourcePage: null } });
-    await processReturns(req, assignment);
+    await processReturns(req, assignment, { read: 'none' });
     const row = (await rdb.listResolved(assignment.id)).find((r) => r.field_key === key);
     if (row) await rdb.resolveByOwner(assignment.id, row.id, { value, actorId: req.user.id, decision: 'correct' });
   } catch (err) {
@@ -576,7 +672,7 @@ router.post('/api/onboarding/journey/records/:id/returns/:docId/reading/fields',
     throw err;
   }
   await auditOnboarding(req, 'field_entered_from_document', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id, fieldKey: key } });
-  await processReturns(req, assignment).catch((err) => { log.warn('reprocess after manual entry failed', { error: err && err.message }); });
+  await processReturns(req, assignment, { read: 'none' }).catch((err) => { log.warn('reprocess after manual entry failed', { error: err && err.message }); });
   const fresh = (await rdb.listReturns(assignment.id)).find((d) => d.id === doc.id) || doc;
   const { revealed, ...reading } = await readingFor(req, assignment, fresh);
   res.json({ ok: true, reading });
@@ -609,7 +705,7 @@ router.post('/api/onboarding/journey/records/:id/fields/:fieldId/resolve', requi
     throw err;
   }
   await auditOnboarding(req, 'field_resolved', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, fieldId: row.id, fieldKey: row.field_key, decision } });
-  const processed = await processReturns(req, assignment).catch((err) => { log.warn('reprocess after resolve failed', { error: err }); return null; });
+  const processed = await processReturns(req, assignment, { read: 'none' }).catch((err) => { log.warn('reprocess after resolve failed', { error: err }); return null; });
   const after = (await rdb.getResolvedRaw(assignment.id, row.id)) || row;
   res.json({ ok: true, field: { id: after.id, key: after.field_key, status: after.status, outcome: after.outcome }, processed, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
 }));
@@ -652,17 +748,17 @@ for (const [verb, applicable] of [['not-applicable', false], ['applicable', true
     if (!applicable && item.verification_status === 'verified') return res.status(409).json({ error: 'This document has already been verified.', code: 'already_verified' });
     if (applicable && item.verification_status !== 'not_applicable') return res.status(409).json({ error: 'This document is not marked as not applicable.', code: 'not_marked' });
     // Setting a document aside is a waiver (owner decision 3): the Owner only,
-    // with a recorded reason, and never a clinician's statutory check.
+    // on record as who and when, and never a clinician's statutory check. A
+    // reason is kept when one is given, not asked for (owner, 31 Dec 2026).
     let reasonNote = null;
     if (!applicable) {
       const refusal = require('./onboarding-lifecycle').waiverRefusal(req.user, assignment, item.code);
       if (refusal) return res.status(refusal.status).json(refusal.body);
       reasonNote = str(req.body?.note || req.body?.reason, 1000);
-      if (!reasonNote) return res.status(400).json({ error: 'A reason is required to set a document aside.', code: 'reason_required' });
     }
     await rdb.setItemVerification(item.id, { status: applicable ? 'pending' : 'not_applicable', mode: applicable ? null : 'owner', actorId: req.user.id, reason: null, note: applicable ? null : reasonNote });
     await auditOnboarding(req, applicable ? 'pack_item_applicable' : 'pack_item_not_applicable', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: item.id, code: item.code } });
-    await syncProgress(req, assignment).catch((err) => { log.warn('sync after not-applicable failed', { error: err }); });
+    await withRecordLock(assignment.id, () => syncProgress(req, assignment)).catch((err) => { log.warn('sync after not-applicable failed', { error: err }); });
     res.json({ ok: true, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
   }));
 }
@@ -687,4 +783,4 @@ router.get('/api/onboarding/journey/records/:id/profile', requirePermission('onb
 }));
 
 module.exports = router;
-module.exports._internals = { processReturns, attentionFor, matchDocument, syncProgress, completeOnboarding, readingFor, KIND_TO_CODES, ITEM_FIELDS };
+module.exports._internals = { readingQueue, readNext, processReturns, attentionFor, matchDocument, syncProgress, completeOnboarding, readingFor, KIND_TO_CODES, ITEM_FIELDS };

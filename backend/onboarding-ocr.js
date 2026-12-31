@@ -30,6 +30,7 @@ const RASTER_WORKER = path.join(__dirname, 'onboarding-ocr-worker.js');
 const MAX_PAGES = 8;            // a scanned pack form is six pages; a certificate is one or two
 const RASTER_SCALE = 2.4;       // ≈ 170 dpi from a 72 dpi page: enough for 9pt print, small enough to be quick
 const RASTER_TIMEOUT_MS = 120000;
+const RECOGNISE_TIMEOUT_MS = 180000; // a page nothing can be made of must not hold up the documents behind it
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg']);
 
 function rasterisePdf(buffer) {
@@ -48,15 +49,18 @@ async function recognise(images) {
   const { createWorker } = require('tesseract.js');
   const langPath = path.join(path.dirname(require.resolve('@tesseract.js-data/eng/package.json')), '4.0.0_best_int');
   const worker = await createWorker('eng', 1, { langPath, cachePath: langPath, cacheMethod: 'none', gzip: true });
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('recognition timed out')), RECOGNISE_TIMEOUT_MS); });
   try {
     const pages = []; const confidences = [];
     for (const image of images) {
-      const { data } = await worker.recognize(Buffer.from(image));
+      const { data } = await Promise.race([worker.recognize(Buffer.from(image)), timeout]);
       pages.push(String(data.text || '').replace(/[ \t]+\n/g, '\n').trim());
       if (Number.isFinite(data.confidence)) confidences.push(data.confidence);
     }
     return { pages, confidence: confidences.length ? Math.round(confidences.reduce((a, b) => a + b, 0) / confidences.length) : null };
   } finally {
+    clearTimeout(timer);
     await worker.terminate().catch(() => {});
   }
 }

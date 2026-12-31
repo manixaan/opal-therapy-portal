@@ -125,6 +125,7 @@
     draftId: null,      // the Start form being resumed / autosaved
     draftTimer: null,
     draftDirty: false,
+    leaving: {},        // slots just marked not applicable, folding away
   };
 
   var VIEWS = [
@@ -882,6 +883,7 @@
       + phaseBody(d)
       + '</div>'
       + emailsPanel(d);
+    if ((d.returnedDocuments || []).some(function (x) { return x.reading && x.status === 'active'; })) watchReading(r.id);
   }
 
   /** Which phase the record is on: 1 until the signed letter is in, 2 until the documentation is done, then 3. */
@@ -1434,7 +1436,8 @@
   }
 
   /** The checklist in one glance: complete, to check, missing. */
-  function manualChecklist(m) {
+  function manualChecklist(m) { return '<div data-oj-live="checklist">' + manualChecklistInner(m) + '</div>'; }
+  function manualChecklistInner(m) {
     var list = function (cls, title, rows) {
       return rows.length ? '<div class="oj-mlist ' + cls + '"><strong>' + esc(title) + ' (' + rows.length + ')</strong><ul>' + rows.map(function (x) { return '<li>' + esc(x.title) + '</li>'; }).join('') + '</ul></div>' : '';
     };
@@ -1635,14 +1638,16 @@
    * each one, works out which document it is and checks its fillable fields;
    * what it cannot place is listed for the Owner to put in the right slot.
    */
-  function returnsPanel(d) {
+  function returnsPanel(d) { return '<div data-oj-live="returns">' + returnsPanelInner(d) + '</div>'; }
+  function returnsPanelInner(d) {
     var P = d.pack; var r = d.record; var c = P.can || d.can; var E = P.email || {};
     var active = (d.returnedDocuments || []).filter(function (x) { return x.status === 'active'; });
     var included = P.items.filter(function (i) { return i.status === 'included'; });
     // Manual onboarding sends nothing out, so read-only policies are left off unless a file was placed on one.
     if (d.manual) included = included.filter(function (i) { return i.employeeReturns || i.group === 'attachment' || active.some(function (x) { return x.packItemId === i.id; }); });
     var expected = included.filter(function (i) { return i.employeeReturns; });
-    var unplaced = active.filter(function (x) { return !x.packItemId; });
+    var unplaced = active.filter(function (x) { return !x.packItemId && !x.reading; });
+    var beingRead = active.filter(function (x) { return x.reading; });
     var out = d.manual ? '' : '<div class="oj-sent-banner"><strong>Onboarding Documents Sent</strong>'
       + '<span>Due: ' + esc(fmtDate(E.dueAt)) + '</span>'
       + '<span class="oj-quiet">sent ' + esc(fmtDateTime(E.sentAt)) + ' to ' + esc(E.sentTo || r.applicantEmail || '') + (P.zip ? ' · ' + P.zip.documentCount + ' document(s)' : '') + '</span></div>'
@@ -1656,6 +1661,7 @@
         + '<label class="oj-btn oj-btn-primary oj-file">Upload files or a ZIP<input type="file" multiple accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt,.zip" hidden onchange="OnboardingJourney.uploadReturns(this)"></label>'
         + '<label class="oj-btn oj-file">Upload a folder<input type="file" multiple webkitdirectory directory hidden onchange="OnboardingJourney.uploadReturns(this)"></label>'
         + (active.length ? btn('Re-read everything', 'OnboardingJourney.processReturns()', 'oj-btn-quiet') : '') + '</div>';
+      if (beingRead.length) out += '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Reading ' + beingRead.length + (beingRead.length === 1 ? ' document' : ' documents') + '. You can carry on: each one moves to its place below when it is done.</p>';
       if (unplaced.length) {
         // Every document in the pack is a slot, read-only ones included: a statement that came back sits under its own heading.
         var placeable = included.filter(function (i) { return !i.itemKind || i.itemKind === 'document'; });
@@ -1687,6 +1693,10 @@
       if (lastOfSection) added.forEach(function (a) { if (a.section === i.section) rows.push(a); });
     });
     added.forEach(function (a) { if (rows.indexOf(a) < 0) rows.push(a); });
+    var setAside = function (i) { return i.employeeReturns && (i.progress === 'not_applicable' || !!S.leaving[i.id]); };
+    var aside = rows.concat(supporting).filter(setAside);
+    rows = rows.filter(function (i) { return !setAside(i) || (i.code === 'PACK_NEW_EMPLOYEE_DETAILS' && supporting.length); });
+    supporting = supporting.filter(function (i) { return !setAside(i); });
     rows.forEach(function (i) {
       out += returnRow(d, i, c);
       if (i.code === 'PACK_NEW_EMPLOYEE_DETAILS' && supporting.length) {
@@ -1696,7 +1706,12 @@
       }
     });
     out += '</ol>';
-    var pending = expected.filter(function (i) { return i.progress === 'awaiting_return'; });
+    if (aside.length) {
+      out += '<details class="oj-more oj-aside"><summary>Not applicable (' + aside.length + ')</summary><ul>' + aside.map(function (i) {
+        return '<li><span>' + esc(i.title) + (i.verificationNote ? ' <span class="oj-quiet">' + esc(i.verificationNote) + '</span>' : '') + '</span>' + (c.review ? btn('Applies after all', 'OnboardingJourney.itemApplicable(\'' + jsq(i.id) + '\')', 'oj-btn-small oj-btn-quiet') : '') + '</li>';
+      }).join('') + '</ul></details>';
+    }
+    var pending = expected.filter(function (i) { return i.progress === 'awaiting_return' && !S.leaving[i.id]; });
     out += '<p class="oj-returns-pending">' + (pending.length
       ? '<strong>Still to come back (' + pending.length + ' of ' + expected.length + '):</strong> ' + esc(pending.map(function (i) { return i.title; }).join(' · '))
       : '<strong>Everything expected has come back.</strong>' + (unplaced.length ? ' ' + unplaced.length + ' file(s) still need placing.' : '')) + '</p>';
@@ -1721,8 +1736,10 @@
     } else {
       body = '<ul class="oj-return-files">' + docs.map(function (x) {
         var flags = [];
-        if (x.signatureStatus === 'missing') flags.push('<span class="oj-warn">no signature</span>');
-        if (x.check && x.check.status === 'attention') flags.push('<span class="oj-warn">' + esc(x.checkSummary || 'blank fields') + '</span>');
+        if (x.reading) flags.push('<i class="oj-spin" aria-hidden="true"></i> reading');
+        else if (x.signatureStatus === 'missing') flags.push('<span class="oj-warn">no signature</span>');
+        if (x.reading) { /* its last check is out of date */ }
+        else if (x.check && x.check.status === 'attention') flags.push('<span class="oj-warn">' + esc(x.checkSummary || 'blank fields') + '</span>');
         else if (x.check && x.check.status === 'unreadable') flags.push('<span class="oj-quiet">' + esc(x.checkSummary) + '</span>');
         return '<li><span>' + esc(x.title || x.fileName) + '</span>' + (flags.length ? ' <span class="oj-quiet">· ' + flags.join(' · ') + '</span>' : '') + ' '
           + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
@@ -1738,9 +1755,9 @@
         + '<div class="oj-attach-file">' + body + '</div></div><div class="oj-actions oj-actions-tight oj-attach-acts">' + acts.join('') + '</div></li>';
     }
     if (i.employeeReturns && c.review && !docs.length) acts.push('<label class="oj-btn oj-btn-small oj-file">Upload for this document<input type="file" multiple accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt" hidden onchange="OnboardingJourney.uploadReturns(this, \'' + jsq(i.id) + '\')"></label>');
-    if (i.employeeReturns && !docs.length && c.review) acts.push(btn('Not applicable', 'OnboardingJourney.itemNotApplicable(\'' + jsq(i.id) + '\')', 'oj-btn-small oj-btn-quiet'));
+    if (i.employeeReturns && !docs.length && c.review && i.canSetAside !== false) acts.push(btn('Not applicable', 'OnboardingJourney.itemNotApplicable(\'' + jsq(i.id) + '\')', 'oj-btn-small oj-btn-quiet'));
     if (i.employeeReturns && docs.length && i.progress !== 'verified' && c.verify) acts.push(btn('Verify', 'OnboardingJourney.verifyItem(\'' + jsq(i.id) + '\')', 'oj-btn-small oj-btn-primary') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + jsq(i.id) + '\')', 'oj-btn-small oj-btn-quiet'));
-    return '<li class="oj-attach-item' + (sub ? ' is-sub' : '') + ' is-' + esc(i.progress || 'n/a') + '">'
+    return '<li id="oj-slot-' + esc(i.id) + '" class="oj-attach-item' + (sub ? ' is-sub' : '') + ' is-' + esc(i.progress || 'n/a') + '">'
       + '<div class="oj-attach-main"><strong>' + esc(i.title) + '</strong>' + (i.employeeReturns && !i.required ? ' <span class="oj-quiet">(if applicable)</span>' : '') + (i.employeeReturns ? ' ' + progressChip(i) : '')
       + '<div class="oj-attach-file">' + body + '</div></div>'
       + '<div class="oj-actions oj-actions-tight oj-attach-acts">' + acts.join('') + '</div></li>';
@@ -1763,7 +1780,7 @@
     if (active.length) {
       out += '<ul class="oj-returns-list">' + active.map(function (x) {
         var item = P.items.filter(function (i) { return i.id === x.packItemId; })[0];
-        return '<li><span>' + esc(x.title || x.fileName) + '</span> <span class="oj-quiet">' + (item ? '→ ' + esc(item.title) : x.matchStatus === 'unrecognised' ? '<span class="oj-warn">not recognised — name it under Requires Your Attention</span>' : 'reading…') + (x.signatureStatus === 'missing' ? ' · <span class="oj-warn">no signature</span>' : '') + (x.check && x.check.status === 'attention' ? ' · <span class="oj-warn">' + esc(x.checkSummary || 'blank fields') + '</span>' : x.check && x.check.status === 'unreadable' ? ' · <span class="oj-quiet">' + esc(x.checkSummary) + '</span>' : x.check && x.check.status === 'ok' ? ' · ' + esc(x.checkSummary) : '') + '</span> '
+        return '<li><span>' + esc(x.title || x.fileName) + '</span> <span class="oj-quiet">' + (x.reading ? '<i class="oj-spin" aria-hidden="true"></i> reading…' : item ? '→ ' + esc(item.title) : x.matchStatus === 'unrecognised' ? '<span class="oj-warn">not recognised — name it under Requires Your Attention</span>' : 'reading…') + (x.signatureStatus === 'missing' ? ' · <span class="oj-warn">no signature</span>' : '') + (x.check && x.check.status === 'attention' ? ' · <span class="oj-warn">' + esc(x.checkSummary || 'blank fields') + '</span>' : x.check && x.check.status === 'unreadable' ? ' · <span class="oj-quiet">' + esc(x.checkSummary) + '</span>' : x.check && x.check.status === 'ok' ? ' · ' + esc(x.checkSummary) : '') + '</span> '
           + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>') + '</li>';
       }).join('') + '</ul>';
     }
@@ -2586,6 +2603,10 @@
   var DROP_ARMED = false;
   function armDropzones() {
     if (DROP_ARMED) return; DROP_ARMED = true;
+    // While the file chooser is open the page under it is left alone.
+    doc.addEventListener('click', function (ev) { if (ev.target && ev.target.type === 'file') UP.picking = true; }, true);
+    doc.addEventListener('cancel', function (ev) { if (ev.target && ev.target.type === 'file') UP.picking = false; }, true);
+    if (global.addEventListener) global.addEventListener('focus', function () { setTimeout(function () { UP.picking = false; }, 1500); });
     var over = function (ev) {
       var row = ev.target.closest && ev.target.closest('[data-drop]');
       if (!row || !ev.dataTransfer || Array.prototype.indexOf.call(ev.dataTransfer.types || [], 'Files') < 0) return;
@@ -3142,50 +3163,226 @@
     return refreshRecordAfter(Promise.resolve(res));
   }
   var RETURN_EXTS = { pdf: 1, docx: 1, doc: 1, png: 1, jpg: 1, jpeg: 1, txt: 1, zip: 1 };
-  /** Files, a folder or a ZIP → the returns endpoint, in batches the server accepts (12 files, ~10 MB each request). */
-  async function uploadReturns(input, packItemId) {
+  /**
+   * UPLOADS RUN ON THEIR OWN. Each file is sent by itself and answered as soon
+   * as it is stored; the server reads it afterwards. The box in the corner sits
+   * outside the page, so it stays while the person moves around, adds more
+   * files or opens another record. Nothing here blocks another action.
+   */
+  var UP = { items: [], seq: 0, sending: 0, box: null, timer: null, watch: {}, seen: {}, owed: false, picking: false };
+  var UP_AT_ONCE = 2;
+
+  function uploadReturns(input, packItemId) {
     var files = input && input.files ? Array.prototype.slice.call(input.files) : [];
     input.value = '';
-    if (!files.length) return;
-    var payload = []; var skipped = 0;
-    for (var i = 0; i < files.length; i += 1) {
-      var f = files[i];
-      var rel = f.webkitRelativePath || f.name;
-      var base = String(f.name);
-      if (base.charAt(0) === '.' || /(^|\/)__MACOSX\//.test(rel) || base === 'Thumbs.db') continue; // folder noise
+    UP.picking = false;
+    if (!files.length || !S.recordId) return;
+    var recordId = S.recordId; var skipped = [];
+    files.forEach(function (f) {
+      var rel = f.webkitRelativePath || f.name; var base = String(f.name);
+      if (base.charAt(0) === '.' || /(^|\/)__MACOSX\//.test(rel) || base === 'Thumbs.db') return; // folder noise
       var ext = base.split('.').pop().toLowerCase();
-      if (!RETURN_EXTS[ext]) { skipped += 1; continue; }
-      if (f.size > 10 * 1024 * 1024) { toast(base + ' is larger than 10 MB.', true); continue; }
-      var mime = ext === 'zip' ? 'application/zip' : MIMES[ext] || (ext === 'doc' ? 'application/msword' : ext === 'txt' ? 'text/plain' : f.type);
-      try { payload.push({ fileName: base, fileMime: mime, fileData: await readFileAsBase64(f), title: rel !== base ? rel.split('/').slice(0, -1).join('/') + ' / ' + base : base, bytes: f.size }); } catch (_) { toast(base + ' could not be read.', true); }
-    }
-    if (skipped) toast(skipped + ' file(s) skipped — not PDF, Word, image, text or ZIP.', true);
-    if (!payload.length) return;
-    // Batch: at most 12 files and about 10 MB per request.
-    var batches = []; var cur = []; var curBytes = 0;
-    payload.forEach(function (p) {
-      if (cur.length >= 12 || (cur.length && curBytes + p.bytes > 10 * 1024 * 1024)) { batches.push(cur); cur = []; curBytes = 0; }
-      cur.push(p); curBytes += p.bytes;
+      var it = { n: UP.seq += 1, recordId: recordId, packItemId: packItemId || null, name: base, file: f, state: 'waiting', pct: 0, ids: [], tries: 0,
+        title: rel !== base ? rel.split('/').slice(0, -1).join('/') + ' / ' + base : base,
+        mime: ext === 'zip' ? 'application/zip' : MIMES[ext] || (ext === 'doc' ? 'application/msword' : ext === 'txt' ? 'text/plain' : f.type) };
+      if (!RETURN_EXTS[ext]) { skipped.push(base); return; }
+      if (f.size > 10 * 1024 * 1024) { it.state = 'failed'; it.note = 'Larger than 10 MB'; it.file = null; }
+      UP.items.push(it);
     });
-    if (cur.length) batches.push(cur);
-    toast('Reading ' + payload.length + ' file(s)' + (batches.length > 1 ? ' in ' + batches.length + ' batches' : '') + '…');
-    var totals = { stored: 0, matched: 0, applied: 0, check: 0, rejected: [] }; var last = null;
-    for (var b = 0; b < batches.length; b += 1) {
-      var body = { files: batches[b].map(function (p) { return { fileName: p.fileName, fileMime: p.fileMime, fileData: p.fileData, title: p.title, packItemId: packItemId || undefined }; }) };
-      var res = await api('/api/onboarding/journey/records/' + encodeURIComponent(S.recordId) + '/returns', { method: 'POST', body: body });
-      if (!res.ok) { toast(res.error, true); break; }
-      last = res;
-      var p2 = res.processed || {};
-      totals.stored += (res.stored || []).length; totals.matched = p2.matched || totals.matched; totals.applied = p2.reliable || totals.applied; totals.check = (p2.conflict || 0) + (p2.review || 0);
-      totals.rejected = totals.rejected.concat(res.rejected || []);
-    }
-    if (last) {
-      toast(totals.stored + ' stored · ' + totals.matched + ' matched · ' + totals.applied + ' values applied · ' + totals.check + ' for you to check' + (totals.rejected.length ? ' · ' + totals.rejected.length + ' not accepted' : ''));
-      if (totals.rejected.length) toast(totals.rejected.slice(0, 3).map(function (r) { return r.fileName + ': ' + r.reason; }).join(' · '), true);
-    }
-    return refreshRecordAfter(Promise.resolve(last || { ok: false }));
+    if (skipped.length) toast(skipped.length + ' file(s) skipped — not PDF, Word, image, text or ZIP.', true);
+    drawUploads(); pumpUploads();
   }
-  function processReturns() { return returnsAct('/returns/process', {}, 'Re-read.'); }
+
+  function pumpUploads() {
+    while (UP.sending < UP_AT_ONCE) {
+      var it = UP.items.filter(function (x) { return x.state === 'waiting'; })[0];
+      if (!it) return;
+      sendUpload(it);
+    }
+  }
+
+  async function sendUpload(it) {
+    it.state = 'sending'; it.pct = 0; it.tries += 1; UP.sending += 1; drawUploads();
+    var res;
+    try {
+      var data = await readFileAsBase64(it.file);
+      res = await postWithProgress('/api/onboarding/journey/records/' + encodeURIComponent(it.recordId) + '/returns',
+        { background: true, files: [{ fileName: it.name, fileMime: it.mime, fileData: data, title: it.title, packItemId: it.packItemId || undefined }] },
+        function (pct) { it.pct = pct; drawUploads(); });
+    } catch (_) { res = { ok: false, status: -1, error: 'The file could not be opened' }; }
+    UP.sending -= 1;
+    if (res.ok) {
+      var stored = res.stored || []; var rejected = res.rejected || [];
+      it.file = null;
+      it.ids = stored.map(function (x) { return x.id; });
+      it.already = stored.length > 0 && stored.every(function (x) { return x.duplicate; });
+      it.rejected = rejected.length;
+      it.state = 'reading';
+      watchReading(it.recordId, true);
+    } else if ([0, 502, 503, 504].indexOf(res.status) >= 0 && it.tries < 2) {
+      // The same file twice is kept once, so trying again is safe.
+      it.state = 'waiting';
+    } else { it.state = 'failed'; it.note = res.error; }
+    drawUploads(); pumpUploads();
+  }
+
+  function postWithProgress(path, body, onPct) {
+    return new Promise(function (resolve) {
+      var x = new XMLHttpRequest();
+      x.open('POST', path); x.withCredentials = true; x.setRequestHeader('Content-Type', 'application/json');
+      x.upload.onprogress = function (ev) { if (ev.lengthComputable) onPct(Math.round(ev.loaded / ev.total * 100)); };
+      x.onload = function () {
+        var d = {}; try { d = JSON.parse(x.responseText) || {}; } catch (_) { d = {}; }
+        var ok = x.status >= 200 && x.status < 300;
+        resolve(Object.assign(d, { ok: ok, status: x.status, error: ok ? null : d.message || d.error || 'It did not upload (' + x.status + ')' }));
+      };
+      x.onerror = x.onabort = function () { resolve({ ok: false, status: 0, error: 'The connection dropped' }); };
+      x.send(JSON.stringify(body));
+    });
+  }
+
+  function retryUpload(n) {
+    UP.items.forEach(function (x) { if (x.n === n && x.file) { x.state = 'waiting'; x.tries = 0; x.note = null; } });
+    drawUploads(); pumpUploads();
+  }
+  function clearUploads() { UP.items = UP.items.filter(uploadBusy); drawUploads(); }
+  function uploadBusy(x) { return x.state === 'waiting' || x.state === 'sending' || x.state === 'reading'; }
+
+  function uploadWords(x) {
+    if (x.state === 'waiting') return 'Waiting';
+    if (x.state === 'sending') return x.pct < 100 ? 'Uploading ' + x.pct + '%' : 'Saving…';
+    if (x.state === 'reading') return 'Uploaded. Reading it…';
+    return x.note || '';
+  }
+  /** Rows are kept and only their words change, so the wheels keep turning. */
+  function drawUploads() {
+    if (!UP.items.length) { if (UP.box) { UP.box.remove(); UP.box = null; } return; }
+    if (!UP.box) {
+      UP.box = doc.createElement('section');
+      UP.box.className = 'oj-up'; UP.box.setAttribute('aria-label', 'Uploads');
+      UP.box.innerHTML = '<header><span class="oj-up-sum" role="status"></span><button type="button" class="oj-up-x" onclick="OnboardingJourney.clearUploads()">Clear</button></header><ul></ul>';
+      doc.body.appendChild(UP.box);
+    }
+    var ul = UP.box.querySelector('ul'); var keep = {};
+    UP.items.forEach(function (x) {
+      keep['u' + x.n] = 1;
+      var li = ul.querySelector('[data-u="u' + x.n + '"]');
+      if (!li) {
+        li = doc.createElement('li'); li.setAttribute('data-u', 'u' + x.n);
+        li.innerHTML = '<i aria-hidden="true"></i><div><strong></strong><span></span></div>';
+        li.querySelector('strong').textContent = x.name;
+        ul.appendChild(li);
+      }
+      if (li.className !== 'is-' + x.state) {
+        li.className = 'is-' + x.state;
+        var old = li.querySelector('button'); if (old) old.remove();
+        if (x.state === 'failed' && x.file) li.insertAdjacentHTML('beforeend', btn('Try again', 'OnboardingJourney.retryUpload(' + x.n + ')', 'oj-btn-small'));
+      }
+      var w = uploadWords(x); var sp = li.querySelector('span'); if (sp.textContent !== w) sp.textContent = w;
+    });
+    Array.prototype.slice.call(ul.children).forEach(function (li) { if (!keep[li.getAttribute('data-u')]) li.remove(); });
+    var busy = UP.items.filter(uploadBusy).length; var failed = UP.items.filter(function (x) { return x.state === 'failed'; }).length;
+    var sum = busy ? (UP.items.length - busy) + ' of ' + UP.items.length + ' finished' : failed ? failed + ' did not upload' : UP.items.length + (UP.items.length === 1 ? ' file' : ' files') + ' finished';
+    var el = UP.box.querySelector('.oj-up-sum'); if (el.textContent !== sum) el.textContent = sum;
+    UP.box.querySelector('.oj-up-x').hidden = busy === UP.items.length;
+    // All in and nothing went wrong: the box puts itself away, the page has the result.
+    clearTimeout(UP.away);
+    if (!busy && !failed) UP.away = setTimeout(clearUploads, 12000);
+  }
+  if (global.addEventListener) global.addEventListener('beforeunload', function (ev) {
+    // Only a file still on its way is lost by leaving; reading carries on without the page.
+    if (UP.items.some(function (x) { return x.state === 'waiting' || x.state === 'sending'; })) { ev.preventDefault(); ev.returnValue = ''; }
+  });
+
+  /** Follow the reading of a record until nothing is left to read. */
+  function watchReading(recordId, changed) {
+    UP.watch[recordId] = true;
+    if (changed) delete UP.seen[recordId];
+    if (!UP.timer) UP.timer = setTimeout(readingTick, 1200);
+  }
+  async function readingTick() {
+    var ids = Object.keys(UP.watch);
+    for (var k = 0; k < ids.length; k += 1) {
+      var id = ids[k];
+      var res = await api('/api/onboarding/journey/records/' + encodeURIComponent(id) + '/returns/status');
+      if (!res.ok) { if (res.status === 401 || res.status === 403 || res.status === 404) delete UP.watch[id]; continue; }
+      var byId = {}; res.documents.forEach(function (d) { byId[d.id] = d; });
+      UP.items.forEach(function (x) {
+        if (x.recordId !== id || x.state !== 'reading') return;
+        var mine = x.ids.map(function (i) { return byId[i]; }).filter(Boolean);
+        if (mine.some(function (d) { return d.reading; })) return;
+        x.state = 'done'; x.note = uploadResult(x, mine);
+      });
+      var sig = res.documents.map(function (d) { return d.id + (d.reading ? '?' : '') + (d.placedAs || ''); }).join('|');
+      if (UP.seen[id] !== sig) { UP.seen[id] = sig; if (id === S.recordId) UP.owed = true; else if (S.record && S.record.record && S.record.record.id === id) S.record = null; }
+      if (!res.reading && !UP.items.some(function (x) { return x.recordId === id && x.state === 'reading'; })) delete UP.watch[id];
+    }
+    drawUploads();
+    if (UP.owed) await quietRefresh();
+    UP.timer = Object.keys(UP.watch).length || UP.owed ? setTimeout(readingTick, 2500) : null;
+  }
+  function uploadResult(x, docs) {
+    var tail = x.rejected ? ' · ' + x.rejected + ' inside not accepted' : '';
+    if (docs.length > 1) {
+      var placed = docs.filter(function (d) { return d.placedAs; }).length;
+      return docs.length + ' documents · ' + placed + ' placed' + (docs.length > placed ? ' · ' + (docs.length - placed) + ' for you to place' : '') + tail;
+    }
+    var d = docs[0]; if (!d) return 'Uploaded' + tail;
+    return (x.already ? 'Already added · ' : '') + (d.placedAs || 'Not recognised — choose which document it is') + (d.unreadable && d.placedAs ? ' · check it by eye' : '') + tail;
+  }
+
+  /** Busy with something on the page: a list open, a box being typed in, the file chooser up. */
+  function handsOnPage(pane) {
+    var a = doc.activeElement;
+    return UP.picking || S.busy || (a && pane.contains(a) && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable));
+  }
+  function hasUnsavedTyping(pane) {
+    return S.editingTerms || Array.prototype.some.call(pane.querySelectorAll('textarea, input[type="text"], input[type="date"], input[type="number"]'), function (el) { return el.value !== el.defaultValue; });
+  }
+  /** Bring the document lists up to date without moving the page or losing what is being done on it. */
+  async function quietRefresh() {
+    var pane = doc.getElementById('oj-view'); var id = S.recordId;
+    if (!pane || S.view !== 'record' || !S.record || !id) { UP.owed = false; return; }
+    if (handsOnPage(pane)) return; // still owed: tried again on the next tick
+    var turn = S.refreshTurn = (S.refreshTurn || 0) + 1;
+    var fresh = await api('/api/onboarding/journey/records/' + encodeURIComponent(id));
+    if (!fresh.ok || turn !== S.refreshTurn || id !== S.recordId || S.view !== 'record' || handsOnPage(pane)) return;
+    UP.owed = false;
+    S.record = fresh;
+    if (!hasUnsavedTyping(pane)) return redrawInPlace(pane);
+    keepingPlace(pane, function () {
+      var live = pane.querySelectorAll('[data-oj-live]');
+      for (var k = 0; k < live.length; k += 1) {
+        if (live[k].getAttribute('data-oj-live') === 'returns') live[k].innerHTML = returnsPanelInner(fresh);
+        else if (fresh.manual) live[k].innerHTML = manualChecklistInner(fresh.manual);
+      }
+    });
+  }
+  function redrawInPlace(pane) { keepingPlace(pane, function () { drawRecord(pane); }); }
+  /** Run a redraw keeping the scroll position, opened sections and choices not saved yet. */
+  function keepingPlace(pane, draw) {
+    var scrolls = []; var el;
+    for (el = pane; el; el = el.parentElement) if (el.scrollTop) scrolls.push([el, el.scrollTop]);
+    var picks = Array.prototype.map.call(pane.querySelectorAll('select[id^="oj-place-"]'), function (x) { return [x.id, x.value]; });
+    var opened = Array.prototype.map.call(pane.querySelectorAll('details[open] > summary'), function (x) { return x.textContent.replace(/\d+/g, ''); });
+    // Hold on to the first document row in sight: news added above it must not push it away.
+    var anchor = !scrolls.length ? null : Array.prototype.filter.call(pane.querySelectorAll('[id^="oj-slot-"], [id^="oj-place-"], #oj-returns-documentation'), function (x) { var t = x.getBoundingClientRect(); return t.bottom > 120 && t.top < (global.innerHeight || 800); })
+      .map(function (x) { return [x.id, x.getBoundingClientRect().top]; });
+    draw();
+    picks.forEach(function (p) { var x = doc.getElementById(p[0]); if (x && p[1]) x.value = p[1]; });
+    Array.prototype.forEach.call(pane.querySelectorAll('details > summary'), function (x) { if (opened.indexOf(x.textContent.replace(/\d+/g, '')) >= 0) x.parentElement.open = true; });
+    scrolls.forEach(function (p) { p[0].scrollTop = p[1]; });
+    var held = (anchor || []).filter(function (p) { return doc.getElementById(p[0]); })[0];
+    if (held) scrolls[0][0].scrollTop += doc.getElementById(held[0]).getBoundingClientRect().top - held[1];
+  }
+
+  async function processReturns() {
+    var id = S.recordId;
+    var res = await api('/api/onboarding/journey/records/' + encodeURIComponent(id) + '/returns/process', { method: 'POST', body: { background: true } });
+    if (!res.ok) return toast(res.error, true);
+    watchReading(id, true);
+    return refreshRecordAfter(Promise.resolve(res));
+  }
   function previewReturn(id) {
     var x = ((S.record && S.record.returnedDocuments) || []).filter(function (d) { return d.id === id; })[0];
     if (!x) return;
@@ -3320,11 +3517,23 @@
   }
   function rejectField(fieldId) { return returnsAct('/fields/' + encodeURIComponent(fieldId) + '/resolve', { decision: 'reject' }, 'Ignored.'); }
   function verifyItem(itemId) { return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/verify', {}, 'Verified.'); }
+  /** One press: the row folds away. It waits under "Not applicable", where it can be brought back. */
   async function itemNotApplicable(itemId) {
-    if (!await portalConfirm('Mark this document as not applicable? Nothing will need to come back for it, and it will no longer hold up the internal induction.')) return;
-    return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/not-applicable', {}, 'Marked not applicable.');
+    if (S.leaving[itemId]) return;
+    var id = S.recordId; var row = doc.getElementById('oj-slot-' + itemId);
+    S.leaving[itemId] = true;
+    if (row) { row.style.maxHeight = row.offsetHeight + 'px'; void row.offsetHeight; row.classList.add('is-leaving'); }
+    var res = await api('/api/onboarding/journey/records/' + encodeURIComponent(id) + '/pack/items/' + encodeURIComponent(itemId) + '/not-applicable', { method: 'POST', body: {} });
+    if (!res.ok) {
+      delete S.leaving[itemId];
+      row = doc.getElementById('oj-slot-' + itemId);
+      if (row) { row.classList.remove('is-leaving'); row.style.maxHeight = ''; } else { var pane = doc.getElementById('oj-view'); if (pane && S.view === 'record') redrawInPlace(pane); }
+      return toast(res.error, true);
+    }
+    if (id === S.recordId) await refreshRecordAfter(Promise.resolve(res));
+    delete S.leaving[itemId];
   }
-  function itemApplicable(itemId) { return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/applicable', {}, 'Back to awaiting return.'); }
+  function itemApplicable(itemId) { delete S.leaving[itemId]; return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/applicable', {}, 'Back to awaiting return.'); }
   async function rejectItem(itemId) {
     var reason = await portalPrompt('Reject this document. Reason:');
     if (reason === null) return;
@@ -3339,8 +3548,9 @@
   async function refreshRecordAfter(p) {
     var res = await p;
     if (!res || res.ok === false) return res;
-    var fresh = await api('/api/onboarding/journey/records/' + encodeURIComponent(S.recordId));
-    if (fresh.ok) { S.record = fresh; var pane = doc.getElementById('oj-view'); if (pane) drawRecord(pane); }
+    var id = S.recordId; var turn = S.refreshTurn = (S.refreshTurn || 0) + 1;
+    var fresh = await api('/api/onboarding/journey/records/' + encodeURIComponent(id));
+    if (fresh.ok && turn === S.refreshTurn && id === S.recordId) { S.record = fresh; var pane = doc.getElementById('oj-view'); if (pane && S.view === 'record') redrawInPlace(pane); }
     return res;
   }
 
@@ -3397,7 +3607,7 @@
     packPrepare: packPrepare, packItem: packItem, packFlag: packFlag, packRename: packRename, packUploadFile: packUploadFile,
     packRevertFile: packRevertFile, packPreview: packPreview, packAddOpen: packAddOpen, packAddClose: packAddClose, packAddSubmit: packAddSubmit,
     emailMark: emailMark, emailKey: emailKey, emailHistory: emailHistory, packSaveEmail: packSaveEmail, packResetEmail: packResetEmail, packCreateDraft: packCreateDraft, packMarkSent: packMarkSent, packUnmarkSent: packUnmarkSent,
-    uploadReturns: uploadReturns, processReturns: processReturns, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
+    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
     resolveConflict: resolveConflict, acceptField: acceptField, correctField: correctField, rejectField: rejectField,
     verifyItem: verifyItem, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
     loadPayrollReference: loadPayrollReference, savePayrollConfig: savePayrollConfig, addPayrollLeave: addPayrollLeave, removePayrollLeave: removePayrollLeave,

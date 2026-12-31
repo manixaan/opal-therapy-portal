@@ -293,3 +293,115 @@ test('an open team invitation is refused up front, cancelling closes the hold, a
   expect(guided.body.manual).toBeNull();
   expect(guided.body.record.status).toBe('created');
 });
+
+describe('uploads are stored at once and read in the background', () => {
+  const returnsRoutes = require('../../onboarding-returns-routes');
+  const { readingQueue } = returnsRoutes._internals;
+  const documentReader = require('../../onboarding-document-reader');
+  const docsOf = (id) => db.pool.query("SELECT * FROM onboarding_returned_documents WHERE assignment_id = $1 AND status = 'active' ORDER BY uploaded_at, id", [id]).then((r) => r.rows);
+  const send = (agent, base, files) => agent.post(`${base}/returns`).send({ background: true, files });
+  afterEach(async () => { jest.restoreAllMocks(); await readingQueue.idle(); });
+
+  test('the upload answers while reading is still going, each file is read once, and nothing is ticked off unread', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const id = (await start(agent)).body.record.id;
+    const base = `/api/onboarding/journey/records/${id}`;
+    let release; const gate = new Promise((r) => { release = r; });
+    const real = documentReader.readDocument;
+    const spy = jest.spyOn(documentReader, 'readDocument').mockImplementation(async (a) => { await gate; return real(a); });
+
+    const up = await send(agent, base, [{ fileName: 'Police check.txt', ...text('NATIONAL POLICE CHECK no disclosable outcome') }]);
+    expect(up.status).toBe(202);
+    expect(up.body.stored).toHaveLength(1);
+    // A second one goes in while the first is being read.
+    expect((await send(agent, base, [{ fileName: 'First aid.txt', ...text('FIRST AID certificate') }])).status).toBe(202);
+
+    const during = (await agent.get(`${base}/returns/status`)).body;
+    expect(during.reading).toBe(2);
+    const { rows: early } = await db.pool.query("SELECT COUNT(*)::int AS n FROM onboarding_pack_items WHERE assignment_id = $1 AND verification_status = 'verified'", [id]);
+    expect(early[0].n).toBe(0);
+    expect((await agent.get(base)).body.returnedDocuments.every((d) => d.reading)).toBe(true);
+
+    release(); await readingQueue.idle();
+    const after = (await agent.get(`${base}/returns/status`)).body;
+    expect(after.reading).toBe(0);
+    expect(after.documents.every((d) => d.placedAs)).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // Adding a third reads the third only.
+    await send(agent, base, [{ fileName: 'CPR.txt', ...text('CPR certificate') }]);
+    await readingQueue.idle();
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  test('a certificate whose details cannot be read is placed by its heading, for a person to check; a passing mention places nothing', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const id = (await start(agent)).body.record.id;
+    const base = `/api/onboarding/journey/records/${id}`;
+    await send(agent, base, [
+      { fileName: 'IMG_1.txt', ...text('FIRST AID HLTAID011 awarded to the holder') },
+      { fileName: 'IMG_2.txt', ...text(`Curriculum vitae. ${'Worked in community rehabilitation for many years. '.repeat(5)} Holds first aid.`) },
+    ]);
+    await readingQueue.idle();
+    const items = (await agent.get(base)).body.pack.items;
+    const [card, cv] = await docsOf(id);
+    const slot = items.find((i) => i.code === 'PACK_FIRST_AID');
+    expect(card.pack_item_id).toBe(slot.id);
+    expect(slot.verificationStatus).not.toBe('verified');
+    expect(cv.pack_item_id).toBeNull();
+  });
+
+  test('a file put against a document stays there whatever its name says, and only on this record', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const id = (await start(agent)).body.record.id;
+    const other = (await start(agent, { personalEmail: 'other@example.com', name: 'Other Person' })).body.record.id;
+    const base = `/api/onboarding/journey/records/${id}`;
+    const item = async (rec, code) => (await db.pool.query('SELECT * FROM onboarding_pack_items WHERE assignment_id = $1 AND code = $2', [rec, code])).rows[0];
+    const identity = await item(id, 'REQ_IDENTITY');
+    await send(agent, base, [{ fileName: 'drivers licence.txt', ...text('a licence'), packItemId: identity.id }]);
+    await readingQueue.idle();
+    expect((await docsOf(id))[0].pack_item_id).toBe(identity.id);
+    const foreign = await item(other, 'REQ_IDENTITY');
+    await send(agent, base, [{ fileName: 'mystery.txt', ...text('zzz'), packItemId: foreign.id }]);
+    await readingQueue.idle();
+    expect((await docsOf(id)).some((d) => d.pack_item_id === foreign.id)).toBe(false);
+  });
+
+  test('unread documents are picked up again after a restart, and one that cannot be read is not tried forever', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const id = (await start(agent)).body.record.id;
+    const base = `/api/onboarding/journey/records/${id}`;
+    await send(agent, base, [{ fileName: 'Police check.txt', ...text('NATIONAL POLICE CHECK') }]);
+    await readingQueue.idle();
+    // As a restart leaves it: unread, nothing queued.
+    await db.pool.query("UPDATE onboarding_returned_documents SET text_status = 'pending', check_result = NULL WHERE assignment_id = $1", [id]);
+    await agent.get(`${base}/returns/status`); await readingQueue.idle();
+    expect((await agent.get(`${base}/returns/status`)).body.reading).toBe(0);
+    // It took the server down twice.
+    await db.pool.query(`UPDATE onboarding_returned_documents SET text_status = 'pending', check_result = '{"status":"unchecked","reading":true,"attempts":2,"fields":[],"issues":[]}' WHERE assignment_id = $1`, [id]);
+    const spy = jest.spyOn(documentReader, 'readDocument');
+    await agent.get(`${base}/returns/status`); await readingQueue.idle();
+    expect(spy).not.toHaveBeenCalled();
+    expect((await docsOf(id))[0]).toMatchObject({ text_status: 'failed', check_result: { status: 'unreadable' } });
+    // Someone without onboarding access learns nothing.
+    const { agent: outsider } = await agentFor({ role: 'therapist', email: 'therapist@example.com' });
+    expect((await outsider.get(`${base}/returns/status`)).status).toBe(403);
+  });
+
+  test('not applicable needs no reason, but stays the Owner\'s and never sets aside a clinician\'s register check', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const id = (await start(agent)).body.record.id;
+    const base = `/api/onboarding/journey/records/${id}`;
+    const items = (await agent.get(base)).body.pack.items;
+    const by = (code) => items.find((i) => i.code === code);
+    expect(by('REQ_VEHICLE').canSetAside).toBe(true);
+    expect(by('REQ_NDIS_SCREENING').canSetAside).toBe(false);
+    const { agent: reviewer } = await agentFor({ role: 'admin', email: 'rev@example.com', permissions: ALL });
+    expect((await reviewer.post(`${base}/pack/items/${by('REQ_VEHICLE').id}/not-applicable`).send({})).status).toBe(403);
+    expect((await agent.post(`${base}/pack/items/${by('REQ_NDIS_SCREENING').id}/not-applicable`).send({})).status).toBe(409);
+    // Several pressed one after another, without waiting.
+    const three = ['REQ_VEHICLE', 'REQ_PII'].filter(by).map((c) => agent.post(`${base}/pack/items/${by(c).id}/not-applicable`).send({}));
+    for (const r of await Promise.all(three)) expect(r.status).toBe(200);
+    expect(await count("SELECT COUNT(*)::int AS n FROM audit_logs WHERE action = 'onboarding.pack_item_not_applicable'")).toBe(three.length);
+  });
+});
