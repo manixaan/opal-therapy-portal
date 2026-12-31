@@ -423,3 +423,17 @@ describe('indSummary', () => {
     expect(s.percent).toBe(50);
   });
 });
+
+test('the home card counts what the dashboard lists, not every assigned course\'s walkthroughs', () => {
+  const src = fs.readFileSync(path.join(FRONTEND, 'induction.js'), 'utf8');
+  const card = src.slice(src.indexOf('function homeCardHtml'));
+  const run = (mods) => new Function('MODS', 'P', 'role', 'indEsc', 'DASH_GROUPS', 'moduleGroup', 'indSummary',
+    card.slice(0, card.indexOf('\n  }\n') + 4) + '; return homeCardHtml();')(
+    { modulesForRole: () => mods, MODULES: mods, moduleByKey: (k) => mods.find((m) => m.key === k), moduleState: () => 'not_started' },
+    { byKey: {} }, () => 'therapist', String, [{ key: 'portal' }, { key: 'splose' }], (m) => m.group || 'portal', engine.indSummary);
+  const pack = { key: 'inv', title: 'Invoicing', group: 'invoicing', roles: ['therapist'] };
+  const own = { key: 'start', title: 'Getting started', roles: ['therapist'] };
+  expect(run([pack, own])).toMatch(/0 of 1 modules complete/);
+  expect(run([pack, own])).not.toContain('Invoicing');
+  expect(run([pack])).toBe('');
+});

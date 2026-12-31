@@ -1189,9 +1189,12 @@
   /** Small "continue induction" teaser for the hub Home page. */
   function homeCardHtml() {
     var r = role();
-    var mods = MODS.modulesForRole(r);
+    // Only what the dashboard lists. An assigned course's own walkthroughs (the
+    // induction packs) are followed on its card, by the people it is assigned to.
+    var listed = DASH_GROUPS.map(function (g) { return g.key; });
+    var mods = MODS.modulesForRole(r).filter(function (m) { return listed.indexOf(moduleGroup(m)) !== -1; });
     if (!mods.length) return '';
-    var sum = indSummary(MODS.MODULES, r, P.byKey, MODS.moduleState);
+    var sum = indSummary(mods, r, P.byKey, MODS.moduleState);
     if (!sum.total || sum.done >= sum.total) return '';
     var nextMod = sum.nextKey ? MODS.moduleByKey(sum.nextKey) : null;
     var row = nextMod ? P.byKey[nextMod.key] : null;
