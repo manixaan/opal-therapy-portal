@@ -143,6 +143,11 @@ function pdfPageItems(buffer) {
   return runPdfWorker('items', buffer);
 }
 
+/** Per-page pictures, freehand drawing and annotations, with positions: how a drawn signature is seen. */
+function pdfPageMarks(buffer) {
+  return runPdfWorker('marks', buffer);
+}
+
 async function inspectDocx(buffer) {
   const out = { parts: 0, hasDocumentXml: false, textChars: 0, encrypted: false, corrupt: false, error: null };
   if (sniffMagic(buffer) === 'ole') {
@@ -311,6 +316,7 @@ module.exports = {
   MIME_BY_FORMAT,
   pdfPageTexts,
   pdfPageItems,
+  pdfPageMarks,
   sha256,
   sniffMagic,
   scanForIdentifiers,

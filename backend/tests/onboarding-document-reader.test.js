@@ -218,6 +218,76 @@ describe('the contract the portal composes from the offer', () => {
   });
 });
 
+describe('the practice\'s own employment contract, signed on the page', () => {
+  const PEN = 'M 0 20 C 20 -10 40 40 60 5 C 75 -5 90 30 120 10';
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  /** Label column at the left, value beside it, ruled like the real one; signatures drawn and dates typed on last, a little off the line. */
+  async function contract({ employer = true, employee = 'pen', date = '29/10/2026', starts = 'the later of (i) the grant of the visa and (ii) registration taking effect. The Company will confirm it.', heading = 'Signed by the Employee', labels = true } = {}) {
+    const doc = await PDFDocument.create(); const font = await doc.embedFont(StandardFonts.Helvetica);
+    const put = (pg, t, x, y, size = 10) => pg.drawText(t, { x, y, size, font });
+    const a = doc.addPage([612, 792]);
+    [['Employment Contract', 200, 700], ['Employee', 70, 640], ['Harper Quinn Testwell (the Employee)', 215, 640],
+      ['(a)', 86, 560], [`Commencement Date: ${starts}`, 115, 560], ['(b)', 86, 540], ['Employment type: full - time and ongoing.', 115, 540],
+      ['(c)', 86, 520], ['Location of work: hybrid, across Perth', 115, 520], ['and regional areas (see clause 10).', 115, 507],
+      ['(a)', 86, 480], ['Ordinary hours: 38 hours per week, Monday to Friday.', 115, 480],
+      ['Annual Salary', 70, 440], ['$82,000 gross per annum, for 38 ordinary hours per week', 215, 440]].forEach(([t, x, y]) => put(a, t, x, y));
+    const b = doc.addPage([612, 792]);
+    const rows = [['Signed for Opal Therapy Pty Ltd', 58, 662], ['Name', 70, 637], ['Ann Owner', 215, 637], ['Position', 70, 605], ['Director', 215, 605], ['Signature', 70, 567], ['Date', 70, 529],
+      [heading, 58, 466], ['Full Name', 70, 441], ['Harper Quinn Testwell', 215, 441], ['Signature', 70, 402], ['Date', 70, 365]];
+    if (labels) rows.forEach(([t, x, y]) => put(b, t, x, y));
+    for (const y of [650, 620, 590, 545, 515, 455, 422, 384, 352]) b.drawLine({ start: { x: 64, y }, end: { x: 560, y }, thickness: 0.5 });
+    if (employer) { b.drawImage(await doc.embedPng(PNG), { x: 215, y: 545, width: 57, height: 42 }); put(b, '26/10/2026', 217, 531); }
+    if (employee === 'pen') b.drawSvgPath(PEN, { x: 215, y: 418, borderWidth: 1 });
+    if (employee === 'picture') b.drawImage(await doc.embedPng(PNG), { x: 215, y: 385, width: 90, height: 34 });
+    if (employee === 'typed') put(b, 'Harper Testwell', 217, 401);
+    if (date) put(b, date, 217, 362);
+    return Buffer.from(await doc.save());
+  }
+  const read = async (o) => reader.readDocument({ buffer: await contract(o), mime: PDF });
+
+  test.each(['pen', 'picture', 'typed'])('its terms are read and a signature by %s is seen', async (employee) => {
+    const r = await read({ employee });
+    expect(r.reading.kind).toBe('contract');
+    expect(messages(r)).toEqual([]);
+    expect(r.reading.signed).toBe('present');
+    expect(r.reading.check.status).toBe('ok');
+    expect([cand(r, 'legal_first_name'), cand(r, 'surname'), cand(r, 'employment_type'), cand(r, 'salary_annual'), cand(r, 'hours_per_week')]).toEqual(['Harper', 'Testwell', 'full_time', '82000', '38']);
+    expect(cand(r, 'work_location')).toBe('hybrid, across Perth and regional areas');
+    // Conditions, not a date: said as it is, never called blank and never guessed.
+    expect(cand(r, 'start_date')).toBeUndefined();
+    expect(r.reading.check.notes.join(' ')).toMatch(/depends on conditions/);
+  });
+
+  test('the employer\'s signature and date are never taken for the employee\'s', async () => {
+    const r = await read({ employer: true, employee: null, date: null });
+    expect(r.reading.signed).toBe('missing');
+    expect(messages(r)).toEqual(expect.arrayContaining(['Employee signature is empty', 'Date signed is blank']));
+  });
+
+  test('a start date that is a date is read; the ruled lines of the table are not a signature', async () => {
+    const r = await read({ starts: '1 February 2027.', employee: null });
+    expect(cand(r, 'start_date')).toBe('2027-02-01');
+    expect(r.reading.signed).toBe('missing');
+  });
+
+  test('a contract the portal does not know is said to be unknown, not blank', async () => {
+    const r = await read({ labels: false });
+    expect(r.reading.signed).toBe('unknown');
+    expect(r.reading.check.status).toBe('attention');
+    expect(messages(r)).toHaveLength(1);
+    expect(messages(r)[0]).toMatch(/does not know this contract's layout/);
+  });
+
+  test('a scan of it never claims the signature is missing', async () => {
+    ocr.ocrDocument.mockResolvedValue({ status: 'ocr', pages: ['Employment Contract\nEmployee Harper Quinn Testwell (the Employee)\nAnnual Salary $82,000 gross per annum, for 38 ordinary hours per week\n(b) Employment type: full-time and ongoing.\nSigned by the Employee\nFull Name Harper Quinn Testwell\nSignature\nDate 29/10/2026'], chars: 300, confidence: 88, pageCount: 1, truncated: false });
+    const r = await reader.readDocument({ buffer: await scanPdf(), mime: PDF });
+    expect(r.reading.signed).toBe('unknown');
+    expect(messages(r).join(' ')).toMatch(/look for the signature yourself/);
+    expect(messages(r).join(' ')).not.toMatch(/signature is empty/);
+    expect(cand(r, 'salary_annual')).toBe('82000');
+  });
+});
+
 describe('no model reads a returned document', () => {
   test('neither the reader nor the OCR module reaches the AI gateway, a vendor SDK or the network', () => {
     for (const file of ['onboarding-document-reader.js', 'onboarding-ocr.js', 'onboarding-ocr-worker.js']) {

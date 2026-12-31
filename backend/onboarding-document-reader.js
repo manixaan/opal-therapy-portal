@@ -72,7 +72,7 @@ async function textOf({ buffer, mime }) {
 
 const KIND_BY_TEXT = [
   [/new employee details/i, 'new_employee_details'],
-  [/contract of employment|this employment contract is made/i, 'contract'],
+  [/contract of employment|this employment contract is made|^\s*employment contract\s*$/im, 'contract'],
   [/working with children/i, 'wwcc'],
   [/ndis worker screening/i, 'ndis_screening'],
   [/national police (check|certificate)|police (check|certificate)|criminal history check/i, 'police_check'],
@@ -293,7 +293,68 @@ function readNed(entries, source) {
 //  CONTRACT — a letter in prose; its terms are read from its sentences
 // ═════════════════════════════════════════════════════════════════════════════
 
-function readContract(text, source) {
+/**
+ * The signing block of a PDF, read by where things sit on the page. A signed
+ * copy has its signature drawn or pasted on and its date typed on afterwards,
+ * so neither is on the label's own line in the text: each row's cell is the
+ * space beside its label, half way to the rows above and below.
+ *
+ *   → { cell(label) → text, ink } or null when the page has no such block
+ */
+function signingBlock({ items, marks }, heading) {
+  for (let n = 0; n < items.length; n += 1) {
+    const extra = (marks && marks[n]) || { marks: [], notes: [] };
+    const words = [...items[n], ...extra.notes];
+    const title = linesOf([items[n]])[0].find((l) => heading.test(l.text));
+    if (!title) continue;
+    const sig = items[n].filter((w) => w.y < title.y && /^\s*signature\b/i.test(w.str)).sort((a, b) => b.y - a.y)[0];
+    if (!sig) continue;
+    // One label a row, down the label column.
+    const column = items[n].filter((w) => w.y < title.y - 2 && Math.abs(w.x - sig.x) <= 6).sort((a, b) => b.y - a.y);
+    const inRow = (label, box) => {
+      const i = column.indexOf(label);
+      const top = i > 0 ? (column[i - 1].y + label.y) / 2 : label.y + 25;
+      const bottom = i < column.length - 1 ? Math.max((column[i + 1].y + label.y) / 2, label.y - 40) : label.y - 25;
+      const mid = box.y + (box.h || 0) / 2;
+      return box.x + (box.w || 0) / 2 > label.x + label.w && mid <= top + 4 && mid >= bottom - 4;
+    };
+    return {
+      cell: (re) => { const label = column.find((w) => re.test(w.str.trim())); return label ? norm(words.filter((w) => !column.includes(w) && inRow(label, w)).sort((a, b) => b.y - a.y || a.x - b.x).map((w) => w.str).join(' ')) : ''; },
+      ink: !!marks && extra.marks.some((m) => m.w >= 15 && m.h >= 5 && m.w <= 420 && m.h <= 200 && inRow(sig, m)),
+    };
+  }
+  return null;
+}
+/** A signature drawn above its printed label ("Signature of Employee" under a line). */
+function inkAbove({ items, marks }, label) {
+  return !!marks && items.some((words, n) => {
+    const l = linesOf([words])[0].find((x) => label.test(x.text));
+    return !!l && marks[n].marks.some((m) => m.w >= 15 && m.h >= 5 && m.w <= 420 && m.h <= 200 && m.x + m.w / 2 > l.x - 20 && m.x + m.w / 2 < l.x + 320 && m.y + m.h / 2 > l.y && m.y + m.h / 2 < l.y + 75);
+  });
+}
+const DRAWN = 'drawn on the page';
+
+function readContract(text, source, layout = null) {
+  /** The shared ending: which fields this layout carries, and what an absent signature means. */
+  const finish = (values, { ignore = [], notes = [] } = {}) => {
+    const spec = SPECS.CONTRACT;
+    const r = applyRules(spec, new Map(Object.entries(values).map(([k, v]) => [k, { value: v }])), {});
+    let issues = r.issues.filter((i) => !ignore.some((re) => re.test(i.message)));
+    let signed = r.signed;
+    // Pen on paper is not print: a scan can show a signature the reading cannot see.
+    if (signed === 'missing' && source === 'ocr') {
+      signed = 'unknown';
+      issues = issues.filter((i) => i.code !== 'unsigned').concat({ code: 'signature_by_eye', message: 'This is a scan: look for the signature yourself' });
+    }
+    if (signed === 'missing' && layout && !layout.marks) {
+      signed = 'unknown';
+      issues = issues.filter((i) => i.code !== 'unsigned').concat({ code: 'signature_by_eye', message: 'The signature could not be checked: look for it yourself' });
+    }
+    const candidates = candidatesFrom(r.values, r.extras, null).map((c) => (source === 'ocr' ? { ...c, confidence: 'medium' } : c));
+    const fields = r.fields.filter((f) => spec.fields.some((e) => e.label === f.label && e.name in values) && !ignore.some((re) => !f.filled && re.test(`${f.label} is blank`)));
+    return { kind: 'contract', signed, candidates, check: { status: issues.length ? 'attention' : 'ok', method: source === 'ocr' ? 'ocr' : source === 'word' ? 'docx' : 'text', kind: 'contract', fields, issues, ...(notes.length ? { notes } : {}), checkedAt: stamp() } };
+  };
+
   const flat = text.replace(/[ \t]+/g, ' ');
   const lines = flat.split(/\n+/).map(norm).filter(Boolean);
   const pick = (re) => { const m = flat.match(re); return m && !BLANK.test(m[1]) && !/^\[/.test(m[1].trim()) ? norm(m[1]) : ''; };
@@ -307,36 +368,61 @@ function readContract(text, source) {
   const acceptance = lines.slice(Math.max(0, lines.findIndex((l) => /^to be completed by\b/i.test(l))));
   const accepted = (label) => { const l = acceptance.find((x) => new RegExp(`^${label}\\b`, 'i').test(x)) || ''; const v = norm(l.replace(new RegExp(`^${label}\\s*:?`, 'i'), '')); return BLANK.test(v) ? '' : v.replace(/\s*\((?:signed|e-?signed)[^)]*\)\s*$/i, ''); };
   if (/^commencement date\b/im.test(flat) && /^to be completed by\b/im.test(flat)) {
-    const tabular = new Map(Object.entries({
+    const block = layout && signingBlock(layout, /^to be completed by\b/i);
+    return finish({
       commencement_date: (row('Commencement Date').match(/^\d[^(]{4,30}/) || [''])[0].trim(), employee_full_name: accepted('Full Name'), employment_type: row('Employment Type'), workplace_address: row('Work Location'),
       annual_salary_aud: (row('Annual Salary').match(/\$?\s*([\d][\d,]*(?:\.\d{1,2})?)/) || [])[1] || '', standard_hours: (row('Ordinary Hours of Work').match(/^(\d{1,2}(?:\.\d+)?)/) || [])[1] || '',
-      employee_signature: accepted('Signature'), signatory_full_name: accepted('Full Name'), signature_date: accepted('Date'),
-    }).map(([k, v]) => [k, { value: v }]));
-    const spec = SPECS.CONTRACT;
-    const r = applyRules(spec, tabular, {});
-    // This contract carries no home address, and an hourly engagement no annual salary: neither is a blank the employee left.
-    const issues = r.issues.filter((i) => !/^Employee address/.test(i.message) && !(/^Annual salary is blank/.test(i.message) && /^hourly rate\b/im.test(flat)));
-    const candidates = candidatesFrom(r.values, r.extras, null).map((c) => (source === 'ocr' ? { ...c, confidence: 'medium' } : c));
-    return { kind: 'contract', signed: r.signed, candidates, check: { status: issues.length ? 'attention' : 'ok', method: source === 'ocr' ? 'ocr' : source === 'word' ? 'docx' : 'text', kind: 'contract', fields: r.fields.filter((f) => spec.fields.some((e) => e.label === f.label && tabular.has(e.name))), issues, checkedAt: stamp() } };
+      employee_signature: accepted('Signature') || (block && block.ink ? DRAWN : ''), signatory_full_name: accepted('Full Name'), signature_date: accepted('Date') || (block ? block.cell(/^date\b/i) : ''),
+      // This contract carries no home address, and an hourly engagement no annual salary: neither is a blank the employee left.
+    }, { ignore: [/^Employee address/, ...(/^hourly rate\b/im.test(flat) ? [/^Annual salary is blank/] : [])] });
   }
-  const raw = new Map(Object.entries({
+
+  // The practice's own employment contract: a parties table, numbered clauses, an execution page and a remuneration schedule.
+  if (/^signed by the employee\b/im.test(flat)) {
+    const heading = /^signed by the employee\b/i;
+    const block = layout && signingBlock(layout, heading);
+    const own = lines.slice(lines.findIndex((l) => heading.test(l)) + 1);
+    const signing = (re) => {
+      const l = own.slice(0, 8).find((x) => re.test(x)) || ''; const v = norm(l.replace(re, '').replace(/^\s*:/, ''));
+      return (block && block.cell(re)) || (BLANK.test(v) ? '' : v.replace(/\s*\((?:signed|e-?signed)[^)]*\)\s*$/i, ''));
+    };
+    // A clause runs over several lines; words split by the page's own spacing ("full - time") are closed up.
+    const clause = (label) => norm(((flat.match(new RegExp(`(?:^|\\n)\\s*(?:\\([a-z]+\\)\\s*)?${label}\\s*:?\\s*([\\s\\S]+?)\\.(?=\\s*(?:\\n|$)|\\s+[A-Z])`, 'i')) || [])[1] || '')).replace(/(\w) - (\w)/g, '$1-$2');
+    const starts = clause('Commencement Date\\s*:');
+    const fixed = (starts.match(/^(?:on\s+)?(\d{1,2}[^,;(]{4,30})/i) || [])[1] || '';
+    const conditional = !!starts && !fixed && !BLANK.test(starts) && !/^\[/.test(starts);
+    return finish({
+      commencement_date: fixed.trim(), employee_full_name: norm((flat.match(/^\s*Employee\s+(.+?)\s*\(\s*the\s+Employee\s*\)/im) || [])[1] || ''),
+      employment_type: clause('Employment type\\s*:'), workplace_address: clause('Location of work\\s*:').replace(/\s*\(see clause[^)]*\)/i, ''),
+      annual_salary_aud: (row('Annual Salary').match(/\$?\s*([\d][\d,]*(?:\.\d{1,2})?)/) || [])[1] || '', standard_hours: (flat.match(/ordinary hours\s*:?\s*(\d{1,2}(?:\.\d+)?)\s*hours/i) || flat.match(/(\d{1,2}(?:\.\d+)?)\s+ordinary hours per week/i) || [])[1] || '',
+      employee_signature: signing(/^signature\b/i) || (block && block.ink ? DRAWN : ''), signatory_full_name: signing(/^full name\b/i), signature_date: signing(/^date\b/i),
+    }, { ignore: [/^Employee address/, ...(conditional ? [/^Commencement date is blank/] : [])], notes: conditional ? ['The start date depends on conditions in the contract, so there is no date to read. Enter it when it is confirmed.'] : [] });
+  }
+
+  // Not one of the contracts the portal knows. Saying every detail is blank would be wrong: it was never found, not left empty.
+  if (!/^signature of employee$/im.test(flat) && !party && !/this employment contract is made/i.test(flat)) {
+    return { kind: 'contract', signed: 'unknown', candidates: [], check: { status: 'attention', method: source === 'ocr' ? 'ocr' : source === 'word' ? 'docx' : 'text', kind: 'contract', fields: [], issues: [{ code: 'unknown_layout', message: 'The portal does not know this contract\'s layout, so nothing was read from it. Check the details and signature yourself' }], checkedAt: stamp() } };
+  }
+
+  return finish({
     commencement_date: pick(/will commence on\s+(\d[^.\n]{4,30})/i), employee_full_name: party ? norm(party[1]) : '', employee_address: party ? norm(party[2]) : '',
     employment_type: /fixed/i.test(term) ? term : basis, workplace_address: pick(/based at\s+(.+?)\s+or any other location/i),
     annual_salary_aud: pick(/gross annual salary of\s+(?:AUD)?\s*\$?\s*([\d][\d,]*(?:\.\d{1,2})?)/i), standard_hours: pick(/standard working hours of\s+(\d{1,2}(?:\.\d+)?)/i),
-    employee_signature: before(/^signature of employee$/i), signatory_full_name: before(/^full name of signatory$/i), signature_date: dateLine,
-  }).map(([k, v]) => [k, { value: v }]));
-  const spec = SPECS.CONTRACT;
-  const r = applyRules(spec, raw, {});
-  // The prose contract never states full-time or part-time: that comes from the offer, not from here.
-  const issues = r.issues.filter((i) => !/^Employment type/.test(i.message));
-  const candidates = candidatesFrom(r.values, r.extras, null).map((c) => (source === 'ocr' ? { ...c, confidence: 'medium' } : c));
-  const shown = new Set([...raw.keys()]);
-  return { kind: 'contract', signed: r.signed, candidates, check: { status: issues.length ? 'attention' : 'ok', method: source === 'ocr' ? 'ocr' : source === 'word' ? 'docx' : 'text', kind: 'contract', fields: r.fields.filter((f) => spec.fields.some((e) => e.label === f.label && shown.has(e.name))), issues, checkedAt: stamp() } };
+    employee_signature: before(/^signature of employee$/i) || (layout && inkAbove(layout, /^signature of employee$/i) ? DRAWN : ''), signatory_full_name: before(/^full name of signatory$/i), signature_date: dateLine,
+    // The prose contract never states full-time or part-time: that comes from the offer, not from here.
+  }, { ignore: [/^Employment type/] });
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  THE ENTRY POINT
 // ═════════════════════════════════════════════════════════════════════════════
+
+/** Where a PDF's words and drawn marks sit. Marks that cannot be read leave the signature to be seen by a person. */
+async function layoutOf(buffer) {
+  const quality = require('./resource-file-quality');
+  const items = await quality.pdfPageItems(buffer).catch(() => null);
+  return items ? { items, marks: await quality.pdfPageMarks(buffer).catch(() => null) } : null;
+}
 
 async function readDocument({ buffer, mime, kindHint = null }) {
   const type = String(mime || '').toLowerCase();
@@ -353,7 +439,7 @@ async function readDocument({ buffer, mime, kindHint = null }) {
 
   let reading = null;
   if (kind === 'new_employee_details') reading = readNed(type === DOCX_MIME ? await nedEntriesFromDocx(buffer) : nedEntriesFromText(body), text.source);
-  else if (kind === 'contract') reading = readContract(type === DOCX_MIME ? (await nedEntriesFromDocx(buffer)).map((e) => e.para || `${e.label || e.question || ''} ${e.value || e.answer || ''}`).join('\n') : body, text.source);
+  else if (kind === 'contract') reading = readContract(type === DOCX_MIME ? (await nedEntriesFromDocx(buffer)).map((e) => e.para || `${e.label || e.question || ''} ${e.value || e.answer || ''}`).join('\n') : body, text.source, type === 'application/pdf' && text.source === 'text_layer' ? await layoutOf(buffer) : null);
   else if (kind) reading = readCertificate(kind, body, text.source);
   if (reading) { reading.check.textSource = text.source; if (text.confidence != null) reading.check.ocrConfidence = text.confidence; }
   // Recognised by its own heading, though none of its details could be read (a first aid card, say): what it is still

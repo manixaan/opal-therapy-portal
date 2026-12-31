@@ -3420,7 +3420,8 @@
     var h = '<h3 class="oj-rd-title">What the portal read</h3>'
       + '<p class="oj-rd-source">' + esc(d.textSourceLabel) + (d.ocrConfidence != null ? ' · ' + esc(d.ocrConfidence) + '% legibility' : '') + (d.signature === 'present' ? ' · signed' : d.signature === 'missing' ? ' · <strong>signature missing</strong>' : '') + '</p>'
       + (d.textSource === 'ocr' ? '<p class="oj-rd-note">Read from an image: check every value against the page — 0/O, 1/I and 5/S are the usual slips.</p>' : '')
-      + (d.issues.length ? '<ul class="oj-rd-issues">' + d.issues.map(function (m) { return '<li class="oj-rd-issue">' + esc(m) + '</li>'; }).join('') + '</ul>' : '');
+      + (d.issues.length ? '<ul class="oj-rd-issues">' + d.issues.map(function (m) { return '<li class="oj-rd-issue">' + esc(m) + '</li>'; }).join('') + '</ul>' : '')
+      + (d.notes || []).map(function (m) { return '<p class="oj-rd-note">' + esc(m) + '</p>'; }).join('');
     if (d.packItem) {
       var verified = d.packItem.verification === 'verified';
       var open = r.fields.filter(function (f) { return f.status === 'proposed'; }).length;
