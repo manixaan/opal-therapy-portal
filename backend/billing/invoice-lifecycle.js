@@ -312,7 +312,7 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
       WHERE invoice_id = $1 ORDER BY version DESC`, [invoiceId]),
   q.query(
     `SELECT b.id, b.issue_type, b.severity, b.message, b.fix_target, b.created_at, b.client_id, b.calendar_event_id,
-            ${ISSUE_EVENT_COLUMNS}
+            to_char(b.service_date,'YYYY-MM-DD') AS service_date, ${ISSUE_EVENT_COLUMNS}
        FROM billing_issues b ${ISSUE_EVENT_JOIN}
       WHERE b.status = 'OPEN' AND (b.invoice_id = $1 OR (b.organisation_id = $2 AND b.client_id = $3
             AND (b.issue_type IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING','CLIENT_DOB_MISSING')

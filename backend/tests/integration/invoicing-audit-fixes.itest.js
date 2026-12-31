@@ -282,6 +282,8 @@ describe('A2/E1/B3/B4/B8/E4 — an open BLOCKING item holds its draft everywhere
     expect(nc.invoice_id).toBe(inv.c2.id);
     const d2 = await detail(agent, inv.c2.id);
     expect(d2.issues.map(x => x.issue_type)).toContain('EVENT_NO_CLIENT');
+    // The item carries its day, so its source link opens the calendar on that week.
+    expect(d2.issues.find(x => x.issue_type === 'EVENT_NO_CLIENT').service_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect((await agent.post(`/api/invoicing/invoices/${inv.c2.id}/finalise`)).status).toBe(409);
     // Even before a run links it, an unattached item about a line's event holds the draft.
     await db.pool.query(`UPDATE billing_issues SET invoice_id = NULL WHERE issue_type = 'EVENT_NO_CLIENT'`);
