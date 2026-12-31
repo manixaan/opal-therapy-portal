@@ -2914,9 +2914,11 @@
     /* Select an event on the calendar: its week first if it is in another one. */
     function selectEvent(eventId, date) {
       pickedEvent = String(eventId); pickedTravel = false;
+      // Its week first, whether or not the event is already loaded: a loaded event
+      // of another week has no tile on screen to outline.
+      if (date) showWeekOf(date);
       var hit = sessionFor(eventId);
-      if (!hit && date && showWeekOf(date)) hit = sessionFor(eventId);
-      if (!hit) {
+      if (!hit || !hit.s || !hit.s.element || !hit.s.element.isConnected) {
         // Events still loading: try again shortly, once.
         setTimeout(function () { if (on && pickedEvent === String(eventId) && sessionFor(eventId)) mark(sessionFor(eventId)); }, 700);
         return;

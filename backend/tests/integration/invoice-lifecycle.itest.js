@@ -230,7 +230,7 @@ describe('finalise ↔ revert, email with view link, exactly once', () => {
     expect(cand.body.invoices.map(i => i.id)).toEqual([inv.id]);
 
     const draft = (await agent.get(`/api/invoicing/invoices/${inv.id}/email-draft`)).body;
-    expect(draft.body).toMatch(/^Hi Alpha,/);
+    expect(draft.body).toMatch(/^Hi Alpha PM,/);
     expect(draft.body).toContain('{link}');
     expect(draft.sms).toEqual({ enabled: false, available: false });
 

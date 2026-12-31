@@ -84,3 +84,27 @@ test('Save profile brings its answer into view (it sits at the end of a long for
   const fn = JS.slice(JS.indexOf('async function saveClient('), JS.indexOf('// ── Payer directory'));
   expect(fn).toMatch(/inv-ok[\s\S]*inv-error[\s\S]*msg\.scrollIntoView\(/);
 });
+
+test('following a line to the calendar moves to its week even when the event is already loaded', async () => {
+  const { w } = await page();
+  const src = JS.slice(JS.indexOf('    function showWeekOf('), JS.indexOf('    function mark(hit, o)'));
+  const el = { isConnected: false };
+  const run = new Function('went', 'marked', 'el', 'window', `var on = true, pickedEvent, pickedTravel;
+    function sessionFor() { return { s: { element: el } }; }
+    function mark(h) { marked.push(h); }
+    ${src}
+    return selectEvent;`);
+  const went = [], marked = [];
+  run(went, marked, el, { gotoWeekOf: (d) => { went.push(d); el.isConnected = true; } })('ev-1', '2026-12-16');
+  expect(went).toEqual(['2026-12-16']);
+  expect(marked).toHaveLength(1);
+  w.close();
+});
+
+test('an organisation is greeted by its whole name, a person by first name', () => {
+  const { defaultEmail } = require('../billing/invoice-delivery');
+  const hi = (payer_name, payer_type) => defaultEmail({ payer_name, payer_type, client_name: 'Zed Client', invoice_number: 'INV-1', total: '10.00', amount_paid: '0' }, { name: 'Opal' }).body.split('\n')[0];
+  expect(hi('24 Seven Plan Management', 'PLAN_MANAGER')).toBe('Hi 24 Seven Plan Management,');
+  expect(hi('Mia Robinson', 'PARTICIPANT')).toBe('Hi Mia,');
+  expect(hi('', 'PARTICIPANT')).toBe('Hi Zed,');
+});

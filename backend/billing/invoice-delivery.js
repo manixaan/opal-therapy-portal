@@ -131,8 +131,11 @@ async function revokeViewLinks(q, invoiceId) {
 // ── Email template ────────────────────────────────────────────────────────
 
 const LINK_TOKEN = '{link}';
+/* A person is greeted by first name; a plan manager or other organisation by its whole name (never "Hi My,"). */
 function firstName(inv) {
-  const n = String(inv.payer_name || inv.client_name || '').trim();
+  const payer = String(inv.payer_name || '').trim();
+  if (payer && !['PARTICIPANT', 'NOMINEE'].includes(inv.payer_type)) return payer;
+  const n = payer || String(inv.client_name || '').trim();
   return n ? n.split(/\s+/)[0] : 'there';
 }
 function templateVars(inv, business) {
