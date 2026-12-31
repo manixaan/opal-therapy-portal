@@ -899,7 +899,7 @@
             "src": "/assets/tutorials/invoicing/email-invoice.webp",
             "alt": "Email invoice: 1 To, 2 the message, 3 Send email"
           },
-          "body": "• **1 To**: check the address every time.\n• **2** The message can be changed. The **Opal Team signature** is added at the end.\n• **3 Send email**. The PDF is attached for you."
+          "body": "• **1 To**: check the address every time.\n• **2** The message can be changed. The **Opal Therapy Pty Ltd signature** is added at the end.\n• **3 Send email**. The PDF is attached for you."
         },
         {
           "type": "screenshot",

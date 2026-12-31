@@ -1217,7 +1217,7 @@ async function emailInvoice({ pool = defaultPool, orgId, userId, invoiceId, to, 
     const m = D.renderEmail({ subject: subject || draft.subject, body: body || draft.body }, email.escapeHtml, business);
     result = await email.sendTemplated({ to: recipient, subject: m.subject, html: m.html, text: m.text,
       fromName: business.name, replyTo: business.email,
-      attachments: [{ filename: pdf.fileName, content: pdf.bytes, contentType: 'application/pdf' }, require('./invoice-email-signature').logoAttachment()] });
+      attachments: [{ filename: pdf.fileName, content: pdf.bytes, contentType: 'application/pdf' }] });
   } catch (e) {
     await sendFailed({ pool, orgId, userId, invoiceId, reason: sendErrorText(e), previous: inv.sent_status });
     throw err(502, sendErrorText(e), 'SEND_FAILED');

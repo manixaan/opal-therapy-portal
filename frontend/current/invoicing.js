@@ -3362,7 +3362,7 @@
             '<form class="inv-form" id="inv-mail-form"><label class="wide">To<input name="to" type="email" value="' + esc(ed.to) + '"></label>' +
             '<label class="wide">Subject<input name="subject" value="' + esc(ed.subject) + '"></label>' +
             '<label class="wide">Message<textarea name="body" rows="12">' + esc(ed.body) + '</textarea></label></form>' +
-            '<div class="inv-note">' + 'The invoice is attached as a PDF, and the Opal Team signature is added at the end.' + (again ? '' : ' It is sent once.') + '</div><div id="inv-mail-msg"></div>',
+            '<div class="inv-note">' + 'The invoice is attached as a PDF, and the Opal Therapy Pty Ltd signature is added at the end.' + (again ? '' : ' It is sent once.') + '</div><div id="inv-mail-msg"></div>',
             '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="email-go" data-id="' + esc(id) + '"' + (again ? ' data-resend="1"' : '') + '>' + (again ? 'Send again' : 'Send email') + '</button>', { wide: true });
           if (again) { var toIn = document.querySelector('#inv-mail-form input[name="to"]'); if (toIn) { toIn.focus(); toIn.select(); } }
           break;

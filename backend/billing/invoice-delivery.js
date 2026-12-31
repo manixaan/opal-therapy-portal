@@ -166,7 +166,7 @@ function defaultEmail(inv, business) {
 /**
  * Owner-edited (or default) text → { subject, text, html }. No web link: the
  * invoice is attached as a PDF (owner, 31 Dec 2026). A line still carrying the
- * old {link} mark (a page opened before the change) is left out. The Opal Team
+ * old {link} mark (a page opened before the change) is left out. The Opal Therapy Pty Ltd
  * signature closes every one, so a typed sign-off at the end is dropped.
  */
 function renderEmail({ subject, body }, escapeHtml, business) {
@@ -176,7 +176,7 @@ function renderEmail({ subject, body }, escapeHtml, business) {
   const text = require('../onboarding-email-layout').stripTrailingSignOff(kept);
   return { subject: String(subject || '').replace(/[\r\n]+/g, ' ').slice(0, 200),
     text: `${text}\n\nKind regards,\n\n${Sig.signatureText(business)}\n`,
-    html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:21px;color:#1F2624;">${esc(text).replace(/\n/g, '<br>')}<br><br>Kind regards,<br><br></div>${Sig.signatureHtml(business)}` };
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:21px;color:#000000;">${esc(text).replace(/\n/g, '<br>')}<br><br>Kind regards,<br><br></div>${Sig.signatureHtml(business)}` };
 }
 
 async function emailDraft(q, orgId, invoiceId) {

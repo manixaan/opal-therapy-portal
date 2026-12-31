@@ -245,12 +245,12 @@ describe('finalise ↔ revert, email with its PDF, exactly once', () => {
     for (const part of [m.text, m.html]) {
       expect(part).not.toMatch(/invoice\/view|\{link\}|online|azurewebsites/); expect(part).not.toContain(base);
       expect(part).toMatch(/attached as a PDF/);
-      expect(part.match(/Opal Team/g)).toHaveLength(1);
+      expect(part.match(/Opal Therapy Pty Ltd/g)).toHaveLength(1);
       expect(part.match(/regards/gi)).toHaveLength(1);
     }
-    // The logo is inside the message, after the PDF.
-    expect(m.attachments).toHaveLength(2);
-    expect(m.html).toContain(`cid:${m.attachments[1].cid}`);
+    // The PDF is the only attachment, and the message has no pictures.
+    expect(m.attachments).toHaveLength(1);
+    expect(m.html).not.toMatch(/<img|cid:/);
 
     // Links in emails sent before that keep working.
     const old = await Delivery.createViewLink(db.pool, { orgId: org.id, userId: null, invoiceId: inv.id });
