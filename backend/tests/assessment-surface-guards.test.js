@@ -635,7 +635,7 @@ describe('changed assets are cache-busted', () => {
       // SharePoint-style document library); the old folder grid, owner bar,
       // right-click menu and upload code left this file. A removed resource
       // reads "This resource was removed" in Detail and in the learner player.
-      ['resourcehub.js', 'r57'], ['resourcehub.css', 'r34'],
+      ['resourcehub.js', 'r57'], ['resourcehub.css', 'r35'],
       // resourcelibrary 1: the document library — folder tree, breadcrumbs,
       // list/tiles, command bar, menus, drag-and-drop, recycle bin, versions.
       // 3: a privacy-refused upload shows a tickable checklist of why — kind,
@@ -673,7 +673,7 @@ describe('changed assets are cache-busted', () => {
       // 13/6: step text can carry a [text](https://…) link.
       // 14/7: a step appears whole (its picture is ready first) in one
       // full-screen frame that does not move between steps.
-      ['induction.js', 14], ['induction.css', 7],
+      ['induction.js', 15], ['induction.css', 8],
       // 1: the walkthrough workshop — the shelf, the author dock, the block
       // palette and the live target picker (docs/INDUCTION_WORKSHOP.md).
       // 2: the palette offers Page, Checkpoint and Sign here, and the editor

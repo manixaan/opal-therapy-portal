@@ -678,10 +678,12 @@
 
     if (card) {
       // A step with nothing to point at is read, not glanced at beside a
-      // control: it opens as the reader, filling the screen. The same frame
-      // every time, so nothing shifts between steps. Set before measuring, so a spotlit step is placed at its own compact size.
+      // control: it opens as the larger centred pop-up, with the portal still
+      // visible around it (owner, 31 Dec 2026: not a full-page window). Set
+      // before measuring, so a spotlit step is placed at its own compact size.
       card.classList.toggle('ind-card-reader', !hole);
-      card.style.width = hole ? '' : vw + 'px';
+      // Never wider than the room the workshop dock and the assistant leave.
+      card.style.maxWidth = hole ? '' : (vw - 16) + 'px';
       var cw = card.offsetWidth || 380, ch = card.offsetHeight || 240;
       if (hole) {
         var pos = indPlaceCard(
@@ -690,9 +692,11 @@
         );
         card.style.top = pos.top + 'px';
         card.style.left = pos.left + 'px';
+        card.style.transform = '';
       } else {
-        card.style.top = '0px';
-        card.style.left = '0px';
+        card.style.top = '50%';
+        card.style.left = Math.round(vw / 2) + 'px';
+        card.style.transform = 'translate(-50%,-50%)';
       }
     }
   }

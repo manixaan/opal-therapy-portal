@@ -296,8 +296,12 @@ describe('a step appears whole', () => {
     expect(show).toContain('S.pending !== turn');
   });
 
-  test('a reading step fills the screen', () => {
-    expect(css).toMatch(/\.ind-card\.ind-card-reader \{[^}]*height: 100dvh/);
+  test('a reading step is a centred pop-up, never a full page (owner, 31 Dec 2026)', () => {
+    const rule = css.match(/\.ind-card\.ind-card-reader \{[^}]*\}/)[0];
+    expect(rule).toMatch(/width: min\(880px, calc\(100vw - 48px\)\)/);
+    expect(rule).toMatch(/max-height: calc\(100dvh - 48px\)/);
+    expect(rule).not.toMatch(/[^-]height: 100/);
+    expect(src).toContain("card.style.transform = 'translate(-50%,-50%)'");
   });
 });
 
