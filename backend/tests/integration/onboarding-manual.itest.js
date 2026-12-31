@@ -388,6 +388,41 @@ describe('uploads are stored at once and read in the background', () => {
     expect((await outsider.get(`${base}/returns/status`)).status).toBe(403);
   });
 
+  test('one document can be read again: what was misread goes, what a person settled stays, the others are left alone', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const id = (await start(agent)).body.record.id;
+    const base = `/api/onboarding/journey/records/${id}`;
+    await send(agent, base, [{ fileName: 'wwcc.txt', ...text('Working with Children Check') }, { fileName: 'Police check.txt', ...text('NATIONAL POLICE CHECK') }]);
+    await readingQueue.idle();
+    const docs = await docsOf(id); const wwcc = docs.find((d) => /wwcc/i.test(d.file_name));
+    const says = (pairs) => ({ text: { source: 'ocr', confidence: 90 }, reading: { kind: 'wwcc', signed: 'unknown', candidates: pairs.map(([key, value]) => ({ key, value, confidence: 'medium', page: null })), check: { status: 'ok', method: 'ocr', kind: 'wwcc', fields: [], issues: [] } } });
+    const spy = jest.spyOn(documentReader, 'readDocument');
+    const again = async (pairs) => { spy.mockResolvedValueOnce(says(pairs)); const r = await agent.post(`${base}/returns/${wwcc.id}/reread`).send({}); expect(r.status).toBe(202); await readingQueue.idle(); };
+    const proposed = async () => Object.fromEntries((await db.pool.query('SELECT field_key, value_text FROM onboarding_extracted_fields WHERE assignment_id = $1', [id])).rows.map((r) => [r.field_key, r.value_text]));
+    await again([['wwcc_number', '9999999'], ['wwcc_expiry', '2020-01-01'], ['surname', 'Misread']]);
+    expect(await proposed()).toMatchObject({ wwcc_number: '9999999' });
+    expect(Object.keys(await proposed())).toContain('surname'); // disagrees with the offer: a question for the Owner
+    const field = (await db.pool.query("SELECT id FROM onboarding_extracted_fields WHERE assignment_id = $1 AND field_key = 'wwcc_expiry'", [id])).rows[0];
+    expect((await agent.post(`${base}/fields/${field.id}/resolve`).send({ decision: 'correct', value: '2029-07-01' })).status).toBe(200);
+    spy.mockClear();
+    await again([['wwcc_number', '1234567']]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    const now = await proposed();
+    expect(now).toMatchObject({ wwcc_number: '1234567', wwcc_expiry: '2029-07-01' });
+    expect(Object.keys(now)).not.toContain('surname'); // the question goes with the misreading that raised it
+    expect(await count("SELECT COUNT(*)::int AS n FROM audit_logs WHERE action = 'onboarding.returned_document_reread'")).toBe(2);
+    // On the record by the portal's own doing: a better reading replaces it there too.
+    await db.pool.query("UPDATE onboarding_extracted_fields SET status = 'applied', resolution = 'auto' WHERE assignment_id = $1 AND field_key = 'wwcc_number'", [id]);
+    await again([['wwcc_number', '7654321']]);
+    expect(await proposed()).toMatchObject({ wwcc_number: '7654321', wwcc_expiry: '2029-07-01' });
+    // Guarded, and only for this record's own documents.
+    const other = (await start(agent, { name: 'Sam Other', personalEmail: 'sam.other@example.com' })).body.record.id;
+    expect((await agent.post(`/api/onboarding/journey/records/${other}/returns/${wwcc.id}/reread`).send({})).status).toBe(404);
+    const { agent: outsider } = await agentFor({ role: 'therapist', email: 'therapist@example.com' });
+    expect((await outsider.post(`${base}/returns/${wwcc.id}/reread`).send({})).status).toBe(403);
+    spy.mockRestore();
+  });
+
   test('not applicable needs no reason, but stays the Owner\'s and never sets aside a clinician\'s register check', async () => {
     const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
     const id = (await start(agent)).body.record.id;

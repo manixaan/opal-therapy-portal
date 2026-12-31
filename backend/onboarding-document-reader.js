@@ -54,14 +54,15 @@ async function textOf({ buffer, mime }) {
       try {
         const items = await require('./resource-file-quality').pdfPageItems(buffer);
         const pages = linesOf(items).map((lines) => lines.map((l) => l.text).join('\n'));
-        if (pages.some((p) => p.trim())) return { source: 'text_layer', confidence: null, pages, chars: read.chars, pageCount: pages.length, truncated: false };
+        if (pages.some((p) => p.trim())) return { source: 'text_layer', confidence: null, pages, items, chars: read.chars, pageCount: pages.length, truncated: false };
       } catch (_) { /* the run-together text is still better than none */ }
     }
     return { source: type === DOCX_MIME ? 'word' : 'text_layer', confidence: null, pages: read.pages, chars: read.chars, pageCount: read.pages.length, truncated: false };
   }
   if (read.status === 'no_text_layer' && (type === 'application/pdf' || type.startsWith('image/'))) {
     const r = await ocr.ocrDocument({ buffer, mime: type });
-    if (r.status === 'ocr') return { source: 'ocr', confidence: r.confidence, pages: r.pages, chars: r.chars, pageCount: r.pageCount, truncated: r.truncated };
+    // Rows are rebuilt from where the words sit: a form's label and its value are often read as two separate columns.
+    if (r.status === 'ocr') return { source: 'ocr', confidence: r.confidence, items: r.items || null, pages: r.items ? linesOf(r.items).map((lines) => lines.map((l) => l.text).join('\n')) : r.pages, chars: r.chars, pageCount: r.pageCount, truncated: r.truncated };
   }
   return { source: 'none', confidence: null, pages: [], chars: 0, pageCount: 0, truncated: false };
 }
@@ -77,6 +78,9 @@ const KIND_BY_TEXT = [
   [/ndis worker screening/i, 'ndis_screening'],
   [/national police (check|certificate)|police (check|certificate)|criminal history check/i, 'police_check'],
   [/ahpra|health practitioner regulation|certificate of registration/i, 'ahpra'],
+  [/visa grant notice|visa entitlement verification|\bvevo\b/i, 'visa'],
+  [/certificate of (?:currency|insurance)|professional indemnity insurance/i, 'insurance'],
+  [/vehicle (?:licence|registration) (?:details|certificate|paper|renewal)|certificate of vehicle registration/i, 'vehicle'],
   [/hltaid|first aid|cardiopulmonary|statement of attainment/i, 'first_aid'],
   [/passport/i, 'passport'],
   [/driver'?s? licen[cs]e|licence class/i, 'drivers_licence'],
@@ -93,37 +97,125 @@ function kindOf(text, hint) {
 //  CERTIFICATES — the labels printed on them
 // ═════════════════════════════════════════════════════════════════════════════
 
-/** kind → [[label pattern, FIELDS key]]. The first label on the page that matches wins. */
-const NAME_RULES = [[/(?:full )?name(?: of (?:holder|applicant|practitioner))?|holder|surname and given names?/, 'full_name'], [/date of birth|dob/, 'date_of_birth']];
+/** kind → [[label pattern, FIELDS key, optional?]]. Every place a label appears is tried until one has a value of the right shape. */
+const EXPIRY = '(?:date of )?expiry(?: date)?|expir(?:es|ation)(?: date)?(?: on)?|valid (?:to|until|till)|renewal due';
+const ISSUED = /(?:date of issue|issue date|date issued|issued(?: on)?|date of (?:completion|attainment)|completion date)/;
+const re = (s) => new RegExp(s);
+const NAME_RULES = [[/(?:full )?name(?: of (?:holder|applicant|practitioner))?|holder|surname and given names?/, 'full_name'], [/date of birth|dob|birth date/, 'date_of_birth']];
 const CERTIFICATE_RULES = {
-  ahpra: [[/(?:ahpra )?registration (?:number|no)/, 'ahpra_registration_number'], [/(?:registration )?expiry(?: date)?|expires|valid (?:to|until)/, 'ahpra_expiry']],
-  drivers_licence: [[/licen[cs]e (?:number|no)/, 'drivers_licence_number'], [/state(?: territory)?(?: of issue)?/, 'drivers_licence_state'], [/expiry(?: date)?|expires/, 'drivers_licence_expiry']],
-  passport: [[/passport (?:number|no)|document (?:number|no)/, 'passport_number'], [/country of issue|issuing (?:country|state|authority)/, 'passport_country'], [/(?:date of )?expiry(?: date)?|expires/, 'passport_expiry']],
-  first_aid: [[/first aid expiry(?: date)?/, 'first_aid_expiry'], [/cpr expiry(?: date)?/, 'cpr_expiry']],
-  cpr: [[/cpr expiry(?: date)?|expiry(?: date)?/, 'cpr_expiry']],
-  ndis_screening: [[/(?:ndis )?worker screening (?:check )?(?:number|id|no)|screening (?:number|id)|clearance (?:number|id)/, 'ndis_screening_number'], [/expiry(?: date)?|expires/, 'ndis_screening_expiry']],
-  wwcc: [[/wwcc? (?:number|no)|card (?:number|no)|notice (?:number|no)/, 'wwcc_number'], [/expiry(?: date)?|expires/, 'wwcc_expiry']],
-  police_check: [[/(?:certificate )?reference (?:number|no)|certificate (?:number|no)/, 'police_check_reference'], [/date of issue|issue date|date issued|issued/, 'police_check_date']],
+  ahpra: [[/(?:ahpra )?registration (?:number|no)/, 'ahpra_registration_number'], [re(`(?:registration )?(?:${EXPIRY})`), 'ahpra_expiry']],
+  drivers_licence: [[/(?:driver['’]?s? )?licen[cs]e(?: number| no)?/, 'drivers_licence_number'], [/state(?: territory)?(?: of issue)?/, 'drivers_licence_state', true], [re(`(?:licen[cs]e )?(?:${EXPIRY})`), 'drivers_licence_expiry']],
+  passport: [[/passport (?:number|no)|document (?:number|no)/, 'passport_number'], [/country of issue|issuing (?:country|state|authority)|code of issuing state/, 'passport_country', true], [re(EXPIRY), 'passport_expiry']],
+  first_aid: [[re(`first aid (?:certificate )?(?:${EXPIRY})`), 'first_aid_expiry'], [re(`cpr (?:certificate )?(?:${EXPIRY})`), 'cpr_expiry'], [ISSUED, 'first_aid_issue_date', true]],
+  cpr: [[re(`(?:cpr )?(?:${EXPIRY})`), 'cpr_expiry'], [ISSUED, 'cpr_issue_date', true]],
+  ndis_screening: [[/(?:ndis )?worker screening (?:check )?(?:number|id|no)|screening (?:number|id)|clearance (?:number|id|no)|(?:application|check) (?:number|id|no)/, 'ndis_screening_number'], [re(EXPIRY), 'ndis_screening_expiry']],
+  wwcc: [[/wwcc? (?:number|no)|working with children (?:check |card )?(?:number|no)|(?:card|notice|registration|application|clearance|check) (?:number|no)/, 'wwcc_number'], [re(`(?:card )?(?:${EXPIRY})`), 'wwcc_expiry']],
+  police_check: [[/(?:certificate |check |police )?(?:reference|ref) (?:number|no)|certificate (?:number|no|id)|check (?:number|no|id)|reference/, 'police_check_reference'], [ISSUED, 'police_check_date']],
+  visa: [[/visa (?:class |sub ?class)(?: subclass)?|sub ?class/, 'visa_subclass'], [re(`(?:visa )?(?:${EXPIRY})|must not arrive after|stay until`), 'visa_expiry']],
+  insurance: [[re(`(?:policy )?(?:${EXPIRY})|(?:policy )?(?:end|to) date|period of insurance`), 'insurance_policy_expiry']],
+  vehicle: [[/registration (?:number|no)|plate(?: number| no)?|rego/, 'vehicle_registration'], [/make/, 'vehicle_make', true], [/model/, 'vehicle_model', true], [re(`(?:registration |licen[cs]e )?(?:${EXPIRY})`), 'vehicle_registration_expiry', true]],
 };
+/** A line that is only one of these is a label, never the value of the label beside or above it. */
+const ANY_LABEL = new RegExp(`^(?:${[...Object.values(CERTIFICATE_RULES).flat(), ...NAME_RULES].map(([p]) => p.source).join('|')}|type|class|address|nationality|sex|place of birth|conditions?|status|authority|card type|division|profession|surname|given names?|registration type|date of first registration)$`);
+
+const STATES = [[/\bWA\b|western australia/i, 'WA'], [/\bNSW\b|new south wales/i, 'NSW'], [/\bVIC\b|victoria(?! park)/i, 'VIC'], [/\bQLD\b|queensland/i, 'QLD'], [/\bSA\b|south australia/i, 'SA'], [/\bTAS\b|tasmania/i, 'TAS'], [/\bACT\b|australian capital territory/i, 'ACT'], [/\bNT\b|northern territory/i, 'NT']];
+const DATE = String.raw`\d{4}-\d{2}-\d{2}|\d{1,2}\s?[/.\-]\s?\d{1,2}\s?[/.\-]\s?\d{4}|\d{1,2}(?:st|nd|rd|th)?[\s\-]*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s?/\s?[a-z]+)?[\s,\-]*\d{4}`;
+function dateIn(text) {
+  const all = String(text).match(new RegExp(`(?<!\\d)(?:${DATE})(?!\\d)`, 'gi')) || [];
+  return all.map((d) => formReader.parseDate(/[a-z]{3}/i.test(d) ? d.replace(/\/\s?[a-z]+/i, '').replace(/^(\d{1,2})(?:st|nd|rd|th)?[\s\-]*([a-z]+)\.?[\s,\-]*(\d{4})$/i, '$1 $2 $3') : d.replace(/\s+/g, ''))).filter(Boolean);
+}
+const digits = (s) => s.replace(/[Oo]/g, '0').replace(/[IilL|]/g, '1').replace(/[Ss]/g, '5');
+const token = (pattern) => (t) => (t.toUpperCase().replace(new RegExp(DATE, 'gi'), ' ').match(pattern) || [null])[0]; // a date is never a number
+/** What a value of each kind looks like: the text beside a label is only its value when it has that shape. */
+const SHAPE = {
+  // Three letters then ten digits, always: which settles O against 0.
+  ahpra_registration_number: (t) => { const m = t.toUpperCase().replace(/\s/g, '').match(/([A-Z0]{3})([0-9OIL]{10})(?![0-9])/); return m ? m[1].replace(/0/g, 'O') + digits(m[2]) : null; },
+  drivers_licence_number: token(/(?<![A-Z0-9])[A-Z]{0,2}\d{5,10}[A-Z]?(?![A-Z0-9])/),
+  wwcc_number: token(/(?<![A-Z0-9])(?:WWCC?)?\d{6,10}[A-Z]?(?:[-/]\d{1,2})?(?![A-Z0-9])/),
+  ndis_screening_number: token(/(?<![A-Z0-9])(?=[A-Z0-9-]*\d{4})[A-Z0-9][A-Z0-9-]{4,24}(?![A-Z0-9])/),
+  police_check_reference: token(/(?<![A-Z0-9])(?=[A-Z0-9-]*\d{3})[A-Z0-9][A-Z0-9-]{4,29}(?![A-Z0-9])/),
+  passport_number: token(/(?<![A-Z0-9])(?=[A-Z]*\d{5})[A-Z]{0,2}\d{6,9}(?![A-Z0-9])/),
+  visa_subclass: token(/(?<!\d)\d{3}(?!\d)/),
+  vehicle_registration: token(/(?<![A-Z0-9])(?=[A-Z0-9 ]*\d)[A-Z0-9]{2,4}[ -]?[A-Z0-9]{2,4}(?![A-Z0-9])/),
+  drivers_licence_state: (t) => (STATES.find(([p]) => p.test(t)) || [])[1] || null,
+  passport_country: (t) => (/^[A-Za-z][A-Za-z .'-]{2,40}$/.test(t.trim()) ? t.trim() : null),
+  full_name: (t) => { const n = norm(t.replace(/[^A-Za-z' \-]/g, ' ')); return !/\d/.test(t) && n.split(' ').length >= 2 && n.split(' ').length <= 6 ? n : null; },
+};
+/** Numbers nothing else looks like: taken from anywhere on the page when no label names them. */
+const UNMISTAKABLE = { ahpra_registration_number: /(?<![A-Z0-9])[A-Z]{3}\d{10}(?![A-Z0-9])/, wwcc_number: /(?<![A-Z0-9])WWC\d{7}[A-Z]?(?![A-Z0-9])/ };
+const isDate = (key) => /expiry|_date$|date_of_birth/.test(key);
+// A period ("01/07/2026 to 30/06/2027") ends on its last date.
+const shape = (key, text) => (isDate(key) ? (dateIn(text).slice(-1)[0] || null) : SHAPE[key] ? SHAPE[key](text) : (norm(text) && !BLANK.test(text) ? norm(text) : null));
+
+/** The page as pieces of text with their places: words closer than a gap are one piece. A document with no positions is a single column. */
+function piecesOf(pages, items) {
+  if (!items) return pages.map((p) => p.split(/\n+/).map(norm).filter(Boolean).map((text, i) => ({ text, x: 0, y: -12 * i, w: text.length * 5, h: 10, row: i })));
+  return linesOf(items).map((lines) => lines.flatMap((l, row) => {
+    const out = [];
+    for (const w of l.words) {
+      const last = out[out.length - 1]; const h = w.h || 10;
+      if (last && w.x - (last.x + last.w) < h * 1.1) { last.text = norm(`${last.text}${w.x - (last.x + last.w) > h * 0.08 ? ' ' : ''}${w.str}`); last.w = w.x + (w.w || 0) - last.x; } else out.push({ text: norm(w.str), x: w.x, y: l.y, w: w.w || 0, h, row });
+    }
+    return out;
+  }));
+}
+
+/** The value of a label: after it on its own line, else to its right, else below it — the first with the right shape. `raw` is what was there when nothing had. */
+function labelled(pages, pattern, key) {
+  const label = new RegExp(`^(?:${pattern.source})(?![A-Za-z])\\s*(?:\\([^)]*\\))?\\s*[.:\\-–]*\\s*`, 'i');
+  let raw = null;
+  for (const pieces of pages) for (const p of pieces) {
+    const text = p.text.replace(/^[^A-Za-z0-9]+/, ''); const m = text.match(label);
+    if (!m) continue;
+    const bare = (q) => ANY_LABEL.test(lk(q.text));
+    const right = pieces.filter((q) => q.row === p.row && q.x > p.x).sort((a, b) => a.x - b.x)[0];
+    const below = pieces.filter((q) => q.y < p.y && p.y - q.y <= Math.max(p.h, q.h) * 3.2 && q.x < p.x + Math.max(p.w, p.h * 4) && q.x + q.w > p.x - p.h && Math.abs(q.x - p.x) <= Math.max(p.w, p.h * 3)).sort((a, b) => b.y - a.y || Math.abs(a.x - p.x) - Math.abs(b.x - p.x)).slice(0, 2);
+    const at = below.findIndex(bare); // past the next label is somebody else's value
+    for (const option of [text.slice(m[0].length), right && !bare(right) ? right.text : '', ...(at < 0 ? below : below.slice(0, at)).map((q) => q.text)]) {
+      if (!option || BLANK.test(option)) continue;
+      const value = shape(key, option);
+      if (value) return { value, raw: option };
+      raw = raw || option;
+    }
+  }
+  return { value: null, raw };
+}
+
+/** A date given in a sentence: "Your clearance will expire on 15 August 2031". */
+function dateInSentence(text, key) {
+  if (!/expiry/.test(key)) return null;
+  const about = key === 'cpr_expiry' ? 'cpr[^.\\n]{0,40}' : key === 'first_aid_expiry' ? 'first aid[^.\\n]{0,40}' : '';
+  const m = text.replace(/\n+/g, ' ').match(new RegExp(`${about}(?:expires?|expiry|valid (?:to|until|till)|remains? (?:current|valid) until)[^.\\d]{0,30}(${DATE})`, 'i'));
+  return m ? dateIn(m[1])[0] || null : null;
+}
+
+/** The two machine-readable lines of a passport. Their own check digits say whether they were read right; if not, nothing is taken from them. */
+function passportCode(text) {
+  const lines = text.toUpperCase().split('\n').map((l) => l.replace(/[«‹]/g, '<').replace(/[^A-Z0-9<]/g, ''));
+  const worth = (c) => (c === '<' ? 0 : /\d/.test(c) ? +c : c.charCodeAt(0) - 55);
+  const check = (s) => String([...s].reduce((n, c, i) => n + worth(c) * [7, 3, 1][i % 3], 0) % 10);
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = lines[i].match(/([A-Z0-9<]{9})([0-9O])([A-Z0-9<]{3})([0-9OILS]{6})([0-9O])([MFX<])([0-9OILS]{6})([0-9O])/);
+    if (!m) continue;
+    const [born, ends] = [digits(m[4]), digits(m[7])];
+    if (check(m[1]) !== digits(m[2]) || check(born) !== digits(m[5]) || check(ends) !== digits(m[8])) continue;
+    const date = (s, past) => { const yy = +s.slice(0, 2); return `${past && yy > new Date().getUTCFullYear() % 100 ? 19 : 20}${s.slice(0, 2)}-${s.slice(2, 4)}-${s.slice(4)}`; };
+    const [surname, given] = ((lines[i - 1] || '').match(/^P[A-Z<][A-Z]{3}([A-Z]+(?:<[A-Z]+)*)<<([A-Z]+(?:<[A-Z]+)*)<</) || []).slice(1).map((n) => n.replace(/</g, ' '));
+    return { passport_number: m[1].replace(/</g, ''), passport_expiry: date(ends, false), date_of_birth: date(born, true), passport_country: m[3] === 'AUS' ? 'Australia' : null, full_name: surname && given ? `${given} ${surname}` : null };
+  }
+  return {};
+}
 
 /** "Label: value" on one line, or a label on a line of its own with the value on the next. */
 function labelledValue(lines, pattern) {
-  const re = new RegExp(`^(?:${pattern.source})\\s*[:\\-–]?\\s*(.*)$`, 'i');
-  for (let i = 0; i < lines.length; i += 1) {
-    const m = lk(lines[i]).length <= 120 && lines[i].replace(/[^A-Za-z0-9:/ .'\-–]+/g, ' ').trim().match(re);
-    if (!m) continue;
-    const same = norm(m[1]);
-    if (same && !BLANK.test(same)) return same;
-    const next = norm(lines[i + 1] || '');
-    if (next && !BLANK.test(next) && !/:\s*$/.test(next)) return next;
-  }
-  return null;
+  return labelled(piecesOf([lines.join('\n')], null), pattern, 'text').raw || labelled(piecesOf([lines.join('\n')], null), pattern, 'text').value;
 }
 
-function readCertificate(kind, text, source) {
+function readCertificate(kind, text, source, items = null) {
   const rules = CERTIFICATE_RULES[kind];
   if (!rules) return null;
-  const lines = text.split(/\n+/).map(norm).filter(Boolean);
+  const pages = piecesOf([text], items);
+  const code = kind === 'passport' ? passportCode(text) : {};
   const confidence = source === 'ocr' ? 'medium' : 'high';
   const fields = []; const candidates = [];
   const push = (key, raw) => {
@@ -137,21 +229,22 @@ function readCertificate(kind, text, source) {
       return true;
     }
     if (!extraction.FIELDS[key]) return false;
-    const date = /expiry|_date$|date_of_birth/.test(key) ? formReader.parseDate(raw.replace(/[^0-9A-Za-z/.\- ]/g, '').trim()) : null;
-    const v = extraction.normaliseValue(key, date || raw);
+    const v = extraction.normaliseValue(key, raw);
     if (v === null || v === undefined) return false;
     candidates.push({ key, value: v, confidence, page: null });
     return true;
   };
-  for (const [pattern, key] of [...rules, ...NAME_RULES]) {
-    const raw = labelledValue(lines, pattern);
+  for (const [pattern, key, optional] of [...rules, ...NAME_RULES]) {
+    const found = labelled(pages, pattern, key);
+    const value = code[key] || found.value || dateInSentence(text, key) || (key === 'drivers_licence_state' ? shape(key, text) : UNMISTAKABLE[key] ? (text.toUpperCase().match(UNMISTAKABLE[key]) || [null])[0] : null);
     const label = (extraction.FIELDS[key] && extraction.FIELDS[key].label) || (key === 'full_name' ? 'Name on the document' : key);
-    const ok = raw ? push(key, raw) : false;
-    fields.push({ label, filled: !!raw, ...(raw && !ok ? { valid: false } : {}) });
+    const ok = value ? push(key, value) : false;
+    if (optional && !ok) continue;
+    fields.push({ label, filled: !!(value || found.raw), ...(!ok && (value || found.raw) ? { valid: false } : {}) });
   }
-  const own = rules.map(([, key]) => key);
+  const own = rules.filter(([, , optional]) => !optional).map(([, key]) => key);
   // None of its own details found: this is not a reading with gaps, it is no reading — a person looks at it, as before.
-  if (!own.some((key) => candidates.some((c) => c.key === key))) return null;
+  if (!rules.some(([, key]) => candidates.some((c) => c.key === key))) return null;
   const missing = own.filter((key) => !candidates.some((c) => c.key === key));
   const issues = missing.map((key) => ({ code: 'missing', message: `${extraction.FIELDS[key] ? extraction.FIELDS[key].label : key} could not be read from the document` }));
   return { kind, signed: 'unknown', candidates, check: { status: issues.length ? 'attention' : 'ok', method: source === 'ocr' ? 'ocr' : 'text', kind, fields, issues, checkedAt: stamp() } };
@@ -268,6 +361,9 @@ function readNed(entries, source) {
     const split = e.label !== undefined ? (splitLabel(section, e.label) ? [splitLabel(section, e.label)[0], e.value] : null) : splitLabel(section, whole);
     if (split && !raw.has(split[0])) raw.set(split[0], { value: BLANK.test(split[1]) ? '' : norm(split[1]) });
   }
+  // O and 0 are alike on a scan; the number's own pattern says which is which.
+  const number = source === 'ocr' && raw.get('p5_ahpra_registration_number');
+  if (number) number.value = shape('ahpra_registration_number', number.value) || number.value;
   const spec = SPECS.NEW_EMPLOYEE_DETAILS;
   // A tick drawn by hand does not survive OCR, and in Word people type an X as
   // often as they change the glyph: a completed dependent field implies its box.
@@ -440,7 +536,12 @@ async function readDocument({ buffer, mime, kindHint = null }) {
   let reading = null;
   if (kind === 'new_employee_details') reading = readNed(type === DOCX_MIME ? await nedEntriesFromDocx(buffer) : nedEntriesFromText(body), text.source);
   else if (kind === 'contract') reading = readContract(type === DOCX_MIME ? (await nedEntriesFromDocx(buffer)).map((e) => e.para || `${e.label || e.question || ''} ${e.value || e.answer || ''}`).join('\n') : body, text.source, type === 'application/pdf' && text.source === 'text_layer' ? await layoutOf(buffer) : null);
-  else if (kind) reading = readCertificate(kind, body, text.source);
+  else if (kind) reading = readCertificate(kind, body, text.source, text.items);
+  // The file's name can mislead ("Registration.pdf" is an AHPRA certificate here, not a car's): what the page says it is gets a turn.
+  if (!reading && kind !== 'contract' && kind !== 'new_employee_details') {
+    const printed = kindOf(body, null);
+    if (printed && printed !== kind && CERTIFICATE_RULES[printed]) reading = readCertificate(printed, body, text.source, text.items);
+  }
   if (reading) { reading.check.textSource = text.source; if (text.confidence != null) reading.check.ocrConfidence = text.confidence; }
   // Recognised by its own heading, though none of its details could be read (a first aid card, say): what it is still
   // helps place it. Only the heading counts: a CV that mentions AHPRA further down is not a registration certificate.

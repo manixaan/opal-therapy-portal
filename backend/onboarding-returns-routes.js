@@ -154,6 +154,8 @@ async function readOne(assignment, d) {
       await rdb.upsertCandidate({ organisationId: assignment.organisation_id, assignmentId: assignment.id, runId: null, field: { key: c.key, value: c.value, confidence: c.confidence, sourceDocumentId: full.id, sourceLabel: full.title || full.file_name, sourcePage: c.page } });
       out.candidates += 1;
     }
+    await rdb.reopenMisread(assignment.id, full.id, reading.candidates);
+    await rdb.dropOldReadings(assignment.id, full.id, reading.candidates.map((c) => c.key));
     await rdb.setDocumentCheck(full.id, reading.check);
   } else if (!full.check_result || full.check_result.reading || full.check_result.status === 'unreadable') {
     // A check that failed (or never ran) is worth another go: the reader may have been fixed since the upload.
@@ -514,6 +516,18 @@ router.post('/api/onboarding/journey/records/:id/returns/process', requirePermis
   }
   await auditOnboarding(req, 'returns_processed', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, ...summaryMeta(processed) } });
   res.json({ ok: true, processed, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });
+}));
+
+/** Read one document again, in the background: the reader has been improved, or the first reading was poor. */
+router.post('/api/onboarding/journey/records/:id/returns/:docId/reread', requirePermission('onboarding.review'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const doc = isUuid(req.params.docId) ? (await rdb.listReturns(assignment.id)).find((d) => d.id === req.params.docId) : null;
+  if (!doc) return notFound(res);
+  await rdb.markUnread(doc.id);
+  readInBackground(req.user, req.ip, assignment);
+  await auditOnboarding(req, 'returned_document_reread', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id } });
+  res.status(202).json({ ok: true, background: true });
 }));
 
 /**

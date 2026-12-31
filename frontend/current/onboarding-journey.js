@@ -1672,6 +1672,7 @@
               + '<select id="oj-place-' + esc(x.id) + '"><option value="">— Which document is this? —</option>' + opts + '</select> '
               + btn('Place it', 'OnboardingJourney.placeReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-primary')
               + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '')
+              + rereadButton(x, c)
               + btn('Not one of ours', 'OnboardingJourney.archiveReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet') + '</li>';
           }).join('') + '</ul></div>';
       }
@@ -1719,6 +1720,9 @@
   }
 
   /** One slot in the returned-documentation list. */
+  /** Read this one document again. Not while it is being read already. */
+  function rereadButton(x, c) { return c.review && !x.reading ? btn('Re-read', 'OnboardingJourney.rereadReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet') : ''; }
+
   function returnRow(d, i, c, sub) {
     var docs = (d.returnedDocuments || []).filter(function (x) { return x.status === 'active' && x.packItemId === i.id; });
     var body = '';
@@ -1727,6 +1731,7 @@
       body = (docs.length ? '<ul class="oj-return-files">' + docs.map(function (x) {
         return '<li><span>' + esc(x.title || x.fileName) + '</span> '
           + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
+          + rereadButton(x, c)
           + (c.review ? btn('Not this one', 'OnboardingJourney.unplaceReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet') : '') + '</li>';
       }).join('') + '</ul>' : '');
     } else if (i.progress === 'not_applicable') {
@@ -1743,6 +1748,7 @@
         else if (x.check && x.check.status === 'unreadable') flags.push('<span class="oj-quiet">' + esc(x.checkSummary) + '</span>');
         return '<li><span>' + esc(x.title || x.fileName) + '</span>' + (flags.length ? ' <span class="oj-quiet">· ' + flags.join(' · ') + '</span>' : '') + ' '
           + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
+          + rereadButton(x, c)
           + (c.review ? btn('Not this one', 'OnboardingJourney.unplaceReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet') : '') + '</li>';
       }).join('') + '</ul>';
       if (i.attentionReason) body += '<div class="oj-warn oj-attach-reason">' + esc(i.attentionReason) + '</div>';
@@ -1781,7 +1787,7 @@
       out += '<ul class="oj-returns-list">' + active.map(function (x) {
         var item = P.items.filter(function (i) { return i.id === x.packItemId; })[0];
         return '<li><span>' + esc(x.title || x.fileName) + '</span> <span class="oj-quiet">' + (x.reading ? '<i class="oj-spin" aria-hidden="true"></i> reading…' : item ? '→ ' + esc(item.title) : x.matchStatus === 'unrecognised' ? '<span class="oj-warn">not recognised — name it under Requires Your Attention</span>' : 'reading…') + (x.signatureStatus === 'missing' ? ' · <span class="oj-warn">no signature</span>' : '') + (x.check && x.check.status === 'attention' ? ' · <span class="oj-warn">' + esc(x.checkSummary || 'blank fields') + '</span>' : x.check && x.check.status === 'unreadable' ? ' · <span class="oj-quiet">' + esc(x.checkSummary) + '</span>' : x.check && x.check.status === 'ok' ? ' · ' + esc(x.checkSummary) : '') + '</span> '
-          + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>') + '</li>';
+          + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>') + rereadButton(x, c) + '</li>';
       }).join('') + '</ul>';
     }
     if (expected.length) {
@@ -3383,6 +3389,28 @@
     watchReading(id, true);
     return refreshRecordAfter(Promise.resolve(res));
   }
+  async function rereadReturn(docId) {
+    var id = S.recordId;
+    var res = await api('/api/onboarding/journey/records/' + encodeURIComponent(id) + '/returns/' + encodeURIComponent(docId) + '/reread', { method: 'POST', body: {} });
+    if (!res.ok) { toast(res.error, true); return false; }
+    watchReading(id, true);
+    refreshRecordAfter(Promise.resolve(res));
+    return true;
+  }
+  /** The same from beside the open document: its new reading replaces the old one here when it is done. */
+  async function readingAgain() {
+    var el = RD.el; var docId = RD.docId; var id = S.recordId; if (RD.busy || !docId) return;
+    RD.busy = true;
+    el.innerHTML = '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Reading it again…</p>';
+    var ok = await rereadReturn(docId);
+    for (var n = 0; ok && n < 120 && el.isConnected && RD.docId === docId; n += 1) {
+      await new Promise(function (r) { setTimeout(r, 1500); });
+      var st = await api('/api/onboarding/journey/records/' + encodeURIComponent(id) + '/returns/status');
+      if (st.ok && !st.documents.some(function (d) { return d.id === docId && d.reading; })) break;
+    }
+    RD.busy = false;
+    if (el.isConnected && RD.docId === docId) readingPanel(el, docId);
+  }
   function previewReturn(id) {
     var x = ((S.record && S.record.returnedDocuments) || []).filter(function (d) { return d.id === id; })[0];
     if (!x) return;
@@ -3419,6 +3447,7 @@
     var d = r.document;
     var h = '<h3 class="oj-rd-title">What the portal read</h3>'
       + '<p class="oj-rd-source">' + esc(d.textSourceLabel) + (d.ocrConfidence != null ? ' · ' + esc(d.ocrConfidence) + '% legibility' : '') + (d.signature === 'present' ? ' · signed' : d.signature === 'missing' ? ' · <strong>signature missing</strong>' : '') + '</p>'
+      + '<div class="oj-actions oj-rd-again">' + btn('Re-read this document', 'OnboardingJourney.readingAgain()', 'oj-btn-small') + '</div>'
       + (d.textSource === 'ocr' ? '<p class="oj-rd-note">Read from an image: check every value against the page — 0/O, 1/I and 5/S are the usual slips.</p>' : '')
       + (d.issues.length ? '<ul class="oj-rd-issues">' + d.issues.map(function (m) { return '<li class="oj-rd-issue">' + esc(m) + '</li>'; }).join('') + '</ul>' : '')
       + (d.notes || []).map(function (m) { return '<p class="oj-rd-note">' + esc(m) + '</p>'; }).join('');
@@ -3608,7 +3637,7 @@
     packPrepare: packPrepare, packItem: packItem, packFlag: packFlag, packRename: packRename, packUploadFile: packUploadFile,
     packRevertFile: packRevertFile, packPreview: packPreview, packAddOpen: packAddOpen, packAddClose: packAddClose, packAddSubmit: packAddSubmit,
     emailMark: emailMark, emailKey: emailKey, emailHistory: emailHistory, packSaveEmail: packSaveEmail, packResetEmail: packResetEmail, packCreateDraft: packCreateDraft, packMarkSent: packMarkSent, packUnmarkSent: packUnmarkSent,
-    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
+    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
     resolveConflict: resolveConflict, acceptField: acceptField, correctField: correctField, rejectField: rejectField,
     verifyItem: verifyItem, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
     loadPayrollReference: loadPayrollReference, savePayrollConfig: savePayrollConfig, addPayrollLeave: addPayrollLeave, removePayrollLeave: removePayrollLeave,

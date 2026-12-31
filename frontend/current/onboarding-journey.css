@@ -543,6 +543,7 @@ tr.oj-droprow.is-dragover td { background: #eef5f1; }
 .oj-rd-title { margin: 0 0 4px; font-size: 16px; }
 .oj-rd-source { margin: 0 0 10px; color: var(--ink-soft); font-size: 12.5px; }
 .oj-rd-note { margin: 0 0 12px; padding: 8px 10px; background: #fff4e0; border: 1px solid #f2d9a6; border-radius: 8px; color: #8a5a00; font-size: 12.5px; }
+.oj-rd-again { margin: 0 0 12px; }
 .oj-rd-issues { margin: 0 0 12px; padding: 0; list-style: none; }
 .oj-rd-issue { color: #a3352b; font-size: 12.5px; margin: 0 0 3px; }
 .oj-rd-sub { margin: 18px 0 8px; font-size: 13px; color: var(--ink-soft); text-transform: none; }

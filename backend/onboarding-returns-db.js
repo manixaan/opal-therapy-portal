@@ -213,6 +213,45 @@ async function markAllUnread(assignmentId, q = pool) {
   await q.query(`UPDATE onboarding_returned_documents SET text_status = 'pending' WHERE assignment_id = $1 AND status = 'active'`, [assignmentId]);
 }
 
+/** Put one document back to be read again. It starts afresh: an earlier failed attempt does not count against it. */
+async function markUnread(docId, q = pool) {
+  await q.query(`UPDATE onboarding_returned_documents SET text_status = 'pending', check_result = check_result - 'attempts' - 'reading' WHERE id = $1 AND status = 'active'`, [docId]);
+}
+
+/**
+ * After a document is read again: what an earlier reading said and this one
+ * does not is dropped, with the suggestion it led to. A value a person has
+ * settled, or that is already on the employee's record, is never touched.
+ */
+async function dropOldReadings(assignmentId, docId, keptKeys, q = pool) {
+  await q.query(
+    `DELETE FROM onboarding_field_candidates c WHERE c.assignment_id = $1 AND c.source_document_id = $2 AND c.source_kind = 'document' AND NOT (c.field_key = ANY($3::text[]))
+        AND NOT EXISTS (SELECT 1 FROM onboarding_extracted_fields f WHERE f.assignment_id = $1 AND f.field_key = c.field_key AND (f.resolution = 'owner' OR f.status = 'applied'))`,
+    [assignmentId, docId, keptKeys]
+  );
+  await q.query(
+    `DELETE FROM onboarding_extracted_fields f WHERE f.assignment_id = $1 AND f.status IN ('proposed', 'accepted') AND f.resolution IS DISTINCT FROM 'owner' AND f.value_source = 'extraction'
+        AND NOT EXISTS (SELECT 1 FROM onboarding_field_candidates c WHERE c.assignment_id = $1 AND c.field_key = f.field_key)`,
+    [assignmentId]
+  );
+}
+
+/**
+ * A value the portal put on the record by itself from this document, which the
+ * new reading contradicts, is opened again so the better reading can replace
+ * it. Not when a person settled the value or verified the document.
+ */
+async function reopenMisread(assignmentId, docId, candidates, q = pool) {
+  const { rows } = await q.query(
+    `SELECT f.* FROM onboarding_extracted_fields f
+       JOIN onboarding_returned_documents d ON d.id = f.source_document_id LEFT JOIN onboarding_pack_items p ON p.id = d.pack_item_id
+      WHERE f.assignment_id = $1 AND f.source_document_id = $2 AND f.status = 'applied' AND f.resolution = 'auto' AND f.value_source = 'extraction'
+        AND NOT (COALESCE(p.verification_status, '') = 'verified' AND COALESCE(p.verification_mode, '') <> 'auto')`, [assignmentId, docId]
+  );
+  const now = new Map(candidates.map((c) => [c.key, String(c.value)]));
+  for (const r of rows) if (now.has(r.field_key) && now.get(r.field_key) !== String(revealResolved(r))) await q.query("UPDATE onboarding_extracted_fields SET status = 'proposed', updated_at = NOW() WHERE id = $1", [r.id]);
+}
+
 async function setDocumentMatch(docId, { packItemId, matchStatus, matchConfidence, documentKind, signatureStatus }, q = pool) {
   const { rows } = await q.query(
     `UPDATE onboarding_returned_documents
@@ -385,7 +424,7 @@ async function getPayrollApproval(userId, q = pool) {
 }
 
 module.exports = {
-  isUnread, setDocumentReading, markAllUnread,
+  isUnread, setDocumentReading, markAllUnread, markUnread, dropOldReadings, reopenMisread,
   setDocumentCheck, unassignDocument,
   upsertCandidate, listCandidates, revealCandidate,
   upsertResolved, listResolved, getResolvedRaw, revealResolved, resolveByOwner, markFieldsApplied,

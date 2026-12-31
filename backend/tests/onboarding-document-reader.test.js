@@ -288,6 +288,31 @@ describe('the practice\'s own employment contract, signed on the page', () => {
   });
 });
 
+describe('a value is only taken when it looks like one', () => {
+  const read = (kind, text) => reader._internals.readCertificate(kind, text, 'ocr');
+  const got = (r, key) => ((r && r.candidates.find((c) => c.key === key)) || {}).value;
+
+  test('labels side by side with their values beneath are not read as each other', () => {
+    expect(read('wwcc', 'Card number\nExpiry date\nsomething')).toBeNull();
+    const r = read('wwcc', 'Card number: 1234567\nExpiry date\n01/07/2029');
+    expect([got(r, 'wwcc_number'), got(r, 'wwcc_expiry')]).toEqual(['1234567', '2029-07-01']);
+  });
+  test('an AHPRA number is three letters then digits, whatever the scan made of its O and 0', () => {
+    expect(got(read('ahpra', 'Registration number 0CC0OO1234567'), 'ahpra_registration_number')).toBe('OCC0001234567');
+  });
+  test('a passport code whose check digits do not add up is not used', () => {
+    const line = (n) => `P<AUSTESTWELL<<HARPER<QUINN<<<<<<<<<\nPA1234567${n}AUS9703142X3105205<<<<<<`;
+    const taken = [...'0123456789'].filter((n) => read('passport', line(n)));
+    expect(taken.length).toBeLessThanOrEqual(1);
+  });
+  test('an expiry given in a sentence is read; an issue date is never offered as one', () => {
+    expect(got(read('ndis_screening', 'Clearance ID: 87654321\nYour clearance will expire on 15 August 2031.'), 'ndis_screening_expiry')).toBe('2031-08-15');
+    const r = read('first_aid', 'Statement of Attainment\nDate issued 18/06/2026');
+    expect(got(r, 'first_aid_issue_date')).toBe('2026-06-18');
+    expect(got(r, 'first_aid_expiry')).toBeUndefined();
+  });
+});
+
 describe('no model reads a returned document', () => {
   test('neither the reader nor the OCR module reaches the AI gateway, a vendor SDK or the network', () => {
     for (const file of ['onboarding-document-reader.js', 'onboarding-ocr.js', 'onboarding-ocr-worker.js']) {
