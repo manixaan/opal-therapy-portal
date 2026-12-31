@@ -90,6 +90,12 @@ describe.each(files)('%s', (file) => {
     });
   });
 
+  test('quiz text is plain: the player shows ** as typed there', () => {
+    const quizzes = (pack.walkthroughs || []).flatMap((w) => w.steps).filter((s) => s.quiz).map((s) => s.quiz)
+      .concat(pack.workflow.sections.flatMap((s) => s.items).filter((i) => i.quiz).flatMap((i) => i.quiz.questions));
+    quizzes.forEach((q) => expect([q.question, q.explain || '', ...q.options].join('\n')).not.toContain('**'));
+  });
+
   test('every walkthrough ends on a complete step', () => {
     (v.pack.walkthroughs || []).forEach((w) => {
       expect(w.steps[w.steps.length - 1].type).toBe('complete');

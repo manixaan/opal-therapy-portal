@@ -1,0 +1,1425 @@
+{
+  "format": "opal-induction-pack/1",
+  "slug": "invoicing-from-calendar-to-payment",
+  "workflow": {
+    "title": "Invoicing: From Calendar to Payment",
+    "category": "administration",
+    "description": "How to prepare, check, test, send, correct and follow up invoices in the portal, with real screens for every step. Covers each error and how to fix it, Xero, voiding and replacing, cancelled sessions and payments. Nine illustrated walkthroughs, practical tasks, a reference guide and a knowledge check.",
+    "sequential": true,
+    "sections": [
+      {
+        "title": "How invoicing works",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: How invoicing works",
+            "body": "How work in the calendar becomes a paid invoice.",
+            "minutes": 5,
+            "required": true,
+            "walkthrough_key": "invoicing-how-it-works"
+          },
+          {
+            "type": "task",
+            "title": "Live tour: the Invoicing page",
+            "body": "See where everything is on the real page. Nothing is changed or sent.",
+            "minutes": 5,
+            "required": true,
+            "walkthrough_key": "invoicing-page-tour"
+          }
+        ]
+      },
+      {
+        "title": "Preparing and checking drafts",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: Preparing and checking drafts",
+            "body": "Create drafts for a period and check each one.",
+            "minutes": 8,
+            "required": true,
+            "walkthrough_key": "invoicing-prepare-drafts"
+          },
+          {
+            "type": "task",
+            "title": "Walkthrough: Needs attention",
+            "body": "Clear the work the portal could not bill safely.",
+            "minutes": 8,
+            "required": true,
+            "walkthrough_key": "invoicing-needs-attention"
+          },
+          {
+            "type": "task",
+            "title": "Walkthrough: Correcting a draft",
+            "body": "Choose where to make a correction, then make it.",
+            "minutes": 6,
+            "required": true,
+            "walkthrough_key": "invoicing-correct-a-draft"
+          },
+          {
+            "type": "task",
+            "title": "Practical task: check one draft",
+            "body": "Practice owners only. Open Invoicing and choose one draft. Do not finalise it.\n\n- Check the client, NDIS number and payer email.\n- Open one Source link and compare it with the calendar.\n- Open one Travel breakdown and read each client’s share.\n- Note anything you would correct, and whether you would do it in the calendar or on the draft.",
+            "minutes": 10,
+            "required": false
+          }
+        ]
+      },
+      {
+        "title": "Sending invoices",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: Finalising, testing and sending",
+            "body": "Lock, test and send invoices, one at a time or in bulk.",
+            "minutes": 9,
+            "required": true,
+            "walkthrough_key": "invoicing-finalise-and-send"
+          },
+          {
+            "type": "task",
+            "title": "Practical task: a supervised first send",
+            "body": "Practice owners only. Do this with someone who has sent invoices before. The invoice is real, so choose one that is ready to go to its payer today.\n\n- Finalise the invoice.\n- Email it to your own address.\n- Check the message, the PDF and the view link.\n- Find the invoice in Xero by its number.\n- Press Email again and send it to the payer.\n- Check that the Errors column says No errors.",
+            "minutes": 15,
+            "required": false
+          }
+        ]
+      },
+      {
+        "title": "Errors and Xero",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: Xero and the error flags",
+            "body": "Recognise each error flag and fix it.",
+            "minutes": 9,
+            "required": true,
+            "walkthrough_key": "invoicing-xero-and-errors"
+          },
+          {
+            "type": "content",
+            "title": "Reference: error messages and fixes",
+            "body": "- “Set the Xero sales account code in Billing settings first”: enter the code in Billing settings and save.\n- “… is not a contact in Xero yet”: add the contact in Xero with exactly the same name, then send again.\n- “Xero could not be reached”: nothing was sent. Try again in a few minutes.\n- Not in Xero: open the invoice and press Copy to Xero.\n- Xero copy failed: nothing was emailed. Fix the reason shown and send again.\n- Email failed: fix the reason shown and send again. Xero keeps one copy.\n- Email not confirmed: ask the payer before sending again.\n- Check Xero: open the invoice and read the message.\n- Voided in Xero: if it should be cancelled, void it in the portal too.\n- Finalise refused: clear the red items on the invoice.\n- Revert is not available: the invoice is in Xero. Use Email again, or Void and Restore.\n- Restore refused: the work is already on another invoice.",
+            "minutes": 2,
+            "required": true
+          }
+        ]
+      },
+      {
+        "title": "Amending, voiding and cancelled sessions",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: Amending, voiding and cancelled sessions",
+            "body": "Correct an invoice after it has gone out, and handle sessions that did not go ahead.",
+            "minutes": 9,
+            "required": true,
+            "walkthrough_key": "invoicing-amend-void-resend"
+          },
+          {
+            "type": "content",
+            "title": "Reference: which action to use",
+            "body": "- Wrong email address: Email again. Same number and dates.\n- Wrong invoice, not in Xero: Revert, edit, finalise, send. Same number.\n- Wrong invoice, in Xero: Void, tell the payer, Restore, correct, finalise, send. New number and dates.\n- New date needed: the same as a wrong invoice in Xero.\n- Draft not needed: Delete, if it has never been sent.\n- Paid invoice is wrong: refund or reverse the payment before voiding.\n- Session cancelled without charge: nothing is billed.\n- Session cancelled with charge: a _CA line, and travel stays on. Remove travel on the draft if it should not be charged.\n- Did not attend: nothing is billed. To charge it, use Cancel session with the charge ticked.",
+            "minutes": 2,
+            "required": true
+          }
+        ]
+      },
+      {
+        "title": "Payments",
+        "items": [
+          {
+            "type": "task",
+            "title": "Walkthrough: Payments and overdue invoices",
+            "body": "Keep payments up to date and follow up what is owed.",
+            "minutes": 5,
+            "required": true,
+            "walkthrough_key": "invoicing-payments"
+          }
+        ]
+      },
+      {
+        "title": "Knowledge check and sign-off",
+        "items": [
+          {
+            "type": "content",
+            "title": "Reference: weekly checklist",
+            "body": "- Press Invoice last week.\n- Clear Needs attention, starting with red items.\n- Check each draft: client, payer, lines, travel and total.\n- Finalise the drafts that are right.\n- Open Bulk send, check each address and amount, and press Send ticked.\n- Check that the Errors column says No errors.\n- Press Update payments from Xero and follow up anything overdue.",
+            "minutes": 2,
+            "required": true
+          },
+          {
+            "type": "quiz",
+            "title": "Knowledge check",
+            "body": "Fifteen questions across the whole induction. You need 80% to pass, and you may retry.",
+            "minutes": 10,
+            "required": true,
+            "quiz": {
+              "passThreshold": 80,
+              "questions": [
+                {
+                  "question": "Where do the lines on a draft invoice come from?",
+                  "options": [
+                    "The calendar",
+                    "Xero",
+                    "They are typed in by hand"
+                  ],
+                  "correctIndex": 0
+                },
+                {
+                  "question": "What does Finalise do?",
+                  "options": [
+                    "Emails the invoice",
+                    "Locks the invoice without sending it",
+                    "Copies it to Xero"
+                  ],
+                  "correctIndex": 1
+                },
+                {
+                  "question": "A session is missing from a draft. Where do you look first?",
+                  "options": [
+                    "Xero",
+                    "Voided",
+                    "Needs attention"
+                  ],
+                  "correctIndex": 2
+                },
+                {
+                  "question": "The session time in the calendar is wrong and the invoice is a draft. Where do you fix it?",
+                  "options": [
+                    "In the calendar",
+                    "On the draft",
+                    "In Xero"
+                  ],
+                  "correctIndex": 0
+                },
+                {
+                  "question": "You press Send email. What happens first after the dates are set?",
+                  "options": [
+                    "The payer is emailed",
+                    "A copy goes to Xero",
+                    "The invoice is marked as paid"
+                  ],
+                  "correctIndex": 1
+                },
+                {
+                  "question": "Sending fails because the payer is not a contact in Xero. What has the payer received?",
+                  "options": [
+                    "The email without a PDF",
+                    "The whole invoice",
+                    "Nothing"
+                  ],
+                  "correctIndex": 2
+                },
+                {
+                  "question": "After sending a test to yourself, how do you send the invoice to the payer?",
+                  "options": [
+                    "Email again with the payer’s address",
+                    "Void it and make a new one",
+                    "Revert it"
+                  ],
+                  "correctIndex": 0
+                },
+                {
+                  "question": "A sent invoice shows Not in Xero. What do you press?",
+                  "options": [
+                    "Email again",
+                    "Copy to Xero",
+                    "Mark as paid"
+                  ],
+                  "correctIndex": 1
+                },
+                {
+                  "question": "An invoice shows Email not confirmed. What do you do first?",
+                  "options": [
+                    "Send it again",
+                    "Void it",
+                    "Ask the payer whether it arrived"
+                  ],
+                  "correctIndex": 2
+                },
+                {
+                  "question": "Why is Revert refused on an invoice that is in Xero?",
+                  "options": [
+                    "Xero never reuses a number",
+                    "The invoice is too old",
+                    "Only a bookkeeper can press it"
+                  ],
+                  "correctIndex": 0
+                },
+                {
+                  "question": "You void and restore an invoice that was in Xero. What is different about the new one?",
+                  "options": [
+                    "Nothing",
+                    "It has a new number and new dates",
+                    "It has already been sent"
+                  ],
+                  "correctIndex": 1
+                },
+                {
+                  "question": "Who tells the payer that an invoice has been voided?",
+                  "options": [
+                    "The portal",
+                    "Xero",
+                    "You do"
+                  ],
+                  "correctIndex": 2
+                },
+                {
+                  "question": "A session is marked “Did not attend”. What is billed?",
+                  "options": [
+                    "Nothing",
+                    "The session and travel",
+                    "Travel only"
+                  ],
+                  "correctIndex": 0
+                },
+                {
+                  "question": "A cancellation is charged but the practitioner had not set out. What should you check on the draft?",
+                  "options": [
+                    "The invoice number",
+                    "The travel line, because it stays on",
+                    "The due date"
+                  ],
+                  "correctIndex": 1
+                },
+                {
+                  "question": "A payer has paid but the invoice shows as unpaid. What do you do?",
+                  "options": [
+                    "Send it again",
+                    "Void it",
+                    "Check the payment is in Xero, then press Update payments from Xero"
+                  ],
+                  "correctIndex": 2
+                }
+              ]
+            }
+          },
+          {
+            "type": "acknowledgement",
+            "title": "Invoicing sign-off",
+            "body": "Confirm that you understand how invoices are prepared, sent and corrected at Opal.",
+            "minutes": 1,
+            "required": true,
+            "ack_statement": "I understand how to prepare and check invoices, that sending an invoice emails the payer and creates a real record in Xero, and how to correct an invoice after it has been sent. I will check the address and amount before I send, and ask before I act if I am unsure."
+          }
+        ]
+      }
+    ]
+  },
+  "walkthroughs": [
+    {
+      "key": "invoicing-how-it-works",
+      "title": "How invoicing works",
+      "description": "How calendar work becomes an invoice, the stages it passes through, and what each line means.",
+      "group": "invoicing",
+      "minutes": 5,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/calendar-to-money.svg",
+      "steps": [
+        {
+          "type": "intro",
+          "title": "What this induction covers",
+          "body": "By the end you will be able to:\n• prepare, check and send invoices\n• find and fix every kind of error\n• amend, void and replace an invoice\n• deal with cancelled sessions and payments\n\nThe pictures show the real screens with **made-up clients**. The orange numbers match the numbers in the text."
+        },
+        {
+          "type": "screenshot",
+          "title": "From the calendar to money in the bank",
+          "image": {
+            "src": "/assets/tutorials/invoicing/calendar-to-money.svg",
+            "alt": "Five stages: calendar, draft, finalised, sent and paid. You check at the draft stage; the payer first sees it when it is sent."
+          },
+          "body": "Invoicing starts in the **calendar**. Sessions, case noting, reports and travel become lines on a draft invoice, already priced.\n\nYour main job is **step 2**: check the draft before the payer sees it."
+        },
+        {
+          "type": "screenshot",
+          "title": "The stages of an invoice",
+          "image": {
+            "src": "/assets/tutorials/invoicing/invoice-stages.svg",
+            "alt": "Draft, Finalised, Awaiting payment, Paid. Revert goes back to Draft before Xero has it. Void keeps a record, and Restore brings the work back as a draft."
+          },
+          "body": "• **Draft**: can be edited or deleted.\n• **Finalised**: checked and locked, but not sent.\n• **Awaiting payment**: sent to the payer.\n• **Part paid** and **Paid**: follow the payments in Xero.\n• **Overdue**: the due date has passed and money is still owing.\n• **Voided**: cancelled, and kept as a record."
+        },
+        {
+          "type": "screenshot",
+          "title": "What each line means",
+          "image": {
+            "src": "/assets/tutorials/invoicing/what-becomes-a-line.svg",
+            "alt": "Sessions, case noting (_NF), reports (_RR), charged cancellations (_CA) and provider travel (_PT) each become a line."
+          },
+          "body": "Each line has an NDIS item code. The **ending** tells you what kind of work it is.\n\nTelehealth sessions end in **_TH**."
+        },
+        {
+          "type": "callout",
+          "title": "Who can use Invoicing",
+          "body": "Only a **practice owner** can open the Invoicing page. Anyone else can complete this induction from the pictures, but will not see the page in their own menu."
+        },
+        {
+          "type": "quiz",
+          "title": "Knowledge check: the stages",
+          "quiz": {
+            "question": "An invoice shows Finalised. Has the payer received it?",
+            "options": [
+              "Yes, finalising sends it",
+              "No, it is locked but not sent",
+              "Only if it is in Xero"
+            ],
+            "correctIndex": 1,
+            "explain": "Finalising locks the invoice. It is sent only when you press Send email, Send ticked or Finalise & send."
+          }
+        },
+        {
+          "type": "quiz",
+          "title": "Knowledge check: item codes",
+          "quiz": {
+            "question": "A line’s code ends in _NF. What is it?",
+            "options": [
+              "Provider travel",
+              "A cancelled session",
+              "Case noting or other non-face-to-face work"
+            ],
+            "correctIndex": 2,
+            "explain": "_NF is non-face-to-face, _PT is provider travel and _CA is a charged cancellation."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: how invoicing works",
+          "body": "The calendar makes the drafts. You check them, finalise them and send them. Xero then tells the portal when they are paid."
+        }
+      ]
+    },
+    {
+      "key": "invoicing-page-tour",
+      "title": "Live tour: the Invoicing page",
+      "description": "Points out each part of the Invoicing page. Nothing is changed or sent.",
+      "group": "invoicing",
+      "minutes": 5,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/page-map.webp",
+      "start": {
+        "tab": "invoicing"
+      },
+      "steps": [
+        {
+          "type": "intro",
+          "title": "A tour of the page",
+          "body": "This tour points things out on the real page. **It does not change or send anything.**\n\nIf you cannot open Invoicing, you will see pictures instead."
+        },
+        {
+          "type": "screenshot",
+          "title": "The whole page",
+          "image": {
+            "src": "/assets/tutorials/invoicing/page-map.webp",
+            "alt": "The Invoicing page: 1 action buttons, 2 totals, 3 sections, 4 status filters, 5 search and filters"
+          },
+          "body": "• **1** Action buttons\n• **2** Totals. Click one to filter the list.\n• **3** Sections of the page\n• **4** Status filters\n• **5** Search and filters"
+        },
+        {
+          "type": "highlight",
+          "title": "The action buttons",
+          "target": ".inv-head-actions",
+          "route": {
+            "tab": "invoicing"
+          },
+          "pad": 6,
+          "rounded": "10px",
+          "image": {
+            "src": "/assets/tutorials/invoicing/head-buttons.webp",
+            "alt": "Six buttons: Sync now, Update payments from Xero, Bulk send, Adjust travel, Complete invoicing, Invoice last week"
+          },
+          "body": "• **1 Sync now** brings drafts up to date with the calendar.\n• **2 Update payments from Xero** checks what has been paid.\n• **3 Bulk send** emails finalised invoices.\n• **4 Adjust travel** shares a day’s travel differently.\n• **5 Complete invoicing** prepares any dates you choose.\n• **6 Invoice last week** prepares last Monday to Friday."
+        },
+        {
+          "type": "highlight",
+          "title": "Totals",
+          "target": "#inv-cards",
+          "route": {
+            "tab": "invoicing"
+          },
+          "pad": 6,
+          "rounded": "10px",
+          "image": {
+            "src": "/assets/tutorials/invoicing/page-map.webp",
+            "alt": "The Invoicing page: 1 action buttons, 2 totals, 3 sections, 4 status filters, 5 search and filters"
+          },
+          "body": "How much is in drafts, sent, outstanding, overdue and paid. Click a total to see those invoices."
+        },
+        {
+          "type": "highlight",
+          "title": "Sections",
+          "target": "#inv-subnav",
+          "route": {
+            "tab": "invoicing"
+          },
+          "pad": 6,
+          "rounded": "10px",
+          "image": {
+            "src": "/assets/tutorials/invoicing/page-map.webp",
+            "alt": "The Invoicing page: 1 action buttons, 2 totals, 3 sections, 4 status filters, 5 search and filters"
+          },
+          "body": "• **Invoices**: the full list\n• **Needs attention**: work the portal could not bill safely\n• **Finalized hours**: hours practitioners have checked and submitted\n• **Voided**: cancelled invoices, with Restore\n• **Billing settings**: business details, rates and Xero settings"
+        },
+        {
+          "type": "highlight",
+          "title": "Search and filters",
+          "target": "#inv-filterbar",
+          "route": {
+            "tab": "invoicing"
+          },
+          "pad": 6,
+          "rounded": "10px",
+          "image": {
+            "src": "/assets/tutorials/invoicing/page-map.webp",
+            "alt": "The Invoicing page: 1 action buttons, 2 totals, 3 sections, 4 status filters, 5 search and filters"
+          },
+          "body": "Search by invoice number, client, NDIS number or plan manager. **More filters** adds due date, payer type, amount and whether it is in Xero.\n\nIf the list looks empty, press **Clear filters** first."
+        },
+        {
+          "type": "highlight",
+          "title": "The invoice list",
+          "target": "#inv-list",
+          "route": {
+            "tab": "invoicing"
+          },
+          "pad": 6,
+          "rounded": "10px",
+          "image": {
+            "src": "/assets/tutorials/invoicing/list-errors.webp",
+            "alt": "Invoice list: 1 the Errors column, 2 Email failed, 3 Xero copy failed"
+          },
+          "body": "**Status** says where the invoice is up to. **Errors** says only what went wrong. Most rows should say **No errors**.\n\nClick an invoice number to open it."
+        },
+        {
+          "type": "complete",
+          "title": "Summary: the page",
+          "body": "Buttons at the top do the work, sections split it up, and the Errors column tells you if something went wrong."
+        }
+      ]
+    },
+    {
+      "key": "invoicing-prepare-drafts",
+      "title": "Preparing and checking drafts",
+      "description": "Create the drafts for a period and check each one properly.",
+      "group": "invoicing",
+      "minutes": 8,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/weekly-order.svg",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "A suggested weekly order",
+          "image": {
+            "src": "/assets/tutorials/invoicing/weekly-order.svg",
+            "alt": "Six steps: Invoice last week, clear Needs attention, check each draft, finalise, bulk send, then check the Errors column."
+          },
+          "body": "Work through these six steps in order. The next modules cover each one."
+        },
+        {
+          "type": "screenshot",
+          "title": "Create the drafts",
+          "image": {
+            "src": "/assets/tutorials/invoicing/complete-invoicing.webp",
+            "alt": "Complete invoicing: 1 quick periods, 2 dates, 3 practitioner, 4 Prepare selected period"
+          },
+          "body": "**Invoice last week** prepares last Monday to Friday for everyone. For other dates, press **Complete invoicing…**:\n• **1** Pick a quick period, or\n• **2** enter the dates\n• **3** Choose one practitioner if you need to\n• **4** Press **Prepare selected period**\n\nRunning it twice never charges the same work twice."
+        },
+        {
+          "type": "page",
+          "title": "What you get back",
+          "body": "The result counts the drafts made or updated, the sessions included, what was skipped and what needs attention.\n\nThere is one draft for each client and payer. Work that has not happened yet is not included."
+        },
+        {
+          "type": "screenshot",
+          "title": "Read the draft",
+          "image": {
+            "src": "/assets/tutorials/invoicing/draft.webp",
+            "alt": "A draft invoice: 1 Edit, 2 Finalise, 3 Billing profile, 4 source link, 5 Travel breakdown"
+          },
+          "body": "• **1 Edit** changes the wording or amounts.\n• **2 Finalise** locks it once you are happy.\n• **3 Billing profile** opens the client’s payer details.\n• **4** The green **Source** link opens the calendar event.\n• **5 Travel breakdown** explains the travel charge."
+        },
+        {
+          "type": "page",
+          "title": "What to check on every draft",
+          "body": "• **Client and NDIS number** are right\n• **Invoice to** is the right payer, with the right email\n• **Every session** happened, on that date, for that long\n• **Nothing is missing** or listed twice\n• **Travel** looks reasonable\n• **The total** makes sense"
+        },
+        {
+          "type": "screenshot",
+          "title": "Check a line against the calendar",
+          "image": {
+            "src": "/assets/tutorials/invoicing/split-calendar.webp",
+            "alt": "The calendar beside the invoice: 1 the event the line came from, 2 Close calendar"
+          },
+          "body": "Click a line’s **Source** link. The calendar opens beside the invoice with **1** the event outlined.\n\nPress **2** to close the calendar when you finish."
+        },
+        {
+          "type": "screenshot",
+          "title": "Check the travel",
+          "image": {
+            "src": "/assets/tutorials/invoicing/travel-breakdown.webp",
+            "alt": "Travel breakdown: the day’s driving, how the NDIS rule shares it, and each client’s share"
+          },
+          "body": "The breakdown shows the day’s driving, how the NDIS rule shares it, and each client’s share.\n\nThe rule limits what can be charged, so the billed minutes can be **less** than the minutes driven."
+        },
+        {
+          "type": "screenshot",
+          "title": "Check the client’s billing profile",
+          "image": {
+            "src": "/assets/tutorials/invoicing/billing-profile.webp",
+            "alt": "Client billing profile: 1 NDIS number, 2 date of birth, 3 who is invoiced, 4 payer email"
+          },
+          "body": "A mistake here affects every later invoice for the client. Check:\n• **1** NDIS number\n• **2** Date of birth, which decides the early intervention code\n• **3** Who is invoiced\n• **4** The payer’s email address\n\nThe name at **3** must match the contact in Xero **exactly**."
+        },
+        {
+          "type": "callout",
+          "title": "Drafts keep themselves up to date",
+          "body": "When a session is moved, cancelled or changed, its draft follows within a few minutes. **Sync now** does it straight away.\n\nA line you edited by hand is the exception. It keeps your edit."
+        },
+        {
+          "type": "screenshot",
+          "title": "The invoicing start date",
+          "image": {
+            "src": "/assets/tutorials/invoicing/start-date.webp",
+            "alt": "Invoicing starts from: the date, what will come off drafts, and the button to save it"
+          },
+          "body": "**Set a start date** stops earlier work being billed. The portal shows what will come off unsent invoices before you save. Sent invoices are never changed.\n\n**Cancel** if the list is not what you expect."
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: a session is missing",
+          "quiz": {
+            "question": "A session was held on Wednesday but is not on the draft. What should you do first?",
+            "options": [
+              "Add a line by hand",
+              "Look in Needs attention, then at the event in the calendar",
+              "Void the draft"
+            ],
+            "correctIndex": 1,
+            "explain": "The portal holds back work it cannot bill safely. Fixing the cause adds the line properly, with its code and travel."
+          }
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: the travel looks low",
+          "quiz": {
+            "question": "The practitioner drove 94 minutes but the clients were charged 90 in total. Is that an error?",
+            "options": [
+              "Yes, add 4 minutes by hand",
+              "No, the NDIS rule limits what can be charged",
+              "Yes, delete the draft"
+            ],
+            "correctIndex": 1,
+            "explain": "Travel breakdown shows which minutes were above the limit and were not billed to anyone."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: preparing drafts",
+          "body": "Create the drafts, then check client, payer, lines, travel and total. Use Source and Travel breakdown to see where each amount came from."
+        }
+      ]
+    },
+    {
+      "key": "invoicing-needs-attention",
+      "title": "Needs attention",
+      "description": "What each item means and how to clear it.",
+      "group": "invoicing",
+      "minutes": 8,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/attention.webp",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "What Needs attention is for",
+          "image": {
+            "src": "/assets/tutorials/invoicing/attention.webp",
+            "alt": "Needs attention: 1 what the item is, 2 Dismiss"
+          },
+          "body": "The portal does not guess. If something is missing, the work waits here instead of being billed wrongly.\n• **1** says what is wrong. **Red** items stop an invoice being finalised. **Amber** items are for you to check.\n• **2 Dismiss** means you have looked and nothing needs doing."
+        },
+        {
+          "type": "screenshot",
+          "title": "Fix it on the spot",
+          "image": {
+            "src": "/assets/tutorials/invoicing/attention-quickfix.webp",
+            "alt": "1 the missing NDIS number typed beside the calendar, 2 Save"
+          },
+          "body": "Click an item to open it. If the portal only needs one answer, it asks for it there:\n• **1** Type the answer\n• **2** Press **Save**\n\nPayer, NDIS number, date of birth, address and MMM zone (how remote the area is) are all fixed this way."
+        },
+        {
+          "type": "screenshot",
+          "title": "Check it says Completed",
+          "image": {
+            "src": "/assets/tutorials/invoicing/attention-done.webp",
+            "alt": "The item shows Completed once the answer is saved"
+          },
+          "body": "The item shows **Completed** and leaves the list. The client’s drafts then update by themselves."
+        },
+        {
+          "type": "screenshot",
+          "title": "When it must be fixed in the calendar",
+          "image": {
+            "src": "/assets/tutorials/invoicing/attention-open.webp",
+            "alt": "An open item with the Open the fix button"
+          },
+          "body": "Some items are about an event. Press **1 Open the fix** and the calendar opens beside the list. Right-click the highlighted event, then **Open details**."
+        },
+        {
+          "type": "page",
+          "title": "Items about the client",
+          "body": "• **Client missing payer**: enter who is invoiced and their email.\n• **NDIS number missing**: enter the number.\n• **Client date of birth missing**: enter it. It decides the early intervention code.\n• **Client address missing**: enter the address.\n• **MMM cannot be resolved** or **needs confirmation**: choose the zone.\n\nEach affects **all** of that client’s invoices, so fix these first."
+        },
+        {
+          "type": "page",
+          "title": "Items about a session or block",
+          "body": "• **Event has no client**, **no location** or **no service type**: complete the event.\n• **Session address not found on the map**: correct the address so travel can be billed.\n• **Non-face-to-face block has no time entered**: enter the time worked.\n• **Non-face-to-face timer still running**: stop the timer.\n• **Session has no case noting**: book the case noting, or choose **No case noting**."
+        },
+        {
+          "type": "screenshot",
+          "title": "Calendar block not checked yet",
+          "image": {
+            "src": "/assets/tutorials/invoicing/block-review.webp",
+            "alt": "To check: a calendar block made in Outlook, with what it is, the client and where it was"
+          },
+          "body": "This block was made in Outlook or Splose, so the portal has guessed what it is. In **To check**, confirm what it is, the client and where it was, then press **Confirm**.\n\nIt is not billed until you do."
+        },
+        {
+          "type": "page",
+          "title": "Items about travel",
+          "body": "• **Travel block not billed**: travel is billed from the route between sessions, not from travel blocks. Check the calendar, or choose **Not billable**.\n• **Travel block names no client**: add the client, or choose **Not billable**.\n• **Travel day mixes MMM zones**: read the travel line before sending.\n• **Adjusted travel no longer fits the day**: the day changed after you adjusted it. Open Adjust travel and set it again."
+        },
+        {
+          "type": "page",
+          "title": "Items about invoices already made",
+          "body": "• **Source event changed after invoice finalisation**: the calendar changed but the invoice did not. Decide whether to correct the invoice.\n• **Invoiced line no longer matches the calendar**: compare the two, then decide.\n• **Voided invoice’s work not on a draft yet**: press **Restore** in Voided, or run Complete invoicing for those dates.\n• **Invoiced in both Splose and Opal**: the work may be charged twice. Check before sending anything."
+        },
+        {
+          "type": "warning",
+          "title": "Dismiss does not fix anything",
+          "body": "Dismissing a **red** item does not supply what is missing. Dismiss only when you are sure there is nothing to bill or change."
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: a session with no client",
+          "quiz": {
+            "question": "A client session shows Event has no client. What do you do?",
+            "options": [
+              "Dismiss it",
+              "Add the session to an invoice by hand",
+              "Open the fix and link the client to the event"
+            ],
+            "correctIndex": 2,
+            "explain": "Once the client is linked, the portal prices the session and adds it to the right draft."
+          }
+        },
+        {
+          "type": "checkpoint",
+          "title": "Checkpoint: red and amber",
+          "quiz": {
+            "question": "What is the difference between a red and an amber item?",
+            "options": [
+              "Red stops the invoice being finalised; amber is for you to check",
+              "Red is newer than amber",
+              "Amber items have already been billed"
+            ],
+            "correctIndex": 0,
+            "explain": "Clear red items before you finalise. Read amber items and decide whether anything needs to change."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: Needs attention",
+          "body": "Click the item, give the missing answer or fix the event, and check it clears. Aim for an empty list before you send."
+        }
+      ]
+    },
+    {
+      "key": "invoicing-correct-a-draft",
+      "title": "Correcting a draft",
+      "description": "Decide where to make a correction, edit lines, and adjust travel.",
+      "group": "invoicing",
+      "minutes": 6,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/calendar-or-draft.svg",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "Where should I make the correction?",
+          "image": {
+            "src": "/assets/tutorials/invoicing/calendar-or-draft.svg",
+            "alt": "If the work itself is wrong, fix the calendar. If only the invoice should differ, edit the draft; that edit is then kept."
+          },
+          "body": "Ask one question: **is the work wrong, or only the invoice?**\n\nIf the session time, client or place is wrong, fix the **calendar**. The draft follows."
+        },
+        {
+          "type": "screenshot",
+          "title": "Edit the draft",
+          "image": {
+            "src": "/assets/tutorials/invoicing/edit-mode.webp",
+            "alt": "Editing a draft: 1 Done editing, 2 description, 3 quantity, 4 the cross that removes a line"
+          },
+          "body": "Press **Edit**, then click any text and type. It saves when you click away.\n• **1 Done editing** when you finish\n• **2** Description\n• **3** Quantity, in hours\n• **4 ✕** removes the line\n\nA quantity that is not a proper number is refused."
+        },
+        {
+          "type": "screenshot",
+          "title": "Add a line",
+          "image": {
+            "src": "/assets/tutorials/invoicing/edit-add.webp",
+            "alt": "The Add line link under the last invoice line"
+          },
+          "body": "Press **1 + Add line** under the last line, then fill in the description, code, quantity and price.\n\nCheck first that the work should not come from the calendar instead."
+        },
+        {
+          "type": "screenshot",
+          "title": "Remove a line, or put it back",
+          "image": {
+            "src": "/assets/tutorials/invoicing/edit-removed.webp",
+            "alt": "A removed line is struck through with a Restore button"
+          },
+          "body": "A removed line is crossed out and leaves the total. Press **1 Restore** to put it back.\n\n**Undo** reverses your last change."
+        },
+        {
+          "type": "screenshot",
+          "title": "Share a day’s travel differently",
+          "image": {
+            "src": "/assets/tutorials/invoicing/adjust-travel.webp",
+            "alt": "Adjust travel: a slider for each client, with Split evenly, Rule book values and Save split"
+          },
+          "body": "**Adjust travel** shows one practitioner’s day. Move a client’s slider, give a reason and press **Save split**.\n• **Split evenly** shares it equally.\n• **Rule book values** puts back the NDIS split.\n\nA client can never be charged more than their maximum."
+        },
+        {
+          "type": "warning",
+          "title": "Delete or Void?",
+          "body": "**Delete** removes a draft that has never been sent. Its work can be drafted again.\n\nOnce an invoice has been finalised or sent, it cannot be deleted. Use **Void**, which keeps a record."
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: the wrong length",
+          "quiz": {
+            "question": "The calendar says 60 minutes, but the session ran for 45. What is the best fix?",
+            "options": [
+              "Change the quantity on the draft",
+              "Change the session time in the calendar",
+              "Add a line for minus 15 minutes"
+            ],
+            "correctIndex": 1,
+            "explain": "The record of the work is wrong, so fix the calendar. The draft follows and the two stay in step."
+          }
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: wording only",
+          "quiz": {
+            "question": "The plan manager wants a purchase number in a line’s description. What do you do?",
+            "options": [
+              "Edit the description on the draft",
+              "Rename the calendar event",
+              "Void the invoice"
+            ],
+            "correctIndex": 0,
+            "explain": "The work is right and only the wording needs to change, so edit the draft."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: correcting a draft",
+          "body": "Fix the calendar when the work is wrong. Edit the draft when only the invoice should differ."
+        }
+      ]
+    },
+    {
+      "key": "invoicing-finalise-and-send",
+      "title": "Finalising, testing and sending",
+      "description": "Lock an invoice, test it on yourself, send it to the payer, and send in bulk.",
+      "group": "invoicing",
+      "minutes": 9,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/what-send-does.svg",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "Finalise",
+          "image": {
+            "src": "/assets/tutorials/invoicing/finalise-confirm.webp",
+            "alt": "The Finalise confirmation with Cancel and Yes"
+          },
+          "body": "**Finalise** asks you to confirm. It then locks the amounts. **Nothing is sent.**\n\nIf Finalise is refused, clear the red items on the invoice first."
+        },
+        {
+          "type": "screenshot",
+          "title": "A finalised invoice",
+          "image": {
+            "src": "/assets/tutorials/invoicing/finalised.webp",
+            "alt": "A finalised invoice: 1 Revert, 2 Email invoice, 3 the line saying it is not in Xero yet"
+          },
+          "body": "• **1 Revert** returns it to a draft.\n• **2 Email invoice** sends it.\n• **3** “Not in Xero yet” is **normal** here. It is copied when you send it."
+        },
+        {
+          "type": "screenshot",
+          "title": "What Send email does",
+          "image": {
+            "src": "/assets/tutorials/invoicing/what-send-does.svg",
+            "alt": "Dates are set, the Xero copy is made, the email goes out, then it is marked sent. If Xero refuses, nothing is emailed."
+          },
+          "body": "One press does four things, in this order. **Xero comes first**, so an invoice never goes to the payer without a matching copy in Xero.\n\nThe due date is **7 days** after you send it."
+        },
+        {
+          "type": "screenshot",
+          "title": "Send one invoice",
+          "image": {
+            "src": "/assets/tutorials/invoicing/email-invoice.webp",
+            "alt": "Email invoice: 1 To, 2 the message, 3 Send email"
+          },
+          "body": "• **1 To**: check the address every time.\n• **2** The message can be changed. Leave **{link}** in place: it becomes the link to view the invoice.\n• **3 Send email**. The PDF is attached for you."
+        },
+        {
+          "type": "screenshot",
+          "title": "Test it on yourself first",
+          "image": {
+            "src": "/assets/tutorials/invoicing/test-then-send.svg",
+            "alt": "Send to your own address, check what arrived, then Email again to the payer. One number and one Xero copy throughout."
+          },
+          "body": "To see exactly what a payer receives, send the invoice to **your own address**. Check it, then use **Email again** for the payer."
+        },
+        {
+          "type": "warning",
+          "title": "A test send is a real send",
+          "body": "The portal cannot tell that it was a test. The invoice is marked as sent, dated today, and **copied to Xero for real**.\n\nSo test with an invoice you are ready to send, and send it to the payer **the same day**."
+        },
+        {
+          "type": "screenshot",
+          "title": "Then send it to the payer",
+          "image": {
+            "src": "/assets/tutorials/invoicing/email-again.webp",
+            "alt": "Email again: 1 what it does, 2 the address to use, 3 Send again"
+          },
+          "body": "Press **Email again**.\n• **1** Same number, amounts and PDF. Xero does not change.\n• **2** Replace the address with the payer’s.\n• **3** Press **Send again**."
+        },
+        {
+          "type": "screenshot",
+          "title": "Check it worked",
+          "image": {
+            "src": "/assets/tutorials/invoicing/strip-in-xero.webp",
+            "alt": "The line under the buttons says when it was sent and that it is in Xero"
+          },
+          "body": "The line under the buttons should say when it was sent, to which address, and that it is **in Xero** under the same number."
+        },
+        {
+          "type": "screenshot",
+          "title": "Work on several at once",
+          "image": {
+            "src": "/assets/tutorials/invoicing/bulk-tick.webp",
+            "alt": "1 ticked invoices, 2 the bar with Finalise, Void, Delete and Finalise & send"
+          },
+          "body": "**1** Tick the invoices. **2** The bar at the bottom then offers:\n• **Finalise**: locks them, sends nothing\n• **Finalise & send**: locks and emails them\n• **Void** and **Delete**: only for invoices that allow it\n\nEach button opens a list to check before anything happens."
+        },
+        {
+          "type": "screenshot",
+          "title": "Bulk send",
+          "image": {
+            "src": "/assets/tutorials/invoicing/bulk-send.webp",
+            "alt": "Bulk send: 1 tick or untick each invoice, 2 Send ticked"
+          },
+          "body": "**Bulk send** lists finalised invoices that have not been sent.\n• **1** Untick any you are not ready to send. Read each address.\n• **2 Send ticked** emails them.\n\nNothing is sent until you press **Send ticked**."
+        },
+        {
+          "type": "screenshot",
+          "title": "Read the result",
+          "image": {
+            "src": "/assets/tutorials/invoicing/bulk-send-done.webp",
+            "alt": "Bulk send finished: three invoices show Sent with their addresses"
+          },
+          "body": "Each invoice says **Sent**, or why it was not. One failure does not stop the others.\n\nIf the page stops responding, **do not send again straight away**. Close it and check each invoice’s status in a minute."
+        },
+        {
+          "type": "callout",
+          "title": "Send SMS",
+          "body": "**Send SMS** works only if text messages have been switched on for the portal. If they are off, the window says so. Use email."
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: a test email",
+          "quiz": {
+            "question": "You want to check the email wording before a plan manager sees it. What do you do?",
+            "options": [
+              "Send it to yourself, then use Email again for the plan manager",
+              "Send it to yourself, then void it",
+              "Bulk send it"
+            ],
+            "correctIndex": 0,
+            "explain": "Email again uses the same invoice, number and Xero copy. Voiding would leave you replacing an invoice that was correct."
+          }
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: “Not in Xero yet”",
+          "quiz": {
+            "question": "A Finalised invoice says “Not in Xero yet”. What should you do?",
+            "options": [
+              "Report an error",
+              "Nothing: it is copied when you send it",
+              "Add it to Xero by hand"
+            ],
+            "correctIndex": 1,
+            "explain": "This is an error only once the invoice has been sent."
+          }
+        },
+        {
+          "type": "checkpoint",
+          "title": "Checkpoint: before you send",
+          "quiz": {
+            "question": "What must you check in the Bulk send list?",
+            "options": [
+              "The invoice colours",
+              "That every invoice is ticked",
+              "The address and amount for each ticked invoice"
+            ],
+            "correctIndex": 2,
+            "explain": "An email cannot be taken back. Untick anything you are unsure about."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: sending",
+          "body": "Finalise, check the address, send. The Xero copy is made first, then the email. Use Email again after a test."
+        }
+      ]
+    },
+    {
+      "key": "invoicing-xero-and-errors",
+      "title": "Xero and the error flags",
+      "description": "Confirm an invoice is in Xero, understand each flag, and fix it.",
+      "group": "invoicing",
+      "minutes": 9,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/error-flags.svg",
+      "steps": [
+        {
+          "type": "page",
+          "title": "How to find an invoice in Xero",
+          "body": "In Xero, open the **sales invoices** list and search for the portal’s **invoice number**, for example INV-14. It has the same number in both.\n\nA sent invoice is under **Awaiting Payment**.\n\nIf it is not there, trust Xero and look at the invoice’s **Errors** in the portal."
+        },
+        {
+          "type": "screenshot",
+          "title": "The Errors column",
+          "image": {
+            "src": "/assets/tutorials/invoicing/list-errors.webp",
+            "alt": "Invoice list: 1 the Errors column, 2 Email failed, 3 Xero copy failed"
+          },
+          "body": "Look down column **1**. **No errors** means nothing went wrong. Rest the pointer on a red flag, such as **2** or **3**, to read the reason."
+        },
+        {
+          "type": "screenshot",
+          "title": "What each flag means",
+          "image": {
+            "src": "/assets/tutorials/invoicing/error-flags.svg",
+            "alt": "Six flags: Not in Xero, Xero copy failed, Check Xero, Voided in Xero, Email failed, Email not confirmed, each with its fix."
+          },
+          "body": "The first four flags are about Xero. The last two are about the email.\n\nOpen the invoice to see the full reason and the button that fixes it."
+        },
+        {
+          "type": "screenshot",
+          "title": "Xero copy failed: the payer is not a contact",
+          "image": {
+            "src": "/assets/tutorials/invoicing/error-contact.webp",
+            "alt": "Email invoice with a red message: the payer is not a contact in Xero yet"
+          },
+          "body": "The payer’s name must exist in Xero, spelled **exactly** the same.\n• In Xero, add the contact using the name in the message.\n• Come back and press **Send email** again.\n\n**Nothing was emailed**, so there is nothing to undo."
+        },
+        {
+          "type": "screenshot",
+          "title": "Xero copy failed: no sales account code",
+          "image": {
+            "src": "/assets/tutorials/invoicing/settings-account.webp",
+            "alt": "Billing settings: 1 Xero sales account code, 2 Save settings"
+          },
+          "body": "If the message says **Set the Xero sales account code in Billing settings first**:\n• **1** Enter the income account code from your Xero chart of accounts\n• **2** Press **Save settings**\n\nThis is set **once**. Until then, no invoice can be sent. Ask your bookkeeper if you do not know the code."
+        },
+        {
+          "type": "page",
+          "title": "Xero could not be reached",
+          "body": "Xero may be briefly unavailable, or the connection may have ended. Nothing was sent.\n• Wait a few minutes and send again.\n• If it keeps failing, check that Xero is still connected."
+        },
+        {
+          "type": "screenshot",
+          "title": "Email failed",
+          "image": {
+            "src": "/assets/tutorials/invoicing/error-email.webp",
+            "alt": "Email invoice with a red message: the mailbox refused to send"
+          },
+          "body": "The Xero copy was made, but the email did not go. Read the reason, fix it and send again.\n\n**It will not make a second copy in Xero.** A badly typed address is refused before anything happens."
+        },
+        {
+          "type": "warning",
+          "title": "Email not confirmed",
+          "body": "The send stopped part-way, so the portal cannot tell whether it went. **Ask the payer** or check the Sent folder before you send it again."
+        },
+        {
+          "type": "screenshot",
+          "title": "Not in Xero",
+          "image": {
+            "src": "/assets/tutorials/invoicing/strip-not-in-xero.webp",
+            "alt": "1 Copy to Xero button, 2 red text saying the invoice is not in Xero"
+          },
+          "body": "This invoice **was** sent, but Xero has no copy. **2** says so in red. Press **1 Copy to Xero**."
+        },
+        {
+          "type": "screenshot",
+          "title": "Copy to Xero",
+          "image": {
+            "src": "/assets/tutorials/invoicing/copy-to-xero.webp",
+            "alt": "Copy to Xero: 1 nothing is emailed, 2 check for a duplicate first, 3 Copy to Xero"
+          },
+          "body": "• **1** Nothing is emailed again.\n• **2** First make sure nobody has already entered this work in Xero under another number.\n• **3** Press **Copy to Xero**.\n\nAfter this, the invoice can be voided but not reverted."
+        },
+        {
+          "type": "page",
+          "title": "Check Xero and Voided in Xero",
+          "body": "• **Check Xero**: the copy did not finish, or Xero’s copy does not match. Open the invoice and read the message before pressing anything.\n• **Voided in Xero**: someone voided it in Xero but it is still live here. If it should be cancelled, void it here too.\n\nTo avoid both, void and change invoices **in the portal**, not in Xero."
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: missing contact",
+          "quiz": {
+            "question": "Sending fails with “is not a contact in Xero yet”. Was the payer emailed?",
+            "options": [
+              "Yes, but without the PDF",
+              "No. Add the contact in Xero, then send again",
+              "Yes, so void the invoice"
+            ],
+            "correctIndex": 1,
+            "explain": "The Xero copy is made first. When it fails, the email is not sent."
+          }
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: sent but not in Xero",
+          "quiz": {
+            "question": "An invoice was emailed last week and shows Not in Xero. What do you do?",
+            "options": [
+              "Press Copy to Xero",
+              "Press Email again",
+              "Void it"
+            ],
+            "correctIndex": 0,
+            "explain": "Copy to Xero adds the missing copy with the same number and does not email the payer."
+          }
+        },
+        {
+          "type": "checkpoint",
+          "title": "Checkpoint: email failed",
+          "quiz": {
+            "question": "An invoice shows Email failed. If you send it again, how many copies will Xero have?",
+            "options": [
+              "None",
+              "One",
+              "Two"
+            ],
+            "correctIndex": 1,
+            "explain": "The portal reuses the copy it already made."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: errors",
+          "body": "Read the flag, read the reason, fix that one thing and try again. The portal does not make a second copy in Xero when you retry."
+        }
+      ]
+    },
+    {
+      "key": "invoicing-amend-void-resend",
+      "title": "Amending, voiding and cancelled sessions",
+      "description": "Choose the right way to correct an invoice after it has gone out.",
+      "group": "invoicing",
+      "minutes": 9,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/which-button.svg",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "Which button puts it right?",
+          "image": {
+            "src": "/assets/tutorials/invoicing/which-button.svg",
+            "alt": "Wrong address: Email again. Wrong invoice not in Xero: Revert. Wrong invoice already in Xero: Void, then Restore."
+          },
+          "body": "Start with **what is wrong**, then check whether the invoice is **in Xero**."
+        },
+        {
+          "type": "page",
+          "title": "Only the address was wrong",
+          "body": "Use **Email again** with the correct address. The number, dates, amounts and Xero copy all stay the same.\n\nThe due date does not move. If the payer needs a new date, void and replace the invoice."
+        },
+        {
+          "type": "screenshot",
+          "title": "The buttons on a sent invoice",
+          "image": {
+            "src": "/assets/tutorials/invoicing/sent-actions.webp",
+            "alt": "A sent invoice: 1 Revert is off, 2 Email again, 3 Mark as paid, 4 Void"
+          },
+          "body": "• **1 Revert** is off once the invoice is in Xero\n• **2 Email again**\n• **3 Mark as paid**\n• **4 Void**"
+        },
+        {
+          "type": "screenshot",
+          "title": "Why Revert is refused",
+          "image": {
+            "src": "/assets/tutorials/invoicing/revert-refused.webp",
+            "alt": "Revert is not available because the invoice is in Xero"
+          },
+          "body": "Xero never lets a number be used twice. So an invoice that is in Xero cannot go back to a draft under the same number.\n\nThe message tells you what to do instead."
+        },
+        {
+          "type": "screenshot",
+          "title": "Replace an invoice",
+          "image": {
+            "src": "/assets/tutorials/invoicing/void-and-resend.svg",
+            "alt": "Void with a reason, tell the payer, Restore it as a draft, correct it, then finalise and send. It has a new number and date."
+          },
+          "body": "Use this when the **amounts, sessions or dates** are wrong and the invoice is in Xero.\n\nThe replacement is dated the day **you send it**, and is due 7 days later."
+        },
+        {
+          "type": "screenshot",
+          "title": "Step 1: Void",
+          "image": {
+            "src": "/assets/tutorials/invoicing/void-reason.webp",
+            "alt": "1 the reason for voiding, 2 OK"
+          },
+          "body": "Press **Void** and give a clear reason, such as **1** “Wrong session length”. It is kept in the record.\n\nThe portal voids Xero’s copy too. The old view link stops working."
+        },
+        {
+          "type": "warning",
+          "title": "Tell the payer",
+          "body": "The portal does **not** email the payer when you void. Let them know, so they do not pay the old invoice."
+        },
+        {
+          "type": "screenshot",
+          "title": "Step 2: Restore",
+          "image": {
+            "src": "/assets/tutorials/invoicing/voided.webp",
+            "alt": "The Voided list with the reason and a Restore button"
+          },
+          "body": "Open **Voided** and press **1 Restore**. The same work comes back as a draft.\n\nIf Restore is refused, the work is already on another invoice. The message says which one."
+        },
+        {
+          "type": "screenshot",
+          "title": "Step 3: Correct and send",
+          "image": {
+            "src": "/assets/tutorials/invoicing/restored.webp",
+            "alt": "The restored draft with a new number: 1 Edit, 2 Finalise"
+          },
+          "body": "The draft has a **new number**. Edit it, or fix the calendar, then **Finalise** and send it like any other invoice."
+        },
+        {
+          "type": "page",
+          "title": "When Void is refused",
+          "body": "• **A payment is recorded**: refund or reverse the payment first.\n• **The invoice is being emailed**: wait for it to finish.\n• **Xero could not void its copy**: read the message, fix that, and try again. The portal does not void its own copy alone."
+        },
+        {
+          "type": "screenshot",
+          "title": "Sessions that did not go ahead",
+          "image": {
+            "src": "/assets/tutorials/invoicing/cancelled-sessions.svg",
+            "alt": "Not charged: nothing billed. Charged: session time and travel are billed. Did not attend: nothing is billed."
+          },
+          "body": "What is billed depends on how the session was recorded in the **calendar**."
+        },
+        {
+          "type": "screenshot",
+          "title": "Cancel a session",
+          "image": {
+            "src": "/assets/tutorials/invoicing/cancel-session.webp",
+            "alt": "Cancel session: 1 reason, 2 charge as short notice, 3 travel had started, 4 Cancel session"
+          },
+          "body": "• **1** Choose the reason.\n• **2** Tick only if the cancellation will be charged. **Talk to your supervisor first.**\n• **3** Records that travel had started. It does not change the charge.\n• **4** Press **Cancel session**."
+        },
+        {
+          "type": "screenshot",
+          "title": "How a charged cancellation looks",
+          "image": {
+            "src": "/assets/tutorials/invoicing/charged-cancellation.webp",
+            "alt": "1 the cancellation line, 2 the travel line that stays on"
+          },
+          "body": "• **1** The session is billed with a code ending in **_CA**.\n• **2** The travel line **stays on**, even if nobody had set out.\n\nIf travel should not be charged, press **Edit** and remove that line."
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: wrong amount, already in Xero",
+          "quiz": {
+            "question": "A plan manager says one session on INV-20 did not happen. It is in Xero and unpaid. What do you do?",
+            "options": [
+              "Email again with a note",
+              "Void it, tell the plan manager, Restore, remove the session and send",
+              "Change it in Xero"
+            ],
+            "correctIndex": 1,
+            "explain": "The invoice itself is wrong and is in Xero, so it needs to be replaced under a new number."
+          }
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: a no-show",
+          "quiz": {
+            "question": "A client did not attend and the supervisor has agreed to charge. How do you record it?",
+            "options": [
+              "Mark it “Did not attend”",
+              "Use Cancel session and tick the charge",
+              "Leave it as completed"
+            ],
+            "correctIndex": 1,
+            "explain": "“Did not attend” bills nothing. Cancel session with the charge ticked puts a _CA line on the draft."
+          }
+        },
+        {
+          "type": "checkpoint",
+          "title": "Checkpoint: a new date",
+          "quiz": {
+            "question": "A payer asks for the same invoice with today’s date. It is in Xero. What is the right path?",
+            "options": [
+              "Email again",
+              "Revert",
+              "Void, Restore, Finalise and send"
+            ],
+            "correctIndex": 2,
+            "explain": "Email again keeps the old dates and Revert is not available. The replacement takes a new number and today’s date."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: putting things right",
+          "body": "Wrong address: **Email again**.\nWrong and not in Xero: **Revert**.\nWrong and in Xero: **Void**, tell the payer, **Restore**, correct and send."
+        }
+      ]
+    },
+    {
+      "key": "invoicing-payments",
+      "title": "Payments and overdue invoices",
+      "description": "Keep payments up to date and follow up what is owed.",
+      "group": "invoicing",
+      "minutes": 5,
+      "roles": [
+        "owner",
+        "admin",
+        "therapist",
+        "read_only"
+      ],
+      "thumb": "/assets/tutorials/invoicing/payments-update.webp",
+      "steps": [
+        {
+          "type": "screenshot",
+          "title": "Payments come from Xero",
+          "image": {
+            "src": "/assets/tutorials/invoicing/payments-update.webp",
+            "alt": "1 Update payments from Xero, 2 Outstanding, 3 Overdue, 4 Paid"
+          },
+          "body": "Record and match payments **in Xero**. The portal checks every 15 minutes.\n• **1 Update payments from Xero** checks now. The button then tells you how many changed.\n• **2 Outstanding**, **3 Overdue** and **4 Paid** show the totals. Click one to see its invoices."
+        },
+        {
+          "type": "screenshot",
+          "title": "Part paid",
+          "image": {
+            "src": "/assets/tutorials/invoicing/part-paid.webp",
+            "alt": "1 Part paid, 2 Mark as paid, 3 Cancel payment"
+          },
+          "body": "**1** Some of the money has arrived. The rest stays in Outstanding.\n\nCheck whether the payer has queried a line before you follow it up."
+        },
+        {
+          "type": "screenshot",
+          "title": "Mark as paid by hand",
+          "image": {
+            "src": "/assets/tutorials/invoicing/mark-paid.webp",
+            "alt": "Mark as paid asks for a reason"
+          },
+          "body": "**Mark as paid** is for the rare case where Xero will not show the payment. It needs a reason.\n\n**Cancel payment** undoes it. A new payment in Xero takes over from both."
+        },
+        {
+          "type": "warning",
+          "title": "Marking it here does not tell Xero",
+          "body": "**Mark as paid** changes the portal only. Xero will still show the invoice as unpaid. Record the payment in Xero whenever you can."
+        },
+        {
+          "type": "page",
+          "title": "Following up an overdue invoice",
+          "body": "• Press **Update payments from Xero** first, in case it has been paid.\n• Open the invoice and check the address it was sent to.\n• If the address was wrong, use **Email again**.\n• If it was right, contact the payer and quote the invoice number."
+        },
+        {
+          "type": "quiz",
+          "title": "Scenario: it looks overdue",
+          "quiz": {
+            "question": "A plan manager says they paid yesterday, but the portal shows Overdue. What do you do first?",
+            "options": [
+              "Mark it as paid",
+              "Check the payment in Xero, then press Update payments from Xero",
+              "Send it again"
+            ],
+            "correctIndex": 1,
+            "explain": "The portal follows Xero. Once the payment is recorded there, updating will show it."
+          }
+        },
+        {
+          "type": "complete",
+          "title": "Summary: payments",
+          "body": "Record payments in Xero, update the portal from Xero, and check both before you follow up."
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "source": "Hands-on review of the portal’s invoicing, 31 December 2026",
+    "topic": "Invoicing",
+    "generatedAt": "2026-12-31T01:59:35.013Z",
+    "template": "walkthrough",
+    "features": [
+      "spotlights",
+      "scenarios",
+      "walkthroughs",
+      "quiz",
+      "task"
+    ],
+    "reuseTours": [],
+    "openQuestions": [
+      "The cancellation induction describes a no-show as chargeable, but marking “Did not attend” bills nothing. Should it?",
+      "A charged cancellation keeps its travel line even when travel had not started. Is that still what the directors want?",
+      "Is the suggested weekly order the one Opal wants staff to follow, and on which day?",
+      "Who follows up overdue invoices, and how long after the due date?",
+      "Who may approve voiding an invoice that has been sent?"
+    ]
+  }
+}
