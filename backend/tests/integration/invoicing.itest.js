@@ -1272,6 +1272,93 @@ describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', (
   });
 });
 
+describe('Resync to calendar (31 Dec 2026)', () => {
+  async function setup() {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    const pr = await practitioner(org.id, 'Pat', 'Base, Perth WA 6000', [day(0)]);
+    await profile(agent, 'r', planManaged('Rae', 1));
+    const ev = await event(pr, { clientId: 'r', clientName: 'Rae', date: day(0), location: 'R home, Perth WA 6000' });
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    return { app, org, agent, ev, inv, url: `/api/invoicing/invoices/${inv.id}` };
+  }
+  const active = d => d.lines.filter(l => l.line_status === 'ACTIVE');
+
+  test('edited, removed and added lines are all replaced by the calendar as it is now, and later changes are followed again', async () => {
+    const { agent, ev, inv, url } = await setup();
+    let d = await detail(agent, inv.id);
+    const orig = active(d).map(l => [l.component, l.quantity, l.amount, l.item_code, l.description]).sort();
+    expect(d.invoice.hand_changes).toEqual({ edited: 0, removed: 0, added: 0 });
+    expect((await agent.post(url + '/resync')).body.code).toBe('NOTHING_TO_RESYNC');
+
+    const s = byComp(d.lines, 'SESSION')[0];
+    const t = byComp(d.lines, 'TRAVEL_LABOUR')[0];
+    await agent.patch(url).send({ notes: 'Keep me' });
+    await agent.patch(`${url}/lines/${s.id}`).send({ description: 'My own words' });
+    await agent.patch(`${url}/lines/${s.id}`).send({ quantity: '3', unitPrice: '10', reason: 'By mistake' });
+    await agent.post(`${url}/lines/${t.id}/remove`).send({ reason: 'By mistake' });
+    await agent.post(`${url}/lines`).send({ description: 'Extra', quantity: 1, unitPrice: '50', reason: 'By mistake' });
+    await run(agent, day(0), day(0));      // a run alone keeps them
+    d = await detail(agent, inv.id);
+    expect(d.invoice.hand_changes).toEqual({ edited: 1, removed: 1, added: 1 });
+    expect(byComp(d.lines, 'SESSION')[0].amount).toBe('30.00');
+
+    const r = await agent.post(url + '/resync');
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ repriced: true, replaced: { edited: 1, removed: 1, added: 1 } });
+    d = await detail(agent, inv.id);
+    expect(active(d).map(l => [l.component, l.quantity, l.amount, l.item_code, l.description]).sort()).toEqual(orig);
+    expect(d.invoice).toMatchObject({ total: inv.total, is_stale: false, notes: 'Keep me', hand_changes: { edited: 0, removed: 0, added: 0 } });
+    // Undo no longer offers the line changes that were thrown away; the note is still its own step.
+    expect(d.undo.label).toBe('Undo the invoice detail edit');
+
+    await db.pool.query(`UPDATE events SET end_time = start_time + interval '90 minutes' WHERE id = $1`, [ev]);
+    await run(agent, day(0), day(0));
+    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0].quantity).toBe('1.5000');
+  });
+
+  test('a session changed since the edit comes back at its new length and day', async () => {
+    const { agent, ev, inv, url } = await setup();
+    const s = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    await agent.patch(`${url}/lines/${s.id}`).send({ quantity: '3', reason: 'By mistake' });
+    await db.pool.query(`UPDATE events SET start_time = start_time + interval '1 day', end_time = end_time + interval '1 day 30 minutes' WHERE id = $1`, [ev]);
+    expect((await agent.post(url + '/resync')).body.repriced).toBe(true);
+    const l = byComp((await detail(agent, inv.id)).lines, 'SESSION').filter(x => x.line_status === 'ACTIVE');
+    expect(l).toHaveLength(1);
+    expect(l[0]).toMatchObject({ quantity: '1.5000', service_date: day(1), is_overridden: false });
+  });
+
+  test('if the calendar cannot be read, nothing typed stays and the draft cannot be finalised until it is updated', async () => {
+    const { agent, inv, url } = await setup();
+    const s = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    await agent.patch(`${url}/lines/${s.id}`).send({ unitPrice: '1', reason: 'By mistake' });
+    const Gen = require('../../billing/invoice-generation');
+    const spy = jest.spyOn(Gen, 'runInvoicing').mockRejectedValueOnce(new Error('down'));
+    const r = await agent.post(url + '/resync');
+    spy.mockRestore();
+    expect(r.body.repriced).toBe(false);
+    const d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'SESSION')[0].amount).toBe(s.amount);
+    expect(d.invoice.is_stale).toBe(true);
+    expect((await agent.post(url + '/finalise')).status).toBe(409);
+  });
+
+  test('refused on a finalised invoice, for another organisation, and for a therapist', async () => {
+    const { app, org, agent, inv, url } = await setup();
+    const s = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    await agent.patch(`${url}/lines/${s.id}`).send({ quantity: '2', reason: 'On purpose' });
+    const other = await login(app, 'owner', (await seedOrganisation()).id);
+    expect((await other.agent.post(url + '/resync')).status).toBe(404);
+    const th = await login(app, 'therapist', org.id);
+    expect((await th.agent.post(url + '/resync')).status).toBe(403);
+    expect((await agent.post(url + '/finalise')).status).toBe(200);
+    expect((await agent.post(url + '/resync')).body.code).toBe('INVOICE_LOCKED');
+    expect(byComp((await detail(agent, inv.id)).lines, 'SESSION')[0].quantity).toBe('2.0000');
+  });
+});
+
 describe('charges an owner approves (31 Dec 2026)', () => {
   const HOME = 'Base, Perth WA 6000';
   async function setup({ role = 'therapist' } = {}) {
@@ -1342,6 +1429,22 @@ describe('charges an owner approves (31 Dec 2026)', () => {
     const { rows: [row] } = await db.pool.query(`SELECT * FROM invoices WHERE id = $1`, [inv.id]);
     await expect(require('../../billing/invoice-lifecycle').assertNotHeld(db.pool, row)).rejects.toMatchObject({ code: 'NEEDS_ATTENTION' });   // what the Xero copy asks
     expect(org.id).toBeTruthy();
+  });
+
+  test('Resync to calendar does not bring back travel an owner took off a charged cancellation', async () => {
+    const { agent, ev } = await setup();
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    await cancelCharged(ev);
+    await run(agent, day(0), day(0));
+    const [it] = await openItems(agent);
+    expect((await fix(agent, it, 'DO_NOT_CHARGE')).status).toBe(200);
+    const s = byComp((await detail(agent, inv.id)).lines, 'SESSION')[0];
+    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${s.id}`).send({ quantity: '3', reason: 'By mistake' });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/resync`)).body.replaced).toEqual({ edited: 1, removed: 0, added: 0 });
+    const d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'TRAVEL_LABOUR').filter(l => l.line_status === 'ACTIVE')).toHaveLength(0);
+    expect(byComp(d.lines, 'SESSION')[0].quantity).toBe('1.0000');
   });
 
   test("an owner's own no-show is flagged but not held", async () => {

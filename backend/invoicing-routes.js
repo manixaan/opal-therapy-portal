@@ -537,6 +537,11 @@ router.post('/api/invoicing/invoices/:id/undo', uuidParam('id'), safe(async (req
   res.json(await Life.undoLastEdit({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id }));
 }));
 
+// Throw away the manual line changes on one draft and follow the calendar again (owner, 31 Dec 2026).
+router.post('/api/invoicing/invoices/:id/resync', uuidParam('id'), safe(async (req, res) => {
+  res.json(await Life.resyncToCalendar({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id }));
+}));
+
 router.post('/api/invoicing/invoices/:id/lines', uuidParam('id'), safe(async (req, res) => {
   res.status(201).json(await Life.addManualLine({ pool, orgId: orgId(req), userId: req.user.id, invoiceId: req.params.id, input: req.body || {} }));
 }));

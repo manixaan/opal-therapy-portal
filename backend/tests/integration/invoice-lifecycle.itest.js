@@ -215,9 +215,9 @@ describe('guards', () => {
   });
 });
 
-describe('finalise ↔ revert, email with view link, exactly once', () => {
-  test('revert returns to draft before sending; refused after; email carries link + PDF; view link serves PDF', async () => {
-    const { app, agent, inv, eventId } = await oneDraft();
+describe('finalise ↔ revert, email with its PDF, exactly once', () => {
+  test('revert returns to draft before sending; refused after; email carries the PDF and no link; an older link still serves the PDF', async () => {
+    const { app, org, agent, inv, eventId } = await oneDraft();
     expect(await iconStatus(agent, eventId)).toEqual({ eventId, status: 'draft', invoiceNumber: inv.invoice_number });
 
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
@@ -231,19 +231,30 @@ describe('finalise ↔ revert, email with view link, exactly once', () => {
 
     const draft = (await agent.get(`/api/invoicing/invoices/${inv.id}/email-draft`)).body;
     expect(draft.body).toMatch(/^Hi Alpha PM,/);
-    expect(draft.body).toContain('{link}');
+    expect(draft.body).toMatch(/attached as a PDF/);
     expect(draft.sms).toEqual({ enabled: false, available: false });
 
-    const r = await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({ to: 'pm@pm.test', subject: 'Your invoice', body: draft.body });
+    const r = await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({ to: 'pm@pm.test', subject: 'Your invoice', body: draft.body + '\n\nView your invoice online at {link}' });   // as an old open page would send
     expect(r.body).toMatchObject({ sent: true, to: 'pm@pm.test' });
     expect(MAIL.sent).toHaveLength(1);
     const m = MAIL.sent[0];
     expect(m.subject).toBe('Your invoice');
     expect(m.attachments[0].contentType).toBe('application/pdf');
-    const link = /\/invoice\/view\/([A-Za-z0-9_-]+)/.exec(m.text);
-    expect(link).toBeTruthy();
-    expect(m.text).not.toContain('{link}');
+    // The PDF only: no web link, and never the portal's address (owner, 31 Dec 2026).
+    const base = require('../../email').getBaseUrl();
+    for (const part of [m.text, m.html]) {
+      expect(part).not.toMatch(/invoice\/view|\{link\}|online|azurewebsites/); expect(part).not.toContain(base);
+      expect(part).toMatch(/attached as a PDF/);
+      expect(part.match(/Opal Team/g)).toHaveLength(1);
+      expect(part.match(/regards/gi)).toHaveLength(1);
+    }
+    // The logo is inside the message, after the PDF.
+    expect(m.attachments).toHaveLength(2);
+    expect(m.html).toContain(`cid:${m.attachments[1].cid}`);
 
+    // Links in emails sent before that keep working.
+    const old = await Delivery.createViewLink(db.pool, { orgId: org.id, userId: null, invoiceId: inv.id });
+    const link = [null, old.token];
     const view = await request(app).get(`/invoice/view/${link[1]}`);
     expect(view.status).toBe(200);
     expect(view.headers['content-type']).toMatch(/pdf/);
@@ -255,8 +266,8 @@ describe('finalise ↔ revert, email with view link, exactly once', () => {
     expect((await agent.get('/api/invoicing/bulk-send/candidates')).body.invoices).toHaveLength(0);
     expect((await iconStatus(agent, eventId)).status).toBe('sent');
     expect((await audits(inv.id)).map(a => a.action)).toEqual(expect.arrayContaining(['invoice.finalised', 'invoice.reverted_to_draft', 'invoice.sent']));
-    // Revert after emailing (9 Dec 2026) is covered in full below ('revert after email, then email again').
-    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body).toEqual({ status: 'DRAFT', wasSent: true });
+    // Once emailed it is never reverted (31 Dec 2026), covered in full below.
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('EMAILED');
   });
 });
 
@@ -323,10 +334,10 @@ describe('manual payment overrides', () => {
       const { agent, inv } = await oneDraft();
       expect((await agent.post('/api/invoicing/invoices/send-batch').send({ ids: [inv.id] })).body.sent).toBe(1);
       await agent.post('/api/invoicing/xero/sync-payments');
-      // In Xero: Xero never reuses a voided number, so a sent invoice there is not reverted — and says why (9 Dec 2026).
+      // Emailed (and in Xero): not reverted, and it says why (31 Dec 2026).
       const rx = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({});
-      expect([rx.status, rx.body.code]).toEqual([409, 'IN_XERO']);
-      expect(rx.body.error).toMatch(/Xero never reuses a voided invoice's number/);
+      expect([rx.status, rx.body.code]).toEqual([409, 'EMAILED']);
+      expect(rx.body.error).toMatch(/Void it, then press Restore/);
       expect((await agent.post(`/api/invoicing/invoices/${inv.id}/mark-paid`).send({ reason: 'paid by cheque' })).body).toMatchObject({ status: 'PAID', override: true });
       await agent.post('/api/invoicing/xero/sync-payments');                 // Xero still says 0 → override stands
       expect((await detail(agent, inv.id)).invoice).toMatchObject({ status: 'PAID', payment_override: 'PAID' });
@@ -447,37 +458,48 @@ describe('bulk Finalise / Delete / Void on the invoice list', () => {
   });
 });
 
-describe('revert after email, then email again (9 Dec 2026)', () => {
-  test('a mistyped address: revert the emailed invoice, finalise, email the right address — same number, old link dead', async () => {
-    const { app, agent, inv } = await oneDraft({ email: 'alpah@pm.test' });
-    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
-    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).body).toMatchObject({ sent: true, to: 'alpah@pm.test' });
-    const oldLink = /\/invoice\/view\/([A-Za-z0-9_-]+)/.exec(MAIL.sent[0].text)[1];
+describe('once emailed, Void is the only way back to a draft (owner, 31 Dec 2026)', () => {
+  test('Revert is refused; void and restore gives a draft with a new number that can be corrected and sent; the old link is dead', async () => {
+    const { app, org, agent, inv } = await oneDraft();
+    const url = `/api/invoicing/invoices/${inv.id}`;
+    expect((await agent.post(`${url}/finalise`)).status).toBe(200);
+    expect((await agent.post(`${url}/email`).send({})).body.sent).toBe(true);
+    const oldLink = (await Delivery.createViewLink(db.pool, { orgId: org.id, userId: null, invoiceId: inv.id })).token;   // from an email sent before 31 Dec 2026
+
+    const rv = await agent.post(`${url}/revert`).send({ reason: 'Change it' });
+    expect([rv.status, rv.body.code]).toEqual([409, 'EMAILED']);
+    expect(rv.body.error).toMatch(/use Email again/); expect(rv.body.error).toMatch(/Void it, then press Restore/);
+    expect((await detail(agent, inv.id)).invoice).toMatchObject({ status: 'SENT', sent_status: 'SENT', invoice_number: inv.invoice_number });
     expect((await request(app).get(`/invoice/view/${oldLink}`)).status).toBe(200);
 
-    const rv = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({ reason: 'Wrong email address' });
-    expect(rv.status).toBe(200);
-    expect(rv.body).toEqual({ status: 'DRAFT', wasSent: true });
-    const d1 = (await detail(agent, inv.id)).invoice;
-    expect(d1).toMatchObject({ status: 'DRAFT', sent_status: 'NOT_SENT', sent_to: null, sent_via: null, invoice_number: inv.invoice_number });
-    expect((await request(app).get(`/invoice/view/${oldLink}`)).status).toBe(404);   // the mistyped message's link stops working
-    expect((await agent.delete(`/api/invoicing/invoices/${inv.id}`)).body.code).toBe('ALREADY_SENT');   // its number went out: never deleted
+    expect((await agent.post(`${url}/void`).send({ reason: 'Wrong length' })).status).toBe(200);
+    const rs = await agent.post(`${url}/restore`).send({});
+    expect(rs.body.status).toBe('DRAFT');
+    expect(rs.body.invoiceNumber).not.toBe(inv.invoice_number);
+    expect((await request(app).get(`/invoice/view/${oldLink}`)).status).toBe(404);
+    expect((await agent.delete(url)).body.code).toBe('ALREADY_SENT');   // work that went out is never deleted
     const { rows: [audit] } = await db.pool.query(
-      `SELECT reason, before_state, after_state FROM billing_audit_events WHERE invoice_id = $1 AND action = 'invoice.reverted_to_draft'`, [inv.id]);
-    expect(audit.reason).toBe('Wrong email address');
-    expect(audit.before_state).toMatchObject({ status: 'SENT', sentStatus: 'SENT', sentTo: 'alpah@pm.test', sentVia: 'email' });
-    expect(audit.after_state).toMatchObject({ status: 'DRAFT', wasSent: true });
+      `SELECT before_state, after_state FROM billing_audit_events WHERE invoice_id = $1 AND action = 'invoice.restored'`, [inv.id]);
+    expect([audit.before_state.invoiceNumber, audit.after_state.invoiceNumber]).toEqual([inv.invoice_number, rs.body.invoiceNumber]);
 
-    // Fix the address on the draft, finalise, send — an ordinary send, no "resend" needed.
-    expect((await agent.patch(`/api/invoicing/invoices/${inv.id}`).send({ payerEmail: 'alpha@pm.test', reason: 'Fix mistyped address' })).status).toBe(200);
-    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
-    const again = await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({});
-    expect(again.body).toMatchObject({ sent: true, to: 'alpha@pm.test' });
-    expect(MAIL.sent.map(m => m.to)).toEqual(['alpah@pm.test', 'alpha@pm.test']);
-    const d2 = (await detail(agent, inv.id)).invoice;
-    expect(d2).toMatchObject({ status: 'SENT', sent_status: 'SENT', sent_to: 'alpha@pm.test', sent_via: 'email', invoice_number: inv.invoice_number });
-    const newLink = /\/invoice\/view\/([A-Za-z0-9_-]+)/.exec(MAIL.sent[1].text)[1];
-    expect((await request(app).get(`/invoice/view/${newLink}`)).status).toBe(200);
+    // The new number has never gone out, so before it is emailed it can still be reverted.
+    expect((await agent.patch(url).send({ payerEmail: 'new@pm.test', reason: 'Correct it' })).status).toBe(200);
+    expect((await agent.post(`${url}/finalise`)).status).toBe(200);
+    expect((await agent.post(`${url}/revert`).send({})).body.status).toBe('DRAFT');
+    expect((await agent.post(`${url}/finalise`)).status).toBe(200);
+    expect((await agent.post(`${url}/email`).send({})).body).toMatchObject({ sent: true, to: 'new@pm.test' });
+    expect((await agent.post(`${url}/revert`).send({})).body.code).toBe('EMAILED');
+    expect((await detail(agent, inv.id)).invoice.invoice_number).toBe(rs.body.invoiceNumber);
+  });
+
+  test('an email that failed is not an email sent: it can still be reverted, and keeps its number', async () => {
+    const { agent, inv } = await oneDraft();
+    await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`);
+    MAIL.fail = true;
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).status).toBeGreaterThanOrEqual(400);
+    MAIL.fail = false;
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.status).toBe('DRAFT');
+    expect((await detail(agent, inv.id)).invoice.invoice_number).toBe(inv.invoice_number);
   });
 
   test('refused, with the reason, when paid, when an earlier send did not finish, or when void', async () => {
@@ -489,7 +511,7 @@ describe('revert after email, then email again (9 Dec 2026)', () => {
     await db.pool.query(`UPDATE invoices SET sent_status = 'SENDING', email_attempted_at = NOW() WHERE id = $1`, [inv.id]);
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({})).body.code).toBe('SEND_IN_PROGRESS');
     await db.pool.query(`UPDATE invoices SET sent_status = 'NOT_SENT', email_attempted_at = NULL WHERE id = $1`, [inv.id]);
-    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({})).body.sent).toBe(true);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/mark-sent`).send({ sentTo: 'pm@test' })).status).toBe(200);
     // Paid (by hand here; from Xero the same): refused, saying why.
     expect((await agent.post(`/api/invoicing/invoices/${inv.id}/mark-paid`).send({ reason: 'paid by cheque' })).status).toBe(200);
     const paid = await agent.post(`/api/invoicing/invoices/${inv.id}/revert`).send({});

@@ -837,7 +837,7 @@
   async function openBulkSend() {
     var r = await get('/bulk-send/candidates');
     var rows = r.invoices || [];
-    var body = rows.length ? '<p>Finalised invoices not sent yet. Each ticked one is emailed once, with its PDF and view link, to:</p>' +
+    var body = rows.length ? '<p>Finalised invoices not sent yet. Each ticked one is emailed once, with its PDF attached, to:</p>' +
       '<div class="inv-table-wrap" style="max-height:320px"><table class="inv-table"><thead><tr><th></th><th>Invoice #</th><th>Client</th><th>To</th><th class="num">Amount</th></tr></thead><tbody>' +
       rows.map(function (i) {
         var held = i.held === true;   // the server skips it too (audit E102)
@@ -1421,6 +1421,13 @@
     return '<div class="inv-tb"><ol>' + steps.join('') + '</ol>' + extra + '</div>';
   }
 
+  /* "2 lines edited, 1 line removed": the manual changes Resync to calendar replaces, or ''. */
+  function handChangesText(h) {
+    if (!h) return '';
+    return [['edited', h.edited], ['removed', h.removed], ['added', h.added]].filter(function (x) { return x[1] > 0; })
+      .map(function (x) { return x[1] + (x[1] === 1 ? ' line ' : ' lines ') + x[0]; }).join(', ');
+  }
+
   var renderSeq = 0;
   async function renderInvoiceDetail(el, id, opts) {
     var tok = ++renderSeq;   // a newer render (or an action's refresh) supersedes this one
@@ -1497,6 +1504,8 @@
 
     var banners = '';
     if (inv.is_stale) banners += '<div class="inv-warn">⚠ ' + esc(inv.stale_reason || 'A source calendar event changed.') + ' <button class="btn btn-xs" data-inv="refresh-draft" data-id="' + esc(inv.id) + '">Update from calendar</button> (runs in the background)</div>';
+    var hand = editable ? handChangesText(inv.hand_changes) : '';
+    if (hand) banners += '<div class="inv-note">Changed by hand: ' + esc(hand) + '. These do not follow the calendar. <button class="btn btn-xs" data-inv="resync" data-id="' + esc(inv.id) + '" data-what="' + esc(hand) + '">Resync to calendar</button></div>';
     if (editing) banners += '<div class="inv-note inv-edit-hint">Editing: click any text on the invoice and type. Changes save when you click away. <b>✕</b> removes a line; <b>+ Add line</b> adds one.</div>';
     if (inv.source_changed_after_finalise) banners += '<div class="inv-error">A source calendar event changed after this invoice went out. It has not been altered. To correct it, <strong>Void</strong> it, then press Restore in Voided (or run Complete invoicing) to put its work back on a draft to correct and send; or dismiss the attention item if no correction is needed.</div>';
     if (inv.status === 'VOID') banners += '<div class="inv-note">Voided ' + dt(inv.voided_at) + (inv.voided_by_name ? ' by ' + esc(inv.voided_by_name) : '') + ': ' + esc(inv.void_reason || '') + (inv.reissued_as_id ? ' · Reissued as <button class="inv-link" data-inv="open" data-id="' + esc(inv.reissued_as_id) + '">' + esc(inv.reissued_as_number) + '</button>' : '') + '</div>';
@@ -1577,6 +1586,9 @@
       return inv.invoice_number + ' has been paid' + (inv.status === 'PART_PAID' ? ' in part' : '') + ', so it cannot go back to a draft. Reverse the payment first (in Xero, or Cancel payment), or correct it with Void.';
     }
     if (inv.sent_status === 'SENDING' || inv.sms_status === 'SENDING') return 'This invoice is being sent, or an earlier send did not finish (it may have been emailed). Revert it once that is settled — check with the payer, then use Email invoice to resend it, or Void it.';
+    if (Number(inv.email_send_count) > 0 || (inv.sent_status === 'SENT' && /^email/.test(inv.sent_via || ''))) {
+      return inv.invoice_number + ' has been emailed, so it cannot go back to a draft. If only the address was wrong, use Email again. To change the invoice, Void it, then press Restore in Voided: its work comes back as a draft with a new number.';
+    }
     if (inXero) return inv.invoice_number + ' is (or may already be) in Xero. Xero never reuses a voided invoice\'s number, so a reverted copy could not go back to Xero under ' + inv.invoice_number + ' — it cannot be reverted. To send it to a corrected address, use Email again. To change the invoice, Void it (Xero\'s copy is voided too), then press Restore in Voided (or run Complete invoicing) to put its work back on a draft with a new number.';
     return '';
   }
@@ -3125,7 +3137,7 @@
 
   // Actions that change the open invoice: live updates hold off until they finish.
   var CHANGES_INVOICE = ['finalise', 'revert', 'void', 'restore', 'reissue', 'email-go', 'email', 'sms-go', 'mark-paid', 'cancel-payment',
-    'mark-sent', 'undo', 'xero-push', 'save-payment', 'delete-draft', 'refresh-draft', 'remove-line', 'restore-line'];
+    'mark-sent', 'undo', 'resync', 'xero-push', 'save-payment', 'delete-draft', 'refresh-draft', 'remove-line', 'restore-line'];
   async function act(btn) {
     var a = btn.dataset.inv, id = btn.dataset.id;
     var busy = CHANGES_INVOICE.indexOf(a) >= 0 && state.invoiceId ? state.invoiceId : null;
@@ -3190,6 +3202,19 @@
           } catch (e2) { btn.disabled = false; saveState(e2.message, true); }
           break;
         }
+        case 'resync': {
+          if (!(await confirmIt('Resync this invoice to the calendar? Your manual changes (' + btn.dataset.what + ') will be replaced with what the calendar says now. This cannot be undone. Who it is addressed to and its notes stay as they are.'))) return;
+          var resyncLabel = btn.textContent;
+          btn.disabled = true; btn.textContent = 'Resyncing…';
+          clearTimeout(refreshTimer);
+          var rs;
+          try { rs = await post('/invoices/' + id + '/resync', {}); }
+          catch (rs1) { btn.disabled = false; btn.textContent = resyncLabel; throw rs1; }
+          state.editMode = false;
+          if (rs.repriced) toast('Resynced to the calendar', 'The total is now $' + money(rs.total));
+          else toast('Not finished', 'Your changes were removed, but the calendar could not be read. Press Update from calendar.', 'warn');
+          refreshDetail(); refreshAttention(); break;
+        }
         case 'toggle-edit':
           state.editMode = !state.editMode; state.editId = id;
           if (!state.editMode) { clearTimeout(refreshTimer); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
@@ -3244,7 +3269,7 @@
           state.invoiceId = null; loadOverview(); go('invoices'); break;
         }
         case 'restore': {
-          if (!(await confirmIt('Restore this invoice? It comes back as a draft to check and finalise again.'))) return;
+          if (!(await confirmIt('Restore this invoice? It comes back as a draft to check and finalise again. If it was emailed or copied to Xero, it gets a new number.'))) return;
           var rs = await post('/invoices/' + id + '/restore', {});
           toast('Invoice restored', rs.invoiceNumber + ' is a draft again');
           invalidateDetail(id); loadOverview(); go('invoices'); openInvoice(id, { fresh: true }); break;
@@ -3322,7 +3347,7 @@
           var ri = state.detail && state.detail.invoice && state.detail.invoice.id === id ? state.detail.invoice : null;
           var rSent = !!ri && (ri.sent_status === 'SENT' || ri.sms_status === 'SENT' || ri.status === 'SENT');
           var rMsg = rSent
-            ? 'Revert ' + ri.invoice_number + ' to a draft? It has already been sent' + (ri.sent_to ? ' to ' + ri.sent_to : '') + ' — the view link in that message stops working. Correct it, finalise it and send it again: it keeps the number ' + ri.invoice_number + '.'
+            ? 'Revert ' + ri.invoice_number + ' to a draft? It has already been sent' + (ri.sent_to ? ' to ' + ri.sent_to : '') + '. Correct it, finalise it and send it again: it keeps the number ' + ri.invoice_number + '.'
             : 'Revert this invoice to a draft so it can be edited? It has not been sent; finalise it again when ready.';
           if (!(await confirmIt(rMsg))) return;
           await post('/invoices/' + id + '/revert', {});
@@ -3333,11 +3358,11 @@
           var again = btn.getAttribute('data-resend') === '1';
           var di = again && state.detail && state.detail.invoice && state.detail.invoice.id === id ? state.detail.invoice : null;
           var prior = di ? 'It was sent ' + (di.sent_via === 'sms' ? 'by SMS' : di.sent_via === 'manual' ? '(marked sent)' : 'by email') + (di.sent_to ? ' to <b>' + esc(di.sent_to) + '</b>' : '') + (di.sent_at ? ' on ' + dt(di.sent_at) : '') + '. ' : '';
-          modal(again ? 'Email again' : 'Email invoice', (again ? '<div class="inv-warn">' + prior + 'The same invoice — same number, amounts and PDF — is emailed again to the address below, with a new view link. Nothing on the invoice or in Xero changes. To change the invoice itself, use Revert (or Void when it is in Xero).</div>' : '') +
+          modal(again ? 'Email again' : 'Email invoice', (again ? '<div class="inv-warn">' + prior + 'The same invoice — same number, amounts and PDF — is emailed again to the address below. Nothing on the invoice or in Xero changes. To change the invoice itself, Void it and send its replacement.</div>' : '') +
             '<form class="inv-form" id="inv-mail-form"><label class="wide">To<input name="to" type="email" value="' + esc(ed.to) + '"></label>' +
             '<label class="wide">Subject<input name="subject" value="' + esc(ed.subject) + '"></label>' +
             '<label class="wide">Message<textarea name="body" rows="12">' + esc(ed.body) + '</textarea></label></form>' +
-            '<div class="inv-note">' + esc(ed.linkPlaceholder) + ' becomes the invoice\'s view link. The PDF is attached.' + (again ? '' : ' It is sent once.') + '</div><div id="inv-mail-msg"></div>',
+            '<div class="inv-note">' + 'The invoice is attached as a PDF, and the Opal Team signature is added at the end.' + (again ? '' : ' It is sent once.') + '</div><div id="inv-mail-msg"></div>',
             '<button class="btn" data-inv="close-modal">Cancel</button><button class="btn primary" data-inv="email-go" data-id="' + esc(id) + '"' + (again ? ' data-resend="1"' : '') + '>' + (again ? 'Send again' : 'Send email') + '</button>', { wide: true });
           if (again) { var toIn = document.querySelector('#inv-mail-form input[name="to"]'); if (toIn) { toIn.focus(); toIn.select(); } }
           break;

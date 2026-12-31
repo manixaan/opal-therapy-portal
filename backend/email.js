@@ -702,6 +702,8 @@ async function sendTemplated({ to, subject, html, text, attachments, fromName, r
           .slice(0, 200),
         content: a.content,
         contentType: String(a.contentType || 'application/octet-stream').slice(0, 100),
+        // An image shown inside the message (a signature logo), not a file to open.
+        ...(a.cid ? { cid: String(a.cid).replace(/[^\w.@-]/g, '').slice(0, 100), contentDisposition: 'inline' } : {}),
       };
     });
   }

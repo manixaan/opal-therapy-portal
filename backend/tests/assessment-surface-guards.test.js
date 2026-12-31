@@ -835,7 +835,7 @@ describe('changed assets are cache-busted', () => {
       // 91 (js): merge of bulk actions/fast Finalise (90) with split-screen travel → Open invoice (9 Dec 2026).
       // 95 (js): Bulk send's Send ticked has its own action name (31 Dec 2026).
       // 96 (js): the list's last column shows errors only (31 Dec 2026).
-      ['invoicing.js', 98], ['invoicing.css', 40], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      ['invoicing.js', 99], ['invoicing.css', 40], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

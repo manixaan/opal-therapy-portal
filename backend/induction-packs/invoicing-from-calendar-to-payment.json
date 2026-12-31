@@ -78,7 +78,7 @@
           {
             "type": "task",
             "title": "Practical task: a supervised first send",
-            "body": "Practice owners only. Do this with someone who has sent invoices before. The invoice is real, so choose one that is ready to go to its payer today.\n\n- Finalise the invoice.\n- Email it to your own address.\n- Check the message, the PDF and the view link.\n- Find the invoice in Xero by its number.\n- Press Email again and send it to the payer.\n- Check that the Errors column says No errors.",
+            "body": "Practice owners only. Do this with someone who has sent invoices before. The invoice is real, so choose one that is ready to go to its payer today.\n\n- Finalise the invoice.\n- Email it to your own address.\n- Check the message and the PDF.\n- Find the invoice in Xero by its number.\n- Press Email again and send it to the payer.\n- Check that the Errors column says No errors.",
             "minutes": 15,
             "required": false
           }
@@ -118,7 +118,7 @@
           {
             "type": "content",
             "title": "Reference: which action to use",
-            "body": "- Wrong email address: Email again. Same number and dates.\n- Wrong invoice, not in Xero: Revert, edit, finalise, send. Same number.\n- Wrong invoice, in Xero: Void, tell the payer, Restore, correct, finalise, send. New number and dates.\n- New date needed: the same as a wrong invoice in Xero.\n- Draft not needed: Delete, if it has never been sent.\n- Paid invoice is wrong: refund or reverse the payment before voiding.\n- Session cancelled without charge: nothing is billed.\n- Session cancelled with charge: a _CA line. Any travel on the draft waits for an owner to approve it or take it off.\n- Did not attend: the session and travel are billed. Another practitioner’s no-show waits for an owner; an owner’s own is only flagged.\n- Waiting for an owner: the invoice cannot be finalised, sent or copied to Xero.",
+            "body": "- Wrong email address: Email again. Same number and dates.\n- Wrong invoice, not emailed and not in Xero: Revert, edit, finalise, send. Same number.\n- Wrong invoice, already emailed or in Xero: Void, tell the payer, Restore, correct, finalise, send. New number and dates.\n- New date needed: the same as a wrong invoice that has been emailed.\n- Draft not needed: Delete, if it has never been sent.\n- Paid invoice is wrong: refund or reverse the payment before voiding.\n- Session cancelled without charge: nothing is billed.\n- Session cancelled with charge: a _CA line. Any travel on the draft waits for an owner to approve it or take it off.\n- Did not attend: the session and travel are billed. Another practitioner’s no-show waits for an owner; an owner’s own is only flagged.\n- Waiting for an owner: the invoice cannot be finalised, sent or copied to Xero.",
             "minutes": 2,
             "required": true
           }
@@ -238,11 +238,11 @@
                   "correctIndex": 2
                 },
                 {
-                  "question": "Why is Revert refused on an invoice that is in Xero?",
+                  "question": "An emailed invoice has the wrong session length. What do you do?",
                   "options": [
-                    "Xero never reuses a number",
-                    "The invoice is too old",
-                    "Only a bookkeeper can press it"
+                    "Void it, Restore it, correct it and send the new number",
+                    "Revert it and edit it",
+                    "Use Email again"
                   ],
                   "correctIndex": 0
                 },
@@ -340,7 +340,7 @@
           "title": "The stages of an invoice",
           "image": {
             "src": "/assets/tutorials/invoicing/invoice-stages.svg",
-            "alt": "Draft, Finalised, Awaiting payment, Paid. Revert goes back to Draft before Xero has it. Void keeps a record, and Restore brings the work back as a draft."
+            "alt": "Draft, Finalised, Awaiting payment, Paid. Revert goes back to Draft before it is emailed. Void keeps a record, and Restore brings the work back as a draft."
           },
           "body": "• **Draft**: can be edited or deleted.\n• **Finalised**: checked and locked, but not sent.\n• **Awaiting payment**: sent to the payer.\n• **Part paid** and **Paid**: follow the payments in Xero.\n• **Overdue**: the due date has passed and money is still owing.\n• **Voided**: cancelled, and kept as a record."
         },
@@ -587,7 +587,7 @@
         {
           "type": "callout",
           "title": "Drafts keep themselves up to date",
-          "body": "When a session is moved, cancelled or changed, its draft follows within a few minutes. **Sync now** does it straight away.\n\nA line you edited by hand is the exception. It keeps your edit."
+          "body": "When a session is moved, cancelled or changed, its draft follows within a few minutes. **Sync now** does it straight away.\n\nA line you edited by hand is the exception. It keeps your edit. To go back to the calendar’s version, press **Resync to calendar** at the top of the draft."
         },
         {
           "type": "screenshot",
@@ -800,7 +800,7 @@
             "src": "/assets/tutorials/invoicing/edit-removed.webp",
             "alt": "A removed line is struck through with a Restore button"
           },
-          "body": "A removed line is crossed out and leaves the total. Press **1 Restore** to put it back.\n\n**Undo** reverses your last change."
+          "body": "A removed line is crossed out and leaves the total. Press **1 Restore** to put it back.\n\n**Undo** reverses your last change. **Resync to calendar** replaces every line you edited, removed or added with what the calendar says now. The payer and notes stay as they are. It cannot be undone."
         },
         {
           "type": "screenshot",
@@ -899,7 +899,7 @@
             "src": "/assets/tutorials/invoicing/email-invoice.webp",
             "alt": "Email invoice: 1 To, 2 the message, 3 Send email"
           },
-          "body": "• **1 To**: check the address every time.\n• **2** The message can be changed. Leave **{link}** in place: it becomes the link to view the invoice.\n• **3 Send email**. The PDF is attached for you."
+          "body": "• **1 To**: check the address every time.\n• **2** The message can be changed. The **Opal Team signature** is added at the end.\n• **3 Send email**. The PDF is attached for you."
         },
         {
           "type": "screenshot",
@@ -1179,9 +1179,9 @@
           "title": "Which button puts it right?",
           "image": {
             "src": "/assets/tutorials/invoicing/which-button.svg",
-            "alt": "Wrong address: Email again. Wrong invoice not in Xero: Revert. Wrong invoice already in Xero: Void, then Restore."
+            "alt": "Wrong address: Email again. Wrong invoice not emailed yet: Revert. Wrong invoice already emailed: Void, then Restore."
           },
-          "body": "Start with **what is wrong**, then check whether the invoice is **in Xero**."
+          "body": "Start with **what is wrong**, then check whether the invoice **has been emailed**."
         },
         {
           "type": "page",
@@ -1195,16 +1195,16 @@
             "src": "/assets/tutorials/invoicing/sent-actions.webp",
             "alt": "A sent invoice: 1 Revert is off, 2 Email again, 3 Mark as paid, 4 Void"
           },
-          "body": "• **1 Revert** is off once the invoice is in Xero\n• **2 Email again**\n• **3 Mark as paid**\n• **4 Void**"
+          "body": "• **1 Revert** is off once the invoice has been emailed\n• **2 Email again**\n• **3 Mark as paid**\n• **4 Void**"
         },
         {
           "type": "screenshot",
           "title": "Why Revert is refused",
           "image": {
             "src": "/assets/tutorials/invoicing/revert-refused.webp",
-            "alt": "Revert is not available because the invoice is in Xero"
+            "alt": "Revert is not available because the invoice has been emailed"
           },
-          "body": "Xero never lets a number be used twice. So an invoice that is in Xero cannot go back to a draft under the same number.\n\nThe message tells you what to do instead."
+          "body": "Once an invoice has been **emailed**, the payer has that number. It cannot go back to a draft. The only way to change it is to **void** it and send a new one.\n\nAn invoice that is in Xero cannot be reverted either."
         },
         {
           "type": "screenshot",
@@ -1213,7 +1213,7 @@
             "src": "/assets/tutorials/invoicing/void-and-resend.svg",
             "alt": "Void with a reason, tell the payer, Restore it as a draft, correct it, then finalise and send. It has a new number and date."
           },
-          "body": "Use this when the **amounts, sessions or dates** are wrong and the invoice is in Xero.\n\nThe replacement is dated the day **you send it**, and is due 7 days later."
+          "body": "Use this when the **amounts, sessions or dates** are wrong and the invoice has been emailed.\n\nThe replacement is dated the day **you send it**, and is due 7 days later."
         },
         {
           "type": "screenshot",
@@ -1222,7 +1222,7 @@
             "src": "/assets/tutorials/invoicing/void-reason.webp",
             "alt": "1 the reason for voiding, 2 OK"
           },
-          "body": "Press **Void** and give a clear reason, such as **1** “Wrong session length”. It is kept in the record.\n\nThe portal voids Xero’s copy too. The old view link stops working."
+          "body": "Press **Void** and give a clear reason, such as **1** “Wrong session length”. It is kept in the record.\n\nThe portal voids Xero’s copy too."
         },
         {
           "type": "warning",
@@ -1338,7 +1338,7 @@
         {
           "type": "complete",
           "title": "Summary: putting things right",
-          "body": "Wrong address: **Email again**.\nWrong and not in Xero: **Revert**.\nWrong and in Xero: **Void**, tell the payer, **Restore**, correct and send."
+          "body": "Wrong address: **Email again**.\nWrong and not emailed yet: **Revert**.\nWrong and already emailed: **Void**, tell the payer, **Restore**, correct and send."
         }
       ]
     },

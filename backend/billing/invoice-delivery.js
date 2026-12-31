@@ -3,8 +3,8 @@
 /**
  * Invoice delivery + payment overrides (migration 098).
  *
- *   revertToDraft    READY → DRAFT, only while nothing has left Opal
- *   view links       "View your invoice online": random token, SHA-256 stored, 90 days
+ *   revertToDraft    READY → DRAFT, never once it has been emailed or is in Xero
+ *   view links       in an SMS (and emails sent before 31 Dec 2026): random token, SHA-256 stored, 90 days
  *   email template   Splose-style wording; owner may edit to/subject/body
  *   sendSms          behind INVOICE_SMS_ENABLED (off) AND a configured provider (none yet)
  *   markPaid / cancelPayment  manual overrides, reason required, audited
@@ -47,11 +47,11 @@ async function isInXero(q, invoiceId) {
 // ── Revert ────────────────────────────────────────────────────────────────
 
 /**
- * Revert a finalised invoice to a draft — before it is sent, AND after it has
- * been emailed / texted / marked sent (owner, 9 Dec 2026: e.g. a mistyped email
- * address is fixed on the draft, then the invoice is finalised and sent again
- * under the same number). Refused — always with the reason — when reverting
- * would break the accounting:
+ * Revert a finalised invoice to a draft. Once it has been EMAILED the only way
+ * back is Void, then Restore under a new number (owner, 31 Dec 2026; replaces
+ * the 9 Dec 2026 rule). One only marked as sent can still be reverted. Refused —
+ * always with the reason — for:
+ *   • an invoice that has been emailed;
  *   • money against it (paid, part paid, a manual "paid", any recorded payment);
  *   • a send still in flight;
  *   • a copy in Xero (pushed, in flight, or a failed copy that may be there):
@@ -74,7 +74,13 @@ function revertRefusal(inv) {
   // An email whose outcome is unknown may have gone without being recorded: never turned back into a draft
   // (its number could then be deleted, audit A11). Resend it from Email invoice, or Void it.
   if (inv.sent_status === 'SENDING') return err(409, 'An earlier send of this invoice did not finish, so it may already have been emailed. Check with the payer, then use Email invoice to resend it, or Void it.', 'SEND_OUTCOME_UNKNOWN');
+  if (wasEmailed(inv)) return err(409, `${inv.invoice_number} has been emailed, so it cannot go back to a draft. If only the address was wrong, use Email again. To change the invoice, Void it, then press Restore in Voided: its work comes back as a draft with a new number.`, 'EMAILED');
   return null;
+}
+
+/** The payer has (or had) this number by email. */
+function wasEmailed(inv) {
+  return Number(inv.email_send_count) > 0 || (inv.sent_status === 'SENT' && /^email/.test(String(inv.sent_via || '')));
 }
 
 async function revertToDraft({ pool, orgId, userId, invoiceId, reason }) {
@@ -130,7 +136,8 @@ async function revokeViewLinks(q, invoiceId) {
 
 // ── Email template ────────────────────────────────────────────────────────
 
-const LINK_TOKEN = '{link}';
+const LINK_TOKEN = '{link}';   // the view link in an SMS
+
 /* A person is greeted by first name; a plan manager or other organisation by its whole name (never "Hi My,"). */
 function firstName(inv) {
   const payer = String(inv.payer_name || '').trim();
@@ -152,25 +159,31 @@ function defaultEmail(inv, business) {
     to: inv.payer_email || '',
     subject: `Invoice ${v.number} from ${v.business}`,
     body: `Hi ${v.first},\n\nHere is invoice ${v.number} for ${v.total}.\n\nThe amount outstanding of ${v.outstanding} is due on ${v.due}.\n\n` +
-      `View your invoice online at ${LINK_TOKEN}\n\nPlease reply to this email if you have any questions.\n\nRegards,\n${v.business}`,
+      `The invoice is attached as a PDF.\n\nPlease reply to this email if you have any questions.`,
   };
 }
 
-/** Owner-edited (or default) text → { subject, text, html } with the view link in place. */
-function renderEmail({ subject, body }, link, escapeHtml) {
+/**
+ * Owner-edited (or default) text → { subject, text, html }. No web link: the
+ * invoice is attached as a PDF (owner, 31 Dec 2026). A line still carrying the
+ * old {link} mark (a page opened before the change) is left out. The Opal Team
+ * signature closes every one, so a typed sign-off at the end is dropped.
+ */
+function renderEmail({ subject, body }, escapeHtml, business) {
+  const Sig = require('./invoice-email-signature');
   const esc = escapeHtml || (s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
-  let text = String(body || '').slice(0, 5000);
-  if (!text.includes(LINK_TOKEN)) text += `\n\nView your invoice online at ${LINK_TOKEN}`;
-  const parts = text.split(LINK_TOKEN);
-  const html = parts.map(p => esc(p).replace(/\r?\n/g, '<br>')).join(`<a href="${esc(link)}">${esc(link)}</a>`);
-  return { subject: String(subject || '').replace(/[\r\n]+/g, ' ').slice(0, 200), text: parts.join(link), html: `<div>${html}</div>` };
+  const kept = String(body || '').slice(0, 5000).split(/\r?\n/).filter(l => !l.includes('{link}')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const text = require('../onboarding-email-layout').stripTrailingSignOff(kept);
+  return { subject: String(subject || '').replace(/[\r\n]+/g, ' ').slice(0, 200),
+    text: `${text}\n\nKind regards,\n\n${Sig.signatureText(business)}\n`,
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:21px;color:#1F2624;">${esc(text).replace(/\n/g, '<br>')}<br><br>Kind regards,<br><br></div>${Sig.signatureHtml(business)}` };
 }
 
 async function emailDraft(q, orgId, invoiceId) {
   const { rows: [inv] } = await q.query(`SELECT * FROM invoices WHERE id = $1 AND organisation_id = $2`, [invoiceId, orgId]);
   if (!inv) throw err(404, 'Invoice not found');
   const business = await Settings.businessProfile(q, orgId);
-  return { ...defaultEmail(inv, business), linkPlaceholder: LINK_TOKEN };
+  return defaultEmail(inv, business);
 }
 
 // ── SMS ───────────────────────────────────────────────────────────────────
@@ -309,8 +322,9 @@ async function unsentFinal(q, orgId) {
 }
 
 module.exports = {
+  wasEmailed,
   revertRefusal,
-  revertToDraft, createViewLink, resolveViewLink, revokeViewLinks, defaultEmail, renderEmail, emailDraft, LINK_TOKEN,
+  revertToDraft, createViewLink, resolveViewLink, revokeViewLinks, defaultEmail, renderEmail, emailDraft,
   setSmsProvider, smsEnabled, smsAvailable, sendSms, markPaid, cancelPayment, overrideStands, statusWord, unsentFinal,
   VIEW_LINK_DAYS,
 };

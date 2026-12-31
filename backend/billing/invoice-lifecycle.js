@@ -344,7 +344,7 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
   const today = S.todayInTz(tz);
   const blocking = issues.filter(b => b.severity === 'BLOCKING').length;
   const withCount = { ...inv, open_issues: issues.length, blocking_issues: blocking };
-  return { invoice: { ...withCount, display_status: displayStatusOf(withCount, today) }, lines, payments, documents, issues };
+  return { invoice: { ...withCount, display_status: displayStatusOf(withCount, today), hand_changes: handChanges(lines) }, lines, payments, documents, issues };
 }
 
 // ── Draft editing ──────────────────────────────────────────────────────────
@@ -498,6 +498,9 @@ async function lastUndoable(q, invoiceId) {
       WHERE a.invoice_id = $1 AND a.action = ANY($2)
         AND NOT EXISTS (SELECT 1 FROM billing_audit_events u WHERE u.invoice_id = $1 AND u.action = 'invoice.edit_undone'
                          AND u.after_state->>'undoes' = a.id::text)
+        -- line changes a later Resync to calendar has already thrown away
+        AND NOT (a.entity_type = 'invoice_line' AND EXISTS (SELECT 1 FROM billing_audit_events r
+                  WHERE r.invoice_id = $1 AND r.action = 'invoice.calendar_resynced' AND r.created_at >= a.created_at))
       ORDER BY a.created_at DESC, a.id DESC LIMIT 1`, [invoiceId, UNDOABLE]);
   return ev || null;
 }
@@ -601,17 +604,98 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
     // The same request re-prices it from the calendar as it is now (like Update from calendar).
     // Should that fail, the Undo stands and the draft stays stale: Finalise refuses it
     // until Update from calendar succeeds — never the old values finalised.
-    try {
-      if (reprice.tripId) await require('./trips').generateTripInvoices({ pool, orgId, userId, tripId: reprice.tripId });
-      else if (reprice.from && reprice.to && reprice.clientId) {
-        await require('./invoice-generation').runInvoicing({ pool, orgId, userId, from: reprice.from, to: reprice.to, clientIds: [reprice.clientId], kind: 'NORMAL' });
-      }
-    } catch (e) {
-      log.warn('re-price after undo failed; the draft stays stale', { invoiceId, error: e && e.message });
-    }
-    const { rows: [now] } = await pool.query(`SELECT total, is_stale FROM invoices WHERE id = $1`, [invoiceId]);
-    if (now) { out.total = M.fromCents(M.toCents(now.total)); out.repriced = !now.is_stale; }
+    await repriceFromCalendar({ pool, orgId, userId, invoiceId, reprice, out });
   }
+  return out;
+}
+
+async function repriceFromCalendar({ pool, orgId, userId, invoiceId, reprice, out }) {
+  try {
+    if (reprice.tripId) await require('./trips').generateTripInvoices({ pool, orgId, userId, tripId: reprice.tripId });
+    else if (reprice.from && reprice.to && reprice.clientId) {
+      await require('./invoice-generation').runInvoicing({ pool, orgId, userId, from: reprice.from, to: reprice.to, clientIds: [reprice.clientId], kind: 'NORMAL' });
+    }
+  } catch (e) {
+    log.warn('re-price from the calendar failed; the draft stays stale', { invoiceId, error: e && e.message });
+  }
+  const { rows: [now] } = await pool.query(`SELECT total, is_stale FROM invoices WHERE id = $1`, [invoiceId]);
+  if (now) { out.total = M.fromCents(M.toCents(now.total)); out.repriced = !now.is_stale; }
+}
+
+// ── Resync to calendar (owner, 31 Dec 2026) ────────────────────────────────
+// Throws away every line change made by hand on one draft and re-prices it from
+// the calendar. Recipient, notes and dates are not the calendar's, so they stay.
+// Travel an owner took off a charged cancellation is a decision, not an edit: it stays off.
+const overridesOf = l => (l.calculation && Array.isArray(l.calculation.overrides) ? l.calculation.overrides : []);
+const isEditedLine = l => l.component !== 'MANUAL' && (!!l.is_overridden || overridesOf(l).length > 0);
+const isRemovedByHand = l => l.component !== 'MANUAL' && l.line_status === 'REMOVED' && !!l.removed_by_user_id
+  && l.removed_reason !== require('./owner-approval').TRAVEL_OFF_REASON;
+
+function handChanges(lines) {
+  const n = { edited: 0, removed: 0, added: 0 };
+  for (const l of lines) {
+    if (isRemovedByHand(l)) n.removed++;
+    else if (l.line_status !== 'ACTIVE') continue;
+    else if (l.component === 'MANUAL') n.added++;
+    else if (isEditedLine(l)) n.edited++;
+  }
+  return n;
+}
+
+async function resyncToCalendar({ pool = defaultPool, orgId, userId, invoiceId }) {
+  let reprice = null;
+  const out = await withTx(pool, async tx => {
+    const inv = await lockInvoice(tx, orgId, invoiceId);
+    if (!EDITABLE_STATUSES.includes(inv.status)) throw err(409, 'Only a draft can be resynced. Revert it to a draft first', 'INVOICE_LOCKED');
+    const { rows: lines } = await tx.query(
+      `SELECT l.*, to_char(l.service_date, 'YYYY-MM-DD') AS service_ymd,
+              to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE 'Australia/Perth')::date, 'YYYY-MM-DD') AS event_ymd
+         FROM invoice_lines l LEFT JOIN events e ON e.id = l.calendar_event_id
+        WHERE l.invoice_id = $1 FOR UPDATE OF l`, [invoiceId]);
+    const undone = handChanges(lines);
+    if (!(undone.edited + undone.removed + undone.added)) throw err(409, 'This invoice has no manual changes to replace', 'NOTHING_TO_RESYNC');
+    const changed = [];
+    for (const l of lines) {
+      if (l.component === 'MANUAL') {
+        if (l.line_status !== 'ACTIVE') continue;
+        await tx.query(`UPDATE invoice_lines SET line_status = 'REMOVED', removed_reason = 'Resynced to calendar', removed_by_user_id = $2,
+                               removed_at = NOW(), updated_at = NOW() WHERE id = $1`, [l.id, userId]);
+      } else {
+        const edited = isEditedLine(l);
+        const back = isRemovedByHand(l);
+        if (!edited && !back) continue;
+        // Back to what it was before the first edit, so nothing typed can stay on a
+        // line this run cannot price (e.g. the day's route is unavailable).
+        const was = (overridesOf(l)[0] || {}).from || {};
+        const pick = k => (was[k] != null ? was[k] : l[k]);
+        const amount = M.toCents(pick('amount'));
+        const calc = { ...(l.calculation || {}) };
+        delete calc.overrides; delete calc.descriptionEdited;
+        await tx.query(
+          `UPDATE invoice_lines SET description = $2, item_code = $3, quantity = $4, unit_price = $5, amount = $6, gst_amount = $7,
+                  is_overridden = FALSE, calculation = $8, updated_at = NOW() WHERE id = $1`,
+          [l.id, pick('description'), pick('item_code'), pick('quantity'), pick('unit_price'), M.fromCents(amount),
+            M.fromCents(S.gstFor(amount, inv.tax_treatment).cents), JSON.stringify(calc)]);
+        if (back) {
+          await tx.query(`UPDATE invoice_lines SET line_status = 'ACTIVE', removed_reason = NULL, removed_by_user_id = NULL, removed_at = NULL WHERE id = $1`, [l.id]);
+        }
+      }
+      changed.push(l);
+    }
+    await tx.query(`UPDATE invoices SET is_stale = TRUE, stale_reason = $2, updated_at = NOW() WHERE id = $1`,
+      [invoiceId, 'This invoice is being resynced to the calendar']);
+    const t = await refreshTotals(tx, invoiceId);
+    await require('./owner-approval').sync(tx, orgId);
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.calendar_resynced', entityType: 'invoice', entityId: invoiceId, invoiceId,
+      before: { total: inv.total, lines: changed.map(l => ({ id: l.id, component: l.component, status: l.line_status, description: l.description,
+        item_code: l.item_code, quantity: l.quantity, unit_price: l.unit_price, amount: l.amount })) },
+      after: { replaced: undone }, reason: 'Resync to calendar' });
+    const days = [inv.period_start && ymdOf(inv.period_start), inv.period_end && ymdOf(inv.period_end),
+      ...changed.filter(l => l.calendar_event_id).flatMap(l => [l.service_ymd, l.event_ymd])].filter(Boolean).sort();
+    reprice = { clientId: inv.client_id, tripId: inv.trip_id || null, from: days[0] || null, to: days[days.length - 1] || null };
+    return { total: M.fromCents(t.totalCents), replaced: undone, repriced: false };
+  });
+  await repriceFromCalendar({ pool, orgId, userId, invoiceId, reprice, out });
   return out;
 }
 
@@ -1127,14 +1211,13 @@ async function emailInvoice({ pool = defaultPool, orgId, userId, invoiceId, to, 
   try {
     const pdf = await currentPdf({ pool, orgId, userId, invoiceId });
     const business = await Settings.businessProfile(pool, orgId);
-    // Splose-style message with a view link and the PDF attached (migration 098). The owner may edit it.
+    // A short message with the PDF attached, no web link (owner, 31 Dec 2026). The owner may edit it.
     const D = require('./invoice-delivery');
     const draft = D.defaultEmail(inv, business);
-    const link = await D.createViewLink(pool, { orgId, userId, invoiceId });
-    const m = D.renderEmail({ subject: subject || draft.subject, body: body || draft.body }, link.url, email.escapeHtml);
+    const m = D.renderEmail({ subject: subject || draft.subject, body: body || draft.body }, email.escapeHtml, business);
     result = await email.sendTemplated({ to: recipient, subject: m.subject, html: m.html, text: m.text,
       fromName: business.name, replyTo: business.email,
-      attachments: [{ filename: pdf.fileName, content: pdf.bytes, contentType: 'application/pdf' }] });
+      attachments: [{ filename: pdf.fileName, content: pdf.bytes, contentType: 'application/pdf' }, require('./invoice-email-signature').logoAttachment()] });
   } catch (e) {
     await sendFailed({ pool, orgId, userId, invoiceId, reason: sendErrorText(e), previous: inv.sent_status });
     throw err(502, sendErrorText(e), 'SEND_FAILED');
@@ -1256,8 +1339,8 @@ async function voidInvoice({ pool = defaultPool, orgId, userId, invoiceId, reaso
  * its own lines, to be checked and finalised again. Refused when its work has
  * since been billed on another invoice (the claims were freed by the void) —
  * that invoice must be voided or deleted first — and for rural-trip invoices,
- * which are reissued from the trip. An invoice that had a Xero copy (voided
- * there) takes a new number, since Xero keeps the old one.
+ * which are reissued from the trip. An invoice that was emailed (owner, 31 Dec
+ * 2026), or had a Xero copy (voided there; Xero keeps the number), takes a new number.
  */
 async function restoreVoided({ pool = defaultPool, orgId, userId, invoiceId, reason }) {
   return withTx(pool, async tx => {
@@ -1281,9 +1364,11 @@ async function restoreVoided({ pool = defaultPool, orgId, userId, invoiceId, rea
     // A Xero copy was voided in Xero, and Xero keeps that number: a new one here.
     const { rows: [xl] } = await tx.query(`SELECT * FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
     let number = inv.invoice_number;
-    if (xl) {
+    if (xl || require('./invoice-delivery').wasEmailed(inv)) {
       number = await Settings.allocateInvoiceNumber(tx, orgId);
-      await tx.query(`DELETE FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
+      if (xl) await tx.query(`DELETE FROM xero_invoice_links WHERE invoice_id = $1`, [invoiceId]);
+      // The new number has never been emailed (sent_at stays, so it is still never deleted — audit A11).
+      await tx.query(`UPDATE invoices SET email_send_count = 0 WHERE id = $1`, [invoiceId]);
     }
     await tx.query(
       `UPDATE invoice_lines SET line_status = CASE WHEN removed_at IS NOT NULL THEN 'REMOVED' ELSE 'ACTIVE' END, updated_at = NOW()
@@ -1357,5 +1442,5 @@ module.exports = {
   holdRuns, voidAndReissue, ensureFinalPdf, NUMBER_ORDER, HELD_SQL, assertNotHeld, blockingItems,
   EDITABLE_STATUSES, FINAL_STATUSES, withTx, listInvoices, invoiceCounts, getInvoiceDetail, editLine, setLineStatus,
   addManualLine, updateDraftHeader, updateDraftHeaderTx, profileSnapshot, currentPdf, readDocument, finalise, recordPayment, markSent, emailInvoice, sendBatch, claimSend, assertVoidable,
-  voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, undoInfo, restoreVoided, stampSendDates, stampSendDatesTx, DUE_DAYS,
+  voidInvoice, statusForPaid, pdfViewModel, undoLastEdit, resyncToCalendar, handChanges, undoInfo, restoreVoided, stampSendDates, stampSendDatesTx, DUE_DAYS,
 };

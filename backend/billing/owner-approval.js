@@ -25,6 +25,7 @@ const Issues = require('./billing-issues');
 const { recordAudit } = require('./billing-audit');
 
 const TYPES = Object.freeze(['NO_SHOW_CHARGED', 'CANCELLED_TRAVEL_CHARGED']);
+const TRAVEL_OFF_REASON = 'Travel not charged on this cancellation';
 
 function err(status, message, code) { return Object.assign(new Error(message), { status, code }); }
 
@@ -129,7 +130,7 @@ async function removeTravel(tx, { orgId, userId, issue }) {
   if (!inv) throw err(404, 'Invoice not found');
   if (!['DRAFT', 'NEEDS_ATTENTION'].includes(inv.status)) throw err(409, 'Revert this invoice to a draft first, then take the travel off', 'INVOICE_LOCKED');
   const { rows } = await tx.query(
-    `UPDATE invoice_lines SET line_status = 'REMOVED', removed_reason = 'Travel not charged on this cancellation', removed_by_user_id = $3, removed_at = NOW(), updated_at = NOW()
+    `UPDATE invoice_lines SET line_status = 'REMOVED', removed_reason = '${TRAVEL_OFF_REASON}', removed_by_user_id = $3, removed_at = NOW(), updated_at = NOW()
       WHERE invoice_id = $1 AND calendar_event_id = $2 AND line_status = 'ACTIVE' AND component IN ('TRAVEL_LABOUR','TRAVEL_KM')
       RETURNING id, component, amount`, [inv.id, issue.calendar_event_id, userId]);
   for (const l of rows) {
@@ -158,4 +159,4 @@ async function setAttendance(tx, { orgId, userId, eventId, attendance, reason })
     entityId: eventId, before: before || null, after: { attendance: attendance || null }, reason });
 }
 
-module.exports = { TYPES, itemFor, wanted, waitingOn, sync, approve, removeTravel, setAttendance };
+module.exports = { TRAVEL_OFF_REASON, TYPES, itemFor, wanted, waitingOn, sync, approve, removeTravel, setAttendance };
