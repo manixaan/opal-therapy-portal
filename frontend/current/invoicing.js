@@ -830,7 +830,7 @@
         return '<tr><td><input type="checkbox" data-bulk="' + esc(i.id) + '"' + (i.payer_email && !held ? ' checked' : ' disabled') + ' aria-label="Send ' + esc(i.invoice_number) + '"></td><td>' + esc(i.invoice_number) + '</td><td>' + esc(i.client_name || '—') + '</td><td>' + (held ? '<span class="inv-dim">Needs attention first</span>' : i.payer_email ? esc(i.payer_email) : '<span class="inv-dim">No email address</span>') + (i.email_last_error ? '<div class="inv-dim">Last try: ' + esc(i.email_last_error) + '</div>' : '') + '</td><td class="num">' + money(i.total) + '</td></tr>';
       }).join('') + '</tbody></table></div><div id="inv-send-result"></div>'
       : '<p class="inv-note">Every finalised invoice has been sent.</p>';
-    modal('Bulk send', body, '<button class="btn" data-inv="close-modal">' + (rows.length ? 'Cancel' : 'Close') + '</button>' + (rows.length ? '<button class="btn primary" data-inv="bulk-go">Send ticked</button>' : ''), { wide: true });
+    modal('Bulk send', body, '<button class="btn" data-inv="close-modal">' + (rows.length ? 'Cancel' : 'Close') + '</button>' + (rows.length ? '<button class="btn primary" data-inv="bulk-send-go">Send ticked</button>' : ''), { wide: true });
   }
 
   async function sendSelected(btn) {
@@ -3325,7 +3325,7 @@
           toast(paidMode ? 'Marked as paid' : 'Payment cancelled', paidMode ? 'Recorded by hand — the invoice is Paid' : 'No payment is recorded on it now'); refreshDetail(); break;
         }
         case 'bulk-send': await openBulkSend(); break;
-        case 'bulk-go': {
+        case 'bulk-send-go': {
           var bdx = document.getElementById('inv-backdrop');
           bdx.__ids = Array.prototype.slice.call(bdx.querySelectorAll('input[data-bulk]:checked')).map(function (c) { return c.dataset.bulk; });
           if (!bdx.__ids.length) {

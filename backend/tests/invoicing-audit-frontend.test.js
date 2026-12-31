@@ -103,7 +103,7 @@ test('E9: Bulk send keeps its own label after a refusal; nothing ticked is said'
   const f = fn('async function sendSelected(btn)');
   expect(f).toContain("if (!btn.dataset.label) btn.dataset.label = btn.textContent;");
   expect(f).toContain("btn.textContent = btn.dataset.label || 'Finalise & send';");
-  expect(caseBlock('bulk-go')).toContain('Tick at least one invoice to send.');
+  expect(caseBlock('bulk-send-go')).toContain('Tick at least one invoice to send.');
 });
 
 // ── Round 3 (6 Dec 2026) ──
