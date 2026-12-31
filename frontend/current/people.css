@@ -83,3 +83,4 @@ html:where([data-theme="dark"]) .ppl-attention { border-color: color-mix(in srgb
 html:where([data-theme="dark"]) .ppl-pill-ok { color: var(--ok-ink); }
 
 .ppl-hold-list { margin: 0 0 10px; padding-left: 18px; font-size: 13px; }
+.ppl-link { flex: 1; min-width: 0; font: inherit; font-size: 12.5px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-sunk); color: var(--ink); }

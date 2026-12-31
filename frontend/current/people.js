@@ -217,6 +217,7 @@
   }
   function close() {
     state.selectedId = null;
+    state.inviteLink = null;
     var panel = $('people-panel');
     if (panel) { panel.hidden = true; panel.innerHTML = ''; }
     var bd = $('people-panel-backdrop');
@@ -246,6 +247,7 @@
       html += section('Invitation on hold', holdBlock(p));
       html += section('More', moreBlock(p));
     } else {
+      if (state.inviteLink && state.inviteLink.id === p.id) html += section('Invitation link', linkBlock(state.inviteLink.url));
       html += section('Account', accountBlock(p));
       if (showsEmployment(p)) html += section('Employment', employmentBlock(p));
       if (CALENDAR_ROLES[p.role]) {
@@ -437,6 +439,12 @@
     return html;
   }
 
+  function linkBlock(url) {
+    return '<p>The email did not go out. Copy this link and send it to them yourself.</p>' +
+      '<div class="ppl-inline"><input class="ppl-link" type="text" readonly value="' + esc(url) + '" aria-label="Invitation link" onclick="this.select()">' +
+      '<button class="btn" data-act="copy-approved-link" type="button">Copy</button></div>';
+  }
+
   function inviteBlock(p, standalone) {
     var inv = p.invite;
     var html = '<p>' + (inv.expired ? '<span class="ppl-todo">Expired</span> on ' : 'Expires ') + esc(when(inv.expiresAt)) + (inv.invitedAt ? ' · sent ' + esc(when(inv.invitedAt)) : '') + '</p>';
@@ -538,12 +546,9 @@
           busy(btn, true, 'Sending…');
           return api('/api/admin/people/' + p.id + '/approve-invite', { method: 'POST', body: { confirmOutstanding: confirmed } }).then(function (r) {
             if (r.ok) {
-              return done(r.data.message).then(function () {
-                if (!r.data.onboardingUrl) return;
-                // Email is off or failed: hand over the link, copied where the browser allows it.
-                if (window.portalPrompt) return window.portalPrompt('Email did not go out. Copy this link and send it to them yourself.', r.data.onboardingUrl, { title: 'Invitation link', label: 'Link' });
-                window.prompt('Send them this invitation link:', r.data.onboardingUrl);
-              });
+              // Email is off or failed: the link stays in their panel to copy and send by hand.
+              if (r.data.onboardingUrl) state.inviteLink = { id: p.id, url: r.data.onboardingUrl };
+              return done(r.data.message);
             }
             busy(btn, false, original);
             // Documents changed since this panel was drawn: show the current list, nothing was sent.
@@ -557,6 +562,9 @@
           ? 'Send ' + name + ' their invitation now? ' + (h.missing.length ? h.missing.length + ' missing. ' : '') + (h.toCheck.length + h.unplaced ? (h.toCheck.length + h.unplaced) + ' not checked yet. ' : '') + 'They cannot be activated until these are settled.'
           : 'Everything is in. Send ' + name + ' their invitation?').then(function (yes) { if (yes) return send(open > 0); });
       }
+      case 'copy-approved-link':
+        return navigator.clipboard.writeText(state.inviteLink.url).then(function () { toast('Link copied'); })
+          .catch(function () { toast('Could not copy. Select the link and copy it.', true); });
       case 'open-onboarding':
         close();
         if (window.switchTab) window.switchTab('onboarding');
