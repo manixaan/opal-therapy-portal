@@ -120,8 +120,8 @@
 .inv-paper .draft-mark { font-size: 12px; font-weight: 700; color: #c2412e; letter-spacing: .1em; }
 
 /* Modal / drawer */
-.inv-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; }
-.inv-modal { background: var(--panel); color: var(--ink); border-radius: var(--radius-lg); width: 560px; max-width: 100%; max-height: 92vh; overflow: auto; box-shadow: var(--shadow-lg); }
+.inv-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 60; display: flex; align-items: center; justify-content: center; padding: calc(var(--inv-under, 0px) + 16px) 16px 16px; }
+.inv-modal { background: var(--panel); color: var(--ink); border-radius: var(--radius-lg); width: 560px; max-width: 100%; max-height: 100%; overflow: auto; box-shadow: var(--shadow-lg); }
 .inv-modal.wide { width: 860px; }
 .inv-modal header { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 1; background: var(--panel); }
 .inv-modal header h3 { margin: 0; font-size: 15px; }

@@ -269,6 +269,9 @@
       '<div class="body" id="inv-modal-body">' + bodyHtml + '</div>' +
       (footerHtml ? '<footer id="inv-modal-foot">' + footerHtml + '</footer>' : '') + '</div>';
     bd.addEventListener('click', function (e) { if (e.target === bd) closeModal(); });
+    // The portal's top menu sits above pop-ups: keep the whole pop-up (title and ×) below it.
+    var menu = document.querySelector('.tabs'), under = menu ? Math.max(0, menu.getBoundingClientRect().bottom) : 0;
+    bd.style.setProperty('--inv-under', Math.round(under) + 'px');
     document.body.appendChild(bd);
     var first = bd.querySelector('input, select, textarea, button.btn');
     if (first) first.focus();
@@ -652,6 +655,7 @@
     var f = state.filters, b = blankFilters();
     return Object.keys(b).some(function (k) { return k !== 'sort' && k !== 'dir' && k !== 'status' && f[k] !== b[k]; });
   }
+  var CLEAR_LINK = '<button type="button" class="inv-clear-link" data-inv="clear-filters">Clear filters</button>';
   function filterBarHtml() {
     var f = state.filters, n = moreCount();
     return '<div class="inv-filters">' +
@@ -659,7 +663,7 @@
       dateFilterButton('session') + dateFilterButton('issue') +
       '<select id="inv-f-prac" aria-label="Practitioner">' + pracOptions(f.practitionerId) + '</select>' +
       '<button type="button" class="btn btn-xs inv-more-btn' + (state.moreFilters ? ' on' : '') + '" data-inv="more-filters" aria-expanded="' + (state.moreFilters ? 'true' : 'false') + '">More filters' + (n ? ' <span class="inv-count">' + n + '</span>' : '') + '</button>' +
-      (anyFilter() ? '<button type="button" class="inv-clear-link" data-inv="clear-filters">Clear filters</button>' : '') +
+      (anyFilter() ? CLEAR_LINK : '') +
       '</div>' +
       '<div class="inv-filters inv-more"' + (state.moreFilters ? '' : ' hidden') + '>' +
       dateFilterButton('due') +
@@ -672,6 +676,16 @@
       '<label class="inv-dim inv-amt">to $ <input type="number" min="0" step="0.01" id="inv-f-maxTotal" placeholder="Max" value="' + esc(f.maxTotal) + '" aria-label="Maximum amount"></label>' +
       '<label class="inv-dim"><input type="checkbox" id="inv-f-trip"' + (f.trip ? ' checked' : '') + '> Rural trip</label>' +
       '</div>';
+  }
+  /* A typed filter never redraws the bar (it would take the cursor away): only its Clear link and count follow. */
+  function syncClearLink() {
+    var bar = document.querySelector('#inv-filterbar .inv-filters');
+    if (!bar) return;
+    var link = bar.querySelector('[data-inv="clear-filters"]'), any = anyFilter();
+    if (any && !link) bar.insertAdjacentHTML('beforeend', CLEAR_LINK);
+    else if (!any && link) link.remove();
+    var more = bar.querySelector('[data-inv="more-filters"]'), n = moreCount();
+    if (more) more.innerHTML = 'More filters' + (n ? ' <span class="inv-count">' + n + '</span>' : '');
   }
   /* Redraw the filter bar in place (focus and the list stay where they are). */
   function redrawFilterBar() {
@@ -916,7 +930,8 @@
         var items = (state.overview && state.overview.counts && state.overview.counts.open_issues) || 0;
         el.innerHTML = /NEEDS_ATTENTION/.test(state.filters.status || '') && items
           ? '<div class="inv-panel inv-empty">No invoice is held up right now. The ' + items + ' open item' + (items === 1 ? ' is' : 's are') + ' not on an invoice yet (a session or block that could not be billed). <button class="btn btn-xs primary" data-inv="goto" data-sec="attention">Open Needs attention</button></div>'
-          : '<div class="inv-panel inv-empty">No invoices match. Use <strong>Complete invoicing</strong> to turn completed calendar sessions into drafts.</div>';
+          : anyFilter() ? '<div class="inv-panel inv-empty">No invoices match these filters. ' + CLEAR_LINK + '</div>'
+          : '<div class="inv-panel inv-empty">No invoices here yet. Use <strong>Complete invoicing</strong> to turn completed calendar sessions into drafts.</div>';
         return;
       }
       var f = state.filters;
@@ -975,6 +990,7 @@
     if (e.target.id === 'inv-f-payer') f.payer = e.target.value.trim();
     if (e.target.id === 'inv-f-minTotal') f.minTotal = /^\d+(\.\d{1,2})?$/.test(e.target.value) ? e.target.value : '';
     if (e.target.id === 'inv-f-maxTotal') f.maxTotal = /^\d+(\.\d{1,2})?$/.test(e.target.value) ? e.target.value : '';
+    syncClearLink();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(loadInvoiceList, 250);
   });
@@ -1482,7 +1498,7 @@
     var banners = '';
     if (inv.is_stale) banners += '<div class="inv-warn">⚠ ' + esc(inv.stale_reason || 'A source calendar event changed.') + ' <button class="btn btn-xs" data-inv="refresh-draft" data-id="' + esc(inv.id) + '">Update from calendar</button> (runs in the background)</div>';
     if (editing) banners += '<div class="inv-note inv-edit-hint">Editing: click any text on the invoice and type. Changes save when you click away. <b>✕</b> removes a line; <b>+ Add line</b> adds one.</div>';
-    if (inv.source_changed_after_finalise) banners += '<div class="inv-error">A source calendar event changed after this invoice went out. It has not been altered. To correct it, <strong>Void</strong> it (its work goes back on a draft to correct and send); or dismiss the attention item if no correction is needed.</div>';
+    if (inv.source_changed_after_finalise) banners += '<div class="inv-error">A source calendar event changed after this invoice went out. It has not been altered. To correct it, <strong>Void</strong> it, then press Restore in Voided (or run Complete invoicing) to put its work back on a draft to correct and send; or dismiss the attention item if no correction is needed.</div>';
     if (inv.status === 'VOID') banners += '<div class="inv-note">Voided ' + dt(inv.voided_at) + (inv.voided_by_name ? ' by ' + esc(inv.voided_by_name) : '') + ': ' + esc(inv.void_reason || '') + (inv.reissued_as_id ? ' · Reissued as <button class="inv-link" data-inv="open" data-id="' + esc(inv.reissued_as_id) + '">' + esc(inv.reissued_as_number) + '</button>' : '') + '</div>';
     if (inv.reissue_of_number) banners += '<div class="inv-note">Reissue of ' + esc(inv.reissue_of_number) + '.</div>';
     (d.issues || []).forEach(function (i) { banners += '<div class="' + (i.severity === 'BLOCKING' ? 'inv-warn' : 'inv-note') + '">' + esc(i.message) + ' ' + fixButton(i) + issueSource(i) + '</div>'; });
@@ -1561,7 +1577,7 @@
       return inv.invoice_number + ' has been paid' + (inv.status === 'PART_PAID' ? ' in part' : '') + ', so it cannot go back to a draft. Reverse the payment first (in Xero, or Cancel payment), or correct it with Void.';
     }
     if (inv.sent_status === 'SENDING' || inv.sms_status === 'SENDING') return 'This invoice is being sent, or an earlier send did not finish (it may have been emailed). Revert it once that is settled — check with the payer, then use Email invoice to resend it, or Void it.';
-    if (inXero) return inv.invoice_number + ' is (or may already be) in Xero. Xero never reuses a voided invoice\'s number, so a reverted copy could not go back to Xero under ' + inv.invoice_number + ' — it cannot be reverted. To send it to a corrected address, use Email again. To change the invoice, Void it (Xero\'s copy is voided too); its work goes back on a draft.';
+    if (inXero) return inv.invoice_number + ' is (or may already be) in Xero. Xero never reuses a voided invoice\'s number, so a reverted copy could not go back to Xero under ' + inv.invoice_number + ' — it cannot be reverted. To send it to a corrected address, use Email again. To change the invoice, Void it (Xero\'s copy is voided too), then press Restore in Voided (or run Complete invoicing) to put its work back on a draft with a new number.';
     return '';
   }
 
@@ -1937,7 +1953,7 @@
     var fix = fixButton(it) || '';
     // An item about an invoice that has gone out is fixed on the invoice, not the calendar (audit B7).
     var aboutSent = ['INVOICED_LINE_DIFFERS', 'SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'SPLOSE_DOUBLE_BILLED'].indexOf(it.issue_type) >= 0;
-    var how = aboutSent ? 'The invoice has gone out and was not changed. Open it to check; to correct it, Void it (its work goes back on a draft to correct and send). If nothing needs correcting, Dismiss this.'
+    var how = aboutSent ? 'The invoice has gone out and was not changed. Open it to check; to correct it, Void it, then press Restore in Voided (or run Complete invoicing) to put its work back on a draft to correct and send. If nothing needs correcting, Dismiss this.'
       : it.event_id ? 'Fix it on the calendar beside this list: right-click the highlighted event → Open details.' : '';
     host.innerHTML = '<div class="inv-attn-fixfoot">' + (fix ? fix.replace('>Fix</button>', '>Open the fix</button>') : '') +
       '<button class="btn" data-inv="attn-collapse">Close</button></div>' + (how ? '<div class="inv-dim">' + esc(how) + '</div>' : '');
@@ -2318,7 +2334,9 @@
         + ' A changed address or zone is priced on the next Sync now.</div>';
       if (r.job) watchJob(r.job.jobId, null);
       loadOverview();
-    } catch (e) { msg.innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
+    } catch (e) { msg.innerHTML = '<div class="inv-error" role="alert">' + esc(e.message) + '</div>'; }
+    // The answer sits at the end of a long form: bring it into view.
+    if (msg.scrollIntoView) msg.scrollIntoView({ block: 'center' });
   }
 
   // ── Payer directory ──────────────────────────────────────────────────────
@@ -3233,7 +3251,8 @@
           if (window.Nf2f && typeof window.Nf2f.openResolve === 'function') window.Nf2f.openResolve(id);
           break;
         case 'xero-payments': {
-          btn.disabled = true;
+          var xpLabel = 'Update payments from Xero';
+          btn.disabled = true; btn.textContent = 'Checking Xero…';
           try {
             var xp = await post('/xero/sync-payments', {});
             var xpSub = xp.updated + ' of ' + xp.checked + ' invoice' + (xp.checked === 1 ? '' : 's') + ' changed'
@@ -3242,8 +3261,11 @@
             // Anything to check reads as a warning, not a plain success (audit D102).
             if (xp.notFound || xp.voidedInXero) fail('Payments updated from Xero — some need checking', xpSub);
             else toast('Payments updated from Xero', xpSub);
+            // Success pop-ups are off in the portal (8 Dec 2026), so the button itself says what happened.
+            btn.textContent = !xp.checked ? 'No invoices to check' : xp.updated ? xp.updated + ' updated from Xero' : 'Checked ' + xp.checked + ' — no changes';
+            setTimeout(function () { btn.textContent = xpLabel; }, 5000);
             loadOverview(); if (state.section === 'invoices' && !state.invoiceId) loadInvoiceList();
-          } finally { btn.disabled = false; }
+          } catch (xe) { btn.textContent = xpLabel; throw xe; } finally { btn.disabled = false; }
           break;
         }
         case 'xero-copy':

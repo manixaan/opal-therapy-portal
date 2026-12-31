@@ -843,9 +843,9 @@ describe.each(ROUNDS)('INVOICING bugs — round %i', () => {
   });
 
   test('INVOICING-5 (merged with main audit A12): the "changed after finalisation" banner names only buttons the page shows', () => {
-    // Main resolved this by pointing the banner at Void (its work goes back on a draft); there is no
+    // Main resolved this by pointing the banner at Void, then Restore; there is no
     // Void & reissue wording and no reissue button for the banner to promise.
-    expect(FRONTEND).toMatch(/<strong>Void<\/strong> it \(its work goes back on a draft/);
+    expect(FRONTEND).toMatch(/<strong>Void<\/strong> it, then press Restore in Voided/);
     expect(FRONTEND).not.toMatch(/Void &amp; reissue|void & reissue/i);
     expect(/data-inv="reissue"/.test(FRONTEND)).toBe(false);
   });
