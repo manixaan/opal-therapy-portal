@@ -5,6 +5,8 @@
  *
  *   POST /api/events/:dbId/cancel     { reasonId?, reasonLabel?, charge?, travelStarted?, note? }
  *   POST /api/events/:dbId/reinstate
+ *   GET  /api/events/:dbId/no-show     → { noShow }
+ *   POST /api/events/:dbId/no-show     { noShow: true|false, note? }  "Did not attend" (31 Dec 2026)
  *
  * Guard: signed in; the event's own calendar, or an owner/admin of the same
  * organisation (the series-routes rule). Read-only and pre-employee accounts
@@ -68,6 +70,40 @@ router.post('/api/events/:dbId/reinstate', requireAuth, safe(async (req, res) =>
   if (!ev) return res.status(404).json({ error: 'Event not found' });
   const r = await C.reinstateEvent({ ev, actorId: req.session.userId, ip: req.ip });
   res.status(r.status).json(r.body);
+}));
+
+/** "Did not attend": the session is billed as a no-show; another practitioner's waits for an owner (billing/owner-approval.js). */
+router.get('/api/events/:dbId/no-show', requireAuth, safe(async (req, res) => {
+  const ev = await loadEvent(req, req.params.dbId);
+  if (!ev) return res.status(404).json({ error: 'Event not found' });
+  const { rows: [m] } = await db.pool.query(`SELECT attendance FROM calendar_event_billing WHERE event_id = $1`, [ev.id]);
+  res.json({ noShow: !!m && m.attendance === 'DID_NOT_ATTEND' });
+}));
+
+router.post('/api/events/:dbId/no-show', requireAuth, safe(async (req, res) => {
+  if (denyReadOnly(req, res)) return;
+  const ev = await loadEvent(req, req.params.dbId);
+  if (!ev) return res.status(404).json({ error: 'Event not found' });
+  const b = req.body || {};
+  if (typeof b.noShow !== 'boolean') return res.status(400).json({ error: 'Choose an answer' });
+  if (!ev.owner_org) return res.status(409).json({ error: 'This calendar is not linked to an organisation' });
+  if (b.noShow) {
+    if (ev.event_type === 'travel' || !ev.client_id) return res.status(409).json({ error: 'Only a client session can be marked as did not attend', code: 'not_a_session' });
+    if (String(ev.status || '').toLowerCase() === 'cancelled') return res.status(409).json({ error: 'This session is cancelled', code: 'already_cancelled' });
+    if (new Date(ev.start_time).getTime() > Date.now()) return res.status(409).json({ error: 'This session has not started yet. Use Cancel session instead.', code: 'not_started' });
+  }
+  const out = await require('./billing/invoice-lifecycle').withTx(db.pool, async tx => {
+    const { rows: [m] } = await tx.query(`SELECT attendance FROM calendar_event_billing WHERE event_id = $1 FOR UPDATE`, [ev.id]);
+    const was = m ? m.attendance : null;
+    if (b.noShow === (was === 'DID_NOT_ATTEND')) return { changed: false };
+    // An owner's "Not billable" stands: a practitioner cannot charge it again.
+    if (b.noShow && was === 'NOT_BILLABLE' && req.user.role !== 'owner') return { refused: true };
+    await require('./billing/owner-approval').setAttendance(tx, { orgId: ev.owner_org, userId: req.session.userId, eventId: ev.id,
+      attendance: b.noShow ? 'DID_NOT_ATTEND' : null, reason: typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 500) : 'Set from the calendar' });
+    return { changed: true };
+  });
+  if (out.refused) return res.status(409).json({ error: 'An owner has marked this session as not billable', code: 'not_billable' });
+  res.json({ ok: true, noShow: b.noShow, changed: out.changed });
 }));
 
 module.exports = router;

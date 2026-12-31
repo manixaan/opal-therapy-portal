@@ -295,12 +295,18 @@ describe('eligibility', () => {
   test('a past confirmed therapy session is billable by default', () => {
     expect(S.evaluateEvent(past, { now })).toMatchObject({ state: 'BILLABLE', minutes: 60 });
   });
-  test('cancelled, DNA, future and awaiting-completion sessions are skipped', () => {
+  test('cancelled, future and awaiting-completion sessions are skipped', () => {
     expect(S.evaluateEvent({ ...past, status: 'cancelled' }, { now }).reason).toBe('cancelled');
-    expect(S.evaluateEvent({ ...past, attendance: 'DID_NOT_ATTEND' }, { now }).reason).toBe('did_not_attend');
     expect(S.evaluateEvent(past, { now: new Date('2026-09-25T01:30:00Z') }).reason).toBe('not_yet_delivered');
     expect(S.evaluateEvent(past, { now, completionRule: 'EXPLICIT_ONLY' }).reason).toBe('awaiting_completion');
     expect(S.evaluateEvent({ ...past, attendance: 'COMPLETED' }, { now, completionRule: 'EXPLICIT_ONLY' }).state).toBe('BILLABLE');
+  });
+  test('a no-show is billed under either completion rule; a cancelled one still needs its charge ticked (31 Dec 2026)', () => {
+    const dna = { ...past, attendance: 'DID_NOT_ATTEND' };
+    expect(S.evaluateEvent(dna, { now })).toMatchObject({ state: 'BILLABLE', noShow: true, minutes: 60 });
+    expect(S.evaluateEvent(dna, { now, completionRule: 'EXPLICIT_ONLY' }).state).toBe('BILLABLE');
+    expect(S.evaluateEvent({ ...dna, status: 'cancelled' }, { now }).reason).toBe('cancelled');
+    expect(S.evaluateEvent(dna, { now: new Date('2026-09-25T01:30:00Z') }).reason).toBe('not_yet_delivered');
   });
   test('missing inputs become issues, never guesses', () => {
     expect(S.evaluateEvent({ ...past, client_id: null, location: null, event_type: 'outlook' }, { now }).issues)

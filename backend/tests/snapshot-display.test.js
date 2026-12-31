@@ -80,10 +80,10 @@ function renderDay(events, hours, { legs = [], shellEscape = true } = {}) {
 const show = (events, opts) => { const h = hoursFor(events, opts); return { hours: h, day: h.days[DAY], ...renderDay(events, h.days[DAY]) }; };
 
 describe('"Not billed" and did-not-attend', () => {
-  test('a did-not-attend session is a cancellation, not also "Not billed"', () => {
+  test('a did-not-attend session is charged (owner, 31 Dec 2026): billable, neither a cancellation nor "Not billed"', () => {
     const v = show([session('A', '09:00', '10:00'), session('D', '11:00', '12:00', { attendance: 'DID_NOT_ATTEND' })]);
-    expect(v.cards.Cancellations).toBe('1h');
-    expect(v.strip).toMatchObject({ Booked: '2h', Billable: '1h' });
+    expect(v.cards.Cancellations).toBe('0h');
+    expect(v.strip).toMatchObject({ Booked: '2h', Billable: '2h' });
     expect(v.strip['Not billed']).toBeUndefined();
   });
   test('a session marked cancelled on the invoice side only behaves the same', () => {
@@ -119,8 +119,8 @@ describe('"Not billed" and charged cancellations', () => {
   test('all three kinds on one day add up', () => {
     const v = show([session('A', '09:00', '10:00'), cancelled('C', '10:00', '10:30', false), cancelled('X', '11:00', '12:00', true),
       session('D', '12:00', '12:45', { attendance: 'DID_NOT_ATTEND' }), unbilled]);
-    expect(v.cards.Cancellations).toBe('1h 15m');
-    expect(v.strip).toMatchObject({ Booked: '2h 45m', Billable: '2h', 'Not billed': '1h' });
+    expect(v.cards.Cancellations).toBe('0h 30m');
+    expect(v.strip).toMatchObject({ Booked: '2h 45m', Billable: '2h 45m', 'Not billed': '1h' });
   });
 });
 
@@ -145,21 +145,20 @@ describe('cancelled sessions on the day bar and timeline', () => {
 
 describe('did-not-attend sessions on the day bar and timeline', () => {
   const events = [session('A', '09:00', '10:00'), session('D', '10:00', '11:00', { attendance: 'DID_NOT_ATTEND' }), session('M', '11:00', '12:00', { attendance: 'CANCELLED' })];
-  test('labelled for what they are, never "Billable"', () => {
+  test('labelled for what they are: a no-show is charged, a cancellation is not', () => {
     const v = show(events);
     expect(v.row('A')).toContain('>Billable<');
-    for (const id of ['D', 'M']) {
-      expect(v.row(id)).not.toContain('>Billable<');
-      expect(v.row(id)).not.toContain('rpt-tl-dot billable');
-    }
-    expect(v.row('D')).toContain('>Did not attend<');
+    for (const id of ['D', 'M']) expect(v.row(id)).not.toContain('>Billable<');
+    expect(v.row('M')).not.toContain('rpt-tl-dot billable');
+    expect(v.row('D')).toContain('rpt-tl-dot billable');
+    expect(v.row('D')).toContain('>Did not attend · charged<');
     expect(v.row('M')).toContain('>Cancelled<');
   });
-  test('they keep their place on the day bar, not in the billable colour', () => {
+  test('they keep their place on the day bar; only the charged one in the billable colour', () => {
     const v = show(events);
     expect(v.barBlocks).toHaveLength(3);
-    expect(v.html.match(/rpt-gantt-block billable/g)).toHaveLength(1);
-    expect(v.html.match(/rpt-gantt-block nonbillable/g)).toHaveLength(2);
+    expect(v.html.match(/rpt-gantt-block billable/g)).toHaveLength(2);
+    expect(v.html.match(/rpt-gantt-block nonbillable/g)).toHaveLength(1);
   });
   test('they were booked: Appointments and Booked still count them', () => {
     const v = show(events);

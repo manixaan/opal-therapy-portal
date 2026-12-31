@@ -74,7 +74,10 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
 
   // 1. Billable — exactly the lines a run would plan.
   for (const s of plan.sessions) {
-    if (!mine(s.ev.user_id) || s.blocked) continue;
+    if (!mine(s.ev.user_id)) continue;
+    // A billed no-show is worked time, still named as one (owner, 31 Dec 2026).
+    if (s.res.noShow) { const d = dayOf(s.ev.local_date); d.dnaCount++; d.marks[s.ev.id] = 'no_show_charged'; }
+    if (s.blocked) continue;
     for (const line of IG.sessionPlannedLines(s, plan.settings)) {
       const d = dayOf(line.serviceDate);
       if (line.component === 'SESSION') {

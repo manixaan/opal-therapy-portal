@@ -1263,12 +1263,143 @@ describe('lifecycle: edit, PDF, finalise, pay, void & reissue, calendar link', (
     const e1 = await event(pr, { clientId: 'm', clientName: 'Marked', date: day(0), location: 'Base, Perth WA 6000' });
     await event(pr, { clientId: 'm', clientName: 'Marked', date: day(1), location: 'Base, Perth WA 6000' });
     await run(agent, day(0), day(1));
-    expect((await agent.put(`/api/invoicing/events/${e1}/attendance`).send({ attendance: 'DID_NOT_ATTEND', reason: 'No-show' })).status).toBe(200);
+    expect((await agent.put(`/api/invoicing/events/${e1}/attendance`).send({ attendance: 'NOT_BILLABLE', reason: 'Goodwill' })).status).toBe(200);
     const [inv] = await invoices(agent);
     expect((await detail(agent, inv.id)).invoice.is_stale).toBe(true);
     await run(agent, day(0), day(1));
     const d = await detail(agent, inv.id);
     expect(byComp(d.lines, 'SESSION')).toHaveLength(1);
+  });
+});
+
+describe('charges an owner approves (31 Dec 2026)', () => {
+  const HOME = 'Base, Perth WA 6000';
+  async function setup({ role = 'therapist' } = {}) {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent, user } = await login(app, 'owner', org.id);
+    await agent.put('/api/invoicing/settings').send({ abn: '49699791958' });
+    const pr = role === 'owner' ? user : await practitioner(org.id, 'Pat', HOME, [day(0)]);
+    await profile(agent, 'n', planManaged('Nora', 1));
+    const ev = await event({ id: pr.id, organisation_id: org.id }, { clientId: 'n', clientName: 'Nora', date: day(0), location: 'N home, Perth WA 6000' });
+    return { app, org, agent, ev };
+  }
+  const mark = (agent, ev, attendance = 'DID_NOT_ATTEND') => agent.put(`/api/invoicing/events/${ev}/attendance`).send({ attendance });
+  const openItems = async agent => (await agent.get('/api/invoicing/issues')).body.issues.filter(i => /NO_SHOW|CANCELLED_TRAVEL/.test(i.issue_type));
+  const fix = (agent, i, decision) => agent.post(`/api/invoicing/issues/${i.id}/quick-fix`).send({ decision });
+  const cancelCharged = ev => db.pool.query(
+    `UPDATE events SET status = 'cancelled', custom_metadata = COALESCE(custom_metadata, '{}'::jsonb) || '{"cancellation":{"charge":true,"travelStarted":false}}'::jsonb WHERE id = $1`, [ev]);
+
+  test("another practitioner's no-show is billed with its travel, held, and goes out only once an owner approves", async () => {
+    const { app, org, agent, ev } = await setup();
+    await mark(agent, ev);
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    const d = await detail(agent, inv.id);
+    const [s] = byComp(d.lines, 'SESSION');
+    expect(s).toMatchObject({ amount: '193.99' });
+    expect(s.item_code).toMatch(/_CA$/);
+    expect(s.description).toMatch(/client did not attend/);
+    expect(s.held_by_issue).toMatchObject({ type: 'NO_SHOW_CHARGED' });
+    expect(byComp(d.lines, 'TRAVEL_LABOUR')).toHaveLength(1);
+    expect(d.invoice.display_status).toBe('NEEDS_ATTENTION');
+    const fin = await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`);
+    expect(fin.status).toBe(409); expect(fin.body.code).toBe('NEEDS_ATTENTION');
+
+    const [it] = await openItems(agent);
+    expect(it).toMatchObject({ issue_type: 'NO_SHOW_CHARGED', severity: 'BLOCKING', invoice_id: inv.id });
+    expect((await agent.post(`/api/invoicing/issues/${it.id}/dismiss`)).body.code).toBe('NEEDS_APPROVAL');
+    // Someone who can invoice but is not an owner cannot approve.
+    const hash = await bcrypt.hash(PASSWORD, 4);
+    const clerk = await seedUser({ password_hash: hash, role: 'admin', organisation_id: org.id });
+    await db.pool.query(`UPDATE users SET permissions = '["manage_billing"]' WHERE id = $1`, [clerk.id]).catch(() => {});
+    const ca = request.agent(app);
+    await ca.post('/api/auth/login').send({ email: clerk.email, password: PASSWORD });
+    expect((await ca.get('/api/invoicing/issues')).status).toBe(200);
+    const no = await fix(ca, it, 'APPROVE');
+    expect(no.status).toBe(403); expect(no.body.code).toBe('OWNER_ONLY');
+    expect((await ca.post(`/api/invoicing/issues/${it.id}/dismiss`)).status).toBe(409);
+
+    expect((await fix(agent, it, 'APPROVE')).body).toMatchObject({ approved: true });
+    expect((await fix(agent, it, 'APPROVE')).status).toBe(409);
+    await run(agent, day(0), day(0));            // a later run does not ask again
+    expect(await openItems(agent)).toHaveLength(0);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    const { rows } = await db.pool.query(`SELECT 1 FROM billing_audit_events WHERE action = 'billing.charge_approved'`);
+    expect(rows).toHaveLength(1);
+  });
+
+  test('a finalised invoice is stopped the moment its session is marked, before any run: mark sent, email and Xero', async () => {
+    const { org, agent, ev } = await setup();
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+    await mark(agent, ev);
+    MAIL.sent.length = 0;
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/mark-sent`).send({})).body.code).toBe('NEEDS_ATTENTION');
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/email`).send({ to: 'a@b.test' })).body.code).toBe('NEEDS_ATTENTION');
+    expect(MAIL.sent).toHaveLength(0);
+    const { rows: [row] } = await db.pool.query(`SELECT * FROM invoices WHERE id = $1`, [inv.id]);
+    await expect(require('../../billing/invoice-lifecycle').assertNotHeld(db.pool, row)).rejects.toMatchObject({ code: 'NEEDS_ATTENTION' });   // what the Xero copy asks
+    expect(org.id).toBeTruthy();
+  });
+
+  test("an owner's own no-show is flagged but not held", async () => {
+    const { agent, ev } = await setup({ role: 'owner' });
+    await mark(agent, ev);
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    expect(await openItems(agent)).toMatchObject([{ issue_type: 'NO_SHOW_CHARGED', severity: 'WARNING' }]);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
+  });
+
+  test('"Do not charge" takes a no-show off; an approval covers only the amount approved', async () => {
+    const { agent, ev } = await setup();
+    await mark(agent, ev);
+    await run(agent, day(0), day(0));
+    let [it] = await openItems(agent);
+    await fix(agent, it, 'APPROVE');
+    await db.pool.query(`UPDATE events SET end_time = end_time + INTERVAL '30 minutes' WHERE id = $1`, [ev]);
+    await run(agent, day(0), day(0));
+    [it] = await openItems(agent);
+    expect(it).toMatchObject({ issue_type: 'NO_SHOW_CHARGED', severity: 'BLOCKING' });
+    const r = await fix(agent, it, 'DO_NOT_CHARGE');
+    expect(r.status).toBe(202);
+    await run(agent, day(0), day(0));
+    expect(await openItems(agent)).toHaveLength(0);
+    const left = await invoices(agent);
+    for (const i of left) expect(byComp((await detail(agent, i.id)).lines, 'SESSION')).toHaveLength(0);
+  });
+
+  test('travel left on a charged cancellation always holds the invoice: approve it, or take it off', async () => {
+    const { agent, ev } = await setup();
+    await run(agent, day(0), day(0));
+    const [inv] = await invoices(agent);
+    expect(byComp((await detail(agent, inv.id)).lines, 'TRAVEL_LABOUR')).toHaveLength(1);
+    await cancelCharged(ev);
+    await run(agent, day(0), day(0));
+    let d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'SESSION')[0].item_code).toMatch(/_CA$/);
+    expect(byComp(d.lines, 'TRAVEL_LABOUR')).toHaveLength(1);       // stays, as before
+    expect(byComp(d.lines, 'TRAVEL_LABOUR')[0].held_by_issue).toMatchObject({ type: 'CANCELLED_TRAVEL_CHARGED' });
+    expect(byComp(d.lines, 'SESSION')[0].held_by_issue).toBeNull();
+    const [it] = await openItems(agent);
+    expect(it).toMatchObject({ issue_type: 'CANCELLED_TRAVEL_CHARGED', severity: 'BLOCKING' });
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(409);
+
+    // Approve, then a hand edit to another amount asks again; undo returns to the approved amount.
+    await fix(agent, it, 'APPROVE');
+    expect(await openItems(agent)).toHaveLength(0);
+    const line = byComp(d.lines, 'TRAVEL_LABOUR')[0];
+    await agent.patch(`/api/invoicing/invoices/${inv.id}/lines/${line.id}`).send({ quantity: '2', reason: 'Longer drive' });
+    const [again] = await openItems(agent);
+    expect(again.severity).toBe('BLOCKING');
+    expect((await fix(agent, again, 'DO_NOT_CHARGE')).body).toMatchObject({ ok: true, removed: 1 });
+    d = await detail(agent, inv.id);
+    expect(byComp(d.lines, 'TRAVEL_LABOUR')).toHaveLength(0);
+    expect(d.invoice.total).toBe('193.99');
+    expect(await openItems(agent)).toHaveLength(0);
+    expect((await agent.post(`/api/invoicing/invoices/${inv.id}/finalise`)).status).toBe(200);
   });
 });
 

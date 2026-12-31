@@ -1526,7 +1526,7 @@
       return '<tr class="' + (removed ? 'removed' : '') + ' inv-line-' + esc(String(l.component).toLowerCase()) + '"><td>' + (ce ? codeSelect(l.item_code || '', 'data-line="' + esc(l.id) + '"') : '<div class="code">' + esc(l.item_code || '') + '</div>') + '<div class="inv-dim" style="color:#7a868a">' + esc(lineLabel(l)) + (l.is_overridden ? ' · edited' : '') + '</div></td>' +
         '<td>' + ed('description', l.description) + (editing ? '' : src) + (removed ? '' : eiBasisNote(l)) + (removed ? '<div class="inv-dim">Removed: ' + esc(l.removed_reason || '') + '</div>' : '') +
           // Held by an open item about its session (audit B202): the price is from before, not the calendar now.
-          (!removed && l.held_by_issue ? '<div class="inv-held" role="note"><b>Held</b> — not billable until fixed: ' + esc(l.held_by_issue.message || '') + '</div>' : '') +
+          (!removed && l.held_by_issue ? '<div class="inv-held" role="note">' + (APPROVALS.indexOf(l.held_by_issue.type) >= 0 ? '<b>Waiting for an owner:</b> ' : '<b>Held</b> — not billable until fixed: ') + esc(l.held_by_issue.message || '') + '</div>' : '') +
           (travel ? '<div><button type="button" class="inv-link inv-tb-btn" data-inv="calc" data-line="' + esc(l.id) + '" aria-expanded="false" aria-controls="calc-' + esc(l.id) + '">Travel breakdown</button></div>' : '') + '</td>' +
         '<td class="num">' + (ce ? '$' + ed('unitPrice', Number(l.unit_price).toFixed(2), true) : money(l.unit_price)) + '</td><td class="num">' + ed('quantity', qty, true) + minutesNote(l) + '</td>' +
         '<td class="num">' + Math.round(Number(l.gst_rate) * 100) + '%</td><td class="num"><b>' + money(l.amount) + '</b></td>' +
@@ -1640,7 +1640,11 @@
   // already have them; block answers are remembered per calendar block.
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
     'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'SESSION_MMM_ASSUMED', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
-    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'CLIENT_DOB_MISSING', 'WORK_LOCATION_MMM_UNKNOWN', 'TRAVEL_ROUTE_FAILED'];
+    'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'CLIENT_DOB_MISSING', 'WORK_LOCATION_MMM_UNKNOWN', 'TRAVEL_ROUTE_FAILED',
+    'NO_SHOW_CHARGED', 'CANCELLED_TRAVEL_CHARGED'];
+  // Charges only an owner approves (31 Dec 2026): a blocking one has no Dismiss.
+  var APPROVALS = ['NO_SHOW_CHARGED', 'CANCELLED_TRAVEL_CHARGED'];
+  function needsOwner(i) { return !!i && i.severity === 'BLOCKING' && APPROVALS.indexOf(i.issue_type) >= 0; }
   state.issueCache = state.issueCache || {};
   function zoneSelect(only) {
     var o = '<option value="">Choose…</option>';
@@ -1751,6 +1755,16 @@
         title = 'Flight on ' + dmy(t.date) + ' — which trip?';
         html = '';
         foot = qfButtons([['NOT_BILLABLE', 'Not billable'], ['trip', 'Create a trip']]); break;
+      case 'NO_SHOW_CHARGED': case 'CANCELLED_TRAVEL_CHARGED': {
+        var travelItem = i.issue_type === 'CANCELLED_TRAVEL_CHARGED';
+        var owner = canSeeSettings(), blocks = needsOwner(i);
+        title = travelItem ? 'Charge $' + money(t.amount) + ' travel on this cancelled session?' : 'Charge $' + money(t.amount) + ' for this no-show?';
+        html = '<div class="inv-dim">' + (travelItem ? 'Under the cancellation policy, travel is charged only if it had started.'
+          : 'The day’s travel is charged as usual too, because the practitioner went.') +
+          (blocks && !owner ? ' Only an owner can approve it.' : '') + '</div>';
+        foot = qfButtons([['DO_NOT_CHARGE', travelItem ? 'Take the travel off' : 'Do not charge']].concat(owner ? [['APPROVE', blocks ? 'Approve charge' : 'Yes, charge it']] : []));
+        break;
+      }
       default: return;
     }
     if (host) {
@@ -1857,7 +1871,9 @@
       if (q.host) { collapseAttn(); }
       if (i.event_id && split.active()) split.open(i.event_id, String(i.service_date || '').slice(0, 10) || null);   // the calendar shows the fix
       state.listQuietUntil = Date.now() + 800;
-      toast('Fixed', out && out.otherSessions ? out.otherSessions + ' more of the client\'s sessions took the address too' : out && out.job ? 'The client\'s drafts are being updated in the background' : (out && out.stillMissing && out.stillMissing.length ? 'Something else is still missing for this client' : 'Saved for next time too'));
+      if (out && out.approved) toast('Approved', 'This charge no longer holds the invoice');
+      else if (ans === 'DO_NOT_CHARGE') toast('Not charged', out && out.job ? 'The invoice is being updated' : 'The travel is off the invoice');
+      else toast('Fixed', out && out.otherSessions ? out.otherSessions + ' more of the client\'s sessions took the address too' : out && out.job ? 'The client\'s drafts are being updated in the background' : (out && out.stillMissing && out.stillMissing.length ? 'Something else is still missing for this client' : 'Saved for next time too'));
       if (out && out.job) watchJob(out.job.jobId, null);
       loadOverview();
       // Stay where the click was: no skeleton, no jump to the top.
@@ -2004,7 +2020,7 @@
   function fixButton(i) {
     if (i && i.id) state.issueCache[i.id] = i;
     var t = (i && i.fix_target) || {};
-    var b = function (attrs) { return '<button class="btn btn-xs primary" ' + attrs + '>Fix</button>'; };
+    var b = function (attrs) { return '<button class="btn btn-xs primary" ' + attrs + '>' + (i && APPROVALS.indexOf(i.issue_type) >= 0 ? 'Review' : 'Fix') + '</button>'; };
     if (i && QUICK_FIX.indexOf(i.issue_type) >= 0) return b('data-inv="quick-fix" data-id="' + esc(i.id) + '"');
     if (i && i.issue_type === 'NF2F_UNTIMED') return b('data-inv="nf2f-resolve" data-id="' + esc(t.eventId) + '"');
     if (t.kind === 'client') return b('data-inv="open-client" data-client="' + esc(t.clientId) + '"');
@@ -2239,7 +2255,7 @@
             '<div class="inv-attn-top"><span class="inv-pill ' + esc(i.severity) + '">' + esc(i.label) + '</span>' +
               '<span class="inv-attn-who">' + esc(attnWho(i)) + '</span>' +
               attnActions(i) +
-              '<button class="btn inv-dismiss" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button></div>' +
+              (needsOwner(i) ? '' : '<button class="btn inv-dismiss" data-inv="dismiss" data-id="' + esc(i.id) + '">Dismiss</button>') + '</div>' +
             '<div class="inv-attn-msg">' + esc(i.message) + '</div>' +
             ((ev || i.invoice_number) ? '<div class="inv-attn-meta">' + (ev ? '<span class="inv-attn-ev">' + ev + '</span>' : '') + (i.invoice_number ? '<span>Invoice ' + esc(i.invoice_number) + '</span>' : '') + '</div>' : '') +
           '</div>';
@@ -2687,7 +2703,7 @@
         ? invs.map(function (i) { return '<button type="button" class="inv-link" data-inv="open-from-cal" data-id="' + esc(i.invoiceId) + '">Invoiced ' + esc(i.invoiceNumber) + '</button> ' + pill(i.status); }).join(' ')
         : '<span class="inv-dim">Not invoiced yet</span>') +
         '<div class="row2"><label class="inv-dim" for="inv-att-sel">Bill this session</label><select id="inv-att-sel" data-event="' + esc(s.dbId) + '" title="' + esc(autoHelp()) + '">' +
-        opt('', autoLabel(), l.attendance) + opt('COMPLETED', 'Completed — bill it', l.attendance) + opt('DID_NOT_ATTEND', 'Did not attend', l.attendance) + opt('CANCELLED', 'Cancelled', l.attendance) + opt('NOT_BILLABLE', 'Not billable', l.attendance) + '</select></div>' +
+        opt('', autoLabel(), l.attendance) + opt('COMPLETED', 'Completed — bill it', l.attendance) + opt('DID_NOT_ATTEND', 'Did not attend — bill it as a no-show', l.attendance) + opt('CANCELLED', 'Cancelled', l.attendance) + opt('NOT_BILLABLE', 'Not billable', l.attendance) + '</select></div>' +
         '<div class="inv-dim inv-att-help">' + esc(autoHelp()) + '</div>' + mmmRow(s.dbId, l.mmm);
     }).catch(function () { box.remove(); });
   };
@@ -2722,7 +2738,7 @@
   function autoHelp() {
     var rule = completionRule();
     if (rule === 'EXPLICIT_ONLY') return 'Automatic: this session is billed only after you mark it Completed. Choose another option to override it.';
-    if (rule === 'PAST_CONFIRMED') return 'Automatic: billed once the session time has passed. Choose another option to override it (e.g. Did not attend).';
+    if (rule === 'PAST_CONFIRMED') return 'Automatic: billed once the session time has passed. Choose another option to override it (e.g. Not billable).';
     return 'Automatic follows the completion rule in Invoicing › Settings. Choose another option to override it for this session.';
   }
 

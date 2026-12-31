@@ -118,7 +118,7 @@
           {
             "type": "content",
             "title": "Reference: which action to use",
-            "body": "- Wrong email address: Email again. Same number and dates.\n- Wrong invoice, not in Xero: Revert, edit, finalise, send. Same number.\n- Wrong invoice, in Xero: Void, tell the payer, Restore, correct, finalise, send. New number and dates.\n- New date needed: the same as a wrong invoice in Xero.\n- Draft not needed: Delete, if it has never been sent.\n- Paid invoice is wrong: refund or reverse the payment before voiding.\n- Session cancelled without charge: nothing is billed.\n- Session cancelled with charge: a _CA line, and travel stays on. Remove travel on the draft if it should not be charged.\n- Did not attend: nothing is billed. To charge it, use Cancel session with the charge ticked.",
+            "body": "- Wrong email address: Email again. Same number and dates.\n- Wrong invoice, not in Xero: Revert, edit, finalise, send. Same number.\n- Wrong invoice, in Xero: Void, tell the payer, Restore, correct, finalise, send. New number and dates.\n- New date needed: the same as a wrong invoice in Xero.\n- Draft not needed: Delete, if it has never been sent.\n- Paid invoice is wrong: refund or reverse the payment before voiding.\n- Session cancelled without charge: nothing is billed.\n- Session cancelled with charge: a _CA line. Any travel on the draft waits for an owner to approve it or take it off.\n- Did not attend: the session and travel are billed. Another practitioner’s no-show waits for an owner; an owner’s own is only flagged.\n- Waiting for an owner: the invoice cannot be finalised, sent or copied to Xero.",
             "minutes": 2,
             "required": true
           }
@@ -271,14 +271,14 @@
                     "The session and travel",
                     "Travel only"
                   ],
-                  "correctIndex": 0
+                  "correctIndex": 1
                 },
                 {
-                  "question": "A cancellation is charged but the practitioner had not set out. What should you check on the draft?",
+                  "question": "A cancellation is charged and travel is on the draft. What must happen before the invoice can go out?",
                   "options": [
-                    "The invoice number",
-                    "The travel line, because it stays on",
-                    "The due date"
+                    "Nothing, it can be sent",
+                    "An owner approves the travel or takes it off",
+                    "The due date is changed"
                   ],
                   "correctIndex": 1
                 },
@@ -715,7 +715,7 @@
         {
           "type": "warning",
           "title": "Dismiss does not fix anything",
-          "body": "Dismissing a **red** item does not supply what is missing. Dismiss only when you are sure there is nothing to bill or change."
+          "body": "Dismissing a **red** item does not supply what is missing. Dismiss only when you are sure there is nothing to bill or change.\n\nA charge **waiting for an owner** has no Dismiss. An owner must approve it or take it off."
         },
         {
           "type": "quiz",
@@ -1257,7 +1257,7 @@
           "title": "Sessions that did not go ahead",
           "image": {
             "src": "/assets/tutorials/invoicing/cancelled-sessions.svg",
-            "alt": "Not charged: nothing billed. Charged: session time and travel are billed. Did not attend: nothing is billed."
+            "alt": "Not charged: nothing billed. Cancelled and charged: session time is billed, and any travel on the draft waits for an owner. Did not attend: session and travel are billed, and an owner approves it."
           },
           "body": "What is billed depends on how the session was recorded in the **calendar**."
         },
@@ -1268,16 +1268,30 @@
             "src": "/assets/tutorials/invoicing/cancel-session.webp",
             "alt": "Cancel session: 1 reason, 2 charge as short notice, 3 travel had started, 4 Cancel session"
           },
-          "body": "• **1** Choose the reason.\n• **2** Tick only if the cancellation will be charged. **Talk to your supervisor first.**\n• **3** Records that travel had started. It does not change the charge.\n• **4** Press **Cancel session**."
+          "body": "• **1** Choose the reason.\n• **2** Tick only if the cancellation will be charged. **Talk to your supervisor first.**\n• **3** Tick if travel had started. The owner sees this when they decide on the travel.\n• **4** Press **Cancel session**."
         },
         {
           "type": "screenshot",
           "title": "How a charged cancellation looks",
           "image": {
             "src": "/assets/tutorials/invoicing/charged-cancellation.webp",
-            "alt": "1 the cancellation line, 2 the travel line that stays on"
+            "alt": "1 the cancellation line, 2 the travel line, marked Waiting for an owner"
           },
-          "body": "• **1** The session is billed with a code ending in **_CA**.\n• **2** The travel line **stays on**, even if nobody had set out.\n\nIf travel should not be charged, press **Edit** and remove that line."
+          "body": "• **1** The session is billed with a code ending in **_CA**.\n• **2** Travel already on the draft stays on, marked **Waiting for an owner**.\n\nThe invoice cannot be finalised, sent or copied to Xero until an owner decides."
+        },
+        {
+          "type": "page",
+          "title": "Record a no-show",
+          "body": "In the **calendar**, right-click the session and choose **Did not attend**. The button is in the session’s side panel too.\n\n• The session is billed with a **_CA** code, and travel is charged as usual.\n• If the client did come, open it again and press **They did attend**."
+        },
+        {
+          "type": "screenshot",
+          "title": "An owner approves the charge",
+          "image": {
+            "src": "/assets/tutorials/invoicing/owner-approval.webp",
+            "alt": "No-show charged: 1 Approve charge, 2 Do not charge"
+          },
+          "body": "Open the item in **Needs attention**.\n• **1 Approve charge**: the invoice can go out. If the amount changes later, it asks again.\n• **2 Do not charge**: the charge comes off. For travel, the button says **Take the travel off**.\n\nOnly an owner can do this. An owner’s own no-show is flagged but does not hold the invoice."
         },
         {
           "type": "quiz",
@@ -1297,14 +1311,14 @@
           "type": "quiz",
           "title": "Scenario: a no-show",
           "quiz": {
-            "question": "A client did not attend and the supervisor has agreed to charge. How do you record it?",
+            "question": "A client did not attend another practitioner’s session. What happens to the invoice?",
             "options": [
-              "Mark it “Did not attend”",
-              "Use Cancel session and tick the charge",
-              "Leave it as completed"
+              "Nothing is billed",
+              "The session is billed and the invoice waits for an owner",
+              "It is billed and sent to Xero straight away"
             ],
             "correctIndex": 1,
-            "explain": "“Did not attend” bills nothing. Cancel session with the charge ticked puts a _CA line on the draft."
+            "explain": "“Did not attend” charges the session. Another practitioner’s no-show waits for an owner to approve it."
           }
         },
         {
@@ -1415,8 +1429,6 @@
     ],
     "reuseTours": [],
     "openQuestions": [
-      "The cancellation induction describes a no-show as chargeable, but marking “Did not attend” bills nothing. Should it?",
-      "A charged cancellation keeps its travel line even when travel had not started. Is that still what the directors want?",
       "Is the suggested weekly order the one Opal wants staff to follow, and on which day?",
       "Who follows up overdue invoices, and how long after the due date?",
       "Who may approve voiding an invoice that has been sent?"

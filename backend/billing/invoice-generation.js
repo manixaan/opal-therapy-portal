@@ -1891,7 +1891,7 @@ async function checkCaseNotes(q, orgId, sessions, issues, { tz, practitionerIds 
 function sessionPlannedLines(s, settings) {
   const ev = s.ev;
   const planned = [S.buildSessionLine({ serviceDate: ev.local_date, minutes: s.res.minutes, rate: s.rate, mmm: s.mmm,
-    sessionLabel: S.sessionKindLabel(ev, settings.sessionDescription), telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot, cancellation: !!s.res.cancellation })];
+    sessionLabel: S.sessionKindLabel(ev, settings.sessionDescription), telehealth: s.res.telehealth, mmmSnapshot: s.mmmSnapshot, cancellation: !!s.res.cancellation, noShow: !!s.res.noShow })];
   // Travel is billed only with a face-to-face session — never an online one,
   // and never with a charged cancellation (travel there is the owner's call).
   if (s.travel && s.travel.allocation && !s.res.online && !s.res.cancellation) {
@@ -2327,7 +2327,7 @@ async function saveRun(q, opts, plan) {
         fixTarget: { kind: 'invoice', invoiceId: d.invoice_id } });
     }
 
-    // Draft lines whose source event is no longer billable (cancelled, DNA, deleted, not yet started) leave the draft.
+    // Draft lines whose source event is no longer billable (cancelled, not billable, deleted, not yet started) leave the draft.
     // A line is judged by the date its event is on NOW: a session moved out of
     // this range is the business of the run that covers its new date (which
     // updates, holds or removes its line), and a line left on a date in another
@@ -2461,9 +2461,11 @@ async function saveRun(q, opts, plan) {
       raisedKeys: issues.list().map(i => i.dedupeKey), clientIds: [...new Set(sessions.map(s => s.ev.client_id).concat(nf2f.map(n => n.part.clientId), activities.map(a => a.clientId)).filter(Boolean))],
     });
     await reraiseDismissedRecipients(tx, orgId, userId);
+    // No-shows and cancelled-session travel an owner must approve (31 Dec 2026).
+    const approvals = await require('./owner-approval').sync(tx, orgId, { runId });
     // Voided invoices whose work this run put back on a draft: their item updates or closes (audit A101).
     await require('./voided-redraft').sync(tx, orgId, { userId });
-    summary.itemsNeedAttention = issues.list().filter(i => i.severity === 'BLOCKING').length;
+    summary.itemsNeedAttention = issues.list().concat(approvals).filter(i => i.severity === 'BLOCKING').length;
     summary.warnings = issues.list().filter(i => i.severity === 'WARNING').length;
     summary.total = M.fromCents(summary.totalCents);
     summary.invoiceIds = [...book.touched.keys()];

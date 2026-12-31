@@ -86,11 +86,14 @@ function evaluateEvent(ev, { now = new Date(), completionRule = 'PAST_CONFIRMED'
   const charged = cancellation && !!(ev.custom_metadata && ev.custom_metadata.cancellation && ev.custom_metadata.cancellation.charge === true);
   if (cancellation && !charged) return { state: 'SKIP', reason: 'cancelled' };
   const mark = ev.attendance || null;
-  if (mark === 'DID_NOT_ATTEND') return { state: 'SKIP', reason: 'did_not_attend' };
+  // A no-show is billed (owner, 31 Dec 2026): the practitioner went, so the session and
+  // the day's travel are charged, claimed as a cancellation (_CA). billing/owner-approval.js
+  // flags it, and holds another practitioner's until an owner approves it.
+  const noShow = mark === 'DID_NOT_ATTEND' && !cancellation;
   if (mark === 'CANCELLED') return { state: 'SKIP', reason: 'cancelled' };
   if (mark === 'NOT_BILLABLE') return { state: 'SKIP', reason: 'not_billable' };
   if (new Date(ev.end_time).getTime() > now.getTime()) return { state: 'SKIP', reason: 'not_yet_delivered' };
-  if (completionRule === 'EXPLICIT_ONLY' && mark !== 'COMPLETED') return { state: 'SKIP', reason: 'awaiting_completion' };
+  if (completionRule === 'EXPLICIT_ONLY' && mark !== 'COMPLETED' && !noShow) return { state: 'SKIP', reason: 'awaiting_completion' };
 
   const issues = [];
   if (!ev.client_id) issues.push('EVENT_NO_CLIENT');
@@ -103,8 +106,9 @@ function evaluateEvent(ev, { now = new Date(), completionRule = 'PAST_CONFIRMED'
   const telehealth = online && !isMdt(ev);
   const located = hasLocation != null ? hasLocation : !!(ev.location || (ev.manual_location && ev.manual_location.address));
   if (!online && !located) issues.push('EVENT_NO_LOCATION');
-  if (issues.length) return { state: 'ISSUE', issues, minutes, telehealth, online, ...(charged ? { cancellation: true } : {}) };
-  return { state: 'BILLABLE', minutes, telehealth, online, ...(charged ? { cancellation: true } : {}) };
+  const how = { ...(charged ? { cancellation: true } : {}), ...(noShow ? { noShow: true } : {}) };
+  if (issues.length) return { state: 'ISSUE', issues, minutes, telehealth, online, ...how };
+  return { state: 'BILLABLE', minutes, telehealth, online, ...how };
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -147,14 +151,16 @@ function withDiscipline(label) {
   return /\(Occupational Therapy\)$/i.test(l) ? l : `${l} (Occupational Therapy)`;
 }
 
-function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'Therapy Session', telehealth = false, mmmSnapshot = null, cancellation = false }) {
+function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'Therapy Session', telehealth = false, mmmSnapshot = null, cancellation = false, noShow = false }) {
   const qtyE4 = M.minutesToHoursQty(minutes, 1);
   const unitCents = rate.sessionRateCents;
   const amountCents = M.timeAmount(minutes, 1, unitCents);   // exact minutes (owner, 4 Dec 2026)
   return {
     component: 'SESSION',
-    itemCode: claimCode(rate.rule.sessionItemCode, cancellation ? 'CANCELLATION' : telehealth ? 'TELEHEALTH' : null),
-    description: cancellation
+    itemCode: claimCode(rate.rule.sessionItemCode, cancellation || noShow ? 'CANCELLATION' : telehealth ? 'TELEHEALTH' : null),
+    description: noShow
+      ? `${displayDate(serviceDate)}, ${minutes} minutes, Cancellation: client did not attend (Occupational Therapy)`
+      : cancellation
       ? `${displayDate(serviceDate)}, ${minutes} minutes, Cancellation (Occupational Therapy)`
       : telehealth
         ? `${displayDate(serviceDate)}, ${minutes} minutes, Telehealth (Occupational Therapy)`
@@ -180,6 +186,7 @@ function buildSessionLine({ serviceDate, minutes, rate, mmm, sessionLabel = 'The
       amount: M.fromCents(amountCents),
       telehealth,
       ...(cancellation ? { cancellation: true } : {}),
+      ...(noShow ? { noShow: true } : {}),
     },
   };
 }

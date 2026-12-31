@@ -480,7 +480,10 @@ function _rptSessionsForDate(dateStr) {
   return events;
 }
 
-/* 'did_not_attend' | 'cancelled' for a session marked so on its billing row, which the
+/* A no-show is charged (31 Dec 2026), so it stays billable; any other mark is not. */
+function _rptBills(mark) { return !mark || mark === 'no_show_charged'; }
+
+/* 'no_show_charged' | 'did_not_attend' | 'cancelled' for a session marked so on its billing row, which the
    calendar event does not carry; null otherwise, or before the hours load. */
 function _rptMark(s, dateStr) {
   var h = _rptHours[dateStr];
@@ -1187,7 +1190,7 @@ function buildDailyReportHTML(date, role) {
       var left  = Math.max(0, (sMin - dayStartMin) / daySpan * 100);
       var width = Math.min(100 - left, (eMin - sMin) / daySpan * 100);
       if (width <= 0) return;
-      var cls = s.type === 'travel' ? 'travel' : (RPT_BILLABLE_TYPES.has(s.type) && !_rptMark(s, dateStr) ? 'billable' : 'nonbillable');
+      var cls = s.type === 'travel' ? 'travel' : (RPT_BILLABLE_TYPES.has(s.type) && _rptBills(_rptMark(s, dateStr)) ? 'billable' : 'nonbillable');
       var tip = (s.patient || s.title || s.type) + ' · ' + _rptFmtTime(s.startH, s.startM);
       html += '<div class="rpt-gantt-block ' + cls + '" style="left:' + left.toFixed(1) + '%;width:' + Math.max(1.5, width).toFixed(1) + '%" title="' + _rptEsc(tip) + '"></div>';
     });
@@ -1252,7 +1255,7 @@ function buildDailyReportHTML(date, role) {
       if (item.kind === 'session') {
         var s = item.s;
         var mark = _rptMark(s, dateStr);
-        var isBillable = !s.cancelled && !mark && RPT_BILLABLE_TYPES.has(s.type);
+        var isBillable = !s.cancelled && _rptBills(mark) && RPT_BILLABLE_TYPES.has(s.type);
         var loc = s.location || s.suburb || s.address || '';
         var fixIdx = _rptFixIndex('day:' + dateStr, s);
         var typeLabel = ({therapy:'Client Session',initial:'Initial Session',assessment:'Assessment',mdt:'MDT Meeting',outlook:'Outlook Event',admin:'Admin',leave:'Leave'})[s.type] || s.type;
@@ -1265,9 +1268,9 @@ function buildDailyReportHTML(date, role) {
         html += '<div class="rpt-tl-meta">' + _rptEsc(typeLabel);
         if (loc) html += ' · ' + _rptEsc(loc);
         if (fixIdx >= 0) html += ' <button type="button" class="rpt-warn-chip rpt-fix-chip" onclick="rptFixStart(\'day:' + dateStr + '\', ' + fixIdx + ')" title="Add the address">No address · fix</button>';
-        if (isBillable) html += ' <span class="rpt-badge billable">Billable</span>';
+        if (isBillable && !mark) html += ' <span class="rpt-badge billable">Billable</span>';
         if (s.cancelled) html += ' <span class="rpt-badge cancelled">' + (s.cancelCharged ? 'Cancelled · charged' : 'Cancelled') + '</span>';
-        else if (mark) html += ' <span class="rpt-badge cancelled">' + (mark === 'did_not_attend' ? 'Did not attend' : 'Cancelled') + '</span>';
+        else if (mark) html += ' <span class="rpt-badge cancelled">' + (mark === 'no_show_charged' ? 'Did not attend · charged' : mark === 'did_not_attend' ? 'Did not attend' : 'Cancelled') + '</span>';
         html += '</div></div></div>';
       } else if (item.kind === 'travel') {
         var seg = item.seg;

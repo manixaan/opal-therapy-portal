@@ -114,7 +114,7 @@ test('B203: Dismiss is one request per press — the button is disabled while it
 });
 
 test('B202: a line held by an open item about its session says Held, with the item\'s words', () => {
-  expect(JS).toContain("(!removed && l.held_by_issue ? '<div class=\"inv-held\" role=\"note\"><b>Held</b> — not billable until fixed: ' + esc(l.held_by_issue.message || '') + '</div>' : '')");
+  expect(JS).toContain("(!removed && l.held_by_issue ? '<div class=\"inv-held\" role=\"note\">' + (APPROVALS.indexOf(l.held_by_issue.type) >= 0 ? '<b>Waiting for an owner:</b> ' : '<b>Held</b> — not billable until fixed: ') + esc(l.held_by_issue.message || '') + '</div>' : '')");
 });
 
 test('A101: the void toast names the weeks not on a draft; the item\'s Fix opens Complete invoicing over the voided period', () => {

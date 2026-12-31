@@ -735,7 +735,7 @@ describe('changed assets are cache-busted', () => {
       // 1: reports.js is new — the Daily & Weekly Snapshot domain lifted out
       // of the shell. Same reason as profile.js: a first pin is still a pin.
       // 17: cancelled sessions off the day bar and Start, labelled on the timeline; Not billed squares.
-      ['reports.js', 17],
+      ['reports.js', 18],
       // 3: the travel panel shows full addresses, edits the client's location
       // on the appointment, and takes a one-off start/finish address for the day.
       // 15: the superseded leg is hidden as soon as the panel opens; a placeholder
@@ -804,7 +804,7 @@ describe('changed assets are cache-busted', () => {
       ['splose-sync.js', 26], ['splose-sync.css', 9],
       // 1: session-cancel.js is new — Cancel (greyed, kept, charged by choice) vs
       // Delete (booked by mistake), Reinstate on the two-finger menu (29 Nov 2026).
-      ['session-cancel.js', 2],
+      ['session-cancel.js', 3],
       // 1: Settings → Calendar sync — per-direction Outlook/Splose choices, the
       // Owner's practice limits and the Sync now preview (migration 081).
       ['sync-settings.js', 6], ['sync-settings.css', 3],
@@ -835,7 +835,7 @@ describe('changed assets are cache-busted', () => {
       // 91 (js): merge of bulk actions/fast Finalise (90) with split-screen travel → Open invoice (9 Dec 2026).
       // 95 (js): Bulk send's Send ticked has its own action name (31 Dec 2026).
       // 96 (js): the list's last column shows errors only (31 Dec 2026).
-      ['invoicing.js', 97], ['invoicing.css', 40], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      ['invoicing.js', 98], ['invoicing.css', 40], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

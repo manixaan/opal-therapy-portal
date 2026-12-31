@@ -13,6 +13,9 @@
                  hours' notice CAN be charged, after talking to a supervisor).
 
    Backend: POST /api/events/:dbId/cancel · POST /api/events/:dbId/reinstate
+   · GET|POST /api/events/:dbId/no-show — "Did not attend" (31 Dec 2026): the
+   session stays as it is and is billed as a no-show; another practitioner's
+   waits for an owner's approval before its invoice can go out.
    (backend/event-cancel-routes.js). Globals on window (window.SessionCancel).
    ═══════════════════════════════════════════════════════════════════════════ */
 'use strict';
@@ -33,6 +36,67 @@
     if (!s || !s.dbId || s.cancelled || s.allDay || !s.startTimeIso) return false;
     if (typeof window.isTravelBlock === 'function' && window.isTravelBlock(s)) return false;
     return true;
+  }
+
+  /** "Did not attend" fits a client session that has started and was not cancelled. */
+  function canMarkNoShow(s) {
+    return canCancel(s) && !s.viewOnly && !!(s.clientId || s.patientId) && new Date(s.startTimeIso).getTime() <= Date.now();
+  }
+
+  function openNoShow(id) {
+    var s = sess(id);
+    if (!canMarkNoShow(s)) return;
+    var url = '/api/events/' + encodeURIComponent(s.dbId) + '/no-show';
+    fetch(url, { credentials: 'include' }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { toast(j.error || 'Could not open this session', true); return; }
+        drawNoShow(s, url, !!j.noShow);
+      });
+    }).catch(function () { toast('Network error', true); });
+  }
+
+  function drawNoShow(s, url, marked) {
+    close();
+    var who = esc(s.clientName || s.patient || s.title || 'The client');
+    var wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop show';
+    wrap.id = 'sc-modal';
+    wrap.style.zIndex = '1200';
+    wrap.style.display = 'flex';
+    wrap.innerHTML =
+      '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="sc-title" style="width:440px;">' +
+        '<h3 id="sc-title">Did not attend</h3>' +
+        '<div class="modal-body" style="display:grid;gap:10px;font-size:13.5px;">' +
+          (marked
+            ? '<p style="margin:0;"><strong>' + who + '</strong> is marked as did not attend, and the session is charged as a no-show.</p>'
+            : '<p style="margin:0;">Mark <strong>' + who + '</strong> as did not attend? The session and its travel are charged. If you are not an owner, an owner approves the charge before the invoice goes out.</p>' +
+              '<label style="display:grid;gap:4px;">Note (optional)<textarea id="sc-note" rows="2" maxlength="500" placeholder="e.g. Waited 15 minutes, no answer by phone"></textarea></label>') +
+        '</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn" id="sc-keep">Close</button>' +
+          '<button class="btn primary" id="sc-go">' + (marked ? 'They did attend' : 'Mark did not attend') + '</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(wrap);
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) close(); });
+    wrap.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    document.getElementById('sc-keep').onclick = close;
+    document.getElementById('sc-keep').focus();
+    var go = document.getElementById('sc-go');
+    go.onclick = function () {
+      go.disabled = true;
+      post(url, { noShow: !marked, note: (document.getElementById('sc-note') || {}).value || '' }).then(function (r) {
+        if (!r.ok) { go.disabled = false; toast(r.json.error || 'Could not save this', true); return; }
+        close();
+        toast(marked ? 'Marked as attended' : 'Marked as did not attend: it will be charged as a no-show');
+        if (window.OpalUndo && !marked) {
+          window.OpalUndo.register({ group: 'calendar', label: 'Marked did not attend', undo: function () {
+            return post(url, { noShow: false }).then(function (u) { if (!u.ok) toast(u.json.error || 'Could not undo', true); else afterChange(); return u.ok; });
+          } });
+        }
+        afterChange();
+      });
+    };
   }
 
   function noticeHours(startIso, now) {
@@ -88,7 +152,7 @@
             ? '<label style="display:flex;gap:8px;align-items:flex-start;"><input type="checkbox" id="sc-charge"' + (short ? ' checked' : '') + '>' +
                 '<span>Charge as a short-notice cancellation<br><span style="font-size:12px;color:var(--muted);">Session time at the normal rate, on the next invoice. Talk to your supervisor before charging.</span></span></label>' +
               '<label style="display:flex;gap:8px;align-items:flex-start;"><input type="checkbox" id="sc-travel">' +
-                '<span>Travel had already started<br><span style="font-size:12px;color:var(--muted);">Recorded on the cancellation. A charged cancellation bills its Provider Travel as usual.</span></span></label>'
+                '<span>Travel had already started<br><span style="font-size:12px;color:var(--muted);">Recorded on the cancellation. If travel is already on the invoice, an owner must approve it before the invoice goes out.</span></span></label>'
             : '') +
           '<label style="display:grid;gap:4px;">Note (optional)<textarea id="sc-note" rows="2" maxlength="500" placeholder="e.g. Family unwell, rang at 8 am"></textarea></label>' +
         '</div>' +
@@ -179,5 +243,5 @@
     if (window.SploseSync && typeof window.SploseSync.refresh === 'function') window.SploseSync.refresh();
   }
 
-  window.SessionCancel = { canCancel: canCancel, open: open, reinstate: reinstate, noticeHours: noticeHours, noticeText: noticeText };
+  window.SessionCancel = { canCancel: canCancel, canMarkNoShow: canMarkNoShow, openNoShow: openNoShow, open: open, reinstate: reinstate, noticeHours: noticeHours, noticeText: noticeText };
 })();

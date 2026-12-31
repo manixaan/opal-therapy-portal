@@ -170,7 +170,7 @@
 <script src="/docpreview.js?v=6" defer></script>
 <script src="/opa.js?v=5" defer></script>
 <script src="/finance.js?v=1" defer></script>
-<script src="/invoicing.js?v=97" defer></script>
+<script src="/invoicing.js?v=98" defer></script>
 <script src="/travel-adjust.js?v=1" defer></script>
 <script src="/timesheets.js?v=6" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
@@ -240,7 +240,7 @@
      tiles, tab-leave prompt, and "changed inside Splose" alerts. Wraps
      switchTab and commitMove once the shell has defined them. -->
 <script src="/splose-sync.js?v=26" defer></script>
-<script src="/session-cancel.js?v=2" defer></script>
+<script src="/session-cancel.js?v=3" defer></script>
 <!-- Settings → Calendar sync: Off / Sync manually / Automatic for Outlook both
      ways, and the three-tab Sync now review (migration 081, 19 Nov 2026). -->
 <script src="/sync-settings.js?v=6" defer></script>
@@ -260,7 +260,7 @@
      the _rpt* data layer, the daily and weekly renderers, and the
      Snapshot Day V2 work list. Deferred, so it runs after the shell's
      inline scripts and keeps the same globals they expect. -->
-<script src="/reports.js?v=17" defer></script>
+<script src="/reports.js?v=18" defer></script>
 <script src="/navigation.js?v=20" defer></script>
 <script>
 /* Opal line icons — one consistent stroke set replacing emoji throughout.
@@ -15439,6 +15439,9 @@ function showCalContextMenu(x, y, id) {
     ${!s.cancelled && window.SessionCancel && SessionCancel.canCancel(s) ? `<div class="cal-ctx-menu-item" onclick="closeCalContextMenu(); SessionCancel.open('${id}')">
       <span class="ctx-icon">${opIcon('x', 13)}</span> Cancel session…
     </div>` : ''}
+    ${window.SessionCancel && SessionCancel.canMarkNoShow && SessionCancel.canMarkNoShow(s) ? `<div class="cal-ctx-menu-item" onclick="closeCalContextMenu(); SessionCancel.openNoShow('${id}')">
+      <span class="ctx-icon">${opIcon('user', 13)}</span> Did not attend…
+    </div>` : ''}
     ${window.CalCategorise ? CalCategorise.menuItem(s, id) : ''}
     <div class="cal-ctx-menu-sep"></div>
     <div class="cal-ctx-menu-item" style="color:var(--danger,#c2412e);"
@@ -16315,6 +16318,10 @@ function openBlockDetail(id, opts) {
   // is recorded as a cancellation. Delete is for a booking made by mistake.
   if (!s.cancelled && window.SessionCancel && SessionCancel.canCancel(s)) {
     parts.push(`<button class="btn" title="The session was called off: it stays on the calendar, greyed, and is recorded as a cancellation" onclick="SessionCancel.open('${id}')">Cancel session</button>`);
+  }
+  // Did not attend (31 Dec 2026): stays as booked and is charged as a no-show.
+  if (window.SessionCancel && SessionCancel.canMarkNoShow && SessionCancel.canMarkNoShow(s)) {
+    parts.push(`<button class="btn" title="The client did not turn up: the session is charged as a no-show" onclick="SessionCancel.openNoShow('${id}')">Did not attend</button>`);
   }
   if (s.dbId) {
     parts.push(`<button class="btn"

@@ -141,4 +141,4 @@ async function deleteDraft(tx, { orgId, userId, invoiceId }) {
   return { ok: true, invoiceNumber: inv.invoice_number };
 }
 
-module.exports = { applyProfileToDrafts, decideEvent, deleteDraft, RECIPIENT_ISSUES };
+module.exports = { applyProfileToDrafts, decideEvent, deleteDraft, refreshTotals, RECIPIENT_ISSUES };

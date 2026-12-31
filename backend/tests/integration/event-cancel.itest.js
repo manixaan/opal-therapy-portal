@@ -120,3 +120,49 @@ describe('cancel a session', () => {
     expect(row.status).not.toBe('cancelled');
   });
 });
+
+describe('did not attend (31 Dec 2026)', () => {
+  const past = () => new Date(Date.now() - 3 * 3600000);
+  const markOf = async id => (await db.pool.query(`SELECT attendance FROM calendar_event_billing WHERE event_id = $1`, [id])).rows[0];
+  async function inOrg(role) {
+    const app = buildApp();
+    const { agent, user } = await agentFor(app, role);
+    const { rows: [org] } = await db.pool.query(`INSERT INTO organisations (name) VALUES ('Org ' || gen_random_uuid()) RETURNING id`);
+    await db.pool.query(`UPDATE users SET organisation_id = $2 WHERE id = $1`, [user.id, org.id]);
+    return { app, agent, user, org };
+  }
+
+  test('a therapist marks their own past session and can put it back', async () => {
+    const { agent, user } = await inOrg('therapist');
+    const ev = await seedSession(user.id, past());
+    const url = `/api/events/${ev.id}/no-show`;
+    expect((await agent.get(url)).body.noShow).toBe(false);
+    expect((await agent.post(url).send({ noShow: true, note: 'No answer' })).status).toBe(200);
+    expect((await agent.get(url)).body.noShow).toBe(true);
+    expect((await agent.post(url).send({ noShow: false })).status).toBe(200);
+    expect(await markOf(ev.id)).toBeUndefined();
+  });
+
+  test('not a future, cancelled or clientless session; not one an owner ruled not billable; not someone else’s; not read-only', async () => {
+    const { app, agent, user, org } = await inOrg('therapist');
+    const send = id => agent.post(`/api/events/${id}/no-show`).send({ noShow: true });
+    expect((await send((await seedSession(user.id)).id)).body.code).toBe('not_started');
+    const ev = await seedSession(user.id, past());
+    await db.pool.query(`INSERT INTO calendar_event_billing (event_id, organisation_id, attendance) VALUES ($1,$2,'NOT_BILLABLE')`, [ev.id, org.id]);
+    expect((await send(ev.id)).body.code).toBe('not_billable');
+    expect((await markOf(ev.id)).attendance).toBe('NOT_BILLABLE');
+    await agent.post(`/api/events/${ev.id}/no-show`).send({ noShow: false });
+    expect((await markOf(ev.id)).attendance).toBe('NOT_BILLABLE');
+    const bare = await seedSession(user.id, past());
+    await db.pool.query(`UPDATE events SET client_id = NULL WHERE id = $1`, [bare.id]);
+    expect((await send(bare.id)).body.code).toBe('not_a_session');
+    const gone = await seedSession(user.id, past());
+    await db.pool.query(`UPDATE events SET status = 'cancelled' WHERE id = $1`, [gone.id]);
+    expect((await send(gone.id)).body.code).toBe('already_cancelled');
+    const { agent: other } = await agentFor(app);
+    expect((await other.post(`/api/events/${gone.id}/no-show`).send({ noShow: true })).status).toBe(404);
+    const { agent: ro, user: roUser } = await agentFor(app, 'read_only');
+    const mine = await seedSession(roUser.id, past());
+    expect((await ro.post(`/api/events/${mine.id}/no-show`).send({ noShow: true })).status).toBe(403);
+  });
+});

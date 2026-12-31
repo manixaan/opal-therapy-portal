@@ -329,9 +329,16 @@ async function getInvoiceDetail(q, orgId, invoiceId, { tz = 'Australia/Perth' } 
   // nobody can find, no client…) is named as held, with the item's words: it is
   // what the calendar said before, not a price the calendar now gives (audit B202).
   const holding = new Map();
-  for (const b of issues) if (b.severity === 'BLOCKING' && b.calendar_event_id && !holding.has(String(b.calendar_event_id))) holding.set(String(b.calendar_event_id), b);
+  const approvals = new Map();   // event → a charge waiting for an owner, shown on the line it is about (31 Dec 2026)
+  for (const b of issues) {
+    if (b.severity !== 'BLOCKING' || !b.calendar_event_id) continue;
+    const into = require('./owner-approval').TYPES.includes(b.issue_type) ? approvals : holding;
+    if (!into.has(String(b.calendar_event_id))) into.set(String(b.calendar_event_id), b);
+  }
   for (const l of lines) {
-    const b = l.line_status === 'ACTIVE' && l.calendar_event_id ? holding.get(String(l.calendar_event_id)) : null;
+    const a = l.calendar_event_id ? approvals.get(String(l.calendar_event_id)) : null;
+    const about = a && (a.issue_type === 'NO_SHOW_CHARGED' ? l.component === 'SESSION' : /^TRAVEL_/.test(l.component)) ? a : null;
+    const b = l.line_status === 'ACTIVE' && l.calendar_event_id ? holding.get(String(l.calendar_event_id)) || about : null;
     l.held_by_issue = b ? { id: b.id, type: b.issue_type, message: b.message } : null;
   }
   const today = S.todayInTz(tz);
@@ -416,6 +423,7 @@ async function editLine({ pool = defaultPool, orgId, userId, invoiceId, lineId, 
       [lineId, next.description, next.quantity, next.unit_price, next.amount, M.fromCents(gst.cents), financial,
         JSON.stringify({ ...calc, overrides }), next.item_code]);
     const t = await refreshTotals(tx, invoiceId);
+    await require('./owner-approval').sync(tx, orgId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: financial ? 'invoice.line_overridden' : 'invoice.line_edited',
       entityType: 'invoice_line', entityId: lineId, invoiceId, before: { ...before, is_overridden: wasOverridden }, after: next, reason });
     return { total: M.fromCents(t.totalCents) };
@@ -436,6 +444,7 @@ async function setLineStatus({ pool = defaultPool, orgId, userId, invoiceId, lin
               removed_at = CASE WHEN $2::varchar = 'REMOVED' THEN NOW() ELSE NULL END, updated_at = NOW() WHERE id = $1`,
       [lineId, remove ? 'REMOVED' : 'ACTIVE', remove ? why : null, remove ? userId : null]);
     const t = await refreshTotals(tx, invoiceId);
+    await require('./owner-approval').sync(tx, orgId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: remove ? 'invoice.line_removed' : 'invoice.line_restored',
       entityType: 'invoice_line', entityId: lineId, invoiceId,
       before: { status: line.line_status, amount: line.amount, component: line.component },
@@ -582,6 +591,7 @@ async function undoLastEdit({ pool = defaultPool, orgId, userId, invoiceId }) {
       if (ev.action === 'invoice.recipient_corrected' && before._profile && inv.client_id) await undoRememberedRecipient(tx, { orgId, userId, inv, before });
     }
     const t = await refreshTotals(tx, invoiceId);
+    await require('./owner-approval').sync(tx, orgId);
     await recordAudit(tx, { orgId, actorUserId: userId, action: 'invoice.edit_undone', entityType: ev.entity_type, entityId: ev.entity_id,
       invoiceId, before: ev.after_state, after: { undoes: ev.id, undoneAction: ev.action, restored: before }, reason: 'Undo' });
     const next = await lastUndoable(tx, invoiceId);
@@ -910,7 +920,10 @@ async function blockingItems(q, inv) {
             OR (${CLIENT_CODE_APPLIES} AND ${CLIENT_CODE_OPEN})
       WHERE i.id = $1 AND b.severity = 'BLOCKING' AND ${UPDATABLE_SQL('i')} ORDER BY 1`, [inv.id]);
   const T = require('./billing-issues').ISSUE_TYPES;
-  return rows.map(r => (T[r.issue_type] || {}).label || r.issue_type);
+  // Charges waiting for an owner are read from the lines themselves: a session marked
+  // a moment ago holds its invoice before any run has raised the item (31 Dec 2026).
+  const types = new Set([...rows.map(r => r.issue_type), ...await require('./owner-approval').waitingOn(q, inv.id)]);
+  return [...types].map(t => (T[t] || {}).label || t);
 }
 
 /**

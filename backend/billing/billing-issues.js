@@ -53,6 +53,9 @@ const ISSUE_TYPES = Object.freeze({
   // Early intervention by age (owner, 7 Dec 2026; billing/early-intervention.js): with no
   // date of birth the item code cannot be decided, so the client's drafts are held.
   CLIENT_DOB_MISSING:        { severity: 'BLOCKING', label: 'Client date of birth missing (early intervention code)' },
+  // Charges an owner approves (owner, 31 Dec 2026; billing/owner-approval.js)
+  NO_SHOW_CHARGED:           { severity: 'BLOCKING', label: 'No-show charged' },
+  CANCELLED_TRAVEL_CHARGED:  { severity: 'BLOCKING', label: 'Travel charged on a cancelled session' },
 });
 
 /**
@@ -304,7 +307,7 @@ async function resolveStale(q, orgId, { runId, from, to, practitionerIds, tripId
   const { rowCount } = await q.query(
     `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(),
             resolution_note = 'Not raised again by run ' || COALESCE($3::text, '')
-      WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type NOT IN ('SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'VOIDED_WORK_NOT_REDRAFTED')
+      WHERE organisation_id = $1 AND status = 'OPEN' AND issue_type NOT IN ('SOURCE_CHANGED_AFTER_FINALISE', 'TRIP_ALLOCATION_CHANGED', 'VOIDED_WORK_NOT_REDRAFTED', 'NO_SHOW_CHARGED', 'CANCELLED_TRAVEL_CHARGED')
         AND NOT (dedupe_key = ANY($2::text[])) AND ${where}${only}${prac}`, params);
   return rowCount + resolvedHeld;
 }

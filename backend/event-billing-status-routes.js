@@ -10,8 +10,8 @@
  *
  * An event is listed when the invoice run would bill it — the same predicates
  * billing/invoice-generation.js applies (sessions, NF2F blocks naming clients,
- * report blocks with a client; never deleted, cancelled, marked not billable /
- * did not attend, decided NOT_BILLABLE, or held for block review) — or when it
+ * report blocks with a client; never deleted, cancelled, marked not billable
+ * (a no-show is billed, 31 Dec 2026), decided NOT_BILLABLE, or held for block review) — or when it
  * already sits on a live invoice line. Everything else is absent: no icon.
  *
  * Writes nothing. Owner-level billing data, so manage_billing like the rest
@@ -50,7 +50,8 @@ function summarise(invoices) {
 }
 
 const NOT_BILLABLE = `(LOWER(COALESCE(e.status, '')) = 'cancelled'
-    OR ceb.attendance IN ('CANCELLED','NOT_BILLABLE','DID_NOT_ATTEND')
+    OR ceb.attendance IN ('CANCELLED','NOT_BILLABLE')
+    OR (ceb.attendance = 'DID_NOT_ATTEND' AND COALESCE(e.custom_metadata->'booking'->>'group', '') IN ('nf2f','report'))
     OR d.decision = 'NOT_BILLABLE'
     OR EXISTS (SELECT 1 FROM event_block_reviews br WHERE br.event_id = e.id AND br.status IN ('guessed','needs_input')))`;
 const BILLABLE_KIND = `(e.event_type = 'therapy'

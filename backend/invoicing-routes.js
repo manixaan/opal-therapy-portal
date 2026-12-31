@@ -39,6 +39,7 @@ const XP = require('./billing/xero-invoice-push');
 const RJ = require('./billing/run-jobs');
 const Start = require('./billing/invoicing-start');
 const QF = require('./billing/quick-fix');
+const Approval = require('./billing/owner-approval');
 const ClientAddr = require('./client-addresses');
 const { recordAudit, listAudit } = require('./billing/billing-audit');
 const Delivery = require('./billing/invoice-delivery');
@@ -598,19 +599,7 @@ router.put('/api/invoicing/events/:eventId/attendance', uuidParam('eventId'), sa
     `SELECT e.id FROM events e JOIN users u ON u.id = e.user_id WHERE e.id = $1 AND u.organisation_id = $2`, [req.params.eventId, orgId(req)]);
   if (!ev) return res.status(404).json({ error: 'Event not found' });
   await Life.withTx(pool, async tx => {
-    const { rows: [before] } = await tx.query(`SELECT attendance, reason FROM calendar_event_billing WHERE event_id = $1`, [ev.id]);
-    if (attendance == null) await tx.query(`DELETE FROM calendar_event_billing WHERE event_id = $1`, [ev.id]);
-    else {
-      await tx.query(
-        `INSERT INTO calendar_event_billing (event_id, organisation_id, attendance, reason, set_by_user_id)
-         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (event_id) DO UPDATE SET attendance = EXCLUDED.attendance,
-           reason = EXCLUDED.reason, set_by_user_id = EXCLUDED.set_by_user_id, set_at = NOW()`,
-        [ev.id, orgId(req), attendance, reason ? String(reason).slice(0, 1000) : null, req.user.id]);
-    }
-    // A billed event changing billability flags its drafts / finalised invoices like any source change.
-    await tx.query(`SELECT billing_flag_event_change_for($1, 'marked ' || $2)`, [ev.id, (attendance || 'unmarked').toLowerCase().replace(/_/g, ' ')]);
-    await recordAudit(tx, { orgId: orgId(req), actorUserId: req.user.id, action: 'event.attendance_marked', entityType: 'calendar_event',
-      entityId: ev.id, before: before || null, after: { attendance: attendance || null }, reason });
+    await Approval.setAttendance(tx, { orgId: orgId(req), userId: req.user.id, eventId: ev.id, attendance: attendance == null ? null : attendance, reason });
   });
   res.json({ ok: true });
 }));
@@ -652,6 +641,11 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
   // One click, no note (owner, 29 Nov 2026); a dismissed item is never raised again for
   // the work it held — a client zone item covers only the sessions held now [ATTENTION-3].
   const reason = String((req.body || {}).reason || '').trim() || 'Dismissed';
+  // A charge waiting for an owner is approved or taken off, never waved away.
+  const { rows: [held] } = await pool.query(
+    `SELECT 1 FROM billing_issues WHERE id = $1 AND organisation_id = $2 AND status = 'OPEN' AND severity = 'BLOCKING' AND issue_type = ANY($3::text[])`,
+    [req.params.id, orgId(req), Approval.TYPES]);
+  if (held) return res.status(409).json({ error: 'An owner must approve this charge or take it off', code: 'NEEDS_APPROVAL' });
   const r = await Life.withTx(pool, async tx => {
     const { rows: [it] } = await tx.query(
       `UPDATE billing_issues SET status = 'DISMISSED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = $4
@@ -733,6 +727,21 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     if (it.issue_type === 'CLIENT_MISSING_PAYER' && !BP.resolvePayer(p)) return res.status(400).json({ error: 'Enter the payer’s name', code: 'STILL_MISSING' });
     if (it.issue_type === 'NDIS_NUMBER_MISSING' && BP.ndisNumberRequired(p) && !(p && p.ndis_number)) return res.status(400).json({ error: 'Enter the NDIS number', code: 'STILL_MISSING' });
     return res.json(await Life.withTx(pool, tx => QF.applyProfileToDrafts(tx, { orgId: o, userId: u, clientId: it.client_id })));
+  }
+  // A no-show, or travel on a cancelled session (owner, 31 Dec 2026): approve it, or take it off.
+  if (Approval.TYPES.includes(it.issue_type)) {
+    if (it.status !== 'OPEN') return res.status(409).json(ALREADY_FIXED);
+    if (body.decision === 'APPROVE') {
+      if (req.user.role !== 'owner') return res.status(403).json({ error: 'Only an owner can approve this charge', code: 'OWNER_ONLY' });
+      await Life.withTx(pool, tx => Approval.approve(tx, { orgId: o, userId: u, issueId: it.id }));
+      return res.json({ ok: true, approved: true });
+    }
+    if (body.decision !== 'DO_NOT_CHARGE') return res.status(400).json({ error: 'Choose an answer' });
+    if (it.issue_type === 'CANCELLED_TRAVEL_CHARGED') {
+      return res.json({ ok: true, ...await Life.withTx(pool, tx => Approval.removeTravel(tx, { orgId: o, userId: u, issue: it })) });
+    }
+    await Life.withTx(pool, tx => Approval.setAttendance(tx, { orgId: o, userId: u, eventId: it.event_id, attendance: 'NOT_BILLABLE', reason: 'No-show not charged' }));
+    return res.status(202).json({ ok: true, job: RJ.startRun({ pool, orgId: o, userId: u, from: it.sd, to: it.sd, clientIds: [it.client_id] }) });
   }
   if (it.issue_type === 'CASE_NOTE_MISSING') {
     if (body.leaveOff) {
