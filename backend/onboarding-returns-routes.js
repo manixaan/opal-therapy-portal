@@ -37,6 +37,7 @@ const documentCheck = require('./onboarding-document-check');
 const reconcile = require('./onboarding-reconcile');
 const attention = require('./onboarding-attention');
 const sync = require('./onboarding-profile-sync');
+const manual = require('./onboarding-manual');
 const { auditOnboarding } = require('./onboarding-audit');
 const { requireAuth, requirePermission } = require('./permissions');
 const log = require('./logger').createLogger('onboarding-returns');
@@ -65,7 +66,7 @@ const KIND_TO_CODES = {
   passport: ['REQ_IDENTITY', 'REQ_RIGHT_TO_WORK', 'PACK_PASSPORT_VISA'], visa: ['REQ_RIGHT_TO_WORK', 'PACK_PASSPORT_VISA'],
   drivers_licence: ['REQ_DRIVERS_LICENCE', 'REQ_IDENTITY'], police_check: ['PACK_POLICE_CHECK', 'REQ_POLICE_CHECK'],
   ndis_screening: ['REQ_NDIS_SCREENING'], wwcc: ['REQ_WWCC'], ahpra: ['REQ_AHPRA'], first_aid: ['PACK_FIRST_AID'], cpr: ['PACK_FIRST_AID', 'PACK_CPR'],
-  vehicle: ['REQ_DRIVERS_LICENCE', 'REQ_VEHICLE'], insurance: ['REQ_PII', 'REQ_VEHICLE'], identity_other: ['REQ_IDENTITY'],
+  qualification: ['REQ_QUALIFICATION'], vehicle: ['REQ_VEHICLE', 'REQ_DRIVERS_LICENCE'], insurance: ['REQ_PII', 'REQ_VEHICLE'], identity_other: ['REQ_IDENTITY'],
   privacy_agreement: ['IND_PRIVACY_AGREEMENT'], code_of_conduct: ['IND_CODE_OF_CONDUCT'], handbook_acknowledgement: ['IND_HANDBOOK'],
 };
 const FILENAME_HINTS = [
@@ -74,6 +75,7 @@ const FILENAME_HINTS = [
   [/police|npc/i, 'police_check'], [/ndis|screening/i, 'ndis_screening'], [/wwcc|working.?with.?children/i, 'wwcc'], [/ahpra/i, 'ahpra'],
   [/first.?aid/i, 'first_aid'], [/cpr/i, 'cpr'], [/vehicle|rego|registration/i, 'vehicle'], [/insurance|indemnity/i, 'insurance'],
   [/privacy|confidential/i, 'privacy_agreement'], [/code.?of.?conduct/i, 'code_of_conduct'], [/handbook/i, 'handbook_acknowledgement'],
+  [/qualification|degree|transcript|testamur/i, 'qualification'],
 ];
 
 /** "05 - FTCIS.pdf" against an item titled "FTCIS": the file's name, minus its
@@ -122,6 +124,8 @@ const ITEM_FIELDS = {
   REQ_NDIS_SCREENING: ['ndis_screening_number', 'ndis_screening_expiry'], REQ_WWCC: ['wwcc_number', 'wwcc_expiry'],
   REQ_AHPRA: ['ahpra_registration_number', 'ahpra_expiry'], PACK_FIRST_AID: ['first_aid_expiry'], PACK_CPR: ['cpr_expiry'],
   PACK_PASSPORT_VISA: ['passport_number', 'passport_expiry'], REQ_VEHICLE: ['vehicle_registration'], REQ_PII: ['insurance_policy_expiry'],
+  // Nothing is read from a degree certificate: naming a key that never has a reading keeps it for a person to check.
+  REQ_QUALIFICATION: ['qualification'],
 };
 
 /**
@@ -242,6 +246,11 @@ async function processReturns(req, assignment) {
       if (item.verification_status !== 'attention') await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: str(`Blank fields: ${check.issues.map((i) => i.message).join('; ')}`, 250) });
       continue;
     }
+    // Manual onboarding: identity and work rights are never vouched for from a file name alone.
+    if (manual.isManual(fresh) && item.requires_verification && !readings.length && ['REQ_IDENTITY', 'REQ_RIGHT_TO_WORK'].includes(item.code)) {
+      if (item.verification_status !== 'attention') await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: 'Received — look at the document and verify it' });
+      continue;
+    }
     if (!item.requires_verification || (!statutory && (readings.length > 0 || !keys.length))) {
       if (item.verification_status !== 'verified') { await rdb.setItemVerification(item.id, { status: 'verified', mode: 'auto', reason: null, note: 'Verified automatically: recognised, read reliably, nothing in conflict' }); out.autoVerified += 1; }
     } else if (!statutory && keys.length && !readings.length && item.verification_status === 'pending') {
@@ -309,6 +318,8 @@ async function syncProgress(req, assignment) {
       log.error('automatic set-up failed', { error: err, assignmentId: assignment.id });
     }
   }
+  // Manual onboarding: what is on file is ticked off in the starter's own list.
+  await manual.syncRequirements(await odb.getAssignment(assignment.organisation_id, assignment.id));
   const ind = inductionRules.inductionComplete(after.filter((i) => i.phase === 'induction'));
   if (assignment.induction_sent_at && ind.complete && !assignment.induction_completed_at) {
     await odb.pool.query('UPDATE onboarding_assignments SET induction_completed_at = NOW(), updated_at = NOW() WHERE id = $1', [assignment.id]);
@@ -663,6 +674,7 @@ router.post('/api/onboarding/journey/records/:id/payroll/approve', requirePermis
   const row = await rdb.approvePayroll(assignment.user_id, req.user.id);
   if (!row) return res.status(409).json({ error: 'There are no bank details waiting for approval.', code: 'nothing_to_approve' });
   await auditOnboarding(req, 'payroll_bank_approved', { targetType: 'user', targetId: assignment.user_id, metadata: { assignmentId: assignment.id } });
+  await manual.syncRequirements(assignment);
   res.json({ ok: true, attention: await attentionFor(assignment) });
 }));
 

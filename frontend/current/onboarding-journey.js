@@ -312,7 +312,7 @@
 
     return '<article class="oj-row oj-tile-link' + (r.next.actor === 'admin' ? ' needs-you' : '') + '" role="link" tabindex="0" onclick="OnboardingJourney.openRecord(\'' + jsq(r.id) + '\')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();OnboardingJourney.openRecord(\'' + jsq(r.id) + '\');}">'
       + '<div class="oj-row-main">'
-      + '  <h3>' + esc(r.applicantName) + '</h3>'
+      + '  <h3>' + esc(r.applicantName) + (r.entryMode === 'manual' ? ' <span class="oj-chip is-quiet">Manual</span>' : '') + '</h3>'
       + '  <p class="oj-quiet">' + esc(r.jobTitle || 'Position not set') + ' · ' + esc(titleCase(r.employmentType)) + (r.startDate ? ' · commencement ' + esc(fmtDate(r.startDate)) + ' (' + esc(daysWord(r.daysToStart)) + ')' : '') + '</p>'
       + (r.summary ? summaryLines(r.summary, true) : stageTrack(r))
       + '</div>'
@@ -583,7 +583,7 @@
     if (S.draftTimer) { clearTimeout(S.draftTimer); S.draftTimer = null; }
     if (!doc.getElementById('oj-start')) return false;
     var form = readStartForm();
-    var typedAnything = Object.keys(form).some(function (k) { return form[k] !== '' && form[k] !== null && form[k] !== false && k !== 'proposedRole' && k !== 'employmentType' && k !== 'payBasis' && k !== 'probationMonths' && k !== 'isTreatingTherapist'; });
+    var typedAnything = Object.keys(form).some(function (k) { return form[k] !== '' && form[k] !== null && form[k] !== false && k !== 'proposedRole' && k !== 'employmentType' && k !== 'payBasis' && k !== 'probationMonths' && k !== 'isTreatingTherapist' && k !== 'entryMode'; });
     if (!S.draftId && !typedAnything) { setDraftStatus(''); return false; }
     setDraftStatus('Saving…');
     var res = S.draftId
@@ -743,6 +743,20 @@
     };
   }
 
+  var MODE_TEXT = {
+    guided: { submit: 'Create the record and draft the letter', terms: 'The offer', done: 'Onboarding started — the letter of offer is drafted and waiting for your approval.' },
+    manual: { submit: 'Create the record and add their documents', terms: 'The agreed terms', done: 'Record and account created. Nothing has been sent. Add their documents next.' },
+  };
+  function modeOption(value, title, text, on) {
+    return '<label class="oj-mode"><input type="radio" name="oj-f-entryMode" value="' + value + '"' + (on ? ' checked' : '') + ' onchange="OnboardingJourney.syncMode()"><span><strong>' + esc(title) + '</strong><small>' + esc(text) + '</small></span></label>';
+  }
+  function entryMode() { var el = doc.querySelector('input[name="oj-f-entryMode"]:checked'); return el && el.value === 'manual' ? 'manual' : 'guided'; }
+  function syncMode() {
+    var t = MODE_TEXT[entryMode()];
+    var b = doc.getElementById('oj-start-submit'); if (b) b.textContent = t.submit;
+    var h = doc.getElementById('oj-terms-h'); if (h) h.textContent = t.terms;
+  }
+
   function startForm(opts, t) {
     // Any staff member can be the person the new starter reports to.
     var staff = [['', '— Not set —']].concat((opts.staff || []).map(function (u) { return [u.id, u.name + ' (' + titleCase(u.role) + ')']; }));
@@ -754,9 +768,15 @@
     var roles = (opts.portalRoles || ['therapist', 'admin', 'read_only']).map(function (r) { return [r, r === 'read_only' ? 'Read only' : titleCase(r)]; });
     // Treating clinician is the record's own fact (audit B-16): it drives the
     // registration clause in the letter, Ahpra, and the clinical rules.
+    var manual = t.entryMode === 'manual';
     var treating = t.isTreatingTherapist != null ? t.isTreatingTherapist === true : (t.roleCategory || '') === 'occupational_therapist';
     return ''
       + '<form class="oj-form" id="oj-start" onsubmit="return OnboardingJourney.submitStart(event)">'
+      + '<section class="oj-panel"><h2 id="oj-mode-h">How are you onboarding them?</h2>'
+      + '<div class="oj-modes" role="radiogroup" aria-labelledby="oj-mode-h">'
+      + modeOption('guided', 'Through the portal', 'Draft the letter of offer, then the portal invites them to complete everything online.', !manual)
+      + modeOption('manual', 'I already have their documents', 'Upload what they gave you. The portal sorts it, shows what is missing and creates their account. No email is sent until you approve the invitation in Users & Roles.', manual)
+      + '</div></section>'
       + '<section class="oj-panel"><h2>Who</h2>'
       + '<div class="oj-grid2">'
       + field('oj-f-name', 'Full name', input('oj-f-name', 'text', t.name, 'maxlength="200" required autocomplete="off"'))
@@ -768,14 +788,14 @@
       + '</div>'
       + '<div class="ob-check"><input type="checkbox" id="oj-f-treating"' + (treating ? ' checked' : '') + '><label for="oj-f-treating">Treating clinician — sees clients (Ahpra registration, NDIS Worker Screening and WWCC are required and can never be waived)</label></div>'
       + '</section>'
-      + '<section class="oj-panel"><h2>The offer</h2>'
+      + '<section class="oj-panel"><h2 id="oj-terms-h">' + (manual ? MODE_TEXT.manual.terms : MODE_TEXT.guided.terms) + '</h2>'
       + termsFields(opts, t)
       + '</section>'
       + '<section class="oj-panel"><h2>Onboarding package</h2>'
       + field('oj-f-packageId', 'Documentation package', select('oj-f-packageId', pkgs, pkgValue), 'The published document pack this hire will receive.')
       + '</section>'
       + '<div id="oj-start-error" class="ob-note is-danger" role="alert" hidden></div>'
-      + '<div class="oj-actions"><button type="submit" class="oj-btn oj-btn-primary" id="oj-start-submit">Create the record and draft the letter</button>'
+      + '<div class="oj-actions"><button type="submit" class="oj-btn oj-btn-primary" id="oj-start-submit">' + (manual ? MODE_TEXT.manual.submit : MODE_TEXT.guided.submit) + '</button>'
       + '<button type="button" class="oj-btn" onclick="OnboardingJourney.saveDraftAndLeave()">Save and come back later</button>'
       + '<button type="button" class="oj-btn" onclick="OnboardingJourney.nav(\'board\')">Cancel</button>'
       + '<span class="oj-draft-status" id="oj-draft-status" aria-live="polite"></span></div>'
@@ -796,7 +816,7 @@
       awardClassification: terms.awardClassification, workLocation: terms.workLocation, additionalTerms: terms.additionalTerms,
       award: terms.award, workPattern: terms.workPattern, payCycle: terms.payCycle,
       superannuationRate: terms.superannuationRate, offerClosingDate: terms.offerClosingDate, cpdAllowance: terms.cpdAllowance,
-      packageId: v('oj-f-packageId') || null, notes: null,
+      packageId: v('oj-f-packageId') || null, notes: null, entryMode: entryMode(),
     };
   }
 
@@ -810,12 +830,12 @@
     body.draftId = S.draftId || null;
     S.busy = true; if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
     var res = await api('/api/onboarding/journey/records', { method: 'POST', body: body });
-    S.busy = false; if (btn) { btn.disabled = false; btn.textContent = 'Create the record and draft the letter'; }
+    S.busy = false; if (btn) { btn.disabled = false; btn.textContent = MODE_TEXT[body.entryMode].submit; }
     if (!res.ok) {
       if (errEl) { errEl.textContent = res.error; errEl.hidden = false; errEl.scrollIntoView({ block: 'nearest' }); }
       return false;
     }
-    toast('Onboarding started — the letter of offer is drafted and waiting for your approval.');
+    toast(MODE_TEXT[body.entryMode].done);
     S.draftId = null; S.draftDirty = false;
     S.record = res;
     nav('record', res.record.id);
@@ -913,8 +933,11 @@
     var view = Math.min(S.phaseView || cur, cur);
     if (view === 1) return offerPanel(d);
     if (d.route === 'portal') {
-      if (view === 2) return tabset(d, PORTAL_DOC_TABS, 'doc', 'Onboarding documentation');
-      return tabset(d, PORTAL_INDUCTION_TABS, 'induction', 'Internal setup and induction') + profilePanel(d);
+      // Manual onboarding: before approval stage 2 is the documents; after it they keep a tab of their own.
+      var files = d.manual ? [['files', 'Documents on file', manualFilesPanel]] : [];
+      if (d.manual && d.manual.held) return tabset(d, [['files', 'Their documents', manualPanel]].concat(PORTAL_DOC_TABS.slice(1)), 'doc', 'Onboarding documentation');
+      if (view === 2) return tabset(d, PORTAL_DOC_TABS.concat(files), 'doc', 'Onboarding documentation');
+      return tabset(d, PORTAL_INDUCTION_TABS.concat(files), 'induction', 'Internal setup and induction') + profilePanel(d);
     }
     if (view === 2) return tabset(d, DOC_TABS, 'doc', 'Onboarding documentation');
     var outstanding = docsOutstanding(d);
@@ -1015,6 +1038,8 @@
       case 'review_pack': return btn('Review the document pack', 'OnboardingJourney.scrollTo(\'oj-stage-2\')', 'oj-btn-primary');
       case 'send_pack_in_outlook': return (d.pack && d.pack.email && d.pack.email.webLink ? '<a class="oj-btn oj-btn-primary" href="' + esc(d.pack.email.webLink) + '" target="_blank" rel="noopener">Open the draft in Outlook</a>' : '')
         + (c.assign ? btn('Mark as sent', 'OnboardingJourney.packMarkSent()') : '');
+      case 'upload_returns': return c.review ? btn('Go to their documents', 'OnboardingJourney.scrollTo(\'oj-returns-documentation\')', 'oj-btn-primary') : '';
+      case 'approve_invite': return approveButton(d);
       case 'review_returns': return btn('Open the document pack', 'OnboardingJourney.scrollTo(\'oj-stage-2\')', 'oj-btn-primary');
       case 'unblock_induction': return btn('See what is blocking Phase 3', 'OnboardingJourney.scrollTo(\'oj-phase3\')', 'oj-btn-primary');
       case 'prepare_induction': return btn('Review the induction pack', 'OnboardingJourney.scrollTo(\'oj-phase3\')', 'oj-btn-primary');
@@ -1392,6 +1417,52 @@
     return out + '</div>';
   }
 
+  // ── Manual onboarding: documents first, invitation when the Owner approves ─
+
+  function isOwner() { return !!(global.APP_USER && global.APP_USER.role === 'owner'); }
+  function approveButton(d) {
+    return isOwner() && d.record.userId ? btn('Open in Users & Roles', 'OnboardingJourney.openInPeople()', 'oj-btn-primary') : '';
+  }
+  function openInPeople() {
+    var id = S.record && S.record.record && S.record.record.userId;
+    if (!id || typeof global.switchTab !== 'function') return;
+    global.switchTab('settings');
+    setTimeout(function () {
+      if (typeof global.showSettingsSection === 'function') global.showSettingsSection('user-management');
+      if (global.People) global.People.load().then(function () { global.People.open(id); });
+    }, 100);
+  }
+
+  /** The checklist in one glance: complete, to check, missing. */
+  function manualChecklist(m) {
+    var list = function (cls, title, rows) {
+      return rows.length ? '<div class="oj-mlist ' + cls + '"><strong>' + esc(title) + ' (' + rows.length + ')</strong><ul>' + rows.map(function (x) { return '<li>' + esc(x.title) + '</li>'; }).join('') + '</ul></div>' : '';
+    };
+    return '<div class="oj-meters">' + meter('Required documents complete', m.complete, m.required) + '</div>'
+      + '<div class="oj-mlists">' + list('is-missing', 'Missing', m.missing) + list('is-check', 'Received, to check', m.toCheck)
+      + list('', 'Only if it applies', m.optionalMissing) + '</div>';
+  }
+
+  function manualPanel(d) {
+    var m = d.manual; var R = d.releaseCheck; var body = '';
+    var outstanding = m.missing.length + m.toCheck.length + m.unplaced;
+    body += '<div class="ob-note ' + (outstanding ? 'is-info' : 'is-ok') + '" role="status"><strong>The account is created and the invitation is on hold.</strong> '
+      + (isOwner() ? 'Nothing is sent until you approve it in Users & Roles.' : 'Nothing is sent until the practice owner approves it in Users & Roles.')
+      + (approveButton(d) ? '<div class="oj-actions">' + approveButton(d) + '</div>' : '') + '</div>';
+    if (R && !R.ready) {
+      body += '<div class="ob-note is-danger" role="alert"><strong>The invitation cannot be approved yet.</strong> ' + esc(R.message || R.error || '')
+        + (R.problems && R.problems.length ? '<ul>' + R.problems.map(function (p) { return '<li>' + esc(p.message) + '</li>'; }).join('') + '</ul>' : '') + '</div>';
+    }
+    body += manualChecklist(m) + returnsPanel(d);
+    body += '<details class="oj-more"><summary>Contract and position description they will see in the portal</summary>' + recordDocumentsBlock(d) + '</details>';
+    return stagePanel(2, 'Onboarding Documentation', d.journey.stages[1], body);
+  }
+
+  /** After the invitation: still the place to add a document; it shows in the starter's own onboarding. */
+  function manualFilesPanel(d) {
+    return '<section class="oj-panel oj-stage"><p class="oj-quiet">Documents you hold for them. Anything you add and place here also appears in their own onboarding.</p>' + manualChecklist(d.manual) + returnsPanel(d) + '</section>';
+  }
+
   function portalDocumentationPanel(d) {
     var st = d.journey.stages[1];
     if (st.state === 'pending') return '';
@@ -1568,16 +1639,19 @@
     var P = d.pack; var r = d.record; var c = P.can || d.can; var E = P.email || {};
     var active = (d.returnedDocuments || []).filter(function (x) { return x.status === 'active'; });
     var included = P.items.filter(function (i) { return i.status === 'included'; });
+    // Manual onboarding sends nothing out, so read-only policies are left off unless a file was placed on one.
+    if (d.manual) included = included.filter(function (i) { return i.employeeReturns || i.group === 'attachment' || active.some(function (x) { return x.packItemId === i.id; }); });
     var expected = included.filter(function (i) { return i.employeeReturns; });
     var unplaced = active.filter(function (x) { return !x.packItemId; });
-    var out = '<div class="oj-sent-banner"><strong>Onboarding Documents Sent</strong>'
+    var out = d.manual ? '' : '<div class="oj-sent-banner"><strong>Onboarding Documents Sent</strong>'
       + '<span>Due: ' + esc(fmtDate(E.dueAt)) + '</span>'
       + '<span class="oj-quiet">sent ' + esc(fmtDateTime(E.sentAt)) + ' to ' + esc(E.sentTo || r.applicantEmail || '') + (P.zip ? ' · ' + P.zip.documentCount + ' document(s)' : '') + '</span></div>'
       + '<div class="oj-actions">' + (P.zip ? '<a class="oj-btn" href="' + esc(P.zip.downloadUrl) + '">Download the ZIP that went out</a>' : '')
       + (c.assign && r.status === 'starter_pack_sent' ? btn('Not sent after all', 'OnboardingJourney.packUnmarkSent()', 'oj-btn-quiet') : '') + '</div>';
 
     if (c.review) {
-      out += '<div class="oj-returns oj-droprow" id="oj-returns-documentation" data-drop="returns"><strong>Upload what came back</strong>'
+      out += '<div class="oj-returns oj-droprow" id="oj-returns-documentation" data-drop="returns"><strong>' + (d.manual ? 'Add the documents they have returned' : 'Upload what came back') + '</strong>'
+        + (d.manual ? '<p class="oj-quiet">Add everything at once: the portal reads each file and puts it against the right document below.</p>' : '')
         + '<div class="oj-actions">'
         + '<label class="oj-btn oj-btn-primary oj-file">Upload files or a ZIP<input type="file" multiple accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt,.zip" hidden onchange="OnboardingJourney.uploadReturns(this)"></label>'
         + '<label class="oj-btn oj-file">Upload a folder<input type="file" multiple webkitdirectory directory hidden onchange="OnboardingJourney.uploadReturns(this)"></label>'
@@ -3328,7 +3402,7 @@
     verifyItem: verifyItem, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
     loadPayrollReference: loadPayrollReference, savePayrollConfig: savePayrollConfig, addPayrollLeave: addPayrollLeave, removePayrollLeave: removePayrollLeave,
     requestPayrollChanges: requestPayrollChanges, syncPayroll: syncPayroll, recheckPayroll: recheckPayroll, resolvePayrollDuplicate: resolvePayrollDuplicate, completePayrollAction: completePayrollAction,
-    release: release,
+    release: release, syncMode: syncMode, openInPeople: openInPeople,
     attachRecordDoc: attachRecordDoc, generateContract: generateContract, removeRecordDoc: removeRecordDoc,
     copyInviteLink: copyInviteLink, resendInvitation: resendInvitation, repinPackage: repinPackage,
     runTask: runTask, task: task, assignTask: assignTask,

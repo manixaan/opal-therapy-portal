@@ -551,7 +551,7 @@ router.post('/api/auth/forgot-password', async (req, res) => {
 
   try {
     const { rows } = await db.pool.query(
-      `SELECT id, email, name, display_name, account_status, email_verified FROM users WHERE LOWER(email) = $1`,
+      `SELECT id, email, name, display_name, role, is_active, account_status, email_verified FROM users WHERE LOWER(email) = $1`,
       [norm]
     );
     const user = rows[0];
@@ -561,7 +561,10 @@ router.post('/api/auth/forgot-password', async (req, res) => {
     // FALSE, and used to be silently refused a reset — a dead end once a
     // temporary password expired. Receiving the link is itself proof of the
     // mailbox. A pending_approval account still has to have verified first.
-    const eligible = user && (
+    // A pre-employee account that is not switched on yet has no password to
+    // reset: only its onboarding invitation may set the first one.
+    const awaitingInvitation = !!user && user.role === 'pre_employee' && user.is_active === false;
+    const eligible = user && !awaitingInvitation && (
       user.account_status === 'active'
       || (user.account_status === 'pending_approval' && user.email_verified)
     );

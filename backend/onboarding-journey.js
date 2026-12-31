@@ -275,14 +275,31 @@ function projectPortalDocumentation(assignment, requirements, now) {
   return out;
 }
 
-function projectDocumentation(assignment, requirements, now, stage1Complete, pack) {
+/**
+ * Manual onboarding before the invitation: collect, check, then the Owner
+ * approves in Users & Roles. Complete here never means "sent".
+ */
+function projectManualHold(assignment, m) {
+  const out = { state: 'active', summary: '', completedAt: null, items: [], next: null };
+  const names = (rows) => rows.slice(0, 3).map((r) => r.title).join(', ') + (rows.length > 3 ? ` and ${rows.length - 3} more` : '');
+  const looks = m.toCheck.length + m.unplaced;
+  out.summary = `${m.complete} of ${m.required} required documents complete${looks ? `, ${looks} to check` : ''}${m.missing.length ? `, ${m.missing.length} missing` : ''}. The invitation is on hold.`;
+  if (!m.received && !m.unplaced) out.next = { actor: 'admin', action: 'upload_returns', label: 'Upload the documents they have returned' };
+  else if (looks) out.next = { actor: 'admin', action: 'upload_returns', label: `Check ${looks} document${looks === 1 ? '' : 's'}` };
+  else if (m.missing.length) out.next = { actor: 'admin', action: 'upload_returns', label: `Still missing: ${names(m.missing)}` };
+  else out.next = { actor: 'admin', action: 'approve_invite', label: 'Everything is in. Approve the invitation in Users & Roles when you are happy' };
+  return out;
+}
+
+function projectDocumentation(assignment, requirements, now, stage1Complete, pack, manual) {
   const out = { state: 'pending', summary: 'Starts when the signed letter of offer is verified.', completedAt: null, items: [], next: null };
   if (!stage1Complete) return out;
+  if (manual && manual.held) return projectManualHold(assignment, manual);
 
   const status = assignment.status;
   const p = pack || {};
   // The portal route — every record without a paper pack (owner decision 1).
-  if (!p.prepared) {
+  if (!p.prepared || manual) {
     if (STAGE3_STATUSES.has(status)) {
       out.state = 'complete';
       out.completedAt = assignment.submitted_at || assignment.activated_at || null;
@@ -628,12 +645,13 @@ function projectInduction(assignment, tasks, now, stage2Complete, induction) {
  * @param {object|null} p.pack    { prepared, draftId, counts:{included,returns,missingFiles} } for the document pack
  * @param {Date} p.now
  */
-function projectJourney({ assignment, offer = null, requirements = [], tasks = [], pack = null, attention = [], induction = null, payroll = null, activation = null, route = null, now = new Date() }) {
+function projectJourney({ assignment, offer = null, requirements = [], tasks = [], pack = null, attention = [], induction = null, payroll = null, activation = null, route = null, manual = null, now = new Date() }) {
   const closed = assignment.status === 'cancelled' || assignment.status === 'archived';
-  const portal = (route || (pack && pack.prepared ? 'paper' : 'portal')) === 'portal';
+  const held = !!(manual && manual.held);
+  const portal = !!manual || (route || (pack && pack.prepared ? 'paper' : 'portal')) === 'portal';
 
   const s1 = projectOffer(assignment, offer, now);
-  const s2 = projectDocumentation(assignment, requirements, now, s1.state === 'complete', pack);
+  const s2 = projectDocumentation(assignment, requirements, now, s1.state === 'complete', pack, manual);
   const s3 = portal
     ? projectPortalInduction(assignment, tasks, requirements, now, s2.state === 'complete', activation)
     : projectInduction(assignment, tasks, now, s2.state === 'complete' || s2.formsDone === true, induction);
@@ -648,7 +666,7 @@ function projectJourney({ assignment, offer = null, requirements = [], tasks = [
   if (closed) current = { key: 'closed', number: 0, label: assignment.status === 'cancelled' ? 'Cancelled' : 'Archived' };
   else if (s3.state === 'complete') current = { key: 'complete', number: 4, label: 'Complete' };
   else if (s3.state === 'active') current = STAGES[2];
-  else if (s2.state === 'active' && ['starter_pack_sent', 'documents_received'].includes(assignment.status)) current = { ...STAGES[1], number: 2.5, label: 'Awaiting returned documentation' };
+  else if (s2.state === 'active' && ['starter_pack_sent', 'documents_received'].includes(assignment.status)) current = { ...STAGES[1], number: 2.5, label: held ? 'Collecting documents' : 'Awaiting returned documentation' };
   else if (s2.state === 'active') current = STAGES[1];
   else if (s1.substage === 'waiting') current = { ...STAGES[0], number: 1.5, label: 'Awaiting signed offer' };
   else current = STAGES[0];
@@ -682,7 +700,7 @@ function projectJourney({ assignment, offer = null, requirements = [], tasks = [
   // The one-screen summary: six lines, each a state and a count.
   // On the portal route the meters count requirements, split by stage.
   const reqMeter = (rows) => ({ total: rows.filter(counts).length, done: rows.filter(counts).filter(satisfied).length });
-  const p2 = portal ? reqMeter(requirements.filter((r) => !isInductionReq(r))) : ((pack && pack.tracking) || null);
+  const p2 = held ? { done: manual.complete, total: manual.required } : portal ? reqMeter(requirements.filter((r) => !isInductionReq(r))) : ((pack && pack.tracking) || null);
   const setupTasks = (tasks || []).filter((t) => t.code !== 'portal_access');
   const setupReady = setupTasks.filter((t) => t.status === 'done' || t.status === 'skipped').length;
   const I = induction || {};

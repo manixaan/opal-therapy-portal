@@ -1471,6 +1471,25 @@ router.get('/api/admin/users', requireAuth, requireRole('owner'), async (req, re
 });
 
 /**
+ * A manual onboarding whose invitation is on hold: its account is changed only
+ * by approving the invitation or cancelling the onboarding. Restoring or
+ * re-roling it here would switch the account on without the approval.
+ */
+async function refuseIfInviteHeld(req, res, next) {
+  try {
+    const held = await require('./onboarding-manual').heldForUser(req.params.id, req.user.organisation_id);
+    if (!held) return next();
+    return res.status(409).json({
+      error: 'This person\'s invitation is on hold. Approve and send it here, or cancel their onboarding in the Onboarding tab.',
+      code: 'invite_on_hold',
+    });
+  } catch (err) {
+    console.error('invitation hold check failed:', err.message);
+    return res.status(500).json({ error: 'Could not check this account. Nothing was changed.' });
+  }
+}
+
+/**
  * PATCH /api/admin/users/:id/approve
  * Approve a pending_approval account and make it active. Owner-only.
  */
@@ -1537,7 +1556,7 @@ router.patch('/api/admin/users/:id/approve', requireAuth, requireRole('owner'), 
 router.get('/api/admin/people', requireAuth, requireRole('owner'), async (req, res) => {
   try {
     const orgId = req.user.organisation_id || null;
-    const [users, invites] = await Promise.all([
+    const [users, invites, holds] = await Promise.all([
       pool.query(`
         SELECT u.id, u.email, u.name, u.display_name, u.role, u.role_title,
                u.account_status, u.email_verified, u.is_active,
@@ -1564,6 +1583,8 @@ router.get('/api/admin/people', requireAuth, requireRole('owner'), async (req, r
            -- dead /register link (audit M-2).
            AND onboarding_assignment_id IS NULL
          ORDER BY invited_at DESC`, [orgId]),
+      // Manual onboardings whose invitation waits for the Owner's approval.
+      require('./onboarding-manual').holdsForOrg(orgId),
     ]);
 
     const now = Date.now();
@@ -1601,6 +1622,7 @@ router.get('/api/admin/people', requireAuth, requireRole('owner'), async (req, r
           lastSyncedAt: u.outlook_last_synced_at || null,
         },
         invite: inviteShape(inv),
+        inviteHold: holds.get(u.id) || null,
         isMe: u.id === req.user.id,
       };
     });
@@ -1623,6 +1645,56 @@ router.get('/api/admin/people', requireAuth, requireRole('owner'), async (req, r
   } catch (err) {
     console.error('GET /api/admin/people error:', err);
     res.status(500).json({ error: 'Failed to load people' });
+  }
+});
+
+/**
+ * POST /api/admin/people/:id/approve-invite   { confirmOutstanding?: boolean }
+ * The Owner is happy with a manual onboarding: the invitation is created and
+ * sent, and everything supplied on paper is ticked off in the starter's list.
+ * Anything still missing or unchecked is named first and needs a second yes.
+ */
+router.post('/api/admin/people/:id/approve-invite', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
+  const manual = require('./onboarding-manual');
+  const lifecycle = require('./onboarding-lifecycle');
+  try {
+    const assignment = await manual.heldForUser(req.params.id, req.user.organisation_id);
+    if (!assignment) return res.status(404).json({ error: 'There is no invitation on hold for this person.', code: 'not_on_hold' });
+
+    const s = await manual.stateFor(assignment);
+    if ((!s.ready || s.unplaced) && req.body?.confirmOutstanding !== true) {
+      return res.status(409).json({
+        error: 'Some documents are still missing or not checked yet.', code: 'documents_outstanding',
+        missing: s.missing.map((m) => m.title), toCheck: s.toCheck.map((m) => m.title), unplaced: s.unplaced,
+      });
+    }
+
+    const outcome = await lifecycle.releaseAssignment({
+      org: assignment.organisation_id, assignment, approvedByOwner: true,
+      actor: { id: req.user.id, name: req.user.name, email: req.user.email },
+    });
+    // The invitation is out: a failure to tick items off must not read as "not sent".
+    const { getAssignment } = require('./onboarding-db');
+    await manual.syncRequirements(await getAssignment(assignment.organisation_id, assignment.id))
+      .catch((err) => console.error('approve-invite: list not brought in step:', err.message));
+
+    const sent = outcome.emailResult?.sent === true;
+    await require('./onboarding-audit').auditOnboarding(req, 'manual_invitation_approved', {
+      targetType: 'onboarding_assignment', targetId: assignment.id,
+      metadata: {
+        assignmentId: assignment.id, subjectUserId: outcome.userId, inviteId: outcome.invite.id, requirementCount: outcome.issued,
+        emailSent: sent, emailSkipped: outcome.emailResult?.skipped || false, emailFailed: outcome.emailResult?.failed || false,
+      },
+    });
+    res.set('Cache-Control', 'no-store');
+    res.status(201).json({
+      ok: true, emailSent: sent, onboardingUrl: sent ? null : outcome.onboardingUrl,
+      message: sent ? 'Approved — the invitation has been emailed.' : 'Approved, but the email was not sent. Copy the invitation link and send it to them yourself.',
+    });
+  } catch (err) {
+    if (err instanceof lifecycle.LifecycleError) return res.status(err.status).json(err.body);
+    console.error('approve-invite error:', err.message);
+    res.status(500).json({ error: 'Could not approve the invitation' });
   }
 });
 
@@ -1722,7 +1794,7 @@ async function ownerGuardedUpdate(req, targetId, sql, params) {
  * Change a user's role. Owner-only.
  * Body: { role: 'owner'|'admin'|'therapist' }
  */
-router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
+router.patch('/api/admin/users/:id/role', requireAuth, requireRole('owner'), requireUserIdParam, refuseIfInviteHeld, async (req, res) => {
   const { id } = req.params;
   const { role } = req.body || {};
   if (!['owner','admin','therapist','read_only'].includes(role)) {
@@ -1834,7 +1906,7 @@ router.post('/api/admin/users/:id/release-outlook', requireAuth, requireRole('ow
  * Suspend an active account. Owner-only.
  * Body: { reason?: string }
  */
-router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
+router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), requireUserIdParam, refuseIfInviteHeld, async (req, res) => {
   const { id } = req.params;
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot suspend your own account' });
   const { reason } = req.body || {};
@@ -1876,7 +1948,7 @@ router.patch('/api/admin/users/:id/suspend', requireAuth, requireRole('owner'), 
  * PATCH /api/admin/users/:id/activate
  * Re-activate a suspended or deactivated account. Owner-only.
  */
-router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
+router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'), requireUserIdParam, refuseIfInviteHeld, async (req, res) => {
   const { id } = req.params;
   try {
     // One Splose practitioner, one ACTIVE account (splose-link-routes). While
@@ -1943,7 +2015,7 @@ router.patch('/api/admin/users/:id/activate', requireAuth, requireRole('owner'),
  * PATCH /api/admin/users/:id/deactivate
  * Permanently deactivate an account. Data is preserved. Owner-only.
  */
-router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'), requireUserIdParam, async (req, res) => {
+router.patch('/api/admin/users/:id/deactivate', requireAuth, requireRole('owner'), requireUserIdParam, refuseIfInviteHeld, async (req, res) => {
   const { id } = req.params;
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot deactivate your own account' });
   try {

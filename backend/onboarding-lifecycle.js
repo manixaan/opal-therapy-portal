@@ -25,6 +25,7 @@ const email = require('./email');
 const odb = require('./onboarding-db');
 const engine = require('./onboarding-engine');
 const guard = require('./onboarding-account-guard');
+const manual = require('./onboarding-manual');
 const log = require('./logger').createLogger('onboarding-lifecycle');
 
 /**
@@ -114,7 +115,10 @@ async function materialiseRequirements(q, assignment, versionContent, settings) 
  * Returns the loaded package version and settings for the release itself.
  */
 async function checkReleasable(assignment) {
-  if (assignment.status !== 'created') {
+  // A manual record collects its paperwork before release, so it is releasable
+  // from any pre-release status as long as it has not been released.
+  const releasable = manual.isManual(assignment) ? manual.isHeld(assignment) : assignment.status === 'created';
+  if (!releasable) {
     throw new LifecycleError(409, {
       error: `This onboarding is already ${String(assignment.status).replace(/_/g, ' ')}`,
       code: 'not_releasable',
@@ -309,8 +313,13 @@ async function activationReadiness(assignment, q = odb.pool) {
   // 4. The paper pack, for a record on that route: every required return verified.
   if (assignment.pack_prepared_at) {
     const items = await require('./onboarding-pack-db').listItems(assignment.id, undefined, 'documentation');
+    const issued = new Set(requirements.map((r) => r.template_code));
     for (const it of items) {
       if (it.status !== 'included' || !it.required || !it.employee_returns) continue;
+      // Manual onboarding: the starter may supply a missing document in the
+      // portal instead, so where a portal requirement covers it, that one decides.
+      const covers = manual.isManual(assignment) ? manual.requirementsFor(it) : [];
+      if (covers.length && covers.every((c) => issued.has(c))) continue;
       if (['verified', 'not_applicable'].includes(it.verification_status)) continue;
       add(it.code, it.title, 'Returned document not yet verified', { packItemId: it.id });
     }
@@ -334,10 +343,19 @@ async function activationReadiness(assignment, q = odb.pool) {
  * button, or, when an accepted offer triggers it, the person who sent the
  * offer. `actor.id` must be a real user id: it becomes invited_by_user_id.
  */
-async function releaseAssignment({ org, assignment, actor, expiresInDays }) {
+async function releaseAssignment({ org, assignment, actor, expiresInDays, approvedByOwner = false }) {
+  // The hold on a manual onboarding: this is the one place an invitation is
+  // born, and only the Owner's approval in Users & Roles passes it.
+  if (manual.isManual(assignment) && approvedByOwner !== true) throw new LifecycleError(409, manual.HELD_BODY);
   const { version, settings } = await checkReleasable(assignment);
 
   const outcome = await odb.withTransaction(async (q) => {
+    // One release per record, however many times the button is pressed.
+    const { rows: live } = await q.query('SELECT status, released_at FROM onboarding_assignments WHERE id = $1 FOR UPDATE', [assignment.id]);
+    if (!live[0] || live[0].released_at || live[0].status !== assignment.status) {
+      throw new LifecycleError(409, { error: 'This onboarding has just changed. Reload and check it before trying again.', code: 'not_releasable' });
+    }
+
     // 1. Pre-employee account. Created without a password: the invitation is
     //    what lets them set one. No temporary password is ever generated.
     //
@@ -428,9 +446,11 @@ async function releaseAssignment({ org, assignment, actor, expiresInDays }) {
     await q.query(
       `UPDATE onboarding_assignments
           SET user_id = $2, invite_id = $3, status = 'invite_sent',
-              released_at = NOW(), last_activity_at = NOW(), updated_at = NOW()
+              released_at = NOW(), last_activity_at = NOW(), updated_at = NOW(),
+              invite_approved_at = CASE WHEN $4::uuid IS NULL THEN invite_approved_at ELSE NOW() END,
+              invite_approved_by = COALESCE($4::uuid, invite_approved_by)
         WHERE id = $1`,
-      [assignment.id, userId, invite.id]
+      [assignment.id, userId, invite.id, approvedByOwner === true ? actor.id : null]
     );
 
     const recomputed = await odb.recomputeAssignment(q, assignment.id);

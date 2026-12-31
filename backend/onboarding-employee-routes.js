@@ -378,6 +378,8 @@ router.get('/api/onboarding/me', safe(async (req, res) => {
     },
     actionRequired: progress.correctionsOpen,
     sections: groupSections(requirements, { forEmployee: true }),
+    // Documents the practice already holds (manual onboarding).
+    documentsOnFile: await require('./onboarding-manual').filesForEmployee(assignment),
     // `employee_actions_complete` is deliberately NOT excluded — that is
     // exactly the state where submitting is the next thing to do. What is
     // excluded is everything from employer_review onward: a run already handed
@@ -1132,6 +1134,22 @@ router.get('/api/onboarding/me/requirements/:rid/document', safe(async (req, res
   res.set('Content-Length', String(bytes.length));
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Content-Disposition', require('./content-disposition').contentDisposition(req.query.download ? 'attachment' : 'inline', doc.file_name));
+  res.send(bytes);
+}));
+
+/** A document the practice holds for the caller (manual onboarding). Own record, placed documents only. */
+router.get('/api/onboarding/me/files/:docId', safe(async (req, res) => {
+  const assignment = await myAssignment(req);
+  const doc = assignment ? await require('./onboarding-manual').fileForEmployee(assignment, req.params.docId) : null;
+  const bytes = doc ? await require('./onboarding-workflow-db').readReturnedDocumentBytes(doc).catch(() => null) : null;
+  if (!bytes) return notFound(res);
+  // Only formats a browser shows without running anything are inline.
+  const inline = !req.query.download && ['application/pdf', 'image/png', 'image/jpeg'].includes(doc.file_mime);
+  res.set('Cache-Control', 'no-store');
+  res.set('Content-Type', doc.file_mime);
+  res.set('Content-Length', String(bytes.length));
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Content-Disposition', require('./content-disposition').contentDisposition(inline ? 'inline' : 'attachment', doc.file_name));
   res.send(bytes);
 }));
 

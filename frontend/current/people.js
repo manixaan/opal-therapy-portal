@@ -55,7 +55,7 @@
   };
 
   function isInactive(p) { return p.accountStatus === 'suspended' || p.accountStatus === 'deactivated'; }
-  function needsAttention(p) { return p.accountStatus === 'pending_approval' || p.accountStatus === 'pending_verification'; }
+  function needsAttention(p) { return (p.inviteHold && p.inviteHold.ready) || p.accountStatus === 'pending_approval' || p.accountStatus === 'pending_verification'; }
   function practitionerName(id) {
     if (!id) return null;
     var list = Array.isArray(state.practitioners) ? state.practitioners : [];
@@ -89,7 +89,8 @@
       var r = res[0];
       if (!r.ok) { root.innerHTML = '<p class="ppl-quiet">Could not load people' + (r.status === 403 ? ' — owner only.' : '.') + '</p>'; return; }
       state.people = (r.data.people || []).slice().sort(function (a, b) {
-        var d = (ORDER[a.accountStatus] || 9) - (ORDER[b.accountStatus] || 9);
+        var rank = function (p) { return p.inviteHold ? (p.inviteHold.ready ? 1 : 3) : (ORDER[p.accountStatus] || 9); };
+        var d = rank(a) - rank(b);
         return d || String(a.name || '').localeCompare(String(b.name || ''));
       });
       render();
@@ -125,6 +126,12 @@
     return p.outlook.connected ? '<span class="ppl-ok">Connected</span>' : '<span class="ppl-todo">Not connected</span>';
   }
 
+  /** An invitation on hold is not an active account, whatever the row's status says. */
+  function statusPill(p) {
+    if (!p.inviteHold) return pill(p.accountStatus);
+    return p.inviteHold.ready ? '<span class="ppl-pill ppl-pill-warn">Ready to invite</span>' : '<span class="ppl-pill ppl-pill-info">Invite on hold</span>';
+  }
+
   function render() {
     var root = $('people-root');
     if (!root) return;
@@ -155,7 +162,7 @@
         html += '<tr class="ppl-row' + sel + '" data-id="' + esc(p.id) + '" tabindex="0" role="row">' +
           '<td><div class="ppl-name">' + esc(p.name) + (p.isMe ? ' <span class="ppl-you">You</span>' : '') + '</div><div class="ppl-quiet">' + esc(p.email) + '</div></td>' +
           '<td>' + esc(ROLE_LABEL[p.role] || p.role) + '</td>' +
-          '<td>' + pill(p.accountStatus) + '</td>' +
+          '<td>' + statusPill(p) + '</td>' +
           '<td>' + sploseCell(p) + '</td>' +
           '<td>' + outlookCell(p) + '</td>' +
           '<td class="ppl-chev" aria-hidden="true">›</td>' +
@@ -228,13 +235,16 @@
     var html = '';
     html += '<header class="ppl-panel-head">' +
       '<div><h3 id="ppl-panel-title">' + esc(p.name) + '</h3><div class="ppl-quiet">' + esc(p.email) + '</div></div>' +
-      '<div class="ppl-panel-head-right">' + pill(p.accountStatus) + '<button class="ppl-close" id="ppl-close" type="button" aria-label="Close">×</button></div>' +
+      '<div class="ppl-panel-head-right">' + statusPill(p) + '<button class="ppl-close" id="ppl-close" type="button" aria-label="Close">×</button></div>' +
       '</header>';
     html += '<div class="ppl-panel-body">';
 
     if (p.kind === 'invite') {
       html += section('Invitation', inviteBlock(p, true));
       html += section('Role when they join', '<p>' + esc(ROLE_LABEL[p.role] || p.role) + '</p><p class="ppl-quiet">Set on the invite. Change it after they have created their account.</p>');
+    } else if (p.inviteHold) {
+      html += section('Invitation on hold', holdBlock(p));
+      html += section('More', moreBlock(p));
     } else {
       html += section('Account', accountBlock(p));
       if (showsEmployment(p)) html += section('Employment', employmentBlock(p));
@@ -413,6 +423,20 @@
     return '<p><span class="ppl-todo">Not connected</span></p><p class="ppl-quiet">They connect their own mailbox from Settings → Integrations after signing in.</p>';
   }
 
+  /** Manual onboarding: what is in, what is not, and the Owner's approval to send the invitation. */
+  function holdBlock(p) {
+    var h = p.inviteHold;
+    var list = function (title, rows) { return rows.length ? '<p><span class="ppl-todo">' + title + ' (' + rows.length + ')</span></p><ul class="ppl-hold-list">' + rows.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' : ''; };
+    var html = '<p>Their account is ready but they cannot sign in, and nothing has been sent to them.</p>' +
+      '<p><strong>' + h.complete + ' of ' + h.required + '</strong> required documents complete · joins as ' + esc(ROLE_LABEL[h.role] || h.role) + '</p>';
+    html += list('Missing', h.missing) + list('Received, to check', h.toCheck);
+    if (h.unplaced) html += '<p class="ppl-todo">' + h.unplaced + (h.unplaced === 1 ? ' file has' : ' files have') + ' not been matched to a document yet.</p>';
+    html += '<div class="ppl-actions"><button class="btn primary" data-act="approve-invite" type="button">Approve and send invitation</button>' +
+      '<button class="btn" data-act="open-onboarding" type="button">Open their documents</button></div>';
+    if (!h.ready) html += '<p class="ppl-quiet">You can still approve now. They will be asked for anything missing in the portal.</p>';
+    return html;
+  }
+
   function inviteBlock(p, standalone) {
     var inv = p.invite;
     var html = '<p>' + (inv.expired ? '<span class="ppl-todo">Expired</span> on ' : 'Expires ') + esc(when(inv.expiresAt)) + (inv.invitedAt ? ' · sent ' + esc(when(inv.invitedAt)) : '') + '</p>';
@@ -509,6 +533,35 @@
           return api('/api/admin/users/' + p.id + '/approve', { method: 'PATCH' })
             .then(function (r) { if (r.ok) return done(name + '\'s account approved'); fail(r, 'Could not approve'); busy(btn, false, original); });
         });
+      case 'approve-invite': {
+        var send = function (confirmed) {
+          busy(btn, true, 'Sending…');
+          return api('/api/admin/people/' + p.id + '/approve-invite', { method: 'POST', body: { confirmOutstanding: confirmed } }).then(function (r) {
+            if (r.ok) {
+              return done(r.data.message).then(function () {
+                if (!r.data.onboardingUrl) return;
+                // Email is off or failed: hand over the link, copied where the browser allows it.
+                if (window.portalPrompt) return window.portalPrompt('Email did not go out. Copy this link and send it to them yourself.', r.data.onboardingUrl, { title: 'Invitation link', label: 'Link' });
+                window.prompt('Send them this invitation link:', r.data.onboardingUrl);
+              });
+            }
+            busy(btn, false, original);
+            // Documents changed since this panel was drawn: show the current list, nothing was sent.
+            if (r.data && r.data.code === 'documents_outstanding') { toast('Some documents need another look first. Nothing was sent.', true); return load(); }
+            fail(r, 'Could not approve the invitation');
+          });
+        };
+        var h = p.inviteHold;
+        var open = h.missing.length + h.toCheck.length + h.unplaced;
+        return confirmIt(open
+          ? 'Send ' + name + ' their invitation now? ' + (h.missing.length ? h.missing.length + ' missing. ' : '') + (h.toCheck.length + h.unplaced ? (h.toCheck.length + h.unplaced) + ' not checked yet. ' : '') + 'They cannot be activated until these are settled.'
+          : 'Everything is in. Send ' + name + ' their invitation?').then(function (yes) { if (yes) return send(open > 0); });
+      }
+      case 'open-onboarding':
+        close();
+        if (window.switchTab) window.switchTab('onboarding');
+        setTimeout(function () { if (window.OnboardingJourney) window.OnboardingJourney.openRecord(p.inviteHold.assignmentId); }, 150);
+        return;
       case 'activate':
         return confirmIt('Re-activate the account for ' + name + '?').then(function (yes) {
           if (!yes) return;

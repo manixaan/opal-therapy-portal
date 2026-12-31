@@ -652,7 +652,7 @@ describe('changed assets are cache-busted', () => {
       // people 1: Settings → Users & Roles redesigned — one row per person
       // (accounts + open invites from /api/admin/people), a side panel per
       // person, and the Splose practitioner chosen from a dropdown of names.
-      ['people.js', 6], ['people.css', 4],
+      ['people.js', 7], ['people.css', 5],
       // 2: the dashboard renders one card per module group (portal, then
       // Splose), and every step screenshot links to its full-size image. The
       // CSS carries the figure link and the stacked-card spacing.
@@ -715,11 +715,11 @@ describe('changed assets are cache-busted', () => {
       // the consolidation reuses the existing ob-* styles unchanged.
       // 10: the management surface is delegated to onboarding-journey.js;
       // open()/nav() carry a record id. The CSS stays at 8.
-      ['onboarding.js', 17], ['onboarding.css', 9],
+      ['onboarding.js', 18], ['onboarding.css', 9],
       // 5: the one screen — six summary lines, Payroll Setup review and
       // approval, Phase 3 readiness/blockers, the induction pack and Email 3.
       // 6: the record screen decluttered — documents and emails only.
-      ['onboarding-journey.js', 82], ['onboarding-journey.css', 44],
+      ['onboarding-journey.js', 83], ['onboarding-journey.css', 45],
       // Employees: a first pin is still a pin.
       ['employees.js', 1], ['employees.css', 2],
       // 1: profile.js is new — the My Profile domain lifted out of the shell.

@@ -41,6 +41,7 @@ const engine = require('./onboarding-engine');
 const offerPdf = require('./onboarding-offer-pdf');
 const journey = require('./onboarding-journey');
 const lifecycle = require('./onboarding-lifecycle');
+const manualMode = require('./onboarding-manual');
 const letter = require('./onboarding-offer-letter');
 const offerDocx = require('./onboarding-offer-docx');
 const offerEmail = require('./onboarding-offer-email');
@@ -285,7 +286,9 @@ function packSummary(a, counts, tracking) {
  * pinned to, and the Activate gate with everything still outstanding.
  */
 async function portalRouteFacts(req, assignment, offer) {
-  const route = assignment.pack_prepared_at ? 'paper' : 'portal';
+  const manual = manualMode.isManual(assignment);
+  // A manual record's documents are kept in the pack, but the starter's own part is in the portal.
+  const route = assignment.pack_prepared_at && !manual ? 'paper' : 'portal';
   const closed = ['cancelled', 'archived'].includes(assignment.status);
 
   let invitation = null;
@@ -324,7 +327,7 @@ async function portalRouteFacts(req, assignment, offer) {
 
   // What a release would refuse — shown BEFORE the Owner presses it.
   let releaseCheck = null;
-  if (assignment.status === 'created' && route === 'portal' && offer && ['accepted', 'not_required'].includes(offer.status)) {
+  if ((manual ? manualMode.isHeld(assignment) : assignment.status === 'created') && route === 'portal' && offer && ['accepted', 'not_required'].includes(offer.status)) {
     try {
       const { version } = await lifecycle.checkReleasable(assignment);
       const { applied } = engine.selectApplicable(version.content, assignment.facts || {});
@@ -387,7 +390,9 @@ async function recordDetail(req, assignment) {
     previewUrl: `/api/onboarding/assignments/${assignment.id}/returned-documents/${d.id}/preview`,
     downloadUrl: `/api/onboarding/assignments/${assignment.id}/returned-documents/${d.id}/download`,
   }));
+  const manualState = await manualMode.stateFor(assignment);
   const j = journey.projectJourney({
+    manual: manualState,
     activation: portal.activation, route: portal.route,
     assignment, offer, requirements, tasks, pack: packSummary(assignment, packDetail.counts, packDetail.tracking), attention: attentionList,
     induction: { prepared: !!assignment.induction_pack_prepared_at, draftId: assignment.induction_email_draft_id || null, sentAt: assignment.induction_sent_at || null, dueAt: assignment.induction_due_at || null, completedAt: assignment.induction_completed_at || null, tracking: inductionDetail.tracking, readiness },
@@ -440,6 +445,8 @@ async function recordDetail(req, assignment) {
     } : null,
     journey: j,
     route: portal.route,
+    // Manual onboarding: what is in, what to check, what is missing, and whether the invitation is on hold.
+    manual: manualState,
     invitation: portal.invitation,
     activation: portal.activation,
     releaseCheck: portal.releaseCheck,
@@ -489,6 +496,7 @@ router.get('/api/onboarding/journey/board', requirePermission('onboarding.view')
     let tasks = tasksMap.get(a.id) || [];
     tasks = await ensureInduction(a, tasks);
     const j = journey.projectJourney({
+      manual: await manualMode.stateFor(a),
       assignment: a, offer: offers.get(a.id) || null,
       requirements: reqMap.get(a.id) || [], tasks,
       pack: packSummary(a, packCounts.get(a.id) || {}, trackingOf((phaseCounts.get(a.id) || {}).documentation)),
@@ -505,6 +513,7 @@ router.get('/api/onboarding/journey/board', requirePermission('onboarding.view')
       employmentType: a.employment_type,
       startDate: a.start_date,
       status: a.status,
+      entryMode: a.entry_mode,
       packageTitle: a.package_title,
       userId: a.user_id,
       createdAt: a.created_at,
@@ -768,6 +777,10 @@ router.post('/api/onboarding/journey/records', requirePermission('onboarding.ass
   const emailAddr = String(b.personalEmail || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddr)) return res.status(400).json({ error: 'A valid personal email is required' });
 
+  // 'manual': the paperwork was handled outside the portal (onboarding-manual.js).
+  if (b.entryMode != null && !['guided', 'manual'].includes(b.entryMode)) return res.status(400).json({ error: 'entryMode must be guided or manual' });
+  const manual = b.entryMode === 'manual';
+
   // Every particular the form carries reaches the letter and the contract —
   // the award, pay cycle, work pattern, super rate, closing date and CPD
   // allowance used to be dropped here and silently replaced by defaults (B-15).
@@ -814,6 +827,9 @@ router.post('/api/onboarding/journey/records', requirePermission('onboarding.ass
   if (existingUser && existingUser.role !== 'pre_employee') {
     return res.status(409).json({ error: 'An active account already exists for this email address.', code: 'account_exists' });
   }
+  if (manual && await manualMode.openTeamInvite(emailAddr)) {
+    return res.status(409).json({ error: 'This person already has an open invitation. Revoke it in Settings → Users & Roles first, so nothing lets them in before you approve it.', code: 'invite_open' });
+  }
 
   const settings = await odb.getOnboardingSettings();
   const dueDays = Number(b.dueDays) || settings.defaultDueDays || 14;
@@ -845,9 +861,9 @@ router.post('/api/onboarding/journey/records', requirePermission('onboarding.ass
             job_title, proposed_role, is_treating_therapist, employment_type, role_category,
             start_date, end_date, manager_user_id, work_location, facts, due_at,
             owner_note, created_by, mobile, login_email,
-            pay_basis, pay_rate, hours_per_week, award_classification, probation_months)
+            pay_basis, pay_rate, hours_per_week, award_classification, probation_months, entry_mode, status)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
-                 NOW() + ($16 || ' days')::INTERVAL, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+                 NOW() + ($16 || ' days')::INTERVAL, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
          RETURNING *`,
         [
           org, pkg.id, version.id, name, emailAddr,
@@ -857,12 +873,18 @@ router.post('/api/onboarding/journey/records', requirePermission('onboarding.ass
           JSON.stringify(facts), String(dueDays), str(b.notes, 2000), req.user.id,
           str(b.mobile, 40), emailAddr,
           terms.payBasis, terms.payRate, terms.hoursPerWeek, terms.awardClassification, terms.probationMonths,
+          manual ? 'manual' : 'guided', manual ? 'documents_received' : 'created',
         ]
       );
       const a = rows[0];
       const o = await jdb.createOfferDraft({
         organisationId: org, assignmentId: a.id, terms, createdBy: req.user.id,
       }, q);
+      if (manual) {
+        // The offer was made and accepted outside the portal; its terms stay on the record.
+        await jdb.markOfferNotRequired(o.id, q);
+        await q.query('UPDATE onboarding_assignments SET offer_accepted_at = NOW() WHERE id = $1', [a.id]);
+      }
       return { created: a, offer: o };
     }));
   } catch (err) {
@@ -874,7 +896,18 @@ router.post('/api/onboarding/journey/records', requirePermission('onboarding.ass
     throw err;
   }
 
-  await auditOnboarding(req, 'journey_started', {
+  if (manual) {
+    try {
+      await manualMode.prepare(await odb.getAssignment(org, created.id));
+    } catch (err) {
+      // Never leave half a record behind: it would block a second attempt.
+      await odb.pool.query(`UPDATE onboarding_assignments SET status = 'cancelled', cancelled_at = NOW(), cancel_reason = 'Could not be set up' WHERE id = $1`, [created.id]);
+      if (err instanceof require('./onboarding-account-guard').AccountGuardError) return res.status(409).json(err.body);
+      throw err;
+    }
+  }
+
+  await auditOnboarding(req, manual ? 'manual_onboarding_started' : 'journey_started', {
     targetType: 'onboarding_assignment', targetId: created.id,
     metadata: {
       assignmentId: created.id, packageId: pkg.id, packageVersionId: version.id,
@@ -1519,6 +1552,7 @@ router.post('/api/onboarding/journey/records/:id/release', requirePermission('on
  * returned, not thrown: the caller decides whether it is an error.
  */
 async function tryRelease(req, assignment) {
+  if (manualMode.isHeld(assignment)) return { status: 'refused', httpStatus: 409, body: manualMode.HELD_BODY, message: manualMode.HELD_BODY.error };
   if (assignment.status !== 'created') return { status: 'already', message: 'Already released.' };
   try {
     const outcome = await lifecycle.releaseAssignment({

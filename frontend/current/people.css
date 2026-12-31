@@ -81,3 +81,5 @@
    day mode is untouched. */
 html:where([data-theme="dark"]) .ppl-attention { border-color: color-mix(in srgb, var(--warn) 38%, var(--panel)); }
 html:where([data-theme="dark"]) .ppl-pill-ok { color: var(--ok-ink); }
+
+.ppl-hold-list { margin: 0 0 10px; padding-left: 18px; font-size: 13px; }

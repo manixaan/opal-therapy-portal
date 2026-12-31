@@ -38,6 +38,7 @@ const router = express.Router();
 const db = require('./database');
 const email = require('./email');
 const odb = require('./onboarding-db');
+const manual = require('./onboarding-manual');
 const wdb = require('./onboarding-workflow-db');
 const engine = require('./onboarding-engine');
 const starterPack = require('./onboarding-starter-pack');
@@ -1360,6 +1361,7 @@ router.post('/api/onboarding/assignments/:id/account',
     if (['cancelled', 'archived'].includes(assignment.status)) {
       return res.status(409).json({ error: 'This onboarding is closed.' });
     }
+    if (manual.isHeld(assignment)) return res.status(409).json(manual.HELD_BODY);
 
     // The agreed role is the RECORD's, set at Start Onboarding; this dialog
     // never changes it (audit B-4: a Read-only hire became a therapist here).
@@ -1633,6 +1635,7 @@ router.post('/api/onboarding/assignments/:id/account/reissue-password',
     }
     const assignment = await loadAssignment(req);
     if (!assignment) return notFound(res);
+    if (manual.isHeld(assignment)) return res.status(409).json(manual.HELD_BODY);
     if (!assignment.user_id) {
       return res.status(409).json({ error: 'No portal account has been created yet.', code: 'no_account' });
     }
@@ -1692,6 +1695,7 @@ router.post('/api/onboarding/assignments/:id/account/invite',
   requirePermission('onboarding.assign'), safe(async (req, res) => {
     const assignment = await loadAssignment(req);
     if (!assignment) return notFound(res);
+    if (manual.isHeld(assignment)) return res.status(409).json(manual.HELD_BODY);
     if (assignment.user_id && !assignment.account_created_at && assignment.released_at) {
       // A released starter signs in through their onboarding invitation,
       // where they choose their own password — there are no other "sign-in

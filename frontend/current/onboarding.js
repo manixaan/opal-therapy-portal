@@ -2636,10 +2636,30 @@
           + 'We are reviewing your documents and will be in touch if anything is needed.</div>'
         : '')
       + '  </div></div>'
+      + renderMineFiles(m.documentsOnFile)
       + (m.sections || []).map(renderMineSection).join('')
       + '  <p class="ob-quiet ob-mt-4">Everything you enter here is stored securely in the portal. '
       + '    Please do not email us documents containing your tax file number or bank details.</p>'
       + '</div>';
+  }
+
+  /** Documents the practice already holds for them (manual onboarding). */
+  function renderMineFiles(files) {
+    if (!files || !files.length) return '';
+    return '<div class="ob-section-card" id="ob-mine-files"><div class="ob-section-head"><h2>Documents we already have</h2>'
+      + '<span class="ob-quiet">' + files.length + ' on file</span></div>'
+      + '<div class="ob-section-body is-flush"><div class="ob-req-list">'
+      + files.map(function (f) {
+        return '<div class="ob-req"><div class="ob-req-main"><div class="ob-req-title">' + esc(f.title) + '</div>'
+          + '<div class="ob-quiet">' + esc(f.fileName) + ' · added ' + esc(fmtDate(f.uploadedAt)) + ' · '
+          + (f.status === 'checked' ? 'Checked' : 'Received, we are checking it') + '</div></div>'
+          + '<div class="ob-req-actions"><button type="button" class="btn ob-btn-sm" onclick="Onboarding.openMineFile(\'' + jsq(f.id) + '\')">View</button></div></div>';
+      }).join('')
+      + '</div></div></div>';
+  }
+  function openMineFile(id) {
+    var f = ((S.mine && S.mine.documentsOnFile) || []).filter(function (x) { return x.id === id; })[0];
+    if (f) preview({ kind: f.previewKind, url: f.url, downloadUrl: f.previewKind ? f.url + '?download=1' : f.url, title: f.title });
   }
 
   function renderMineSection(section, index) {
@@ -4768,6 +4788,7 @@
     // package documents
     previewDocument: previewDocument,
     previewMineDocument: previewMineDocument,
+    openMineFile: openMineFile,
     addPackageDocDialog: addPackageDocDialog,
     submitAddPackageDoc: submitAddPackageDoc,
     renamePackageDoc: renamePackageDoc,

@@ -324,9 +324,9 @@ describe('the changed assets are cache-busted', () => {
     // would call routes the old code does not know about.
     expect(SHELL).toContain('href="/onboarding.css?v=9"');
     // 10: the management surface is handed to onboarding-journey.js.
-    expect(SHELL).toContain('src="/onboarding.js?v=17"');
-    expect(SHELL).toContain('src="/onboarding-journey.js?v=82"');
-    expect(SHELL).toContain('href="/onboarding-journey.css?v=44"');
+    expect(SHELL).toContain('src="/onboarding.js?v=18"');
+    expect(SHELL).toContain('src="/onboarding-journey.js?v=83"');
+    expect(SHELL).toContain('href="/onboarding-journey.css?v=45"');
   });
 
   test('no markup is built and thrown away — a statement never begins with "+ \'"', () => {
