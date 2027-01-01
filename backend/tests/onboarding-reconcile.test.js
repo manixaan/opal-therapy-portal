@@ -119,3 +119,13 @@ describe("the offer's dates", () => {
     expect(reconcile.recordCandidates({ start_date: '2026-09-28' }).find((c) => c.key === 'start_date').value).toBe('2026-09-28');
   });
 });
+
+describe('a question about a value says which document it came from', () => {
+  test('from the field, or from the sides of a conflict', () => {
+    const out = attention.buildAttention({ fields: [
+      { id: 'f1', key: 'wwcc_number', label: 'WWCC number', outcome: 'review', status: 'proposed', source_document_id: 'd1' },
+      { id: 'f2', key: 'start_date', label: 'Start date', outcome: 'conflict', status: 'proposed', conflict_options: [{ sourceLabel: 'Offer' }, { sourceLabel: 'Contract', sourceDocumentId: 'd2' }] },
+    ] });
+    expect(out.map((a) => a.action.returnedDocumentId)).toEqual(['d2', 'd1']);
+  });
+});

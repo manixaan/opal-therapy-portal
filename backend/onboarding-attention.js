@@ -67,20 +67,22 @@ function buildAttention({ returnedDocuments = [], packItems = [], fields = [], c
   }
 
   // Values.
+  // The document a value came from, so the screen can show the question there.
+  const sourceOf = (f) => f.source_document_id || ((f.conflict_options || []).find((o) => o.sourceDocumentId) || {}).sourceDocumentId || null;
   for (const f of fields) {
     if (f.status && !['proposed'].includes(f.status)) continue;
     if (f.outcome === 'conflict') {
       push('conflict', {
         severity: 'high', title: f.title || `${f.label} conflict`,
         detail: (f.conflict_options || []).map((o) => `${o.sourceLabel}: ${o.display || o.value}`).join(' · '),
-        action: { type: 'resolve_conflict', fieldId: f.id, key: f.key },
+        action: { type: 'resolve_conflict', fieldId: f.id, key: f.key, returnedDocumentId: sourceOf(f) },
         options: f.conflict_options || [],
       });
     } else if (f.outcome === 'review') {
       push('low_confidence', {
         title: `${f.label} needs a check`,
         detail: `${f.reason || f.outcome_reason || 'Read with some doubt'}${f.value ? ` — read as “${f.value}”` : ''}.`,
-        action: { type: 'confirm_field', fieldId: f.id, key: f.key },
+        action: { type: 'confirm_field', fieldId: f.id, key: f.key, returnedDocumentId: sourceOf(f) },
       });
     }
   }

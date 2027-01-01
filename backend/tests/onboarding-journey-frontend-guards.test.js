@@ -325,8 +325,8 @@ describe('the changed assets are cache-busted', () => {
     expect(SHELL).toContain('href="/onboarding.css?v=9"');
     // 10: the management surface is handed to onboarding-journey.js.
     expect(SHELL).toContain('src="/onboarding.js?v=18"');
-    expect(SHELL).toContain('src="/onboarding-journey.js?v=86"');
-    expect(SHELL).toContain('href="/onboarding-journey.css?v=47"');
+    expect(SHELL).toContain('src="/onboarding-journey.js?v=87"');
+    expect(SHELL).toContain('href="/onboarding-journey.css?v=48"');
   });
 
   test('no markup is built and thrown away — a statement never begins with "+ \'"', () => {
@@ -349,7 +349,7 @@ describe('the changed assets are cache-busted', () => {
     const VIEWER = fs.readFileSync(path.join(FRONTEND, 'docpreview.js'), 'utf8');
     expect(JOURNEY).toMatch(/side: \{ label: 'What the portal read from this document'/);
     expect(JOURNEY).toContain("'/reading'");
-    expect(JOURNEY).toContain("'/resolve', { method: 'POST', body: { decision: 'correct', value: value } }");
+    expect(JOURNEY).toContain("'/resolve', { decision: 'correct', value: value }");
     // The panel never decides what a user may see: a masked field arrives masked and is rendered disabled.
     expect(JOURNEY).toMatch(/f\.canEdit \? ' oninput=/);
     // Verify is one press — in the list and beside the document — and never asks for a reference or a reason.

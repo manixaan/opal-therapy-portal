@@ -42,9 +42,8 @@ async function liveDocument(assignmentId, kind, q = odb.pool) {
 
 /** Every record document, keyed by kind. */
 async function liveDocuments(assignmentId) {
-  const out = {};
-  for (const kind of KINDS) out[kind] = await liveDocument(assignmentId, kind);
-  return out;
+  const found = await Promise.all(KINDS.map((kind) => liveDocument(assignmentId, kind)));
+  return Object.fromEntries(KINDS.map((kind, i) => [kind, found[i]]));
 }
 
 /** The attached file answering a requirement, or null. */

@@ -114,7 +114,7 @@ async function materialiseRequirements(q, assignment, versionContent, settings) 
  * LifecycleError carrying the same status and body the route always sent.
  * Returns the loaded package version and settings for the release itself.
  */
-async function checkReleasable(assignment) {
+async function checkReleasable(assignment, { forScreen = false } = {}) {
   // A manual record collects its paperwork before release, so it is releasable
   // from any pre-release status as long as it has not been released.
   const releasable = manual.isManual(assignment) ? manual.isHeld(assignment) : assignment.status === 'created';
@@ -172,7 +172,7 @@ async function checkReleasable(assignment) {
   // Owner decision 4: nothing with gaps in it reaches a starter. (A contract
   // or position description not yet attached does not stop the release — the
   // starter cannot acknowledge it, and activation waits, until it is; audit B-5.)
-  const documentProblems = await documentProblemsFor(assignment, applied, { requireAttachments: false });
+  const documentProblems = await documentProblemsFor(assignment, applied, { requireAttachments: false, forScreen });
   if (documentProblems.length) {
     throw new LifecycleError(409, {
       error: `These documents are not ready to send: ${documentProblems.map((d) => d.message).join('; ')}.`,
@@ -189,18 +189,22 @@ async function checkReleasable(assignment) {
  * Every acknowledgement this record would issue whose document is missing,
  * a placeholder, or still holds "[TO CONFIRM …]" gaps. Named, so the Owner
  * knows exactly which document to finish.
+ *
+ * forScreen: showing where things stand, not letting anything out — a version
+ * already read may answer from memory.
  */
-async function documentProblemsFor(assignment, applied, { requireAttachments = true } = {}) {
+async function documentProblemsFor(assignment, applied, { requireAttachments = true, forScreen = false } = {}) {
   const placeholder = require('./onboarding-placeholder-check');
   const recordDocs = require('./onboarding-record-documents');
   const problems = [];
+  const names = forScreen ? await odb.versionFileNames(applied.filter((i) => i.handler === 'document_ack').map((i) => i.document_version_id)) : null;
   for (const item of applied) {
     if (item.handler !== 'document_ack') continue;
     const title = item.document?.title || item.title;
     if (item.document_id) {
       if (!item.document_version_id) continue; // unpublished: refused above, or not issued if optional
-      const version = await odb.getDocumentVersion(item.document_version_id);
-      const why = await placeholder.versionProblem(version);
+      const load = () => odb.getDocumentVersion(item.document_version_id);
+      const why = forScreen ? await placeholder.rememberedVersionProblem(item.document_version_id, names.get(item.document_version_id), load) : await placeholder.versionProblem(await load());
       if (why) problems.push({ requirementCode: item.template_code, title, reason: why, message: placeholder.describe(title, why) });
       continue;
     }

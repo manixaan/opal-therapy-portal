@@ -235,8 +235,6 @@
       if (token !== S.renderToken || !S.open) return;
       if (pageNo > S.pages) {
         if (token === S.renderToken && S.open) {
-          st.innerHTML = '';
-          st.appendChild(sheet);
           var counter = doc.createElement('div');
           counter.className = 'dp-status';
           counter.setAttribute('role', 'status');
@@ -263,6 +261,8 @@
         ctx.scale(ratio, ratio);
         sheet.appendChild(canvas);
         return page.render({ canvasContext: ctx, viewport: vp }).promise.then(function () {
+          // The first page is shown as soon as it is ready; the rest follow beneath it.
+          if (pageNo === 1 && token === S.renderToken && S.open) { st.innerHTML = ''; st.appendChild(sheet); }
           pageNo += 1;
           next();
         });
@@ -427,11 +427,10 @@
     var img = doc.createElement('img');
     img.className = 'dp-page dp-image';
     img.alt = S.title;
-    img.src = S.url;
     img.onerror = function () { stage.innerHTML = statusHtml('The image could not be loaded.', true); };
-    stage.innerHTML = '';
-    stage.appendChild(img);
-    applyImageZoom();
+    // The picture takes the place of the loading words once it has arrived.
+    img.onload = function () { if (!S.open || S.kind !== 'image') return; stage.innerHTML = ''; stage.appendChild(img); applyImageZoom(); };
+    img.src = S.url;
   }
   function applyImageZoom() {
     var img = doc.querySelector('#dp-stage .dp-image');

@@ -419,7 +419,7 @@ async function attentionFor(assignment) {
   const shaped = fields.map((f) => ({
     id: f.id, key: f.field_key, label: f.label, outcome: f.outcome, status: f.status, reason: f.outcome_reason,
     value: f.sensitivity === 'sensitive' ? f.value_masked : f.value_text, conflict_options: f.conflict_options || [],
-    title: f.outcome === 'conflict' ? reconcile.conflictTitle(f.field_key) : null,
+    title: f.outcome === 'conflict' ? reconcile.conflictTitle(f.field_key) : null, source_document_id: f.source_document_id || null,
   }));
   return attention.buildAttention({ returnedDocuments: docs, packItems: items, fields: shaped, credentials, payroll, tasks, assignment });
 }

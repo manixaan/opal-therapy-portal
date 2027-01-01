@@ -81,9 +81,29 @@ async function versionProblem(version) {
   return null;
 }
 
+/**
+ * The same answer for a SCREEN, which asks about every document each time it is
+ * opened: reading thirty files for each look is what made every button slow.
+ * A version's words never change once written (only its file name can), so the
+ * answer is remembered by version and name. Remembered only when the file could
+ * be opened. Nothing is released on a remembered answer: the release reads again.
+ */
+const REMEMBERED = new Map();
+const REMEMBER_MOST = 500;
+async function rememberedVersionProblem(versionId, fileName, load) {
+  const key = `${versionId}|${fileName || ''}`;
+  if (REMEMBERED.has(key)) return REMEMBERED.get(key);
+  const why = await versionProblem(await load());
+  if (why !== 'is an empty file' && why !== 'has no published version') {
+    if (REMEMBERED.size >= REMEMBER_MOST) REMEMBERED.delete(REMEMBERED.keys().next().value);
+    REMEMBERED.set(key, why);
+  }
+  return why;
+}
+
 /** "Staff Handbook still contains …" — the message the Owner reads. */
 function describe(title, reason) {
   return `${title || 'This document'} ${reason}`;
 }
 
-module.exports = { PLACEHOLDER_PREFIX, GAP_PATTERNS, textProblem, fileProblem, versionProblem, isPlaceholderName, describe };
+module.exports = { PLACEHOLDER_PREFIX, GAP_PATTERNS, textProblem, fileProblem, versionProblem, rememberedVersionProblem, isPlaceholderName, describe };

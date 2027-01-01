@@ -219,7 +219,7 @@ async function ensureInduction(assignment, tasks, { force = false } = {}) {
   if (tasks && tasks.length) {
     // The checklist already exists: keep it in step with the current template
     // so a task added or retired since shows on every record, not only new ones.
-    const delta = await jdb.reconcileTasks(assignment.organisation_id, assignment.id, list);
+    const delta = jdb.tasksInStep(tasks, list) ? {} : await jdb.reconcileTasks(assignment.organisation_id, assignment.id, list);
     const changed = await syncAccountTask(assignment, tasks);
     return delta.inserted || delta.updated || delta.removed || changed ? jdb.listTasks(assignment.id) : tasks;
   }
@@ -329,9 +329,9 @@ async function portalRouteFacts(req, assignment, offer) {
   let releaseCheck = null;
   if ((manual ? manualMode.isHeld(assignment) : assignment.status === 'created') && route === 'portal' && offer && ['accepted', 'not_required'].includes(offer.status)) {
     try {
-      const { version } = await lifecycle.checkReleasable(assignment);
+      const { version } = await lifecycle.checkReleasable(assignment, { forScreen: true });
       const { applied } = engine.selectApplicable(version.content, assignment.facts || {});
-      const toAttach = (await lifecycle.documentProblemsFor(assignment, applied)).filter((p) => p.attachKind);
+      const toAttach = (await lifecycle.documentProblemsFor(assignment, applied, { forScreen: true })).filter((p) => p.attachKind);
       releaseCheck = { ready: true, problems: [], toAttach };
     } catch (err) {
       if (!(err instanceof lifecycle.LifecycleError)) throw err;
@@ -370,20 +370,26 @@ async function recordDetail(req, assignment) {
   tasks = await ensureInduction(assignment, tasks);
 
   const packRoutes = require('./onboarding-pack-routes');
-  const packDetail = await packRoutes._internals.packDetail(req, assignment, 'documentation');
+  const returns = require('./onboarding-returns-routes')._internals;
+  const payrollFor = async () => {
+    if (!hasPermission(req.user, 'onboarding.payroll')) return null;
+    try { return await require('./onboarding-payroll-routes')._internals.payrollSetupFor(assignment); } catch (err) { log.warn('payroll setup unavailable', { error: err }); return null; }
+  };
+  // None of these waits on another, so they are asked for together.
+  const [packDetail, inductionDetail, readiness, payrollSetup, attentionList, portal, profile, allReturns, manualState] = await Promise.all([
+    packRoutes._internals.packDetail(req, assignment, 'documentation'),
+    packRoutes._internals.packDetail(req, assignment, 'induction'),
+    packRoutes._internals.readinessFor(req, assignment),
+    payrollFor(),
+    returns.attentionFor(assignment),
+    portalRouteFacts(req, assignment, offer),
+    require('./onboarding-profile-sync').tieredProfileFor(req, assignment),
+    require('./onboarding-returns-db').listReturns(assignment.id, { includeArchived: true }),
+    manualMode.stateFor(assignment),
+  ]);
   // The button is only offered where it would be accepted; the route decides again.
   for (const i of packDetail.items || []) i.canSetAside = !require('./onboarding-lifecycle').waiverRefusal(req.user, assignment, i.code);
-  const inductionDetail = await packRoutes._internals.packDetail(req, assignment, 'induction');
-  const readiness = await packRoutes._internals.readinessFor(req, assignment);
-  let payrollSetup = null;
-  if (hasPermission(req.user, 'onboarding.payroll')) {
-    try { payrollSetup = await require('./onboarding-payroll-routes')._internals.payrollSetupFor(assignment); } catch (err) { log.warn('payroll setup unavailable', { error: err }); }
-  }
-  const returns = require('./onboarding-returns-routes')._internals;
-  const attentionList = await returns.attentionFor(assignment);
-  const portal = await portalRouteFacts(req, assignment, offer);
-  const profile = await require('./onboarding-profile-sync').tieredProfileFor(req, assignment);
-  const returnedDocs = (await require('./onboarding-returns-db').listReturns(assignment.id, { includeArchived: true })).map((d) => ({
+  const returnedDocs = allReturns.map((d) => ({
     id: d.id, title: d.title, fileName: d.file_name, mime: d.file_mime, size: d.file_size_bytes, status: d.status, uploadedAt: d.uploaded_at,
     textStatus: d.text_status, packItemId: d.pack_item_id || null, matchStatus: d.match_status || 'pending', documentKind: d.document_kind || null,
     signatureStatus: d.signature_status || 'unknown', reading: require('./onboarding-returns-db').isUnread(d),
@@ -392,7 +398,6 @@ async function recordDetail(req, assignment) {
     previewUrl: `/api/onboarding/assignments/${assignment.id}/returned-documents/${d.id}/preview`,
     downloadUrl: `/api/onboarding/assignments/${assignment.id}/returned-documents/${d.id}/download`,
   }));
-  const manualState = await manualMode.stateFor(assignment);
   const j = journey.projectJourney({
     manual: manualState,
     activation: portal.activation, route: portal.route,

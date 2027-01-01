@@ -231,6 +231,14 @@ async function getCurrentDocumentVersion(documentId, q = pool) {
   return rows[0] || null;
 }
 
+/** id → file name, for many versions at once and without their files. */
+async function versionFileNames(ids, q = pool) {
+  const wanted = [...new Set((ids || []).filter(isUuid))];
+  if (!wanted.length) return new Map();
+  const { rows } = await q.query('SELECT id, file_name FROM onboarding_document_versions WHERE id = ANY($1::uuid[])', [wanted]);
+  return new Map(rows.map((r) => [r.id, r.file_name]));
+}
+
 async function getDocumentVersion(id, q = pool) {
   if (!isUuid(id)) return null;
   const { rows } = await q.query(
@@ -1567,6 +1575,7 @@ module.exports = {
   listDocumentVersions,
   getCurrentDocumentVersion,
   getDocumentVersion,
+  versionFileNames,
   upsertDocument,
   createDocumentVersion,
   publishDocumentVersion,

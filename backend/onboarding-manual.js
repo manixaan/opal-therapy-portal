@@ -112,8 +112,9 @@ function summarise(items, requirements = []) {
     // Supplied by the starter in the portal since the invitation: not missing.
     const reqs = requirementsFor(i).map((c) => byCode.get(c)).filter(Boolean);
     if (!i.returned_at && reqs.length && reqs.every((r) => r.waived === true || SATISFIED.has(r.status) || SUPPLIED.has(r.status))) {
-      out.suppliedInPortal.push({ id: i.id, title: i.title });
-      if (i.required && reqs.every((r) => r.waived === true || SATISFIED.has(r.status))) out.complete += 1;
+      const settled = reqs.every((r) => r.waived === true || SATISFIED.has(r.status));
+      out.suppliedInPortal.push({ id: i.id, title: i.title, settled });
+      if (i.required && settled) out.complete += 1;
       continue;
     }
     const row = { id: i.id, code: i.code, title: i.title };

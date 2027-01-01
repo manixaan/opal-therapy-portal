@@ -338,6 +338,16 @@ async function ensureTasks(organisationId, assignmentId, tasks, q = pool) {
   return inserted;
 }
 
+/** Whether the checklist already matches the template, so looking at a record writes nothing. */
+function tasksInStep(existing, tasks) {
+  const want = new Map(tasks.map((t) => [str(t.code, 60), t]));
+  const have = new Map(existing.map((t) => [t.code, t]));
+  return [...want].every(([code, t]) => {
+    const h = have.get(code);
+    return !!h && h.title === str(t.title, 200) && h.description === str(t.description, 1000) && Number(h.sort_order) === (Number(t.sortOrder) || 0);
+  }) && existing.every((t) => t.status !== 'pending' || want.has(t.code));
+}
+
 /**
  * Bring an existing checklist into line with the current template: insert
  * tasks the template gained, refresh copy and ordering on the ones it kept,
@@ -511,6 +521,7 @@ module.exports = {
   getTask,
   ensureTasks,
   reconcileTasks,
+  tasksInStep,
   setTaskStatus,
   assignTask,
   mapRequirements,
