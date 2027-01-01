@@ -2352,6 +2352,31 @@ describe('Billing settings: a form left open never puts back an old invoice numb
   });
 });
 
+describe('Billing settings: a save touches only the fields it names (1 Jan 2027)', () => {
+  test('fields the screen no longer shows keep their stored values; blank details say what will be printed', async () => {
+    const app = buildApp();
+    const org = await seedOrganisation();
+    const { agent } = await login(app, 'owner', org.id);
+    await agent.get('/api/invoicing/settings');
+    await db.pool.query(
+      `UPDATE billing_settings SET payment_terms_days = 21, return_travel_payable = TRUE, default_trip_allocation_method = 'PER_SESSION',
+              invoice_footer = 'ZZ footer', session_description = 'ZZ session', timezone = 'Australia/Sydney', default_tax_treatment = 'GST_10_EXCLUSIVE',
+              payment_details = 'ZZ bank', xero_tax_type_gst = 'ZZTAX', completion_rule = 'EXPLICIT_ONLY', splose_invoice_check = FALSE
+        WHERE organisation_id = $1`, [org.id]);
+    const row = async () => (await db.pool.query(`SELECT * FROM billing_settings WHERE organisation_id = $1`, [org.id])).rows[0];
+    const before = await row();
+    expect((await agent.put('/api/invoicing/settings').send({ autoDraftsEnabled: false, expected: { autoDraftsEnabled: true } })).status).toBe(200);
+    const after = await row();
+    for (const r of [before, after]) { delete r.updated_at; delete r.updated_by_user_id; }
+    expect(after).toEqual({ ...before, auto_drafts_enabled: false });
+
+    const Settings = require('../../billing/billing-settings');
+    const { defaults } = (await agent.get('/api/invoicing/settings')).body;
+    await db.pool.query(`UPDATE billing_settings SET payment_details = NULL WHERE organisation_id = $1`, [org.id]);
+    expect(await Settings.businessProfile(db.pool, org.id)).toMatchObject(defaults);
+  });
+});
+
 describe('Billing settings and rate cards: who the server lets in (23 Dec 2026)', () => {
   test('only the owner by role; every other role and a signed-out caller are refused on every route, and nothing changes', async () => {
     const app = buildApp();

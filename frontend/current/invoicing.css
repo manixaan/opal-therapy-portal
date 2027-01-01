@@ -546,3 +546,46 @@ html:where([data-theme="dark"]) .inv-held { color: #ffd59a; background: rgba(255
   .inv-done-badge { animation: none; }
   .inv-done-tick path { animation: none; stroke-dashoffset: 0; }
 }
+
+/* ── Billing settings (1 Jan 2027): the portal Settings look ──────────────
+   Rows, groups, switches and boxes are the shell's .settings-* classes; only
+   what those do not cover is here. */
+.inv-set { max-width: 860px; }
+.inv-set .settings-row { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 24px; align-items: center; }
+.inv-set .settings-row:has(textarea) { align-items: start; }
+.inv-set .settings-row-label > span { display: block; margin-top: 2px; line-height: 1.45; }
+.inv-set .settings-input { box-sizing: border-box; max-width: 100%; }
+.inv-set .settings-input.wide { width: 420px; }
+.inv-set .settings-input.mid { width: 200px; }
+.inv-set textarea.settings-input { display: block; resize: vertical; line-height: 1.45; }
+.inv-set .settings-input::placeholder { color: var(--muted); opacity: 1; }
+.inv-set .settings-toggle { display: block; }
+.inv-set .settings-toggle input:focus-visible + .settings-toggle-slider { outline: 2px solid var(--accent); outline-offset: 2px; }
+.inv-set .settings-group-header small { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 400; color: var(--muted); }
+.inv-set-foot { padding: 10px 20px 14px; font-size: 12px; color: var(--muted); }
+.inv-set-foot .btn { margin: 0 6px; }
+.inv-set-foot .btn:first-child { margin-left: 0; }
+.inv-set-sub { padding: 16px 20px 2px; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+.inv-set summary { cursor: pointer; }
+.inv-set summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#inv-set-advanced:not([open]) > summary { border-bottom: 0; }
+.inv-set-card { border-bottom: 1px solid var(--border-soft); }
+.inv-set-card > summary { display: flex; align-items: center; gap: 12px; padding: 12px 20px; list-style: none; }
+.inv-set-card > summary::-webkit-details-marker { display: none; }
+.inv-set-card > summary::before { content: '›'; color: var(--muted); font-size: 16px; line-height: 1; }
+.inv-set-card[open] > summary::before { transform: rotate(90deg); }
+.inv-set-card > summary > span:first-of-type { flex: 1; min-width: 0; }
+.inv-set-card > summary strong { display: block; font-size: 13px; font-weight: 500; }
+.inv-set-card-body { padding: 0 20px 14px; }
+.inv-set-card-body p { margin: 8px 0 0; }
+.inv-set-card-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.inv-set .settings-save-row { position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); border-top: 1px solid var(--border); flex-wrap: wrap; z-index: 2;
+  box-shadow: 0 24px 0 var(--bg); /* covers the page's own bottom padding */ }
+.inv-set #inv-settings-msg > div { margin: 0; }
+@media (max-width: 640px) {
+  .inv-set .settings-row { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 14px; }
+  /* A switch stays beside its name. */
+  .inv-set .settings-row:has(.settings-toggle) { grid-template-columns: minmax(0, 1fr) auto; gap: 14px; }
+  .inv-set .settings-input.wide { width: 100%; }
+  .inv-set :is(.settings-group-header, .inv-set-foot, .inv-set-sub, .inv-set-card > summary, .inv-set-card-body) { padding-left: 14px; padding-right: 14px; }
+}

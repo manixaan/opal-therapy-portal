@@ -405,7 +405,7 @@
   }
   /* ── Invoicing starts from (owner, 7 Dec 2026; migration 121) ────────────
      Work before this day is never drafted, re-priced or flagged. Shown under
-     the header (the Billing settings tab is hidden), and in Complete invoicing.
+     the header, and in Complete invoicing.
      Only the owner changes it; the server enforces that. */
   function startText(st) {
     return st && st.date ? 'Invoicing starts from <b>' + esc(dmy(st.date)) + '</b> — earlier work is never drafted (it was invoiced in Splose).'
@@ -2565,53 +2565,100 @@
   }
 
   // ── Settings ─────────────────────────────────────────────────────────────
+  /* Billing settings (owner, 1 Jan 2027): laid out like the portal Settings —
+     what the practice changes up front, what is rarely touched under Advanced.
+     Not shown, because nothing uses them from here: payment terms (every invoice
+     is due 7 days after it is sent) and the default trip split (each trip picks
+     its own). A field left off this form is never sent, so its value is kept. */
+  function setRow(name, label, hint, control) {
+    return '<div class="settings-row"><div class="settings-row-label"><label for="inv-set-' + name + '"><strong>' + label + '</strong></label>' +
+      (hint ? '<span id="inv-set-' + name + '-hint">' + hint + '</span>' : '') + '</div><div class="settings-row-control">' + control + '</div></div>';
+  }
+  function setAttrs(name, hint) { return ' id="inv-set-' + name + '" name="' + name + '"' + (hint ? ' aria-describedby="inv-set-' + name + '-hint"' : ''); }
+  function setText(name, label, hint, value, o) {
+    o = o || {};
+    return setRow(name, label, hint, '<input class="settings-input ' + (o.size || 'wide') + '"' + setAttrs(name, hint) + ' value="' + esc(value == null ? '' : value) + '"' +
+      (o.placeholder ? ' placeholder="' + esc(o.placeholder) + '"' : '') + (o.attrs ? ' ' + o.attrs : '') + '>');
+  }
+  /* A switch. `values` are what it saves when on and off, for a setting that is not a plain yes/no. */
+  function setToggle(name, label, hint, on, values) {
+    return setRow(name, label, hint, '<label class="settings-toggle"><input type="checkbox" role="switch"' + setAttrs(name, hint) + (on ? ' checked' : '') +
+      (values ? ' data-on="' + values[0] + '" data-off="' + values[1] + '"' : '') + '><span class="settings-toggle-slider"></span></label>');
+  }
+  function setSelect(name, label, hint, options) { return setRow(name, label, hint, '<select class="settings-select"' + setAttrs(name, hint) + '>' + options + '</select>'); }
+  function setGroup(title, html, sub) { return '<div class="settings-group"><div class="settings-group-header">' + title + (sub ? '<small>' + sub + '</small>' : '') + '</div>' + html + '</div>'; }
+
+  var TIMEZONES = [['Australia/Perth', 'Perth'], ['Australia/Darwin', 'Darwin'], ['Australia/Adelaide', 'Adelaide'], ['Australia/Brisbane', 'Brisbane'],
+    ['Australia/Sydney', 'Sydney'], ['Australia/Melbourne', 'Melbourne'], ['Australia/Hobart', 'Hobart']];
+
+  /* Said only when something is not working; a healthy set-up shows nothing. */
+  function settingsNotices(r) {
+    var n = [];
+    if (r.emailConfigured === false) n.push('Email is not set up, so invoices cannot be emailed from the portal. Use Mark sent.');
+    if (r.mapsConfigured === false) n.push('Google Maps is not set up, so drive times have to be entered by hand.');
+    if (!r.mmmDataset) n.push('The official location zones (MMM) are not loaded, so each client’s zone has to be set by hand.');
+    return n.length ? '<div class="inv-warn">' + n.join('<br>') + '</div>' : '';
+  }
+
   async function renderSettings(el) {
+    var adv = el.querySelector('#inv-set-advanced'), advOpen = !!(adv && adv.open);
     var r = await get('/settings');
     if (state.section !== 'settings') return;   // left while it was loading
     state.settings = r;
-    var s = r.settings, o = r.organisation || {};
-    el.innerHTML =
-      '<div class="inv-panel"><h3>Business &amp; invoice details</h3>' +
-      '<div class="inv-note">Blank business fields fall back to Settings → Organisation (' + esc(o.name || 'not set') + '). Next invoice number: <b>' + esc(r.nextInvoiceNumberPreview) + '</b>' + (s.sploseInvoiceNumberHigh ? ' (continues after Splose\'s ' + esc(s.invoicePrefix || '') + esc(s.sploseInvoiceNumberHigh) + ')' : '') + '. Email: ' + (r.emailConfigured ? 'configured' : '<b>not configured</b> — use Mark sent') + '. Google Maps: ' + (r.mapsConfigured ? 'configured' : '<b>not configured</b> — travel legs need manual routes') + '.</div>' +
-      '<form class="inv-form" id="inv-settings-form">' +
-      '<label>Invoice prefix<input name="invoicePrefix" value="' + esc(s.invoicePrefix) + '"></label>' +
-      '<label>Next invoice number<input type="number" min="1" name="nextInvoiceNumber" value="' + esc(s.nextInvoiceNumber) + '"></label>' +
-      '<label>Number padding (digits)<input type="number" min="0" max="10" name="invoiceNumberPadding" value="' + esc(s.invoiceNumberPadding) + '"></label>' +
-      '<label>Payment terms<span class="inv-dim">Every invoice is due 7 days after it is sent.</span></label>' +
-      '<label>Business name<input name="businessName" value="' + esc(s.businessName || '') + '" placeholder="' + esc(o.name || 'Opal Therapy') + '"></label>' +
-      '<label>ABN<input name="abn" value="' + esc(s.abn || '') + '" placeholder="11 digits"></label>' +
-      '<label>Business email<input name="businessEmail" value="' + esc(s.businessEmail || '') + '" placeholder="' + esc(o.businessEmail || '') + '"></label>' +
-      '<label>Business phone<input name="businessPhone" value="' + esc(s.businessPhone || '') + '" placeholder="' + esc(o.businessPhone || '') + '"></label>' +
-      '<label class="wide">Business address<input name="businessAddress" value="' + esc(s.businessAddress || '') + '" placeholder="' + esc(o.businessAddress || '') + '"></label>' +
-      '<label class="wide">Payment details (printed on invoices)<textarea name="paymentDetails" placeholder="Account name, BSB, account number, reference instructions">' + esc(s.paymentDetails || '') + '</textarea></label>' +
-      '<label class="wide">Invoice footer<input name="invoiceFooter" value="' + esc(s.invoiceFooter || '') + '"></label>' +
-      '<label>Session description<input name="sessionDescription" value="' + esc(s.sessionDescription) + '"></label>' +
-      '<label>Default tax treatment<select name="defaultTaxTreatment">' + opt('GST_FREE', 'GST-free (NDIS supports)', s.defaultTaxTreatment) + opt('GST_10_EXCLUSIVE', 'GST 10% added', s.defaultTaxTreatment) + '</select></label>' +
-      '<label>Default trip allocation<select name="defaultTripAllocationMethod">' + opt('EQUAL_PER_CLIENT', 'Equal per unique client', s.defaultTripAllocationMethod) + opt('PER_SESSION', 'Per billable session', s.defaultTripAllocationMethod) + opt('MANUAL_WEIGHTED', 'Manual weighted', s.defaultTripAllocationMethod) + '</select></label>' +
-      '<label>Completion rule<select name="completionRule">' + opt('PAST_CONFIRMED', 'Past confirmed sessions are delivered', s.completionRule) + opt('EXPLICIT_ONLY', 'Only sessions marked Completed', s.completionRule) + '</select></label>' +
-      '<label>Timezone<input name="timezone" value="' + esc(s.timezone) + '"></label>' +
-      '<label class="wide inv-check"><input type="checkbox" name="autoDraftsEnabled"' + (s.autoDraftsEnabled !== false ? ' checked' : '') + '> Keep drafts up to date automatically — within minutes of calendar changes, plus a full check each night</label>' +
-      // Interim, while Splose still invoices (4–6 Dec 2026): one switch for everything read from Splose's invoicing.
-      '<label class="wide inv-check"><input type="checkbox" name="sploseInvoiceCheck"' + (s.sploseInvoiceCheck !== false ? ' checked' : '') + '> <span><b>Check Splose invoicing</b> — while both Splose and the portal invoice. Every few minutes the portal reads Splose’s invoices: work Splose has invoiced (same appointment, or same client and day) leaves the portal’s drafts, and a draft whose number Splose has since used gets the next free number. Untick once the move to the portal is complete: the portal then never looks at Splose invoicing.</span></label>' +
-      '<div class="wide inv-dim inv-splose-watch">' + sploseWatchLine(s) + ' <button type="button" class="btn btn-xs" data-inv="splose-watch-now"' + (s.sploseInvoiceCheck === false ? ' disabled' : '') + '>Check Splose now</button></div>' +
-      '<label>Xero sales account code<input name="xeroSalesAccountCode" value="' + esc(s.xeroSalesAccountCode || '') + '" placeholder="e.g. 200" title="The revenue account in Xero these invoices post to. Blank = nothing is copied to Xero."></label>' +
-      '<label>Xero tax type — GST-free<input name="xeroTaxTypeGstFree" value="' + esc(s.xeroTaxTypeGstFree || 'EXEMPTOUTPUT') + '"></label>' +
-      '<label>Xero tax type — GST 10%<input name="xeroTaxTypeGst" value="' + esc(s.xeroTaxTypeGst || 'OUTPUT') + '"></label>' +
-      '<div class="inv-note wide">Travel follows the NDIS rule book: the day\'s total client-to-client driving (including the trip home), capped at 30 min per client in MMM1–3 and 60 in MMM4–5 plus one return, none in MMM6–7. No kilometre charge in any zone; remote trip costs are billed through Trips.</div>' +
-      '</form><div id="inv-settings-msg"></div><div class="inv-field-row"><button class="btn primary" data-inv="save-settings">Save settings</button></div></div>' +
-      '<div class="inv-panel"><h3>MMM classification</h3>' + (r.mmmDataset
-        ? '<div>Active dataset <b>' + esc(r.mmmDataset.version) + '</b> — ' + esc(r.mmmDataset.source) + (r.mmmDataset.published_on ? ', published ' + dmy(String(r.mmmDataset.published_on).slice(0, 10)) : '') + ' (' + esc(r.mmmDataset.ring_count) + ' boundary rings). Client addresses are geocoded once and classified against these official boundaries; a point within ~250 m of a zone boundary is sent for review.</div>'
-        : '<div class="inv-warn">No MMM dataset is loaded. Import the Department of Health MMM 2023 boundaries with <code>node scripts/import-mmm-dataset.js</code> (see docs/accounting/INVOICING_ARCHITECTURE.md), or set each client\'s zone manually.</div>') + '</div>' +
-      '<div class="inv-panel"><h3>Rate cards</h3><div class="inv-note">Prices live here, not in code. Each card has an effective period; a service is priced by the card in force on its date. A card that has priced a finalised invoice is locked — create a new version with a new effective date instead.</div>' +
-      r.rateCards.map(rateCardHtml).join('') +
-      '<div class="inv-field-row"><button class="btn" data-inv="new-rate-card">New rate card version</button></div></div>';
+    var s = r.settings, d = r.defaults || {};
+    var zones = TIMEZONES.some(function (z) { return z[0] === s.timezone; }) ? TIMEZONES : [[s.timezone, s.timezone]].concat(TIMEZONES);
+    el.innerHTML = '<div class="inv-set">' + settingsNotices(r) + '<form id="inv-settings-form">' +
+      setGroup('Automatic invoicing',
+        setToggle('autoDraftsEnabled', 'Keep drafts up to date', 'Drafts follow the calendar within minutes, with a full check each night.', s.autoDraftsEnabled !== false) +
+        setToggle('completionRule', 'Bill sessions once they have happened', 'Off: a session is billed only after you mark it Completed.', s.completionRule !== 'EXPLICIT_ONLY', ['PAST_CONFIRMED', 'EXPLICIT_ONLY']) +
+        // Interim, while Splose still invoices (4–6 Dec 2026): one switch for everything read from Splose's invoicing.
+        setToggle('sploseInvoiceCheck', 'Check Splose invoicing', 'Work already invoiced in Splose comes off your drafts, and no invoice number is used twice. Turn off once Splose no longer invoices.', s.sploseInvoiceCheck !== false) +
+        (s.sploseInvoiceCheck === false ? '' : '<div class="inv-set-foot inv-splose-watch">' + esc(sploseWatchLine(s)) + ' <button type="button" class="btn btn-xs" data-inv="splose-watch-now">Check Splose now</button></div>')) +
+      setGroup('Your details on invoices',
+        setText('businessName', 'Business name', '', s.businessName, { placeholder: d.name }) +
+        setText('abn', 'ABN', '', s.abn, { placeholder: d.abn, size: 'mid', attrs: 'inputmode="numeric"' }) +
+        setText('businessEmail', 'Email', '', s.businessEmail, { placeholder: d.email, attrs: 'inputmode="email"' }) +
+        setText('businessPhone', 'Phone', '', s.businessPhone, { placeholder: d.phone || 'Not printed', size: 'mid', attrs: 'inputmode="tel"' }) +
+        setText('businessAddress', 'Address', '', s.businessAddress, { placeholder: d.address || 'Not printed' }) +
+        setRow('paymentDetails', 'Payment details', 'Bank details and who to contact, printed below the total.',
+          '<textarea class="settings-input wide" rows="' + Math.min(12, Math.max(4, String(s.paymentDetails || d.paymentDetails || '').split('\n').length)) + '"' + setAttrs('paymentDetails', true) + ' placeholder="' + esc(d.paymentDetails || '') + '">' + esc(s.paymentDetails || '') + '</textarea>'),
+        'Where a box is empty, the grey text is used.') +
+      setGroup('Xero',
+        setText('xeroSalesAccountCode', 'Sales account code', 'The Xero account your invoices go to. Empty: nothing is copied to Xero.', s.xeroSalesAccountCode, { placeholder: 'e.g. 200', size: 'short' })) +
+      setGroup('Prices', '<div id="inv-set-cards">' + rateCardsHtml(r.rateCards) + '</div>' +
+        '<div class="inv-set-foot"><button type="button" class="btn btn-xs" data-inv="new-rate-card">Add new prices</button> Each session uses the prices in force on its date.</div>') +
+      '<details class="settings-group" id="inv-set-advanced"' + (advOpen ? ' open' : '') + '><summary class="settings-group-header">Advanced<small>Invoice numbers, wording, tax and time zone. Rarely need changing.</small></summary>' +
+        '<div class="inv-set-sub">Invoice numbers</div>' +
+        setText('nextInvoiceNumber', 'Next invoice number', 'The next invoice will be <b>' + esc(r.nextInvoiceNumberPreview) + '</b>' + (s.sploseInvoiceNumberHigh ? ', after Splose’s ' + esc(s.invoicePrefix || '') + esc(s.sploseInvoiceNumberHigh) : '') + '.', s.nextInvoiceNumber, { size: 'short', attrs: 'type="number" min="1" step="1" required' }) +
+        setText('invoicePrefix', 'Invoice prefix', 'Printed in front of the number.', s.invoicePrefix, { size: 'short' }) +
+        setText('invoiceNumberPadding', 'Minimum digits', 'With 5, number 13 is written 00013. 0 adds no zeros.', s.invoiceNumberPadding, { size: 'short', attrs: 'type="number" min="0" max="10" step="1" required' }) +
+        '<div class="inv-set-sub">Wording</div>' +
+        setText('invoiceFooter', 'Invoice footer', 'One line at the bottom of every page.', s.invoiceFooter, { placeholder: 'Your business details' }) +
+        setText('sessionDescription', 'Session description', 'Used for sessions that were not booked in the portal.', s.sessionDescription, { placeholder: 'Therapy Session' }) +
+        '<div class="inv-set-sub">Tax and time</div>' +
+        setSelect('defaultTaxTreatment', 'GST on new invoices', 'NDIS supports are GST-free.', opt('GST_FREE', 'GST-free', s.defaultTaxTreatment) + opt('GST_10_EXCLUSIVE', 'Add 10% GST', s.defaultTaxTreatment)) +
+        setText('xeroTaxTypeGstFree', 'Xero tax code, GST-free', '', s.xeroTaxTypeGstFree || 'EXEMPTOUTPUT', { size: 'mid' }) +
+        setText('xeroTaxTypeGst', 'Xero tax code, with GST', '', s.xeroTaxTypeGst || 'OUTPUT', { size: 'mid' }) +
+        setSelect('timezone', 'Time zone', 'Decides which day a session falls on.', zones.map(function (z) { return opt(z[0], z[1], s.timezone); }).join('')) +
+      '</details>' +
+      '<div class="settings-save-row"><button type="button" class="btn primary" data-inv="save-settings">Save settings</button><div id="inv-settings-msg" aria-live="polite"></div></div>' +
+      '</form></div>';
     state.settingsLoaded = settingsFormValues();
+  }
+  /** After a price change: redraw the prices only, so unsaved edits elsewhere on the form stay. */
+  async function refreshRateCards() {
+    var r = await get('/settings'), box = document.getElementById('inv-set-cards');
+    if (!box || !state.settings) return;
+    state.settings.rateCards = r.rateCards;
+    box.innerHTML = rateCardsHtml(r.rateCards);
   }
 
   /** The settings form as it stands now, by field name. */
   function settingsFormValues() {
     var f = document.getElementById('inv-settings-form'), out = {};
-    if (f) Array.prototype.forEach.call(f.elements, function (e) { if (e.name) out[e.name] = e.type === 'checkbox' ? e.checked : e.value; });
+    if (f) Array.prototype.forEach.call(f.elements, function (e) {
+      if (e.name) out[e.name] = e.type !== 'checkbox' ? e.value : e.dataset.on ? (e.checked ? e.dataset.on : e.dataset.off) : e.checked;
+    });
     return out;
   }
   /**
@@ -2630,6 +2677,12 @@
     return out;
   }
 
+  document.addEventListener('input', function (e) {
+    if (!e.target.form || e.target.form.id !== 'inv-settings-form') return;
+    var m = document.getElementById('inv-settings-msg');
+    if (m) m.innerHTML = Object.keys(settingsPatch()).length > 1 ? '<span class="inv-dim">You have unsaved changes.</span>' : '';
+  });
+
   /* The Splose watch's last look, in words (6 Dec 2026). */
   function sploseWatchLine(st) {
     if (st.sploseInvoiceCheck === false) return 'Splose invoicing is not looked at.';
@@ -2643,12 +2696,23 @@
     if (r.failed) bits.push('could not re-check ' + r.failed + ' Splose invoice' + (r.failed === 1 ? '' : 's') + ' (' + (r.failedInvoices || []).join(', ') + ') — tried again at the next look');
     return bits.join(' · ') + '.';
   }
-  function rateCardHtml(c) {
-    return '<div class="inv-panel" style="background:var(--panel-soft)"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><div><b>' + esc(c.name) + '</b> · ' + esc(c.discipline) + ' v' + c.version + ' · ' + dmy(c.effectiveFrom) + ' – ' + (c.effectiveTo ? dmy(c.effectiveTo) : 'open') + ' <span class="inv-pill ' + (c.status === 'ACTIVE' ? 'PAID' : '') + '">' + esc(c.status.toLowerCase()) + '</span>' + (c.locked ? ' <span class="inv-pill READY">locked — in use</span>' : '') + '</div>' +
-      '<div>' + (c.locked ? '' : '<button class="btn btn-xs" data-inv="edit-rate-card" data-id="' + esc(c.id) + '">Edit</button> ') + '<button class="btn btn-xs" data-inv="copy-rate-card" data-id="' + esc(c.id) + '">New version from this</button>' + (c.status === 'ACTIVE' ? ' <button class="btn btn-xs" data-inv="retire-rate-card" data-id="' + esc(c.id) + '">Set end date</button>' : '') + '</div></div>' +
-      '<div class="inv-table-wrap" style="margin-top:8px"><table class="inv-table"><thead><tr><th>Zone</th><th class="num">Session /hr</th><th class="num">Travel /hr</th><th class="num">Travel cap (each way)</th><th class="num">Vehicle /km</th><th>Item codes</th></tr></thead><tbody>' + c.rules.map(function (r) {
+  /* Prices: one line per rate card, opened to see its rates. Today's card is named. */
+  function rateCardsHtml(cards) {
+    var today = new Date(), ymd = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
+    var inForce = (cards || []).filter(function (c) { return c.status === 'ACTIVE' && c.effectiveFrom <= ymd && (!c.effectiveTo || c.effectiveTo >= ymd); })
+      .sort(function (a, b) { return b.effectiveFrom.localeCompare(a.effectiveFrom) || b.version - a.version; })[0];
+    return (cards || []).map(function (c) {
+      return rateCardHtml(c, c === inForce ? 'In use now' : c.status !== 'ACTIVE' ? 'Not in use' : c.effectiveFrom > ymd ? 'Starts later' : 'Past');
+    }).join('');
+  }
+  function rateCardHtml(c, when) {
+    return '<details class="inv-set-card"><summary><span><strong>' + esc(c.name) + '</strong><span class="inv-dim">Version ' + c.version + ' · from ' + dmy(c.effectiveFrom) + (c.effectiveTo ? ' to ' + dmy(c.effectiveTo) : '') + '</span></span>' +
+      '<span class="inv-pill ' + (when === 'In use now' ? 'PAID' : '') + '">' + when + '</span></summary><div class="inv-set-card-body">' +
+      '<div class="inv-table-wrap"><table class="inv-table"><thead><tr><th>Zone</th><th class="num">Session /hr</th><th class="num">Travel /hr</th><th class="num">Travel cap (each way)</th><th class="num">Vehicle /km</th><th>Item codes</th></tr></thead><tbody>' + c.rules.map(function (r) {
         return '<tr><td>' + esc(r.zoneLabel || ('MM' + r.mmmMin + '–' + r.mmmMax)) + '</td><td class="num">' + money(r.sessionHourlyRate) + '</td><td class="num">' + money(r.travelHourlyRate) + '</td><td class="num">' + (r.travelCapMinutesEachWay == null ? 'none' : r.travelCapMinutesEachWay + ' min') + '</td><td class="num">' + money(r.vehicleRatePerKm) + '</td><td class="inv-dim">' + esc([r.sessionItemCode, r.travelItemCode, r.vehicleItemCode].filter(Boolean).join(' · ')) + '</td></tr>';
-      }).join('') + '</tbody></table></div>' + (c.notes ? '<div class="inv-dim" style="margin-top:6px">' + esc(c.notes) + '</div>' : '') + '</div>';
+      }).join('') + '</tbody></table></div>' + (c.notes ? '<p class="inv-dim">' + esc(c.notes) + '</p>' : '') +
+      (c.locked ? '<p class="inv-dim">Already used on finalised invoices, so these prices cannot be edited. Make a new version with a new start date instead.</p>' : '') +
+      '<div class="inv-set-card-acts">' + (c.locked ? '' : '<button type="button" class="btn btn-xs" data-inv="edit-rate-card" data-id="' + esc(c.id) + '">Edit</button>') + '<button type="button" class="btn btn-xs" data-inv="copy-rate-card" data-id="' + esc(c.id) + '">New version from this</button>' + (c.status === 'ACTIVE' ? '<button type="button" class="btn btn-xs" data-inv="retire-rate-card" data-id="' + esc(c.id) + '">Set end date</button>' : '') + '</div></div></details>';
   }
 
   function rateCardEditor(c, isNew) {
@@ -3725,7 +3789,13 @@
         }
         case 'save-settings': {
           var sb = settingsPatch(), smsg = document.getElementById('inv-settings-msg');
-          if (Object.keys(sb).length === 1) { smsg.innerHTML = '<div class="inv-note">Nothing has been changed.</div>'; break; }
+          if (Object.keys(sb).length === 1) { smsg.innerHTML = '<span class="inv-dim">Nothing has been changed.</span>'; break; }
+          // A number out of range is pointed at on the form, opening Advanced when it is in there.
+          var sform = document.getElementById('inv-settings-form');
+          if (!sform.checkValidity()) {
+            if (sform.querySelector('#inv-set-advanced :invalid')) document.getElementById('inv-set-advanced').open = true;
+            sform.reportValidity(); break;
+          }
           btn.disabled = true;
           try {
             await put('/settings', sb);
@@ -3749,14 +3819,14 @@
           try {
             var rc = readRateCard();
             if (id) await put('/rate-cards/' + id, rc); else await post('/rate-cards', rc);
-            closeModal(); toast('Rate card saved'); renderSettings(section());
+            closeModal(); toast('Prices saved'); refreshRateCards();
           } catch (e) { document.getElementById('inv-rc-msg').innerHTML = '<div class="inv-error">' + esc(e.message) + '</div>'; }
           break;
         }
         case 'retire-rate-card': {
           var endDate = await ask('Last date this card applies (YYYY-MM-DD):');
           if (!endDate) return;
-          await put('/rate-cards/' + id, { effectiveTo: endDate }); renderSettings(section()); break;
+          await put('/rate-cards/' + id, { effectiveTo: endDate }); await refreshRateCards(); break;
         }
         default: return;
       }

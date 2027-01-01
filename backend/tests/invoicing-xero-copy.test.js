@@ -150,6 +150,55 @@ describe('Billing settings', () => {
   });
 });
 
+describe('Billing settings: short form, nothing lost (1 Jan 2027)', () => {
+  const HIDDEN = { returnTravelPayable: true, paymentTermsDays: 21, defaultTripAllocationMethod: 'PER_SESSION' };
+  async function settings(over = {}) {
+    const t = await page(); t.settings = { ...SETTINGS, ...HIDDEN, ...over };
+    await t.click('#inv-subnav [data-sec="settings"]'); await flush(20); return t;
+  }
+  const bodies = (t) => t.posts(/\/settings$/).map((c) => c.body);
+
+  test('settings taken off the screen are not on the form and never sent', async () => {
+    const t = await settings();
+    Object.keys(HIDDEN).forEach((k) => expect(t.q(`#inv-settings-form [name="${k}"]`)).toBeNull());
+    t.q('[name="businessPhone"]').value = '08 0000 0000';
+    await t.click('[data-inv="save-settings"]');
+    expect(bodies(t)).toEqual([{ businessPhone: '08 0000 0000', expected: { businessPhone: null } }]);
+  });
+
+  test('a setting under a closed Advanced keeps its value, and is saved when changed', async () => {
+    const t = await settings({ sessionDescription: 'OT session' });
+    expect(t.q('#inv-set-advanced').open).toBe(false);
+    expect(t.q('#inv-set-advanced [name="sessionDescription"]').value).toBe('OT session');
+    t.q('[name="timezone"]').value = 'Australia/Sydney';
+    await t.click('[data-inv="save-settings"]');
+    expect(bodies(t)).toEqual([{ timezone: 'Australia/Sydney', expected: { timezone: 'Australia/Perth' } }]);
+  });
+
+  test('a stored time zone outside the list is kept', async () => {
+    const t = await settings({ timezone: 'Pacific/Auckland' });
+    expect(t.q('[name="timezone"]').value).toBe('Pacific/Auckland');
+  });
+
+  test.each([['PAST_CONFIRMED', true, 'EXPLICIT_ONLY'], ['EXPLICIT_ONLY', false, 'PAST_CONFIRMED']])(
+    'the "once they have happened" switch saves the rule itself (%s)', async (rule, on, flipped) => {
+      const t = await settings({ completionRule: rule });
+      const sw = t.q('[name="completionRule"]');
+      expect(sw.checked).toBe(on);
+      sw.checked = !on;
+      await t.click('[data-inv="save-settings"]');
+      expect(bodies(t)).toEqual([{ completionRule: flipped, expected: { completionRule: rule } }]);
+    });
+
+  test('a wrong number is pointed at under Advanced, and nothing is sent', async () => {
+    const t = await settings();
+    t.q('[name="nextInvoiceNumber"]').value = '';
+    await t.click('[data-inv="save-settings"]');
+    expect(bodies(t)).toEqual([]);
+    expect(t.q('#inv-set-advanced').open).toBe(true);
+  });
+});
+
 describe('Billing settings are the owner\'s screen', () => {
   const settingsReads = (t) => t.calls.filter((c) => /\/settings$/.test(c.url));
 
