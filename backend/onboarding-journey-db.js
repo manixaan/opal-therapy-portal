@@ -338,6 +338,10 @@ async function ensureTasks(organisationId, assignmentId, tasks, q = pool) {
   return inserted;
 }
 
+/** A line the practice added to this record itself: the template never touches it. */
+const OWN_TASK = /^own_[a-z0-9]{8,40}$/;
+const isOwnTask = (code) => OWN_TASK.test(String(code || ''));
+
 /** Whether the checklist already matches the template, so looking at a record writes nothing. */
 function tasksInStep(existing, tasks) {
   const want = new Map(tasks.map((t) => [str(t.code, 60), t]));
@@ -345,7 +349,7 @@ function tasksInStep(existing, tasks) {
   return [...want].every(([code, t]) => {
     const h = have.get(code);
     return !!h && h.title === str(t.title, 200) && h.description === str(t.description, 1000) && Number(h.sort_order) === (Number(t.sortOrder) || 0);
-  }) && existing.every((t) => t.status !== 'pending' || want.has(t.code));
+  }) && existing.every((t) => t.status !== 'pending' || want.has(t.code) || isOwnTask(t.code));
 }
 
 /**
@@ -370,7 +374,7 @@ async function reconcileTasks(organisationId, assignmentId, tasks, q = pool) {
   }
   const { rowCount: removed } = await q.query(
     `DELETE FROM onboarding_internal_tasks
-      WHERE assignment_id = $1 AND status = 'pending' AND NOT (code = ANY($2::text[]))`,
+      WHERE assignment_id = $1 AND status = 'pending' AND NOT (code = ANY($2::text[])) AND left(code, 4) <> 'own_'`,
     [assignmentId, tasks.map((t) => str(t.code, 60))]
   );
   return { inserted, updated, removed };
@@ -384,7 +388,7 @@ async function setTaskStatus(assignmentId, code, { status, actorId, note, detail
             completed_at = CASE WHEN $4::boolean THEN NOW() ELSE NULL END,
             completed_by = CASE WHEN $4::boolean THEN $5::uuid ELSE NULL END,
             note = COALESCE($6, note),
-            detail = COALESCE($7::jsonb, detail),
+            detail = COALESCE($7::jsonb || jsonb_strip_nulls(jsonb_build_object('notes', detail->'notes')), detail),
             updated_at = NOW()
       WHERE assignment_id = $1 AND code = $2
       RETURNING *`,
@@ -397,12 +401,40 @@ async function setTaskStatus(assignmentId, code, { status, actorId, note, detail
 async function assignTask(assignmentId, code, { assigneeUserId, dueAt }, q = pool) {
   const { rows } = await q.query(
     `UPDATE onboarding_internal_tasks
-        SET assignee_user_id = $3, due_at = COALESCE($4, due_at), updated_at = NOW()
+        SET assignee_user_id = $3, due_at = $4, updated_at = NOW()
       WHERE assignment_id = $1 AND code = $2
       RETURNING *`,
     [assignmentId, str(code, 60), isUuid(assigneeUserId) ? assigneeUserId : null, dueAt || null]
   );
   return rows[0] || null;
+}
+
+/** Add a line to this record's checklist. The same code twice is the same line. */
+async function addOwnTask(organisationId, assignmentId, { code, title }, q = pool) {
+  const { rowCount } = await q.query(
+    `INSERT INTO onboarding_internal_tasks (organisation_id, assignment_id, code, title, sort_order)
+     SELECT $1::uuid, $2::uuid, $3::varchar, $4::varchar, GREATEST(1000, COALESCE(MAX(sort_order), 0) + 1)
+       FROM onboarding_internal_tasks WHERE assignment_id = $2::uuid
+     ON CONFLICT (assignment_id, code) DO NOTHING`,
+    [organisationId, assignmentId, code, title]
+  );
+  return rowCount > 0;
+}
+
+async function removeOwnTask(assignmentId, code, q = pool) {
+  if (!isOwnTask(code)) return false;
+  const { rowCount } = await q.query('DELETE FROM onboarding_internal_tasks WHERE assignment_id = $1 AND code = $2', [assignmentId, code]);
+  return rowCount > 0;
+}
+
+/** The practice's own notes on a task; null clears them. Kept apart from `note`, which the portal writes. */
+async function setTaskNotes(assignmentId, code, notes, q = pool) {
+  await q.query(
+    `UPDATE onboarding_internal_tasks
+        SET detail = CASE WHEN $3::text IS NULL THEN detail - 'notes' ELSE detail || jsonb_build_object('notes', $3::text) END, updated_at = NOW()
+      WHERE assignment_id = $1 AND code = $2`,
+    [assignmentId, str(code, 60), notes]
+  );
 }
 
 /** Requirements for many assignments, the columns the projection needs only. */
@@ -517,6 +549,10 @@ module.exports = {
   removeOfferDocument,
   readOfferDocumentBytes,
   listTasks,
+  isOwnTask,
+  addOwnTask,
+  removeOwnTask,
+  setTaskNotes,
   mapTasks,
   getTask,
   ensureTasks,

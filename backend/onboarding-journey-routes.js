@@ -185,6 +185,7 @@ function taskRow(t) {
     dueAt: t.due_at, sortOrder: t.sort_order,
     completedAt: t.completed_at, completedByName: t.completed_by_name || null,
     note: t.note || null, detail: t.detail || {},
+    notes: (t.detail && t.detail.notes) || null, own: jdb.isOwnTask(t.code),
     overdue: !!t.due_at && new Date(t.due_at) < new Date() && (t.status === 'pending' || t.status === 'in_progress'),
   };
 }
@@ -1609,6 +1610,19 @@ const TASK_VERBS = {
   start: { status: 'in_progress', perm: 'onboarding.review', audit: 'induction_task_started' },
 };
 
+/**
+ * The last task closing the record is a lifecycle event in its own right,
+ * and it must be auditable wherever it happens — not only when the
+ * returns path closes it (the pre-auto-setup flow).
+ */
+async function auditClosed(req, assignment, status, taskCode) {
+  if (status !== 'completed' || assignment.status === 'completed') return;
+  await auditOnboarding(req, 'onboarding_completed', {
+    targetType: 'onboarding_assignment', targetId: assignment.id,
+    metadata: { assignmentId: assignment.id, subjectUserId: assignment.user_id, closedByTask: taskCode },
+  });
+}
+
 for (const [verb, spec] of Object.entries(TASK_VERBS)) {
   router.post(`/api/onboarding/journey/records/:id/tasks/:code/${verb}`, requirePermission(spec.perm), safe(async (req, res) => {
     const assignment = await loadRecord(req);
@@ -1626,15 +1640,7 @@ for (const [verb, spec] of Object.entries(TASK_VERBS)) {
       targetType: 'onboarding_assignment', targetId: assignment.id,
       metadata: { assignmentId: assignment.id, taskCode: task.code, recordStatus: status },
     });
-    // The last task closing the record is a lifecycle event in its own right,
-    // and it must be auditable wherever it happens — not only when the
-    // returns path closes it (the pre-auto-setup flow).
-    if (status === 'completed' && assignment.status !== 'completed') {
-      await auditOnboarding(req, 'onboarding_completed', {
-        targetType: 'onboarding_assignment', targetId: assignment.id,
-        metadata: { assignmentId: assignment.id, subjectUserId: assignment.user_id, closedByTask: task.code },
-      });
-    }
+    await auditClosed(req, assignment, status, task.code);
     res.json(await recordDetail(req, await odb.getAssignment(orgOf(req), assignment.id)));
   }));
 }
@@ -1645,14 +1651,16 @@ router.patch('/api/onboarding/journey/records/:id/tasks/:code', requirePermissio
   const task = await jdb.getTask(assignment.id, req.params.code);
   if (!task) return notFound(res);
   const b = req.body || {};
-  let dueAt = null;
+  // Only what was sent changes: a new due date leaves the person as they were, and the other way round.
+  let dueAt = b.dueAt === null ? null : task.due_at;
+  const assignee = b.assigneeUserId === undefined ? task.assignee_user_id : (b.assigneeUserId || null);
   if (b.dueAt) { const d = new Date(b.dueAt); if (Number.isNaN(d.getTime())) return res.status(400).json({ error: 'dueAt is not a valid date' }); dueAt = d; }
   if (b.assigneeUserId && !isUuid(b.assigneeUserId)) return res.status(400).json({ error: 'assigneeUserId is not valid' });
   if (b.assigneeUserId) {
     const staff = await jdb.listAssignableStaff(orgOf(req));
     if (!staff.some((u) => u.id === b.assigneeUserId)) return res.status(400).json({ error: 'That person cannot be assigned an induction task' });
   }
-  await jdb.assignTask(assignment.id, task.code, { assigneeUserId: b.assigneeUserId || null, dueAt });
+  await jdb.assignTask(assignment.id, task.code, { assigneeUserId: assignee, dueAt });
   if (b.assigneeUserId && b.assigneeUserId !== task.assignee_user_id) {
     notify(b.assigneeUserId, {
       type: `onboarding_task_${assignment.id}_${task.code}`,
@@ -1664,7 +1672,62 @@ router.patch('/api/onboarding/journey/records/:id/tasks/:code', requirePermissio
   }
   await auditOnboarding(req, 'induction_task_assigned', {
     targetType: 'onboarding_assignment', targetId: assignment.id,
-    metadata: { assignmentId: assignment.id, taskCode: task.code, assigneeUserId: b.assigneeUserId || null },
+    metadata: { assignmentId: assignment.id, taskCode: task.code, assigneeUserId: assignee },
+  });
+  res.json(await recordDetail(req, assignment));
+}));
+
+const MAX_TASK_NOTES = 4000;
+const CLOSED_TO_NEW_TASKS = ['completed', 'cancelled', 'archived'];
+
+/** A line of the practice's own on this record's checklist. */
+router.post('/api/onboarding/journey/records/:id/tasks', requirePermission('onboarding.review'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const code = String(req.body?.code || '');
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+  if (!jdb.isOwnTask(code)) return res.status(400).json({ error: 'That item could not be added. Please try again.', code: 'invalid_code' });
+  if (!title || title.length > 200) return res.status(400).json({ error: 'Type what needs doing, in up to 200 characters.', code: 'invalid_title' });
+  if (CLOSED_TO_NEW_TASKS.includes(assignment.status)) return res.status(409).json({ error: 'This onboarding is closed, so nothing can be added to it.', code: 'closed' });
+  const tasks = await jdb.listTasks(assignment.id);
+  if (!tasks.length) return res.status(409).json({ error: 'The checklist has not started yet.', code: 'not_started' });
+  if (tasks.filter((t) => jdb.isOwnTask(t.code)).length >= 50) return res.status(409).json({ error: 'This checklist already has 50 items of your own.', code: 'too_many' });
+  if (await jdb.addOwnTask(assignment.organisation_id, assignment.id, { code, title })) {
+    await auditOnboarding(req, 'induction_task_added', {
+      targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, taskCode: code },
+    });
+  }
+  res.json(await recordDetail(req, assignment));
+}));
+
+/** Only a line the practice added can be taken off; the portal's own are skipped instead. */
+router.delete('/api/onboarding/journey/records/:id/tasks/:code', requirePermission('onboarding.review'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const task = await jdb.getTask(assignment.id, req.params.code);
+  if (!task) return notFound(res);
+  if (!jdb.isOwnTask(task.code)) return res.status(409).json({ error: 'This is one of the standard tasks. Skip it instead.', code: 'standard_task' });
+  await jdb.removeOwnTask(assignment.id, task.code);
+  const status = await maybeComplete(assignment, await jdb.listTasks(assignment.id));
+  await auditOnboarding(req, 'induction_task_removed', {
+    targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, taskCode: task.code },
+  });
+  await auditClosed(req, assignment, status, task.code);
+  res.json(await recordDetail(req, await odb.getAssignment(orgOf(req), assignment.id)));
+}));
+
+/** Notes and details on any task. What they say is never logged. */
+router.put('/api/onboarding/journey/records/:id/tasks/:code/notes', requirePermission('onboarding.review'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const task = await jdb.getTask(assignment.id, req.params.code);
+  if (!task) return notFound(res);
+  if (typeof req.body?.notes !== 'string') return res.status(400).json({ error: 'No notes were received.', code: 'invalid_notes' });
+  const notes = req.body.notes.trim();
+  if (notes.length > MAX_TASK_NOTES) return res.status(400).json({ error: `Notes can be up to ${MAX_TASK_NOTES} characters.`, code: 'notes_too_long' });
+  await jdb.setTaskNotes(assignment.id, task.code, notes || null);
+  await auditOnboarding(req, 'induction_task_notes_saved', {
+    targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, taskCode: task.code, cleared: !notes },
   });
   res.json(await recordDetail(req, assignment));
 }));

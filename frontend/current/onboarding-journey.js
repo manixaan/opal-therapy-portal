@@ -473,9 +473,9 @@
   }
 
   async function defaultsAct(rest, body, method, okMessage) {
-    if (S.busy) return null; S.busy = true;
-    var res = await api('/api/onboarding/journey/defaults/' + encodeURIComponent(S.packageId) + rest, { method: method || 'POST', body: body || {} });
-    S.busy = false;
+    var pkg = S.packageId;
+    var res = await inTurn('defaults', function () { return api('/api/onboarding/journey/defaults/' + encodeURIComponent(pkg) + rest, { method: method || 'POST', body: body || {} }); });
+    if (pkg !== S.packageId) return res;
     if (!res.ok) { toast(res.error, true); return res; }
     if (res.items && S.defaults) S.defaults.phases[res.phase].items = res.items;
     S.defaultsSavedAt = new Date().toISOString();
@@ -1329,7 +1329,7 @@
 
   function stagePanel(n, title, st, body) {
     return '<section class="oj-panel oj-stage is-' + esc(st.state) + '" id="oj-stage-' + n + '">'
-      + '<header><h2><span class="oj-stage-n">' + (S.record && S.record.manual ? n - 1 : n) + '</span>' + esc(title) + '</h2></header>'
+      + '<header><h2><span class="oj-stage-n">' + (S.record && S.record.manual && typeof n === 'number' ? n - 1 : n) + '</span>' + esc(title) + '</h2></header>'
       + body + '</section>';
   }
 
@@ -1407,22 +1407,27 @@
 
   /** The record's own contract and position description — what the starter acknowledges. */
   function recordDocumentsBlock(d) {
-    var docs = d.recordDocuments || []; var c = d.can || {};
-    if (!docs.length) return '';
-    return '<div class="oj-step" id="oj-record-docs"><div class="oj-step-head"><span class="oj-step-n">✎</span><strong>The starter\'s contract and position description</strong></div>'
-      + '<p class="oj-quiet">The starter reads and acknowledges exactly these files in the portal. A file that still contains "[TO CONFIRM …]" is refused.</p>'
-      + '<ul class="oj-sections">' + docs.map(function (x) {
-        var f = x.document;
-        var acts = '';
-        if (f) acts += '<a class="oj-btn oj-btn-small" href="' + esc(f.previewUrl) + '" target="_blank" rel="noopener">View</a>';
-        if (c.assign) {
-          acts += '<label class="oj-btn oj-btn-small">' + (f ? 'Replace' : 'Attach') + ' (PDF or Word)<input type="file" hidden accept=".pdf,.docx" onchange="OnboardingJourney.attachRecordDoc(\'' + jsq(x.kind) + '\', this)"></label>';
-          if (x.kind === 'contract' && !f) acts += btn('Generate from the contract template', 'OnboardingJourney.generateContract()', 'oj-btn-small');
-          if (f) acts += btn('Remove', 'OnboardingJourney.removeRecordDoc(\'' + jsq(x.kind) + '\')', 'oj-btn-small oj-btn-quiet');
-        }
-        return '<li' + (f ? ' class="is-done"' : '') + '><span>' + esc(x.label) + (f ? ' — <span class="oj-quiet">' + esc(f.fileName) + ' · ' + esc(fmtDate(f.uploadedAt)) + '</span>' : ' — <span class="oj-warn">not attached</span>') + '</span>'
-          + '<span class="oj-actions oj-actions-tight">' + acts + '</span></li>';
-      }).join('') + '</ul></div>';
+    if (!(d.recordDocuments || []).length) return '';
+    return '<div class="oj-step" id="oj-record-docs"><div class="oj-step-head"><span class="oj-step-n">✎</span><strong>The starter\'s contract and position description</strong></div>' + recordDocumentFields(d) + '</div>';
+  }
+  /** Two open fields, one per document: drop a file on it or choose one. */
+  function recordDocumentFields(d) {
+    var c = d.can || {};
+    return '<p class="oj-quiet">The starter reads and acknowledges exactly these files in the portal. A file that still contains "[TO CONFIRM …]" is refused.</p>'
+      + '<div class="oj-own">' + (d.recordDocuments || []).map(function (x) {
+        var f = x.document; var k = jsq(x.kind);
+        var pick = function (inner, cls) { return '<label class="' + cls + '">' + inner + '<input type="file" hidden accept=".pdf,.docx" aria-label="' + esc(x.label) + '" onchange="OnboardingJourney.attachRecordDoc(\'' + k + '\', this)"></label>'; };
+        var body;
+        if (f) {
+          body = '<div class="oj-own-has"><span class="oj-own-file">✓ ' + esc(f.fileName) + '</span><span class="oj-quiet">Added ' + esc(fmtDate(f.uploadedAt)) + '</span></div><div class="oj-actions oj-actions-tight">'
+            + '<a class="oj-btn oj-btn-small" href="' + esc(f.previewUrl) + '" target="_blank" rel="noopener">View</a>'
+            + (c.assign ? pick('Replace', 'oj-btn oj-btn-small oj-file') + btn('Remove', 'OnboardingJourney.removeRecordDoc(\'' + k + '\')', 'oj-btn-small oj-btn-quiet') : '') + '</div>';
+        } else if (c.assign) {
+          body = pick('<strong>Choose a file, or drop it here</strong><span>PDF or Word, up to 10 MB</span>', 'oj-own-pick')
+            + (x.kind === 'contract' ? '<div class="oj-actions oj-actions-tight"><span class="oj-quiet">or</span>' + btn('Generate from the contract template', 'OnboardingJourney.generateContract()', 'oj-btn-small') + '</div>' : '');
+        } else body = '<p class="oj-warn">Not added yet</p>';
+        return '<div class="oj-own-field' + (f ? ' is-done' : '') + (c.assign ? ' oj-droprow" data-drop="own:' + esc(x.kind) : '') + '" id="oj-own-' + esc(x.kind) + '"><div class="oj-own-label">' + esc(x.label) + '</div>' + body + '</div>';
+      }).join('') + '</div>';
   }
 
   /** The invitation, after release: where it stands, the link, and a Resend that renews. */
@@ -1474,7 +1479,8 @@
         + (R.problems && R.problems.length ? '<ul>' + R.problems.map(function (p) { return '<li>' + esc(p.message) + '</li>'; }).join('') + '</ul>' : '') + '</div>';
     }
     body += returnsPanel(d);
-    body += '<details class="oj-more"><summary>Contract and position description they will see in the portal</summary>' + recordDocumentsBlock(d) + '</details>';
+    var own = d.recordDocuments || []; var has = own.filter(function (x) { return x.document; }).length;
+    if (own.length) body += sectionShell('own', 'Contract and position description', has + ' of ' + own.length + ' added', '<div class="oj-sec-pad" id="oj-record-docs">' + recordDocumentFields(d) + '</div>');
     return stagePanel(2, 'Onboarding Documentation', d.journey.stages[1], body);
   }
 
@@ -1682,6 +1688,7 @@
       if (beingRead.length) out += '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Reading ' + beingRead.length + (beingRead.length === 1 ? ' document' : ' documents') + '. You can carry on: each one moves to its place below when it is done.</p>';
       out += '</div>';
     }
+    out += '<div class="oj-sec-all"><button type="button" class="oj-btn oj-btn-small" onclick="OnboardingJourney.foldAll(true)">Minimise all sections</button><button type="button" class="oj-btn oj-btn-small" onclick="OnboardingJourney.foldAll(false)">Show all sections</button></div>';
     var fix = '';
     if (unplaced.length && c.review) {
       // Every document in the pack is a slot, read-only ones included: a statement that came back sits under its own heading.
@@ -1706,13 +1713,13 @@
       + (may.length ? (must.length ? '<li class="oj-doc-sub">Only if it applies</li>' : '') + may.map(function (g) { return returnRow(d, g, c); }).join('') : ''));
     out += returnsSection('ok', 'Complete', groups.ok.length, rowsOf('ok'), true);
     if (groups.aside.length) {
-      out += '<details class="oj-more oj-aside"><summary>Not applicable (' + groups.aside.length + ')</summary><ul>' + groups.aside.map(function (g) {
+      out += returnsSection('aside', 'Not applicable', groups.aside.length, groups.aside.map(function (g) {
         var i = g.item;
         return '<li><span>' + esc(i.title) + (i.verificationNote ? ' <span class="oj-quiet">' + esc(i.verificationNote) + '</span>' : '') + '</span>' + (c.review ? btn('Applies after all', 'OnboardingJourney.itemApplicable(\'' + jsq(i.id) + '\')', 'oj-btn-small oj-btn-quiet') : '') + '</li>';
-      }).join('') + '</ul></details>';
+      }).join(''), true);
     }
     if (groups.readOnly.length) {
-      out += '<details class="oj-more oj-aside"><summary>Sent to read, nothing to return (' + groups.readOnly.length + ')</summary><ul>' + groups.readOnly.map(function (g) { return '<li><span>' + esc(g.item.title) + '</span></li>'; }).join('') + '</ul></details>';
+      out += returnsSection('read', 'Sent to read, nothing to return', groups.readOnly.length, groups.readOnly.map(function (g) { return '<li><span>' + esc(g.item.title) + '</span></li>'; }).join(''), true);
     }
     return out;
   }
@@ -1777,16 +1784,28 @@
     return meter('Required documents complete', done, due.length)
       + '<div class="oj-tiles">' + tile('fix', g.fix.length + loose, 'Needs fixing') + tile('check', g.check.length, 'To check') + tile('wait', g.wait.length, 'Still waiting for') + tile('ok', g.ok.length, 'Complete') + '</div>';
   }
-  function returnsSection(key, title, n, rows, folded) {
-    if (!n) return '';
-    var head = '<span class="oj-sec-t">' + title + '</span> <span class="oj-sec-n">' + n + '</span>';
-    return folded
-      ? '<details class="oj-sec is-' + key + '" id="oj-sec-' + key + '"><summary>' + head + '</summary><ul>' + rows + '</ul></details>'
-      : '<section class="oj-sec is-' + key + '" id="oj-sec-' + key + '" aria-label="' + title + '"><h3>' + head + '</h3><ul>' + rows + '</ul></section>';
+  function returnsSection(key, title, n, rows, folded) { return n ? sectionShell(key, title, n, '<ul>' + rows + '</ul>', folded) : ''; }
+  /** What the person minimised or opened on this record: kept while they work, and through every redraw. */
+  var FOLDS = {};
+  function isShut(key, folded) { var f = (FOLDS[S.recordId] || {})[key]; return f === undefined ? !!folded : f; }
+  function sectionShell(key, title, n, inner, folded) {
+    var shut = isShut(key, folded);
+    return '<section class="oj-sec is-' + key + (shut ? ' is-shut' : '') + '" id="oj-sec-' + key + '" aria-label="' + esc(title) + '"><h3><button type="button" class="oj-sec-btn" aria-expanded="' + !shut + '" aria-controls="oj-sec-in-' + key + '" onclick="OnboardingJourney.foldSection(\'' + key + '\')">'
+      + '<span class="oj-sec-t">' + esc(title) + '</span><span class="oj-sec-n">' + n + '</span><span class="oj-sec-hint">Minimised</span><span class="oj-sec-act">' + (shut ? '+ Show' : '– Minimise') + '</span></button></h3>'
+      + '<div class="oj-sec-in" id="oj-sec-in-' + key + '"' + (shut ? ' hidden' : '') + '>' + inner + '</div></section>';
   }
+  function setFold(el, shut) {
+    var key = el.id.replace('oj-sec-', ''); var f = FOLDS[S.recordId] = FOLDS[S.recordId] || {}; f[key] = shut;
+    el.classList.toggle('is-shut', shut);
+    el.querySelector('.oj-sec-in').hidden = shut;
+    el.querySelector('.oj-sec-btn').setAttribute('aria-expanded', String(!shut));
+    el.querySelector('.oj-sec-act').textContent = shut ? '+ Show' : '– Minimise';
+  }
+  function foldSection(key) { var el = doc.getElementById('oj-sec-' + key); if (el) setFold(el, !el.classList.contains('is-shut')); }
+  function foldAll(shut) { Array.prototype.forEach.call(doc.querySelectorAll('#oj-view .oj-sec'), function (el) { setFold(el, shut); }); }
   function showSection(key) {
     var el = doc.getElementById('oj-sec-' + key); if (!el) return;
-    if (el.tagName === 'DETAILS') el.open = true;
+    setFold(el, false);
     el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
@@ -1836,7 +1855,7 @@
     }
     if (!reading && g.why.length) {
       main += '<ul class="oj-doc-whys">' + g.why.map(function (w) {
-        return '<li class="is-' + w.level + '">' + (w.list ? '<details><summary>' + esc(w.text) + '</summary>' + esc(w.list.join(' · ')) + '</details>' : esc(w.text)) + '</li>';
+        return '<li class="is-' + w.level + '">' + esc(w.text) + (w.list ? '<ul>' + w.list.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' : '') + '</li>';
       }).join('') + '</ul>';
     }
     if (i.verificationNote && i.progress === 'verified' && i.verificationMode !== 'auto') main += '<p class="oj-quiet">' + esc(i.verificationNote) + '</p>';
@@ -2016,6 +2035,24 @@
   // ── Stage 3 panel ─────────────────────────────────────────────────────────
 
 
+  /** What is being typed on the checklist, kept through every redraw: a new item, or a task's notes. */
+  var DRAFTS = {};
+  function draft(k) { return (DRAFTS[S.recordId] || {})[k]; }
+  function taskDraft(k, v) { var f = DRAFTS[S.recordId] = DRAFTS[S.recordId] || {}; if (v === undefined) delete f[k]; else f[k] = v; }
+  function taskNotes(t, canEdit) {
+    var k = 'notes-' + t.code; var typing = draft(k); var q = jsq(t.code);
+    if (canEdit && typing !== undefined) {
+      return '<div class="oj-task-notes is-open"><label for="oj-tn-' + esc(t.code) + '">Notes and details <span class="oj-quiet">seen by the practice, not the starter</span></label>'
+        + '<textarea id="oj-tn-' + esc(t.code) + '" rows="3" maxlength="4000" data-oj-draft data-oj-k="' + esc(k) + '" oninput="OnboardingJourney.taskDraft(\'' + jsq(k) + '\', this.value)">\n' + esc(typing) + '</textarea>'
+        + '<div class="oj-actions oj-actions-tight"><button type="button" class="oj-btn oj-btn-small oj-btn-primary" onclick="OnboardingJourney.saveTaskNotes(\'' + q + '\')">Save notes</button>'
+        + '<button type="button" class="oj-btn oj-btn-small oj-btn-quiet" onclick="OnboardingJourney.closeTaskNotes(\'' + q + '\')">Cancel</button></div></div>';
+    }
+    return t.notes ? '<div class="oj-task-notes"><p>' + esc(t.notes) + '</p></div>' : '';
+  }
+  function notesButton(t) {
+    return '<button type="button" class="oj-btn oj-btn-small" data-oj-k="open-' + esc(t.code) + '" aria-label="' + (t.notes ? 'Edit notes: ' : 'Add notes: ') + esc(t.title) + '" onclick="OnboardingJourney.openTaskNotes(\'' + jsq(t.code) + '\')">' + (t.notes ? 'Edit notes' : '+ Add notes') + '</button>';
+  }
+
   function inductionPanel(d) {
     var st = d.journey.stages[2];
     if (st.state === 'pending') return '';
@@ -2024,13 +2061,13 @@
     var ready = d.tasks.filter(function (t) { return t.status === 'done' || t.status === 'skipped'; }).length;
     var body = '';
     if (d.tasks.length) {
-      body += '<div class="oj-tasks-head"><span class="oj-tasks-count">' + ready + ' of ' + d.tasks.length + ' ready</span>'
+      body += '<div data-oj-setup><div class="oj-tasks-head"><span class="oj-tasks-count">' + ready + ' of ' + d.tasks.length + ' ready</span>'
         + '<span class="oj-meter-bar oj-tasks-bar"><span style="width:' + Math.round(ready / d.tasks.length * 100) + '%"></span></span></div>';
       body += '<ul class="oj-tasks">' + d.tasks.map(function (t) {
         var open = t.status === 'pending' || t.status === 'in_progress' || t.status === 'failed';
         var tone = t.status === 'done' ? 'done' : t.status === 'skipped' ? 'skipped' : t.status === 'failed' || t.overdue ? 'danger' : t.automation ? 'portal' : 'open';
         var icon = t.status === 'done' ? '✓' : t.status === 'skipped' ? '–' : t.status === 'failed' ? '!' : t.automation ? '▶' : '';
-        var acts = [];
+        var acts = c.review && draft('notes-' + t.code) === undefined ? [notesButton(t)] : [];
         // Manual tasks are ticked and unticked; only the portal's own action keeps a button.
         var tickable = c.review && t.automation !== 'activate_portal_access';
         if (t.automation === 'activate_portal_access' && open && c.activate) {
@@ -2040,7 +2077,7 @@
             + (ready ? '' : ' disabled aria-disabled="true" title="' + esc((d.activation.blockers || []).length + ' item(s) outstanding — see Induction & activation') + '"') + '>Activate</button>');
         }
         var lead = tickable
-          ? '<label class="oj-task-check" title="' + (t.status === 'done' ? 'Untick to reopen' : 'Tick when done') + '"><input type="checkbox"' + (t.status === 'done' ? ' checked' : '') + ' aria-label="' + esc(t.title) + ' done" onchange="OnboardingJourney.task(\'' + jsq(t.code) + '\', this.checked ? \'complete\' : \'reopen\')"><span class="oj-task-dot">' + icon + '</span></label>'
+          ? '<label class="oj-task-check" title="' + (t.status === 'done' ? 'Untick to reopen' : 'Tick when done') + '"><input type="checkbox"' + (t.status === 'done' ? ' checked' : '') + ' aria-label="' + esc(t.title) + ' done" data-oj-k="tick-' + esc(t.code) + '" onchange="OnboardingJourney.task(\'' + jsq(t.code) + '\', this.checked ? \'complete\' : \'reopen\')"><span class="oj-task-dot">' + icon + '</span></label>'
           : '<span class="oj-task-dot" aria-hidden="true">' + icon + '</span>';
         // One line of facts: who, when. Editable in place while the task is open.
         var meta = [];
@@ -2058,14 +2095,21 @@
         if (t.note) meta.push('<span class="oj-task-note" title="' + esc(t.note) + '">' + esc(t.note) + '</span>');
         if (tickable && open) meta.push('<button type="button" class="oj-task-link" onclick="OnboardingJourney.task(\'' + jsq(t.code) + '\',\'skip\')">skip — not needed</button>');
         if (tickable && t.status === 'skipped') meta.push('<button type="button" class="oj-task-link" onclick="OnboardingJourney.task(\'' + jsq(t.code) + '\',\'reopen\')">reopen</button>');
+        if (c.review && t.own) meta.push('<button type="button" class="oj-task-link" onclick="OnboardingJourney.removeTask(\'' + jsq(t.code) + '\')">remove</button>');
         return '<li class="oj-task is-' + tone + '" id="oj-task-' + esc(t.code) + '">'
           + lead
           + '<div class="oj-task-main"><span class="oj-task-title" title="' + esc(t.description || '') + '">' + esc(t.title) + '</span>'
           + (meta.length ? '<span class="oj-task-meta">' + meta.join('<span class="oj-task-sep">·</span>') + '</span>' : '')
-          + '</div>'
+          + taskNotes(t, c.review) + '</div>'
           + '<div class="oj-task-acts">' + acts.join('') + '</div>'
           + '</li>';
       }).join('') + '</ul>';
+      if (c.review && ['completed', 'cancelled', 'archived'].indexOf(d.record.status) < 0) {
+        body += '<form class="oj-task-add" onsubmit="return OnboardingJourney.addTask(event)"><label for="oj-task-new">Add your own item</label>'
+          + '<input id="oj-task-new" type="text" maxlength="200" autocomplete="off" placeholder="For example: order a uniform" data-oj-draft data-oj-k="new" value="' + esc(draft('new') || '') + '" oninput="OnboardingJourney.taskDraft(\'new\', this.value)">'
+          + '<button type="submit" class="oj-btn oj-btn-primary">Add item</button></form>';
+      }
+      body += '</div>';
     } else {
       body = '<p class="oj-quiet">The checklist is being generated.</p>';
     }
@@ -2368,16 +2412,15 @@
   // ── Record actions ────────────────────────────────────────────────────────
 
   async function act(path, body, okMessage, method) {
-    if (S.busy) return null;
-    S.busy = true;
-    var res = await api('/api/onboarding/journey/records/' + encodeURIComponent(S.recordId) + path, { method: method || 'POST', body: body || {} });
-    S.busy = false;
+    var id = S.recordId;
+    var res = await inTurn(id, function () { return api('/api/onboarding/journey/records/' + encodeURIComponent(id) + path, { method: method || 'POST', body: body || {} }); });
+    if (id !== S.recordId) { if (!res.ok) toast(res.error, true); return res; }
     if (!res.ok && !res.record) { toast(res.error, true); return res; }
     if (res.record) S.record = res;
     else if (res.pack && S.record) S.record.pack = res.pack;
     if (okMessage) toast(typeof okMessage === 'function' ? okMessage(res) : okMessage, !res.ok);
     var pane = doc.getElementById('oj-view');
-    if (pane && S.record) drawRecord(pane);
+    if (pane && S.record && !ACT[id]) drawRecord(pane); // another press is still on its way: its answer draws the page
     return res;
   }
 
@@ -2719,6 +2762,7 @@
       if (spec[0] === 'pack') packDropFiles(spec[1], files);
       else if (spec[0] === 'defaults') defaultsUpload(spec[1], spec[2], files[0]);
       else if (spec[0] === 'returns') uploadReturns({ files: files, value: '' });
+      else if (spec[0] === 'own') attachRecordDoc(spec[1], { files: files, value: '' });
       else if (spec[0] === 'section') packAttachToSection(spec[1], spec[2], files);
 
     });
@@ -2970,7 +3014,11 @@
 
   // ── The portal route: record documents, invitation, package version ──
   async function attachRecordDoc(kind, input) {
+    var box = doc.getElementById('oj-own-' + kind); var file = input && input.files && input.files[0]; if (!file) return;
+    var was = box && Array.prototype.slice.call(box.childNodes);
+    if (box) { box.textContent = ''; box.insertAdjacentHTML('beforeend', '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Uploading ' + esc(file.name) + '</p>'); }
     var res = await uploadTo(input, '/documents/' + encodeURIComponent(kind), kind === 'contract' ? 'Contract' : 'Position description');
+    if (box && box.isConnected && !(res && res.ok)) { box.textContent = ''; was.forEach(function (n) { box.appendChild(n); }); }
     return res;
   }
   function generateContract() {
@@ -3004,13 +3052,93 @@
   async function task(code, verb) {
     var note;
     if (verb === 'skip') { note = await portalPrompt('Skip this task? Add a short reason for the record.'); if (note === null) return; }
-    return act('/tasks/' + encodeURIComponent(code) + '/' + verb, { note: note || undefined }, verb === 'complete' ? 'Task done.' : null);
+    return taskAct('/tasks/' + encodeURIComponent(code) + '/' + verb, { note: note || undefined }, 'POST', function (d) {
+      var t = taskOf(d, code); if (!t) return;
+      t.status = { complete: 'done', skip: 'skipped', reopen: 'pending' }[verb] || t.status;
+      t.completedAt = verb === 'reopen' ? null : new Date().toISOString(); t.completedByName = null;
+      if (note) t.note = note;
+    });
+  }
+  function taskOf(d, code) { return (d.tasks || []).filter(function (t) { return t.code === code; })[0]; }
+  /** Put the cursor back where it was after a redraw. */
+  function keepingFocus(pane, draw) {
+    var a = doc.activeElement; var k = a && pane.contains(a) && a.getAttribute('data-oj-k'); var at = k && /^(new$|notes-)/.test(k) ? [a.selectionStart, a.selectionEnd] : null;
+    draw();
+    var b = k && pane.querySelector('[data-oj-k="' + k + '"]'); if (!b) return;
+    b.focus({ preventScroll: true }); if (at) b.setSelectionRange(at[0], at[1]);
+  }
+  /** Draw the checklist alone: nothing else on the page moves. */
+  function drawTasks() {
+    var pane = doc.getElementById('oj-view'); var box = pane && pane.querySelector('[data-oj-setup]'); if (!box || !S.record) return;
+    var t = doc.createElement('div'); t.innerHTML = inductionPanel(S.record);
+    var fresh = t.querySelector('[data-oj-setup]'); if (!fresh) return;
+    keepingFocus(pane, function () { box.replaceWith(fresh); });
+  }
+  /** A press on the checklist: shown at once, saved in order behind it. The rest of the page follows when the last one is saved. */
+  async function taskAct(rest, body, method, patch) {
+    var id = S.recordId; if (!id || !S.record) return null;
+    patch(S.record); drawTasks();
+    var path = '/api/onboarding/journey/records/' + encodeURIComponent(id);
+    var res = await inTurn(id, function () { return api(path + rest, { method: method, body: body }); });
+    if (!res.ok) { toast(res.error, true); TASK_MISSED[id] = true; }
+    if (ACT[id] || id !== S.recordId) return res;
+    var fresh = res;
+    if (TASK_MISSED[id] || !res.record) { // something was refused: show what is really saved
+      delete TASK_MISSED[id];
+      var turn = S.refreshTurn = (S.refreshTurn || 0) + 1;
+      fresh = await api(path); if (!fresh.ok || turn !== S.refreshTurn || ACT[id] || id !== S.recordId) return res;
+    }
+    S.record = fresh;
+    var pane = doc.getElementById('oj-view'); if (!pane || S.view !== 'record') return res;
+    var a = doc.activeElement;
+    // A list or calendar that is open would close under the hand: leave it, and catch up after.
+    if (a && pane.contains(a) && (a.tagName === 'SELECT' || a.type === 'date')) { UP.owed = true; if (!UP.timer) UP.timer = setTimeout(readingTick, 1200); return res; }
+    if (hasUnsavedTyping(pane)) drawTasks(); else keepingFocus(pane, function () { redrawInPlace(pane); });
+    return res;
+  }
+  var TASK_MISSED = {};
+  function addTask(ev) {
+    if (ev) ev.preventDefault();
+    var title = (draft('new') || '').trim();
+    if (!title) { toast('Type what needs doing first.', true); return false; }
+    var code = 'own_'; while (code.length < 20) code += Math.floor(Math.random() * 36).toString(36);
+    taskDraft('new');
+    taskAct('/tasks', { code: code, title: title }, 'POST', function (d) { d.tasks.push({ code: code, title: title, status: 'pending', own: true, detail: {} }); }).then(function (res) {
+      if (res && !res.ok && !draft('new')) { taskDraft('new', title); drawTasks(); } // refused: what was typed is not lost
+    });
+    var box = doc.getElementById('oj-task-new'); if (box) box.focus({ preventScroll: true });
+    return false;
+  }
+  async function removeTask(code) {
+    var t = S.record && taskOf(S.record, code); if (!t) return;
+    if (!await portalConfirm('Remove "' + t.title + '" from this checklist?' + (t.notes ? ' Its notes go too.' : ''), { danger: true })) return;
+    taskDraft('notes-' + code);
+    return taskAct('/tasks/' + encodeURIComponent(code), {}, 'DELETE', function (d) { d.tasks = d.tasks.filter(function (x) { return x.code !== code; }); });
+  }
+  function openTaskNotes(code) {
+    var t = S.record && taskOf(S.record, code); if (!t) return;
+    taskDraft('notes-' + code, t.notes || ''); drawTasks();
+    var box = doc.getElementById('oj-tn-' + code); if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+  }
+  function closeTaskNotes(code) {
+    taskDraft('notes-' + code); drawTasks();
+    var b = doc.querySelector('[data-oj-k="open-' + code + '"]'); if (b) b.focus({ preventScroll: true });
+  }
+  async function saveTaskNotes(code) {
+    var notes = (draft('notes-' + code) || '').trim(); closeTaskNotes(code);
+    var res = await taskAct('/tasks/' + encodeURIComponent(code) + '/notes', { notes: notes }, 'PUT', function (d) { var t = taskOf(d, code); if (t) t.notes = notes || null; });
+    if (res && !res.ok && draft('notes-' + code) === undefined) { taskDraft('notes-' + code, notes); drawTasks(); } // refused: what was typed is not lost
+    return res;
   }
   function assignTask(code, assigneeUserId, dueAt) {
     var body = {};
     if (assigneeUserId !== null && assigneeUserId !== undefined) body.assigneeUserId = assigneeUserId || null;
-    if (dueAt) body.dueAt = dueAt;
-    return act('/tasks/' + encodeURIComponent(code), body, null, 'PATCH');
+    if (dueAt !== undefined) body.dueAt = dueAt || null;
+    return taskAct('/tasks/' + encodeURIComponent(code), body, 'PATCH', function (d) {
+      var t = taskOf(d, code); if (!t) return;
+      if ('assigneeUserId' in body) t.assigneeUserId = body.assigneeUserId;
+      if ('dueAt' in body) { t.dueAt = body.dueAt; t.overdue = !!body.dueAt && new Date(body.dueAt) < new Date(); }
+    });
   }
 
   // ── Phase 2: the document pack ──
@@ -3501,7 +3629,7 @@
     return UP.picking || S.busy || (a && pane.contains(a) && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable));
   }
   function hasUnsavedTyping(pane) {
-    return S.editingTerms || Array.prototype.some.call(pane.querySelectorAll('textarea, input[type="text"], input[type="date"], input[type="number"]'), function (el) { return el.value !== el.defaultValue; });
+    return S.editingTerms || Array.prototype.some.call(pane.querySelectorAll('textarea, input[type="text"], input[type="date"], input[type="number"]'), function (el) { return !el.hasAttribute('data-oj-draft') && el.value !== el.defaultValue; });
   }
   /** Bring the document lists up to date without moving the page or losing what is being done on it. */
   async function quietRefresh() {
@@ -3640,9 +3768,9 @@
     }
     var off = r.notProvided || [];
     if (off.length) {
-      h += '<details class="oj-rd-off"' + (RD.offOpen ? ' open' : '') + ' ontoggle="OnboardingJourney.readingOffToggle(this.open)"><summary>Not provided (' + off.length + ')</summary><ul>' + off.map(function (o, i) {
+      h += '<div class="oj-rd-off"><h4 class="oj-rd-sub">Not provided (' + off.length + ')</h4><ul>' + off.map(function (o, i) {
         return '<li><span>' + esc(o.label) + '</span>' + (o.canEdit ? btn('Add back', 'OnboardingJourney.readingProvided(' + i + ')', 'oj-btn-small oj-btn-quiet') : '') + '</li>';
-      }).join('') + '</ul></details>';
+      }).join('') + '</ul></div>';
     }
     el.innerHTML = h;
   }
@@ -3828,6 +3956,7 @@
     var el = doc.getElementById(id); if (!el) return;
     // A target inside a hidden stage 2 / stage 3 tab needs its tab in front first.
     var pane = el.closest('.oj-tabpane'); if (pane && pane.hidden) docTab(pane.id.replace('oj-tabpane-', ''), S.phaseView === 2 ? 'doc' : 'induction');
+    var shut = el.closest('.oj-sec.is-shut'); if (shut) setFold(shut, false);
     el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
   function copy(text) {
@@ -3835,6 +3964,47 @@
   }
 
   // ── Public API ────────────────────────────────────────────────────────────
+
+  /**
+   * EVERY BUTTON ANSWERS THE PRESS. Whatever a button, or a file chosen, sets
+   * off: if it is not finished there and then, a turning wheel shows on what
+   * was pressed until it is. Applied to everything both onboarding screens
+   * expose, so a new button cannot be left out. While a question is being
+   * asked ("Are you sure?") the wheel waits: nothing has started yet.
+   */
+  var JUST = null; var LIVE = null;
+  function justPressed(el) { JUST = el; setTimeout(function () { if (JUST === el) JUST = null; }, 0); }
+  doc.addEventListener('click', function (ev) { var b = ev.target && ev.target.closest && ev.target.closest('button'); if (b) justPressed(b); }, true);
+  doc.addEventListener('change', function (ev) { var i = ev.target; var l = i && i.type === 'file' && i.closest('label'); if (l) justPressed(l); }, true);
+  function showBusy(el) {
+    if (el.tagName === 'BUTTON') return working(el);
+    // A file chooser: its label is kept whole, or the chosen file would go with it.
+    if (!el.isConnected || el.classList.contains('is-working')) return function () {};
+    el.classList.add('is-working'); el.setAttribute('aria-busy', 'true'); el.insertAdjacentHTML('afterbegin', '<i class="oj-spin" aria-hidden="true"></i>');
+    return function () { el.classList.remove('is-working'); el.removeAttribute('aria-busy'); var w = el.querySelector('.oj-spin'); if (w) w.remove(); };
+  }
+  function answering(fn) {
+    return function () {
+      var el = JUST; JUST = null;
+      var press = el && { asking: false, over: false, stop: null, show: function () { if (!press.over && !press.asking && !press.stop) press.stop = showBusy(el); }, hide: function () { if (press.stop) press.stop(); press.stop = null; } };
+      var outer = LIVE; if (press) LIVE = press;
+      var out;
+      try { out = fn.apply(this, arguments); } catch (e) { LIVE = outer; throw e; }
+      if (!press) return out;
+      if (!out || typeof out.then !== 'function') { LIVE = outer; return out; }
+      var end = function () { press.over = true; press.hide(); if (LIVE === press) LIVE = null; };
+      out.then(end, end);
+      setTimeout(press.show, 0);
+      return out;
+    };
+  }
+  async function asking(name, args) {
+    var press = LIVE; if (press) { press.asking = true; press.hide(); }
+    try { return await global[name].apply(global, args); } finally { if (press) { press.asking = false; setTimeout(press.show, 0); } }
+  }
+  function portalConfirm() { return asking('portalConfirm', arguments); }
+  function portalPrompt() { return asking('portalPrompt', arguments); }
+  function answerEveryPress(screen) { if (screen) Object.keys(screen).forEach(function (k) { if (typeof screen[k] === 'function') screen[k] = answering(screen[k]); }); }
 
   global.OnboardingJourney = {
     render: render,
@@ -3860,7 +4030,7 @@
     packPrepare: packPrepare, packItem: packItem, packFlag: packFlag, packRename: packRename, packUploadFile: packUploadFile,
     packRevertFile: packRevertFile, packPreview: packPreview, packAddOpen: packAddOpen, packAddClose: packAddClose, packAddSubmit: packAddSubmit,
     emailMark: emailMark, emailKey: emailKey, emailHistory: emailHistory, packSaveEmail: packSaveEmail, packResetEmail: packResetEmail, packCreateDraft: packCreateDraft, packMarkSent: packMarkSent, packUnmarkSent: packUnmarkSent,
-    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, readingNotProvided: readingNotProvided, readingProvided: readingProvided, readingOffToggle: function (open) { RD.offOpen = open; }, minimiseUploads: minimiseUploads, showSection: showSection, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
+    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, readingNotProvided: readingNotProvided, readingProvided: readingProvided, minimiseUploads: minimiseUploads, showSection: showSection, foldSection: foldSection, foldAll: foldAll, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
     resolveConflict: resolveConflict, acceptField: acceptField, correctField: correctField, rejectField: rejectField,
     verifyItem: verifyItem, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
     loadPayrollReference: loadPayrollReference, savePayrollConfig: savePayrollConfig, addPayrollLeave: addPayrollLeave, removePayrollLeave: removePayrollLeave,
@@ -3868,7 +4038,7 @@
     release: release, syncMode: syncMode, openInPeople: openInPeople,
     attachRecordDoc: attachRecordDoc, generateContract: generateContract, removeRecordDoc: removeRecordDoc,
     copyInviteLink: copyInviteLink, resendInvitation: resendInvitation, repinPackage: repinPackage,
-    runTask: runTask, task: task, assignTask: assignTask,
+    runTask: runTask, task: task, assignTask: assignTask, addTask: addTask, removeTask: removeTask, taskDraft: taskDraft, openTaskNotes: openTaskNotes, closeTaskNotes: closeTaskNotes, saveTaskNotes: saveTaskNotes,
     cancelRecord: cancelRecord, openReview: openReview,
     scrollTo: scrollTo, copy: copy, viewPhase: viewPhase, docTab: docTab,
     openDefaults: openDefaults, viewDefaultsPhase: viewDefaultsPhase, previewDefaultsLetter: previewDefaultsLetter, defaultsRename: defaultsRename, defaultsRenameFile: defaultsRenameFile,
@@ -3876,4 +4046,6 @@
     refresh: rerender,
     _state: S,
   };
+  answerEveryPress(global.OnboardingJourney);
+  answerEveryPress(global.Onboarding);
 })(typeof window !== 'undefined' ? window : this);

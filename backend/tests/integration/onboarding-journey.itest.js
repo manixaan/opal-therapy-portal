@@ -917,6 +917,51 @@ describe('Stage 3 — the induction checklist, portal access as a task, and comp
     expect(rows[0].role).toBe('pre_employee');
   });
 
+  test('the practice adds its own items, and writes notes on any task', async () => {
+    const { agent, user } = await agentFor({ role: 'owner', email: 'owner@example.com' });
+    const { record, base } = await toReadyToActivate(agent);
+    await agent.get(base);
+    const own = 'own_abcdefgh12345678'; const task = (r, code) => r.body.tasks.find((t) => t.code === code);
+
+    for (const bad of [{ code: own, title: '  ' }, { code: 'work_email', title: 'x' }, { code: own, title: 'x'.repeat(201) }]) expect((await agent.post(`${base}/tasks`).send(bad)).status).toBe(400);
+    const added = await agent.post(`${base}/tasks`).send({ code: own, title: ' Order a uniform ' });
+    expect(task(added, own)).toMatchObject({ title: 'Order a uniform', status: 'pending', own: true });
+    expect(added.body.tasks[added.body.tasks.length - 1].code).toBe(own);
+    expect((await agent.post(`${base}/tasks`).send({ code: own, title: 'Again' })).body.tasks.filter((t) => t.own)).toHaveLength(1); // sent twice is one item
+
+    // Bringing the checklist into line with the template leaves it alone.
+    await db.pool.query(`DELETE FROM onboarding_internal_tasks WHERE assignment_id = $1 AND code = 'splose_access'`, [record.id]);
+    const again = await agent.get(base);
+    expect(task(again, 'splose_access')).toBeTruthy(); expect(task(again, own)).toBeTruthy();
+
+    // Notes: on a standard task and on the portal's own, which keeps them when its status changes.
+    for (const code of ['equipment', 'portal_access']) expect(task(await agent.put(`${base}/tasks/${code}/notes`).send({ notes: 'Laptop 4\nwith charger' }), code).notes).toBe('Laptop 4\nwith charger');
+    await agent.post(`${base}/tasks/portal_access/run`); // refused, and the portal writes its own detail
+    await agent.post(`${base}/tasks/equipment/complete`);
+    const kept = await agent.get(base);
+    expect(['equipment', 'portal_access'].map((c) => task(kept, c).notes)).toEqual(['Laptop 4\nwith charger', 'Laptop 4\nwith charger']);
+    expect(task(kept, 'portal_access').detail.blockers.length).toBeGreaterThan(0);
+    expect(task(await agent.put(`${base}/tasks/equipment/notes`).send({ notes: '' }), 'equipment').notes).toBeNull();
+    expect((await agent.put(`${base}/tasks/equipment/notes`).send({ notes: 'x'.repeat(4001) })).status).toBe(400);
+
+    // A new due date leaves the person assigned, and a new person leaves the due date.
+    await agent.patch(`${base}/tasks/work_email`).send({ assigneeUserId: user.id });
+    const dated = task(await agent.patch(`${base}/tasks/work_email`).send({ dueAt: '2026-10-30' }), 'work_email');
+    expect(dated.assigneeUserId).toBe(user.id);
+    expect(task(await agent.patch(`${base}/tasks/work_email`).send({ assigneeUserId: null }), 'work_email')).toMatchObject({ assigneeUserId: null, dueAt: dated.dueAt });
+
+    // What was written is never in the audit log.
+    const { rows } = await db.pool.query(`SELECT * FROM audit_logs WHERE action LIKE '%induction_task%'`);
+    expect(rows.length).toBeGreaterThan(0); expect(JSON.stringify(rows)).not.toMatch(/uniform|Laptop/);
+
+    const viewer = await agentFor({ role: 'admin', email: 'viewer@example.com', permissions: ['onboarding.view'] });
+    expect([(await viewer.agent.post(`${base}/tasks`).send({ code: 'own_zzzzzzzz', title: 'x' })).status, (await viewer.agent.delete(`${base}/tasks/${own}`)).status, (await viewer.agent.put(`${base}/tasks/equipment/notes`).send({ notes: 'x' })).status]).toEqual([403, 403, 403]);
+    expect((await agent.delete(`${base}/tasks/equipment`)).status).toBe(409);
+    expect(task(await agent.delete(`${base}/tasks/${own}`), own)).toBeUndefined();
+    await db.pool.query(`UPDATE onboarding_assignments SET status = 'cancelled' WHERE id = $1`, [record.id]);
+    expect((await agent.post(`${base}/tasks`).send({ code: own, title: 'Late' })).status).toBe(409);
+  });
+
   test('a viewer cannot tick off a task; another organisation cannot see the record', async () => {
     const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
     const { base } = await toReadyToActivate(agent);

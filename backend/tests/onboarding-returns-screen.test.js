@@ -38,19 +38,21 @@ function record() {
   };
 }
 
-async function open(change = () => {}) {
+async function open(change = () => {}, before = () => {}) {
   const dom = new JSDOM('<!DOCTYPE html><body><div id="host"></div></body>', { url: 'https://portal.example.test/', runScripts: 'dangerously', pretendToBeVisual: true });
   const w = dom.window; const held = []; const toasts = []; const srv = { record: record() };
   change(srv.record);
   w.APP_USER = { role: 'owner' }; w.portalConfirm = async () => true; w.portalPrompt = async () => 'Wrong one'; w.showToast = (m, bad) => { if (bad) toasts.push(m); };
+  w.Element.prototype.scrollIntoView = () => {};
   const answer = (status, body) => ({ ok: status < 300, status, json: async () => clone(body) });
   w.fetch = (url, init = {}) => {
-    if (init.method === 'POST') return new Promise((done) => { held.push({ url, done: (status = 200, body = { ok: true }) => done(answer(status, body)) }); });
+    if (init.method && init.method !== 'GET') return new Promise((done) => { held.push({ url, method: init.method, body: init.body && JSON.parse(init.body), done: (status = 200, body = { ok: true }) => done(answer(status, body)) }); });
     if (/returns\/status$/.test(url)) return Promise.resolve(answer(200, { ok: true, reading: 0, documents: [] }));
     if (/\/reading$/.test(url)) return Promise.resolve(answer(200, { ok: true, reading: srv.reading }));
     if (/records\/rec$/.test(url)) return Promise.resolve(answer(200, srv.record));
     return Promise.resolve(answer(200, { ok: true }));
   };
+  before(w);
   w.eval(SCRIPT);
   w.OnboardingJourney.render(w.document.getElementById('host'), 'record', 'rec');
   await wait(20);
@@ -65,7 +67,7 @@ describe('each document is in one place, and each question is asked once', () =>
     const p = await open();
     expect(['d.pdf', 'Contract', 'WWCC', 'Police', 'Super'].map(p.where)).toEqual(['fix', 'fix', 'check', 'wait', 'ok']);
     expect([...p.d.querySelectorAll('.oj-tile b')].map((b) => b.textContent)).toEqual(['2', '1', '1', '1']);
-    expect(p.d.getElementById('oj-sec-ok').open).toBe(false);
+    expect(p.d.getElementById('oj-sec-in-ok').hidden).toBe(true);
     expect(p.row('Contract').textContent).toContain('No signature');
     expect(p.row('WWCC').textContent).toContain('1 detail to confirm');
     const top = p.d.getElementById('oj-attention').textContent;
@@ -174,5 +176,126 @@ describe('manual onboarding has no letter of offer', () => {
   test('the portal route keeps its letter', async () => {
     const p = await open((r) => { r.manual = null; });
     expect(steps(p)).toHaveLength(3);
+  });
+});
+
+describe('sections minimise, say so, and stay that way', () => {
+  const act = (p, k) => p.d.querySelector(`#oj-sec-${k} .oj-sec-act`).textContent;
+  test('one, all, and through a redraw', async () => {
+    const p = await open();
+    const shut = (k) => p.d.getElementById(`oj-sec-in-${k}`).hidden;
+    p.d.querySelector('#oj-sec-fix .oj-sec-btn').click();
+    expect([shut('fix'), shut('check'), act(p, 'fix'), act(p, 'check')]).toEqual([true, false, '+ Show', '– Minimise']);
+    expect(p.d.querySelector('#oj-sec-fix .oj-sec-n').textContent).toBe('2'); // what is inside is still counted
+    p.press('WWCC', 'Verify'); // the lists are redrawn
+    expect(shut('fix')).toBe(true);
+    p.d.querySelector('.oj-tile.is-fix').click();
+    expect(shut('fix')).toBe(false);
+    const [all, none] = p.d.querySelectorAll('.oj-sec-all button');
+    all.click(); expect(['fix', 'wait', 'ok'].map(shut)).toEqual([true, true, true]);
+    none.click(); expect(['fix', 'wait', 'ok'].map(shut)).toEqual([false, false, false]);
+  });
+  test('the contract and position description are open fields, and a chosen file shows at once', async () => {
+    const p = await open((r) => { r.can.assign = true; r.recordDocuments = [{ kind: 'contract', label: 'Employment contract', document: null }, { kind: 'position_description', label: 'Position description', document: null }]; });
+    expect(p.d.getElementById('oj-sec-in-own').hidden).toBe(false);
+    expect(p.d.querySelectorAll('.oj-own-pick input[type=file]')).toHaveLength(2);
+    expect(p.d.querySelector('#oj-sec-own details')).toBeNull();
+    p.w.OnboardingJourney.attachRecordDoc('contract', { files: [new p.w.File(['x'], 'Contract.pdf')], value: '' });
+    expect(p.d.getElementById('oj-own-contract').textContent).toContain('Uploading Contract.pdf');
+    for (let i = 0; i < 20 && !p.held.length; i += 1) await wait(10);
+    p.held[0].done(400, { error: 'No' }); await wait(20);
+    expect(p.d.querySelector('#oj-own-contract .oj-own-pick')).not.toBeNull();
+  });
+});
+
+describe('the internal setup checklist', () => {
+  const setup = (r) => {
+    r.can.review = true; r.record.status = 'activated'; r.journey.stages[2].state = 'active';
+    r.tasks = [['work_email', 'Create work email'], ['equipment', 'Issue equipment']].map(([code, title]) => ({ code, title, status: 'pending', detail: {}, notes: null, own: false, assigneeUserId: null, dueAt: null }));
+  };
+  const openSetup = async () => {
+    const p = await open(setup);
+    if (!p.d.querySelector('[data-oj-setup]')) { p.w.OnboardingJourney.docTab('setup'); await wait(10); }
+    return { ...p, li: (c) => p.d.getElementById(`oj-task-${c}`), tick: (c) => p.d.querySelector(`#oj-task-${c} input[type=checkbox]`).click(), type: (el, v) => { el.value = v; el.dispatchEvent(new p.w.Event('input', { bubbles: true })); } };
+  };
+  test('two ticks in a row both show at once and both are saved, in order', async () => {
+    const p = await openSetup();
+    p.tick('work_email'); p.tick('equipment');
+    expect(['work_email', 'equipment'].map((c) => p.li(c).className)).toEqual(['oj-task is-done', 'oj-task is-done']);
+    expect(p.d.querySelector('.oj-tasks-count').textContent).toBe('2 of 2 ready');
+    await wait(5); expect(p.held.map((h) => h.url.split('/tasks/')[1])).toEqual(['work_email/complete']);
+    p.srv.record.tasks.forEach((t) => { t.status = 'done'; });
+    const half = clone(p.srv.record); half.tasks[1].status = 'pending';
+    p.held[0].done(200, half); await wait(5);
+    expect(p.li('equipment').className).toBe('oj-task is-done'); // an answer from half way never undoes the second tick
+    p.held[1].done(200, p.srv.record); await wait(10);
+    expect(p.d.querySelectorAll('.oj-task.is-done')).toHaveLength(2);
+  });
+  test('a tick that is refused goes back and says why', async () => {
+    const p = await openSetup();
+    p.tick('work_email'); await wait(5); p.held[0].done(500, { error: 'Not saved' }); await wait(20);
+    expect(p.li('work_email').className).toBe('oj-task is-open'); expect(p.toasts).toEqual(['Not saved']);
+  });
+  test('an item of your own shows at once, can be ticked at once, and comes back to the box if refused', async () => {
+    const p = await openSetup();
+    p.type(p.d.getElementById('oj-task-new'), 'Order a <b>uniform</b>');
+    p.d.querySelector('.oj-task-add button').click();
+    const own = [...p.d.querySelectorAll('.oj-task')].pop();
+    expect(own.querySelector('.oj-task-title').textContent).toBe('Order a <b>uniform</b>');
+    expect(p.d.getElementById('oj-task-new').value).toBe('');
+    own.querySelector('input[type=checkbox]').click(); await wait(5);
+    expect(p.held).toHaveLength(1); expect(p.held[0].body.code).toMatch(/^own_[a-z0-9]{16}$/);
+    p.held[0].done(409, { error: 'Closed' }); await wait(5); p.held[1].done(404, { error: 'Gone' }); await wait(20);
+    expect(p.d.querySelectorAll('.oj-task')).toHaveLength(2);
+    expect(p.d.getElementById('oj-task-new').value).toBe('Order a <b>uniform</b>');
+  });
+  test('notes: what is being typed survives a tick, and saved notes show at once', async () => {
+    const p = await openSetup();
+    p.w.OnboardingJourney.openTaskNotes('equipment');
+    p.type(p.d.getElementById('oj-tn-equipment'), '\nLaptop 4\nReturn the old one');
+    p.tick('work_email'); await wait(5);
+    p.srv.record.tasks[0].status = 'done'; p.held[0].done(200, p.srv.record); await wait(10);
+    expect(p.d.getElementById('oj-tn-equipment').value).toBe('\nLaptop 4\nReturn the old one');
+    p.w.OnboardingJourney.saveTaskNotes('equipment');
+    expect(p.d.querySelector('[data-oj-setup]').closest('.oj-stage').querySelector('.oj-stage-n').textContent).toBe('⚙');
+    expect(p.li('equipment').querySelector('.oj-task-notes p').textContent).toBe('Laptop 4\nReturn the old one');
+    await wait(5); expect(p.held[1]).toMatchObject({ method: 'PUT', body: { notes: 'Laptop 4\nReturn the old one' } });
+  });
+});
+
+describe('every button answers the press', () => {
+  const button = (p, call) => { const b = p.d.createElement('button'); b.textContent = 'Go'; b.onclick = call; p.d.body.appendChild(b); return b; };
+  test('a wheel while the server works, off when it answers, and a second press does nothing', async () => {
+    const p = await open(); const b = button(p, () => p.w.OnboardingJourney.markSent());
+    b.click(); await wait(5);
+    expect([b.disabled, !!b.querySelector('.oj-spin'), p.held.length]).toEqual([true, true, 1]);
+    b.click(); await wait(5); expect(p.held).toHaveLength(1);
+    p.held[0].done(500, { error: 'No' }); await wait(10);
+    expect([b.disabled, b.textContent]).toEqual([false, 'Go']);
+  });
+  test('no wheel while a question is being asked, nor after No', async () => {
+    const p = await open(); let say; p.w.portalConfirm = () => new Promise((r) => { say = r; });
+    const b = button(p, () => p.w.OnboardingJourney.repinPackage());
+    b.click(); await wait(5); expect(b.disabled).toBe(false);
+    say(true); await wait(5); expect(b.disabled).toBe(true);
+    p.held[0].done(500, { error: 'No' }); await wait(10); expect(b.disabled).toBe(false);
+    b.click(); await wait(5); say(false); await wait(5);
+    expect([b.disabled, p.held.length]).toEqual([false, 1]);
+  });
+  test('a press while another is being saved is kept, not dropped', async () => {
+    const p = await open();
+    button(p, () => p.w.OnboardingJourney.repinPackage()).click(); button(p, () => p.w.OnboardingJourney.generateContract()).click();
+    await wait(5); p.held[0].done(200, { ok: true }); await wait(10);
+    expect(p.held.map((h) => h.url.split('/rec/')[1]).sort()).toEqual(['documents/contract/generate', 'package-version']);
+  });
+  test('the older onboarding screens too, and a file chosen', async () => {
+    let done; const p = await open(undefined, (w) => { w.Onboarding = { submitWaive: () => new Promise((r) => { done = r; }) }; });
+    const b = button(p, () => p.w.Onboarding.submitWaive());
+    b.click(); await wait(5); expect(b.disabled).toBe(true); done(); await wait(5); expect(b.disabled).toBe(false);
+    p.d.body.insertAdjacentHTML('beforeend', '<label id="l">Upload<input type="file"></label>');
+    const l = p.d.getElementById('l'); const i = l.querySelector('input'); i.onchange = () => p.w.Onboarding.submitWaive();
+    i.dispatchEvent(new p.w.Event('change', { bubbles: true })); await wait(5);
+    expect([l.classList.contains('is-working'), l.querySelector('input') === i]).toEqual([true, true]);
+    done(); await wait(5); expect(l.className + l.textContent).toBe('Upload');
   });
 });

@@ -719,7 +719,7 @@ describe('changed assets are cache-busted', () => {
       // 5: the one screen — six summary lines, Payroll Setup review and
       // approval, Phase 3 readiness/blockers, the induction pack and Email 3.
       // 6: the record screen decluttered — documents and emails only.
-      ['onboarding-journey.js', 88], ['onboarding-journey.css', 49],
+      ['onboarding-journey.js', 89], ['onboarding-journey.css', 50],
       // Employees: a first pin is still a pin.
       ['employees.js', 1], ['employees.css', 2],
       // 1: profile.js is new — the My Profile domain lifted out of the shell.
