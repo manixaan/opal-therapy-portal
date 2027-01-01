@@ -824,5 +824,6 @@ a.is-fetching::before { content: ''; display: inline-block; width: 11px; height:
 .oj-pay-note { display: block; font-size: 12.5px; }
 .oj-meter-more { margin: 6px 0 12px; font-size: 12.5px; }
 .oj-field[hidden] { display: none; }
-.oj-doc-acts, .oj-return-files li { align-items: flex-start; }
+.oj-doc-acts { align-items: flex-start; }
+.oj-return-files .oj-file-x { margin-left: 2px; flex: none; }
 .oj-blockers { margin: 10px 0 16px; }

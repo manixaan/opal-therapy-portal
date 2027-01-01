@@ -1135,7 +1135,7 @@
       }
       case 'verify_item':
         if (act.returnedDocumentId) acts += btn('Preview', 'OnboardingJourney.previewReturn(\'' + jsq(act.returnedDocumentId) + '\')', 'oj-btn-small');
-        if (c.verify) acts += btn(a.kind === 'register_check' ? 'Checked on the register' : 'Verify', (a.kind === 'register_check' ? 'OnboardingJourney.registerChecked(\'' : 'OnboardingJourney.verifyItem(\'') + jsq(act.packItemId) + '\')', 'oj-btn-primary oj-btn-small') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + jsq(act.packItemId) + '\')', 'oj-btn-small oj-btn-quiet');
+        if (c.verify) acts += btn(a.kind === 'register_check' ? 'Checked on the register' : 'Verify', (a.kind === 'register_check' ? 'OnboardingJourney.registerChecked(\'' : 'OnboardingJourney.verifyItem(\'') + jsq(act.packItemId) + '\')', 'oj-btn-primary oj-btn-small');
         break;
       case 'approve_payroll':
         acts = btn('Review Payroll', 'OnboardingJourney.scrollTo(\'oj-payroll\')', 'oj-btn-primary oj-btn-small');
@@ -1845,14 +1845,15 @@
     var unsettled = g.why.some(function (w) { return w.level === 'fix' || w.list || w.text !== 'Look at it, then verify'; });
     var checking = deciding && unsettled && first;
     // One file: everything about it is in the row's own More.
-    var fileActs = function (x) { return rereadButton(x, c) + btn('Not this one', 'OnboardingJourney.unplaceReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet'); };
+var fileActs = function (x) { return rereadButton(x, c); };
+    var takeOut = function (x) { return c.review ? '<button type="button" class="oj-file-x" title="Not this one: take it out" aria-label="Not this one: take ' + esc(x.title || x.fileName) + ' out of ' + esc(i.title) + '" onclick="OnboardingJourney.unplaceReturn(\'' + jsq(x.id) + '\')">×</button>' : ''; };
     var sending = UP.items.filter(function (u) { return u.packItemId === i.id && u.recordId === S.recordId && uploadBusy(u) && !docs.length; })[0];
     var main = '<strong>' + esc(i.title) + '</strong>' + (i.code === 'PACK_NEW_EMPLOYEE_DETAILS' ? ' <span class="oj-quiet">includes bank details</span>' : '');
     if (g.portal && !docs.length) main += '<p class="oj-quiet">They supplied this in the portal.</p>';
     if (sending) main += '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Uploading ' + esc(sending.name) + '</p>';
     if (docs.length) {
       main += '<ul class="oj-return-files">' + docs.map(function (x) {
-        return '<li><span class="oj-doc-file">' + esc(x.title || x.fileName) + '</span>' + (isBeingRead(x) ? ' <span class="oj-quiet"><i class="oj-spin" aria-hidden="true"></i> reading</span>' : '') + ' '
+        return '<li><span class="oj-doc-file">' + esc(x.title || x.fileName) + '</span>' + takeOut(x) + (isBeingRead(x) ? ' <span class="oj-quiet"><i class="oj-spin" aria-hidden="true"></i> reading</span>' : '') + ' '
           + (x.previewKind ? (docs.length > 1 || !checking ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
           + (c.review && !(deciding && docs.length === 1) ? more(x.title || x.fileName, fileActs(x)) : '') + '</li>';
       }).join('') + '</ul>';
@@ -1871,7 +1872,7 @@
     if (deciding) {
       var verify = btn('Verify', 'OnboardingJourney.verifyItem(\'' + id + '\')', 'oj-btn-small' + (checking ? '' : ' oj-btn-primary'));
       if (checking) acts.push(btn('Check it', 'OnboardingJourney.previewReturn(\'' + jsq(first.id) + '\')', 'oj-btn-small oj-btn-primary')); else acts.push(verify);
-      acts.push(more(i.title, (checking ? verify : '') + (needsRegister(d, i.id) ? btn('Checked on the register', 'OnboardingJourney.registerChecked(\'' + id + '\')', 'oj-btn-small') : '') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + id + '\')', 'oj-btn-small oj-btn-quiet') + (c.review && docs.length === 1 ? fileActs(docs[0]) : '')));
+      acts.push(more(i.title, (checking ? verify : '') + (needsRegister(d, i.id) ? btn('Checked on the register', 'OnboardingJourney.registerChecked(\'' + id + '\')', 'oj-btn-small') : '') + (c.review && docs.length === 1 ? fileActs(docs[0]) : '')));
     }
     return '<li class="oj-doc" id="oj-slot-' + esc(i.id) + '"><div class="oj-doc-main">' + main + '</div>'
       + (acts.length ? '<div class="oj-actions oj-actions-tight oj-doc-acts">' + acts.join('') + '</div>' : '') + '</li>';
@@ -2767,9 +2768,6 @@
     };
     doc.addEventListener('dragover', over);
     doc.addEventListener('dragenter', over);
-    // A file let go anywhere else on the page must not open in the browser and lose the record.
-    doc.addEventListener('dragover', function (ev) { if (ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0) ev.preventDefault(); });
-    doc.addEventListener('drop', function (ev) { if (ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0 && !(ev.target.closest && ev.target.closest('[data-drop]'))) { ev.preventDefault(); toast('Drop the file on a document\'s row or a section heading.', true); } });
     doc.addEventListener('dragleave', function (ev) {
       var row = ev.target.closest && ev.target.closest('[data-drop]');
       if (row && !row.contains(ev.relatedTarget)) row.classList.remove('is-dragover');
@@ -3978,11 +3976,6 @@
     if (!ACT[id]) await refreshSoon(id);
   }
   function itemApplicable(itemId) { delete S.leaving[itemId]; return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/applicable', {}, 'Back to awaiting return.', 'POST', movedTo(itemId, 'awaiting_return', { verificationNote: null })); }
-  async function rejectItem(itemId) {
-    var reason = await portalPrompt('Reject this document. Reason:');
-    if (reason === null) return;
-    return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/reject', { reason: reason || undefined }, 'Rejected.', 'POST', movedTo(itemId, 'attention', { attentionReason: reason || 'Rejected by the practice' }));
-  }
   async function approvePayroll() {
     if (!await portalConfirm('Approve these bank details for payroll?')) return;
     return returnsAct('/payroll/approve', {}, 'Approved for payroll.');
@@ -4096,7 +4089,7 @@
     emailMark: emailMark, emailKey: emailKey, emailHistory: emailHistory, packSaveEmail: packSaveEmail, packResetEmail: packResetEmail, packCreateDraft: packCreateDraft, packMarkSent: packMarkSent, packUnmarkSent: packUnmarkSent,
     uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, readingNotProvided: readingNotProvided, readingProvided: readingProvided, minimiseUploads: minimiseUploads, foldSection: foldSection, foldAll: foldAll, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
     resolveConflict: resolveConflict, acceptField: acceptField, correctField: correctField, rejectField: rejectField,
-    verifyItem: verifyItem, registerChecked: registerChecked, readingSuggest: readingSuggest, readingFold: readingFold, payrollShow: payrollShow, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
+    verifyItem: verifyItem, registerChecked: registerChecked, readingSuggest: readingSuggest, readingFold: readingFold, payrollShow: payrollShow, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
     loadPayrollReference: loadPayrollReference, savePayrollConfig: savePayrollConfig, addPayrollLeave: addPayrollLeave, removePayrollLeave: removePayrollLeave,
     requestPayrollChanges: requestPayrollChanges, syncPayroll: syncPayroll, recheckPayroll: recheckPayroll, resolvePayrollDuplicate: resolvePayrollDuplicate, completePayrollAction: completePayrollAction,
     release: release, syncMode: syncMode, openInPeople: openInPeople,
