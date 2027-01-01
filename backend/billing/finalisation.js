@@ -71,7 +71,7 @@ function workFromPlan(plan, userId) {
     if (mine(ev.user_id) && reason === 'awaiting_completion') hold(ev.id, ev.local_date, ev.client_name, 'AWAITING_COMPLETION');
   }
   for (const i of plan.issues.list()) {
-    if (mine(i.practitionerId) && ['BLOCK_AWAITING_REVIEW', 'NF2F_UNTIMED', 'NF2F_TIMER_RUNNING'].includes(i.type)) hold(i.eventId, i.serviceDate, null, i.type);
+    if (mine(i.practitionerId) && ['BLOCK_AWAITING_REVIEW', 'LIKELY_DUPLICATE', 'NF2F_UNTIMED', 'NF2F_TIMER_RUNNING'].includes(i.type)) hold(i.eventId, i.serviceDate, null, i.type);
   }
   const notOver = (plan.skippedEvents || []).filter(x => mine(x.ev.user_id) && x.reason === 'not_yet_delivered').length
     + (plan.notYet || []).filter(x => mine(x.block.user_id)).length;

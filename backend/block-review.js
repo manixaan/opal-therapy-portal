@@ -496,7 +496,15 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
         }
       } catch (_) { /* Splose unreachable: the kind stays a guess */ }
     }
-    return { serviceId: id, serviceName: id && serviceNames ? serviceNames.get(id) || null : null };
+    const serviceName = id && serviceNames ? serviceNames.get(id) || null : null;
+    if (serviceName && meta.splose_service_name !== serviceName) {
+      // Kept with the id: invoicing can tell a report from a session with Splose
+      // switched off or unreadable (billing/splose-origin-work.js).
+      await pool.query(
+        `UPDATE events SET custom_metadata = COALESCE(custom_metadata, '{}'::jsonb) || jsonb_build_object('splose_service_name', $2::text) WHERE id = $1`,
+        [ev.id, serviceName]);
+    }
+    return { serviceId: id, serviceName };
   }
 
   async function loadServiceNames() {
@@ -832,7 +840,7 @@ function createBlockReview({ db, sploseApi, log = () => {} }) {
 }
 
 module.exports = {
-  CLASSIFIER_VERSION,
+  CLASSIFIER_VERSION, KNOWN_SPLOSE_SERVICES,
   classifyBlock, kindFromText, clientFromText, leafForServiceName, eventTypeFor, intakeSkipReason,
   fingerprintOf, bookingFor, buildBooking, createBlockReview, needsTravel, travelSpecFrom, travelFrom, routeDefault,
 };

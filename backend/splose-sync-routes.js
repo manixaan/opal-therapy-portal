@@ -812,9 +812,10 @@ async function applyExternalChange(alert, userId, actorUserId = userId) {
     }
     if ((await require('./splose-activity-sync').copyAppointmentIds(db.pool, [String(alert.splose_appointment_id)])).size) return { kind: 'created', changed: false };
     const r = await db.pool.query(
-      `INSERT INTO events (user_id, title, start_time, end_time, event_type, splose_id, client_id, source, sync_status, last_modified_by, last_synced_to_splose)
-       VALUES ($1, $2, $3, $4, 'therapy', $5, $6, 'splose', 'synced', 'splose', NOW()) RETURNING id`,
-      [userId, 'Client Appointment (booked in Splose)', d.start, d.end, alert.splose_appointment_id, d.patientId ? String(d.patientId) : null]
+      `INSERT INTO events (user_id, title, start_time, end_time, event_type, splose_id, client_id, source, sync_status, last_modified_by, last_synced_to_splose, custom_metadata)
+       VALUES ($1, $2, $3, $4, 'therapy', $5, $6, 'splose', 'synced', 'splose', NOW(), $7::jsonb) RETURNING id`,
+      [userId, 'Client Appointment (booked in Splose)', d.start, d.end, alert.splose_appointment_id, d.patientId ? String(d.patientId) : null,
+        JSON.stringify(d.serviceId != null ? { splose_service_id: String(d.serviceId) } : {})]
     );
     const eventId = r.rows[0].id;
     let outlook = false;

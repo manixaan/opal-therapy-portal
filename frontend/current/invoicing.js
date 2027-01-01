@@ -1653,7 +1653,7 @@
   var QUICK_FIX = ['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_ADDRESS_MISSING', 'MMM_UNRESOLVED', 'MMM_REVIEW',
     'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'SESSION_MMM_ASSUMED', 'CASE_NOTE_MISSING', 'REPORT_NOT_BILLED', 'TRAVEL_BLOCK_NOT_INVOICED',
     'TRAVEL_BLOCK_NO_CLIENT', 'FLIGHT_NO_TRIP', 'EVENT_NO_LOCATION', 'CLIENT_DOB_MISSING', 'WORK_LOCATION_MMM_UNKNOWN', 'TRAVEL_ROUTE_FAILED',
-    'NO_SHOW_CHARGED', 'CANCELLED_TRAVEL_CHARGED'];
+    'NO_SHOW_CHARGED', 'CANCELLED_TRAVEL_CHARGED', 'LIKELY_DUPLICATE'];
   // Charges only an owner approves (31 Dec 2026): a blocking one has no Dismiss.
   var APPROVALS = ['NO_SHOW_CHARGED', 'CANCELLED_TRAVEL_CHARGED'];
   function needsOwner(i) { return !!i && i.severity === 'BLOCKING' && APPROVALS.indexOf(i.issue_type) >= 0; }
@@ -1754,6 +1754,11 @@
         title = 'Bill ' + (t.minutes || '?') + ' min ' + (t.label || 'report writing') + (t.clientName ? ' — ' + t.clientName : '') + ', ' + dmy(t.date) + '?';
         html = '';
         foot = qfButtons([['NOT_BILLABLE', 'Not billable'], ['BILL', 'Bill it']]); break;
+      case 'LIKELY_DUPLICATE':
+        title = 'Is this the same work twice?' + (who ? ' — ' + who : '') + ', ' + dmy(t.date);
+        html = '<div class="inv-dim">' + esc(i.message || '') + '</div>' +
+          (t.severalClients ? '<div class="inv-dim">If it is the same work, open the block on the calendar and take this client off it.</div>' : '');
+        foot = qfButtons((t.severalClients ? [['calendar', 'Open calendar']] : [['NOT_BILLABLE', 'Same work — bill once']]).concat([['BOTH', 'Both are real — bill both']])); break;
       case 'TRAVEL_BLOCK_NOT_INVOICED':
         title = 'Bill ' + (t.minutes || '?') + ' min travel' + (t.clientName ? ' — ' + t.clientName : '') + ', ' + dmy(t.date) + '?';
         html = '';
@@ -1861,7 +1866,7 @@
         case 'CASE_NOTE_MISSING':
           if (ans === 'calendar') { closeModal(); if (typeof window.switchTab === 'function') window.switchTab('calendar'); return; }
           out = await post('/issues/' + i.id + '/quick-fix', { leaveOff: true }); break;
-        case 'TRAVEL_BLOCK_NOT_INVOICED':
+        case 'TRAVEL_BLOCK_NOT_INVOICED': case 'LIKELY_DUPLICATE':
           if (ans === 'calendar') { closeModal(); if (typeof window.switchTab === 'function') window.switchTab('calendar'); return; }
           out = await post('/issues/' + i.id + '/quick-fix', { decision: ans }); break;
         case 'TRAVEL_BLOCK_NO_CLIENT':

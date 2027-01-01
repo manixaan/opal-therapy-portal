@@ -47,6 +47,7 @@ const Settings = require('./billing-settings');
 const RunInputs = require('./run-inputs');
 const Issues = require('./billing-issues');
 const SB = require('./splose-billing-source');
+const SO = require('./splose-origin-work');
 const PD = require('./payer-directory');
 const XP = require('./xero-invoice-push');
 const { recordAudit } = require('./billing-audit');
@@ -255,7 +256,9 @@ async function loadCandidateEvents(q, orgId, { from, to, practitionerIds, client
             to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date, 'YYYY-MM-DD') AS local_date,
             COALESCE(tp.display_name, u.name) AS practitioner_name,
             u.work_location_schedule, u.default_work_location,
-            ceb.attendance, cem.mmm_zone AS mmm_set_zone, cem.source AS mmm_set_source
+            ceb.attendance, cem.mmm_zone AS mmm_set_zone, cem.source AS mmm_set_source,
+            COALESCE(e.created_by_source, e.source) AS origin,
+            (SELECT br.status FROM event_block_reviews br WHERE br.event_id = e.id) AS review_status
        FROM events e
        JOIN users u ON u.id = e.user_id
        LEFT JOIN therapist_profiles tp ON tp.user_id = u.id
@@ -288,12 +291,13 @@ async function loadNf2fBlocks(q, orgId, { from, to, practitionerIds, eventIds, t
             to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $4)::date, 'YYYY-MM-DD') AS local_date,
             COALESCE(tp.display_name, u.name) AS practitioner_name, ceb.attendance,
             t.event_id AS t_event_id, t.status AS t_status, t.run_started_at, t.accumulated_seconds, t.limit_seconds,
-            t.auto_stopped, t.stopped_at, t.non_billable_percent, t.allocation, t.resolution, t.client_seconds,
+            t.auto_stopped, t.stopped_at, t.non_billable_percent, t.allocation, t.resolution, t.client_seconds, d.decision,
             cem.mmm_zone AS mmm_set_zone, cem.source AS mmm_set_source
        FROM events e
        JOIN users u ON u.id = e.user_id
        LEFT JOIN calendar_event_mmm cem ON cem.event_id = e.id
        LEFT JOIN event_billing_timers t ON t.event_id = e.id
+       LEFT JOIN billing_event_decisions d ON d.event_id = e.id
        LEFT JOIN therapist_profiles tp ON tp.user_id = u.id
        LEFT JOIN calendar_event_billing ceb ON ceb.event_id = e.id
       WHERE ${where.join(' AND ')}
@@ -454,6 +458,7 @@ async function prepare(q, orgId, opts) {
     const clients = NF.blockClients(b);
     if (!clients.length) continue;                                   // no clients = not billable
     if (String(b.status || '').toLowerCase() === 'cancelled' || ['CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND'].includes(b.attendance)) { skippedBlocks.push({ block: b, group: 'nf2f', reason: 'cancelled' }); continue; }
+    if (b.decision === 'NOT_BILLABLE') { skip('not_billable'); skippedBlocks.push({ block: b, group: 'nf2f', reason: 'not_billable' }); continue; }   // answered in Needs attention
     if (new Date(b.end_time) > now) { notYet.push({ block: b, group: 'nf2f' }); continue; }   // not over yet
     summary.eventsExamined++;
     const timer = b.t_event_id ? await NF.settleRow(q, { event_id: b.t_event_id, status: b.t_status, run_started_at: b.run_started_at,
@@ -522,6 +527,10 @@ async function prepare(q, orgId, opts) {
       sploseMatches.push({ eventId: ev.id, clientId: null, number });
     } else if (pt && pt.doNotInvoice) item.res = { state: 'SKIP', reason: 'splose_do_not_invoice' };
   }
+  // 1b. A Splose appointment nobody has classified never bills as a therapy
+  //     session when its service is a report or non-face-to-face one, or cannot
+  //     be told (billing/splose-origin-work.js). Said in Needs attention.
+  await holdUnclassifiedSploseWork(q, evaluated, splose, issues, opts);
   for (const { ev, res, context } of evaluated) {
     if (context) continue;
     if (res.state === 'SKIP') skip(res.reason);
@@ -593,6 +602,11 @@ async function prepare(q, orgId, opts) {
       sploseMatches.push({ eventId: n.block.id, clientId: n.part.clientId, number });
     }
   }
+
+  // 1e. A report or non-face-to-face block typed in Splose that looks like one
+  //     already booked in the portal is held and asked about, never billed twice
+  //     and never dropped quietly (billing/splose-origin-work.js).
+  await holdLikelyDuplicates(q, orgId, nf2fParts, { tz, now, issues, skip });
 
   // 2. Profiles (stub on first sight). Only a telehealth session with no zone set
   //    falls back to the client's own address, so only those profiles are classified (may geocode).
@@ -1768,6 +1782,90 @@ async function refreshDraft(tx, invoiceId, { profile, payer, recipientIssues }) 
 }
 
 const REPORT_KINDS = { fca: 'FCA report', 'at-report': 'AT report', 'progress-report': 'Progress report', 'support-letter': 'Support letter' };
+
+const UNCLASSIFIED = {
+  report: 'is a report in Splose',
+  nf2f: 'is non-face-to-face work in Splose',
+  unknown: 'came from Splose and its Splose service could not be read',
+};
+
+/** Step 1b: imported Splose blocks that may not bill as a session yet leave the run, with an item saying why. */
+async function holdUnclassifiedSploseWork(q, evaluated, splose, issues, { from, to }) {
+  const judge = facts => evaluated.filter(item => item.res.state !== 'SKIP')
+    .map(item => ({ item, why: SO.holdReason(item.ev, facts) })).filter(h => h.why);
+  let held = judge(splose.services ? splose : { services: SB.knownServices() });
+  // Not read this run (the invoicing check is off, or the invoice list failed):
+  // ask only which service it is, so an ordinary session is never held for it.
+  if (['OFF', 'UNAVAILABLE'].includes(splose.status) && held.some(h => h.why === 'unknown')) held = judge(await SB.serviceFacts({ from, to }));
+  // Billed before (a draft or a sent invoice has it) and its service merely
+  // cannot be read this time (Splose off or down, or a preview, which never
+  // reads Splose): left exactly as it is.
+  const unsure = held.filter(h => h.why === 'unknown').map(h => h.item.ev.id);
+  const billed = new Set();
+  if (unsure.length) {
+    const { rows } = await q.query(
+      `SELECT DISTINCT l.calendar_event_id::text AS id FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+        WHERE l.calendar_event_id = ANY($1::uuid[]) AND l.component = 'SESSION' AND l.line_status = 'ACTIVE' AND i.status <> 'VOID'`, [unsure]);
+    for (const r of rows) billed.add(r.id);
+  }
+  for (const { item, why } of held) {
+    const { ev } = item;
+    if (why === 'unknown' && billed.has(String(ev.id))) continue;
+    item.res = { state: 'SKIP', reason: 'awaiting_block_review' };
+    if (item.context) continue;
+    const dismissed = ev.review_status === 'dismissed';
+    issues.raise('BLOCK_AWAITING_REVIEW', { eventId: ev.id, clientId: ev.client_id || null, practitionerId: ev.user_id, serviceDate: ev.local_date,
+      message: `"${ev.title || 'Calendar block'}" on ${S.displayDate(ev.local_date)} ${UNCLASSIFIED[why]}, so it is not billed as a session. `
+        + (dismissed ? 'It was dismissed in Blocks to review: to bill it, open the event on the calendar and choose its type; otherwise mark it Not billable.'
+          : 'Confirm it in Blocks to review, or open the event on the calendar and choose its type.'),
+      fixTarget: { kind: dismissed ? 'event' : 'block_review', eventId: ev.id, date: ev.local_date } });
+  }
+}
+
+/** Step 1e: hold one side of each likely duplicate and raise it. */
+async function holdLikelyDuplicates(q, orgId, nf2fParts, { tz, now, issues, skip }) {
+  if (!nf2fParts.length) return;
+  const dates = nf2fParts.map(n => n.block.local_date).sort();
+  // Every settled report / non-face-to-face block of those therapists on those
+  // days, whatever this run is limited to: the other half may be outside it.
+  const { rows: blocks } = await q.query(
+    `SELECT e.id, e.user_id, e.title, e.start_time, e.end_time, e.splose_id, e.custom_metadata,
+            COALESCE(e.created_by_source, e.source) AS origin,
+            to_char(((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $5)::date, 'YYYY-MM-DD') AS local_date
+       FROM events e JOIN users u ON u.id = e.user_id
+       LEFT JOIN calendar_event_billing ceb ON ceb.event_id = e.id
+       LEFT JOIN billing_event_decisions d ON d.event_id = e.id
+       LEFT JOIN event_billing_timers t ON t.event_id = e.id
+      WHERE u.organisation_id = $1 AND e.user_id = ANY($2::uuid[]) AND COALESCE(e.is_deleted, FALSE) = FALSE
+        AND ((e.start_time AT TIME ZONE 'UTC') AT TIME ZONE $5)::date BETWEEN $3::date AND $4::date
+        AND e.custom_metadata->'booking'->>'group' IN ('report', 'nf2f')
+        AND LOWER(COALESCE(e.status, '')) <> 'cancelled' AND (e.end_time AT TIME ZONE 'UTC') <= $6::timestamptz
+        AND COALESCE(ceb.attendance, '') NOT IN ('CANCELLED', 'NOT_BILLABLE', 'DID_NOT_ATTEND')
+        AND COALESCE(d.decision, '') <> 'NOT_BILLABLE' AND COALESCE(t.resolution, '') <> 'DID_NOT_HAPPEN'
+        AND ${HELD_FOR_REVIEW}`,
+    [orgId, [...new Set(nf2fParts.map(n => String(n.block.user_id)))], dates[0], dates[dates.length - 1], tz, now]);
+  if (!blocks.some(SO.fromSplose)) return;
+  const { rows: sent } = await q.query(
+    `SELECT l.calendar_event_id::text AS id, l.client_id FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+      WHERE l.calendar_event_id = ANY($1::uuid[]) AND l.component = 'NF2F' AND l.line_status = 'ACTIVE'
+        AND i.status <> 'VOID' AND NOT ${UPDATABLE_SQL('i')}`, [blocks.map(b => b.id)]);
+  for (const dup of SO.findDuplicates(blocks, new Set(sent.map(r => `${r.id}|${r.client_id}`)))) {
+    const at = nf2fParts.findIndex(n => String(n.block.id) === String(dup.held.id) && String(n.part.clientId) === dup.clientId);
+    if (at < 0) continue;   // not this run's work, or nothing to bill for it
+    const [n] = nf2fParts.splice(at, 1);
+    skip('likely_duplicate');
+    const o = dup.others[0], day = S.displayDate(n.block.local_date);
+    const what = b => `"${b.title || 'Calendar block'}"`;
+    issues.raise('LIKELY_DUPLICATE', { eventId: n.block.id, clientId: dup.clientId, practitionerId: n.block.user_id, serviceDate: n.block.local_date,
+      message: `${what(n.block)} on ${day} for ${n.part.clientName || 'the client'} looks like the same work as ${what(o)}, `
+        + (dup.heldIsImported ? 'which is booked in the portal. The one made in Splose is not billed until you say.'
+          : 'which was made in Splose and is on an invoice that has gone out. The portal one is not billed until you say.'),
+      fixTarget: { kind: 'duplicate', eventId: n.block.id, clientId: dup.clientId, clientName: n.part.clientName || null, date: n.block.local_date,
+        minutes: Math.round(n.part.seconds / 60), severalClients: SO.clientsOf(n.block).length > 1, otherTitle: o.title || null,
+        otherStart: new Date(o.start_time).toISOString(), otherEventId: o.id,
+        pairs: dup.others.map(x => (dup.heldIsImported ? { importedId: n.block.id, otherId: x.id } : { importedId: x.id, otherId: n.block.id })) } });
+  }
+}
 
 async function collectReportBlocks(q, orgId, opts, { tz, now, splose, issues, nf2fParts, eventScoped, notYet = [], skippedBlocks = [] }) {
   const params = [orgId, opts.from, opts.to, tz];

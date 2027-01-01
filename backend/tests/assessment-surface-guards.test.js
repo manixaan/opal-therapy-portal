@@ -814,7 +814,7 @@ describe('changed assets are cache-busted', () => {
       // 1: calendar-bill-icon is new — billing-status icon on billable tiles.
       ['calendar-bill-icon.js', 2], ['calendar-bill-icon.css', 1],
       // 1: Calendar → Finalize — a therapist submits billable hours by client to the owner (migration 128).
-      ['calendar-finalise.js', 1], ['calendar-finalise.css', 1],
+      ['calendar-finalise.js', 2], ['calendar-finalise.css', 1],
       // 1: right-click › Categorise, Outlook-style, with categories joining the legend (7 Dec 2026).
       // 2: the list stays attached to its menu, and an outside click only closes them (23 Dec 2026).
       ['calendar-categorise.js', 2], ['calendar-categorise.css', 2],
@@ -835,7 +835,8 @@ describe('changed assets are cache-busted', () => {
       // 91 (js): merge of bulk actions/fast Finalise (90) with split-screen travel → Open invoice (9 Dec 2026).
       // 95 (js): Bulk send's Send ticked has its own action name (31 Dec 2026).
       // 96 (js): the list's last column shows errors only (31 Dec 2026).
-      ['invoicing.js', 100], ['invoicing.css', 41], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      // 101 (js): "Is this the same work twice?" in Needs attention (1 Jan 2027).
+      ['invoicing.js', 101], ['invoicing.css', 41], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

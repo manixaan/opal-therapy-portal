@@ -23,6 +23,8 @@ const ISSUE_TYPES = Object.freeze({
   NF2F_TIMER_RUNNING:        { severity: 'WARNING',  label: 'Non-face-to-face timer still running' },
   NF2F_UNTIMED:              { severity: 'BLOCKING', label: 'Non-face-to-face block has no time entered' },
   BLOCK_AWAITING_REVIEW:     { severity: 'WARNING',  label: 'Calendar block not checked yet' },
+  // A report / non-face-to-face block made in Splose beside a portal one like it (billing/splose-origin-work.js).
+  LIKELY_DUPLICATE:          { severity: 'WARNING',  label: 'Looks like the same work twice — not billed yet' },
   CASE_NOTE_MISSING:         { severity: 'WARNING',  label: 'Session has no case noting' },
   REPORT_NOT_BILLED:         { severity: 'WARNING',  label: 'Report writing not billed anywhere' },
   TRAVEL_BLOCK_NO_CLIENT:    { severity: 'WARNING',  label: 'Travel block names no client' },
@@ -154,7 +156,9 @@ class IssueCollector {
 }
 
 // Raised again whatever a dismissal said: they hold the invoice until the client's details are in.
-const ALWAYS_RAISED = Object.freeze(['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_DOB_MISSING']);
+const ALWAYS_RAISED = Object.freeze(['CLIENT_MISSING_PAYER', 'NDIS_NUMBER_MISSING', 'CLIENT_DOB_MISSING',
+  // It holds work off the invoice: dismissed without an answer, that work would vanish unseen.
+  'LIKELY_DUPLICATE']);
 
 // ── What a Dismiss covers [ATTENTION-3] ───────────────────────────────────
 // Dismissing a client-level zone item covers the sessions it held when the
@@ -223,7 +227,7 @@ async function upsertIssue(q, orgId, runId, it, scope = null) {
     `INSERT INTO billing_issues (organisation_id, run_id, issue_type, severity, calendar_event_id, client_id,
         practitioner_user_id, trip_id, invoice_id, service_date, message, fix_target, dedupe_key)
      SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, $6::text, $7::uuid, $8::uuid, $9::uuid, $10::date, $11::text, $12::jsonb, $13::text
-      WHERE ($3::text IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING','CLIENT_DOB_MISSING')
+      WHERE ($3::text IN ('CLIENT_MISSING_PAYER','NDIS_NUMBER_MISSING','CLIENT_DOB_MISSING','LIKELY_DUPLICATE')
          OR jsonb_typeof($12::jsonb->'held') = 'array'
          OR NOT EXISTS (SELECT 1 FROM billing_issues d WHERE d.organisation_id = $1 AND d.dedupe_key = $13 AND d.status = 'DISMISSED'))
      -- Never about work before the invoicing start date (migration 121, billing/invoicing-start.js).

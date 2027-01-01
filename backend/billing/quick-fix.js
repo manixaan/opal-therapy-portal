@@ -17,6 +17,7 @@
 const M = require('./money');
 const S = require('./session-billing');
 const BP = require('./billing-profiles');
+const SO = require('./splose-origin-work');
 const { recordAudit } = require('./billing-audit');
 
 const EDITABLE = ['DRAFT', 'NEEDS_ATTENTION'];
@@ -141,4 +142,32 @@ async function deleteDraft(tx, { orgId, userId, invoiceId }) {
   return { ok: true, invoiceNumber: inv.invoice_number };
 }
 
-module.exports = { applyProfileToDrafts, decideEvent, deleteDraft, refreshTotals, RECIPIENT_ISSUES };
+/**
+ * The answer to a likely duplicate (LIKELY_DUPLICATE, billing/splose-origin-work.js):
+ *   BOTH          two pieces of work: the held block bills too. Remembered for
+ *                 this pair and client only; another look-alike asks again.
+ *   NOT_BILLABLE  the same work: the held block never bills. It stays on the calendar.
+ */
+async function answerDuplicate(tx, { orgId, userId, issue, decision }) {
+  const t = issue.fix_target || {};
+  if (!['BOTH', 'NOT_BILLABLE'].includes(decision)) throw err(400, 'Choose an answer');
+  // "Not billable" is kept for the whole block, so it would also drop the other clients' shares.
+  if (decision === 'NOT_BILLABLE') {
+    const { rows: [ev] } = await tx.query('SELECT custom_metadata FROM events WHERE id = $1', [issue.calendar_event_id]);
+    if (ev && SO.clientsOf(ev).length > 1) {
+      throw err(409, 'This block is for several clients. Open it on the calendar and take this client off it instead.', 'SEVERAL_CLIENTS');
+    }
+    await decideEvent(tx, { orgId, userId, eventId: issue.calendar_event_id, decision });
+  } else {
+    await SO.markDistinct(tx, { orgId, clientId: issue.client_id, pairs: Array.isArray(t.pairs) ? t.pairs : [] });
+    await recordAudit(tx, { orgId, actorUserId: userId, action: 'billing.duplicate_answered', entityType: 'event', entityId: issue.calendar_event_id,
+      after: { decision, others: (t.pairs || []).length }, reason: 'Quick fix' });
+  }
+  await tx.query(
+    `UPDATE billing_issues SET status = 'RESOLVED', resolved_at = NOW(), resolved_by_user_id = $3, resolution_note = $4
+      WHERE id = $1 AND organisation_id = $2 AND status = 'OPEN'`,
+    [issue.id, orgId, userId || null, decision === 'BOTH' ? 'Answered: both are real work' : 'Answered: the same work, not billed twice']);
+  return { ok: true, decision };
+}
+
+module.exports = { applyProfileToDrafts, decideEvent, answerDuplicate, deleteDraft, refreshTotals, RECIPIENT_ISSUES };

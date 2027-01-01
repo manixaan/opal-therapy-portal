@@ -26,8 +26,10 @@ const PD = require('./payer-directory');
 const { recordAudit } = require('./billing-audit');
 
 let injected = null;
+// Splose's service list as last read, for a preview (which never reads Splose).
+let lastServices = new Map();
 /** Tests replace the Splose client; production uses ../splose-api. */
-function setSploseSource(source) { injected = source || null; resetNumberCheck(); }
+function setSploseSource(source) { injected = source || null; lastServices = new Map(); resetNumberCheck(); }
 function api() { return injected || require('../splose-api'); }
 
 function isConnected() {
@@ -133,12 +135,35 @@ async function loadForRun({ from, to }) {
     contacts: new Map(contacts.map(c => [String(c.id), c])),
     contactList: contacts,
     patients: new Map(patients.map(p => [String(p.id), p])),
-    services: new Map((services || []).map(s => [String(s.id), s])),
+    services: svc.ok ? rememberServices(services) : lastServices,
     activities,
     apptPatients,
+    serviceByAppointment: serviceMap(appointments),
     appointmentList: appointments,
     invoiceNumbers: new Set(invoices.map(i => i.invoiceNumber).filter(Boolean)),
   };
+}
+
+function rememberServices(list) {
+  lastServices = new Map((list || []).map(s => [String(s.id), s]));
+  return lastServices;
+}
+function knownServices() { return lastServices; }
+
+/**
+ * Which service each appointment is for — nothing about invoices. For a run that
+ * did not read Splose (its invoicing check is off, or the invoice list failed)
+ * and has a Splose block it cannot tell apart from a session.
+ */
+async function serviceFacts({ from, to }) {
+  if (!isConnected()) return { services: lastServices, serviceByAppointment: new Map() };
+  const a = api();
+  const appt = await readList('appointments', () => a.getAppointments(addDaysIso(from, -1), addDaysIso(to, 1), null));
+  const svc = await readList('services', () => a.getServices());
+  return { services: svc.ok ? rememberServices(svc.list) : lastServices, serviceByAppointment: serviceMap(appt.list) };
+}
+function serviceMap(appointments) {
+  return new Map(appointments.filter(a => a && a.serviceId != null).map(a => [String(a.id), a.serviceId]));
 }
 
 /** Just what filling one client's profile needs (the client's own invoices, contacts, patient). */
@@ -471,5 +496,5 @@ module.exports = {
   invoicedWork, workKind, issued, readInvoices,
   setSploseSource, isConnected, loadForRun, loadForClient, loadDirectorySource, managementFromFund, sploseProfileFill,
   fillProfile, needsFill, activitiesInRange, serviceLabel, baseItemCode, practitionerMap, highestNumber, recordSploseHigh,
-  checkNumber, warmNumberCheck, resetNumberCheck, localDate, latestInvoices,
+  checkNumber, warmNumberCheck, resetNumberCheck, localDate, latestInvoices, knownServices, serviceFacts,
 };

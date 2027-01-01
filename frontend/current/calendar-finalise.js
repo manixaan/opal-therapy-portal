@@ -12,7 +12,7 @@
   var KIND = { SESSION: 'Session', NF2F: 'Non-face-to-face', REPORT: 'Report' };
   var CHANGE = { NEW: 'New', CHANGED: 'Changed', REMOVED: 'Removed' };
   var HELD = { EVENT_NO_CLIENT: 'no client chosen', EVENT_NO_SERVICE_TYPE: 'no session type', EVENT_NO_LOCATION: 'no location',
-    AWAITING_COMPLETION: 'not marked completed', BLOCK_AWAITING_REVIEW: 'waiting in Blocks to review', NF2F_UNTIMED: 'no time entered', NF2F_TIMER_RUNNING: 'timer still running' };
+    AWAITING_COMPLETION: 'not marked completed', BLOCK_AWAITING_REVIEW: 'waiting in Blocks to review', LIKELY_DUPLICATE: 'may be the same work twice', NF2F_UNTIMED: 'no time entered', NF2F_TIMER_RUNNING: 'timer still running' };
   var overdue = [], view = null, seq = 0, statusAt = 0, returnTo = null;
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }

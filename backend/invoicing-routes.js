@@ -681,6 +681,12 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
         it.reraised = true;
       }
     }
+    // A likely duplicate keeps work off the invoice until it is answered: a
+    // Dismiss is not an answer, so it stays open.
+    if (it.issue_type === 'LIKELY_DUPLICATE') {
+      await tx.query(`UPDATE billing_issues SET status = 'OPEN', resolved_at = NULL, resolved_by_user_id = NULL, resolution_note = NULL WHERE id = $1`, [it.id]);
+      it.reraised = true;
+    }
     return it;
   });
   if (!r) {
@@ -691,7 +697,9 @@ router.post('/api/invoicing/issues/:id/dismiss', uuidParam('id'), safe(async (re
     if (!now) return res.status(404).json({ error: 'Attention item not found' });
     return res.json({ ok: true, already: now.status });
   }
-  if (r.reraised) return res.json({ ok: true, reraised: true, message: 'This holds the draft until the client’s details are filled in, so it stays open.' });
+  if (r.reraised) return res.json({ ok: true, reraised: true, message: r.issue_type === 'LIKELY_DUPLICATE'
+    ? 'This work is not billed until you say whether it is a duplicate, so it stays open.'
+    : 'This holds the draft until the client’s details are filled in, so it stays open.' });
   res.json({ ok: true });
 }));
 
@@ -722,7 +730,7 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
   // item itself is only taken while the item is still open: a list loaded before
   // the calendar (or someone else) fixed it must not overwrite that fix [ATTENTION-1].
   const ALREADY_FIXED = { error: 'This item is already fixed — reload Needs attention', code: 'ALREADY_FIXED' };
-  const writesFromForm = ['EVENT_NO_LOCATION', 'TRAVEL_ROUTE_FAILED', 'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW'].includes(it.issue_type)
+  const writesFromForm = ['EVENT_NO_LOCATION', 'TRAVEL_ROUTE_FAILED', 'SESSION_MMM_UNRESOLVED', 'SESSION_MMM_REVIEW', 'LIKELY_DUPLICATE'].includes(it.issue_type)
     || (it.issue_type === 'CASE_NOTE_MISSING' && body.leaveOff);
   if (writesFromForm && it.status !== 'OPEN') return res.status(409).json(ALREADY_FIXED);
   if (QF.RECIPIENT_ISSUES.includes(it.issue_type)) {
@@ -771,6 +779,12 @@ router.post('/api/invoicing/issues/:id/quick-fix', uuidParam('id'), safe(async (
     await Life.withTx(pool, tx => QF.decideEvent(tx, { orgId: o, userId: u, eventId: it.event_id, decision }));
     if (decision !== 'BILL') return res.json({ ok: true, decision });
     // Bill it: the client's drafts for that day pick the block up in the background.
+    return res.status(202).json({ ok: true, decision, job: RJ.startRun({ pool, orgId: o, userId: u, from: it.sd, to: it.sd, clientIds: [it.client_id] }) });
+  }
+  // Made in Splose beside a portal block like it: both real, or the same work (billing/splose-origin-work.js).
+  if (it.issue_type === 'LIKELY_DUPLICATE') {
+    const decision = String(body.decision || '');
+    await Life.withTx(pool, tx => QF.answerDuplicate(tx, { orgId: o, userId: u, issue: it, decision }));
     return res.status(202).json({ ok: true, decision, job: RJ.startRun({ pool, orgId: o, userId: u, from: it.sd, to: it.sd, clientIds: [it.client_id] }) });
   }
   if (it.issue_type === 'TRAVEL_BLOCK_NOT_INVOICED') {

@@ -490,10 +490,12 @@ function createBackfill(deps) {
   async function importSplose(userId, a, patientName) {
     const pid = patientIdsOf(a)[0] || null;
     const ins = await db.pool.query(
-      `INSERT INTO events (user_id, title, start_time, end_time, event_type, splose_id, client_id, client_name, source, created_by_source, sync_status, last_modified_by, last_synced_to_splose)
-       VALUES ($1, $2, $3, $4, 'therapy', $5, $6, $7, 'splose', 'splose', 'synced', 'splose', NOW()) RETURNING id`,
+      `INSERT INTO events (user_id, title, start_time, end_time, event_type, splose_id, client_id, client_name, source, created_by_source, sync_status, last_modified_by, last_synced_to_splose, custom_metadata)
+       VALUES ($1, $2, $3, $4, 'therapy', $5, $6, $7, 'splose', 'splose', 'synced', 'splose', NOW(), $8::jsonb) RETURNING id`,
       // UTC instants: a TIMESTAMP column drops any '+08:00' and would store Perth wall-clock.
-      [userId, SPLOSE_TITLE, iso(a.start), iso(a.end), String(a.id), pid, patientName]);
+      [userId, SPLOSE_TITLE, iso(a.start), iso(a.end), String(a.id), pid, patientName,
+        // Which Splose service it is: invoicing must not take a report for a session before the review has.
+        JSON.stringify(a.serviceId != null ? { splose_service_id: String(a.serviceId) } : {})]);
     const eventId = ins.rows[0].id;
     let outlook = false;
     const prefs = await prefsMod.effectiveOrNull(db, userId, log);

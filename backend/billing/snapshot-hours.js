@@ -130,7 +130,8 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
     else if (reason === 'awaiting_completion') add(notCounted.awaitingCompletion, m, item);
     else if (reason === 'did_not_attend') { add(notCounted.didNotAttend, m, item); const d = dayOf(ev.local_date); d.cancelledMin += m; d.cancelledCount++; d.dnaCount++; if (!offCalendar(ev)) { d.absentMin += m; d.marks[ev.id] = reason; } }
     else if (reason === 'cancelled') { add(notCounted.cancelled, m, item); const d = dayOf(ev.local_date); d.cancelledMin += m; d.cancelledCount++; if (!offCalendar(ev)) { d.absentMin += m; d.marks[ev.id] = reason; } }
-    else if (reason !== 'deleted') add(notCounted.notBillable, m, { ...item, reason });
+    // Held for the review: counted once, from its own item below.
+    else if (reason !== 'deleted' && reason !== 'awaiting_block_review') add(notCounted.notBillable, m, { ...item, reason });
   }
   for (const { block, group } of plan.notYet || []) {
     if (!mine(block.user_id)) continue;
@@ -149,7 +150,7 @@ function summarisePlan(plan, { userId, from, to, eventMinutes = new Map() }) {
     if (!it.practitionerId) continue;
     const once = k => { if (seen.has(k)) return false; seen.add(k); return true; };
     const item = { eventId: it.eventId || null, date: it.serviceDate || null, minutes: eventMinutes.get(it.eventId) || 0 };
-    if (it.type === 'BLOCK_AWAITING_REVIEW' && once('h' + it.eventId)) add(notCounted.heldForReview, item.minutes, item);
+    if (['BLOCK_AWAITING_REVIEW', 'LIKELY_DUPLICATE'].includes(it.type) && once('h' + it.eventId)) add(notCounted.heldForReview, item.minutes, item);
     else if (it.type === 'REPORT_NOT_BILLED' && once('r' + it.eventId)) add(notCounted.reportsAwaitingDecision, (it.fixTarget && it.fixTarget.minutes) || item.minutes, { ...item, minutes: (it.fixTarget && it.fixTarget.minutes) || item.minutes, label: it.fixTarget && it.fixTarget.label });
     else if (it.type === 'NF2F_UNTIMED' && once('u' + it.eventId)) { add(notCounted.nf2fUnresolved, item.minutes, item); if (it.serviceDate) dayOf(it.serviceDate).untimedBlocks++; }
     else if (it.type === 'NF2F_TIMER_RUNNING' && once('t' + it.eventId)) add(notCounted.nf2fTimerRunning, item.minutes, item);
