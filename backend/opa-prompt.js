@@ -17,6 +17,7 @@
 // module keys the frontend's NAVIGATE mirror accepts; `tab` records the real
 // app tab name behind each key (the Travel Logbook lives on the 'logbook'
 // tab — the disabled 'travel' tab is a future flight-tracking placeholder).
+const { NAME_USE } = require('./ai/short-names');
 const OPA_NAV_ALLOWLIST = {
   calendar:   { label: 'Calendar',       tab: 'calendar' },
   resources:  { label: 'Resource Hub',   tab: 'resources' },
@@ -136,7 +137,7 @@ function buildSystemPrompt({ user, context, knowledge, format } = {}) {
     'STYLE\n' +
     'Warm, concise and practical. Give steps as numbered lists using the app\'s real ' +
     'terminology (the exact tab, button and section names from the knowledge below). ' +
-    'No excessive disclaimers.'
+    'No excessive disclaimers. ' + NAME_USE.replace(/token/g, 'name')
   );
 
   // ── Response contract ──

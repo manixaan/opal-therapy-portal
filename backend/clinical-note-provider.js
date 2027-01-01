@@ -44,6 +44,7 @@
 const gateway = require('./ai/ai-gateway');
 const { STYLE_PROFILES, INSTRUCTION_MODIFIERS } = require('./case-note-style');
 const deid = require('./ai/deidentify');
+const { NAME_USE, shortNamer } = require('./ai/short-names');
 
 /**
  * DE-IDENTIFICATION (backend/ai/deidentify.js). When the caller supplies
@@ -56,8 +57,9 @@ const deid = require('./ai/deidentify');
 const TOKEN_INSTRUCTION = '\n\nPEOPLE ARE TOKENISED. The dictation refers to people by bracketed role tokens such as '
   + '[CLIENT], [CLIENT_MOTHER], [THERAPIST] or [PERSON], and to contact details by tokens such as [EMAIL_1], '
   + '[PHONE_1], [ADDRESS_1], [NDIS_NUMBER_1], [MEDICARE_NUMBER_1] or [DOB_1]. Reproduce every token EXACTLY as written, including the '
-  + 'square brackets, wherever that person is referred to. Never invent a token, never expand one into a name, '
-  + 'never guess a name. Treat [CLIENT] as the participant the note is about.';
+  + 'square brackets, whenever you name that person. Never invent a token, never expand one into a name, '
+  + 'never guess a name. Treat [CLIENT] as the participant the note is about. '
+  + NAME_USE;
 
 /** Names check without a model call: what would be hidden, what needs confirming. */
 function previewNames({ transcript, identity }) {
@@ -268,15 +270,18 @@ async function generateCaseNote({
 
 /** Names back into every section; refuse anything we cannot account for. */
 function restoreNames(sections, map) {
+  const all = [sections.identify, sections.sessionDetails, ...sections.plan, ...sections.warnings];
+  // First names, as the style asks. Only people this note names can clash — the map also lists every colleague.
+  const nameFor = shortNamer(map.entries.filter((e) => all.some((t) => t.includes(`[${e.token}]`))));
   const one = (text) => {
-    const r = deid.reidentify(text, map);
+    const r = deid.reidentify(text, map, { nameFor });
     if (!r.ok) throw new Error('names_not_hidden');
     return r.text;
   };
   // A known full name — or a raw email, phone number, street address or
   // NDIS number — in the MODEL's output means it was never hidden on the way
   // in (or was reconstructed). Either way, refuse.
-  const leak = [sections.identify, sections.sessionDetails, ...sections.plan, ...sections.warnings]
+  const leak = all
     .some((t) => deid.containsKnownName(t, map) || deid.containsStructuredIdentifier(t));
   if (leak) throw new Error('names_not_hidden');
   return {

@@ -19,6 +19,7 @@
  */
 
 const assist = require('./assist-deidentify');
+const { shortNamer } = require('../ai/short-names');
 
 const TOKEN = /\[([A-Z][A-Z0-9_]*)\]/g;
 
@@ -28,13 +29,13 @@ const TOKEN = /\[([A-Z][A-Z0-9_]*)\]/g;
  */
 async function prepare(messages, { system } = {}) {
   let known = [];
-  const names = new Map(); // token → original text, this request only
+  const names = new Map(); // token → { name, role }, this request only
   const out = [];
   for (const msg of messages || []) {
     if (!msg || typeof msg.content !== 'string' || !msg.content) { out.push(msg); continue; }
     const r = await assist.check({ text: msg.content, known });
     known = r.known;
-    r.hidden.forEach((h) => { if (!names.has(h.token)) names.set(h.token, h.name); });
+    r.hidden.forEach((h) => { if (!names.has(h.token)) names.set(h.token, { name: h.name, role: h.role }); });
     out.push({ ...msg, content: r.text });
   }
 
@@ -43,14 +44,16 @@ async function prepare(messages, { system } = {}) {
   if (typeof system === 'string' && system) {
     const r = await assist.check({ text: system, known });
     known = r.known;
-    r.hidden.forEach((h) => { if (!names.has(h.token)) names.set(h.token, h.name); });
+    r.hidden.forEach((h) => { if (!names.has(h.token)) names.set(h.token, { name: h.name, role: h.role }); });
     safeSystem = r.text;
   }
 
-  const restore = (text) => {
+  const nameFor = shortNamer([...names.values()]);
+  /** `before` is the text already shown ahead of this piece (streaming). */
+  const restore = (text, before = '') => {
     let unknown = false;
-    const restored = String(text || '').replace(TOKEN, (whole, tok) => {
-      if (names.has(tok)) return names.get(tok);
+    const restored = String(text || '').replace(TOKEN, (whole, tok, at, all) => {
+      if (names.has(tok)) return nameFor(names.get(tok), before + all.slice(0, at));
       // Only OUR token families are a failure; "[1]" or "[NOTE]" in an answer is just text.
       if (/^(CLIENT|CONTACT|THERAPIST|STAFF|PERSON|EMAIL|PHONE|ADDRESS|NDIS_NUMBER|MEDICARE_NUMBER|DOB|SCHOOL|HOSPITAL)(_\d+)?$/.test(tok)) unknown = true;
       return whole;
@@ -65,13 +68,15 @@ async function prepare(messages, { system } = {}) {
    */
   const streamRestorer = (onText) => {
     let held = '';
+    let tail = ''; // the last few characters already sent, so a title before a name is still seen
+    const send = (piece) => { onText(restore(piece, tail)); tail = (tail + piece).slice(-20); };
     const push = (chunk) => {
       held += chunk;
       const open = held.lastIndexOf('[');
       const safe = open === -1 || held.indexOf(']', open) !== -1 || held.length - open > 40 ? held.length : open;
-      if (safe > 0) { onText(restore(held.slice(0, safe))); held = held.slice(safe); }
+      if (safe > 0) { send(held.slice(0, safe)); held = held.slice(safe); }
     };
-    const flush = () => { if (held) { onText(restore(held)); held = ''; } };
+    const flush = () => { if (held) { send(held); held = ''; } };
     return { push, flush };
   };
 

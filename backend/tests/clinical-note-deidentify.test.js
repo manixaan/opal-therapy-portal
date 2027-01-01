@@ -61,10 +61,11 @@ test('the model is shown tokens, told to keep them, and the draft comes back wit
   expect(shown.user).toContain('with [PERSON]');
   expect(shown.user).toContain('[THERAPIST] led');
   expect(shown.system).toContain('PEOPLE ARE TOKENISED');
+  expect(shown.system).toContain('then a pronoun');
 
   // Names are back in every section.
-  expect(out.identify).toBe("Aiden Blackwood-Tan attended with Aiden Blackwood-Tan's mother.");
-  expect(out.sessionDetails).toBe('Aiden Blackwood-Tan played with Tobias; Sam Okafor facilitated.');
+  expect(out.identify).toBe("Aiden attended with Aiden's mother.");
+  expect(out.sessionDetails).toBe('Aiden played with Tobias; Sam facilitated.');
   expect(out.plan).toEqual(["Follow up with Tobias's teacher"]);
   expect(out.deidentification).toEqual({
     tokens: [{ token: 'CLIENT', role: 'client', count: 2 }, { token: 'THERAPIST', role: 'therapist', count: 1 }, { token: 'PERSON', role: 'person', count: 1 }],

@@ -633,15 +633,16 @@ function deidentify(text, map, opts = {}) {
  * Put names back. Refuses when the model produced a token it was never
  * given, or when any known name still appears in the clear (which would mean
  * the model reconstructed it — or de-identification missed it).
+ * `nameFor(entry, textBefore)` may shorten how a name reads (short-names.js).
  */
-function reidentify(text, map) {
+function reidentify(text, map, { nameFor = (e) => e.name } = {}) {
   const entries = (map && map.entries) || [];
   const byToken = new Map(entries.map((e) => [e.token, e]));
   const unknownTokens = new Set();
-  const replaced = String(text || '').replace(TOKEN_RE, (m, tok) => {
+  const replaced = String(text || '').replace(TOKEN_RE, (m, tok, at, whole) => {
     const e = byToken.get(tok);
     if (!e) { unknownTokens.add(tok); return m; }
-    return e.name;
+    return nameFor(e, whole.slice(0, at));
   });
   return { text: replaced, ok: unknownTokens.size === 0, unknownTokens: [...unknownTokens] };
 }
