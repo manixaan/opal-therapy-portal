@@ -135,7 +135,7 @@ describe('a press shows before the server answers', () => {
 });
 
 describe('verifying', () => {
-  test('a document with something to settle leads with "Check it"; the rest is behind More', async () => {
+  test('a document with something to settle leads with "Check it"; the rest is in its menu', async () => {
     const p = await open((r) => { r.attention = r.attention.filter((a) => a.kind !== 'low_confidence'); });
     const lead = (t) => p.row(t).querySelector('.oj-doc-acts > button').textContent;
     expect(lead('Contract')).toBe('Check it');
@@ -212,7 +212,7 @@ describe('sections minimise, say so, and stay that way', () => {
     const p = await open();
     const shut = (k) => p.d.getElementById(`oj-sec-in-${k}`).hidden;
     p.d.querySelector('#oj-sec-fix .oj-sec-btn').click();
-    expect([shut('fix'), shut('check'), act(p, 'fix'), act(p, 'check')]).toEqual([true, false, '+ Show', '– Minimise']);
+    expect([shut('fix'), shut('check'), act(p, 'fix'), act(p, 'check')]).toEqual([true, false, 'Show', 'Hide']);
     expect(p.d.querySelector('#oj-sec-fix .oj-sec-n').textContent).toBe('2'); // what is inside is still counted
     p.press('WWCC', 'Verify'); // the lists are redrawn
     expect(shut('fix')).toBe(true);
