@@ -121,7 +121,7 @@
 <link rel="stylesheet" href="/resourcelibrary.css?v=4" />
 <link rel="stylesheet" href="/opa.css?v=6" />
 <link rel="stylesheet" href="/finance.css?v=2" />
-<link rel="stylesheet" href="/invoicing.css?v=40" />
+<link rel="stylesheet" href="/invoicing.css?v=41" />
 <link rel="stylesheet" href="/travel-adjust.css?v=1" />
 <link rel="stylesheet" href="/timesheets.css?v=1" />
 <link rel="stylesheet" href="/induction-assistant.css?v=4" />
@@ -162,7 +162,7 @@
 <script src="/resourcehub.js?v=r57" defer></script>
 <!-- Interactive induction: pure module definitions first (also require()d by
      the backend for validation), then the walkthrough engine. -->
-<script src="/induction-modules.js?v=4" defer></script>
+<script src="/induction-modules.js?v=5" defer></script>
 <script src="/induction.js?v=15" defer></script>
 <script src="/workshop.js?v=15" defer></script>
 <!-- Shared document viewer (pdf.js + docx-preview overlay). Used by the
@@ -170,7 +170,7 @@
 <script src="/docpreview.js?v=7" defer></script>
 <script src="/opa.js?v=5" defer></script>
 <script src="/finance.js?v=1" defer></script>
-<script src="/invoicing.js?v=99" defer></script>
+<script src="/invoicing.js?v=100" defer></script>
 <script src="/travel-adjust.js?v=1" defer></script>
 <script src="/timesheets.js?v=6" defer></script>
 <script src="/induction-assistant.js?v=3" defer></script>
@@ -1429,28 +1429,32 @@ window.opIcon = function (name, size) {
   .hdr-account-menu .hdr-theme-seg button { flex: 1; text-align: center; padding: 5px 0; font-size: 12px; font-weight: 600; color: var(--ink-soft); border-radius: 6px; }
   .hdr-account-menu .hdr-theme-seg button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-sm); }
 
-  /* Role-nav dropdown (More / Travel) — holds the real tab buttons */
+  /* Role-nav dropdowns (Clients, Team, Money, More) — holds the real tab buttons */
   .nav-more-wrap { position: relative; display: flex; align-items: stretch; }
   .nav-more-menu {
-    position: absolute; top: calc(100% + 4px); right: 0;
+    position: absolute; top: calc(100% + 4px); left: 0;
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
     box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
     padding: 6px; min-width: 230px; z-index: 1200;
     display: none;
   }
   .nav-more-menu.open { display: block; }
-  .nav-more-group {
-    font-size: 10px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.6px; color: var(--muted);
-    padding: 8px 10px 4px;
-  }
-  .nav-more-group:first-child { padding-top: 4px; }
   .nav-more-menu .tab {
     display: flex !important; width: 100%; text-align: left;
     border-bottom: none; border-radius: 7px; padding: 8px 10px;
   }
   .nav-more-menu .tab:hover { background: var(--accent-soft); }
   .nav-more-menu .tab.active { background: var(--accent-soft); border-bottom: none; }
+  /* A bar with menus stays on one row: words without icons, then icons alone
+     (the open tab and the menus keep their words; every tab has a tooltip). */
+  @media (min-width: 891px) and (max-width: 1150px) {
+    nav.tabs.has-menus > .tab > .icon { display: none; }
+    nav.tabs.has-menus > .tab, nav.tabs.has-menus .nav-menu-btn { padding: 7px 10px; }
+  }
+  @media (min-width: 601px) and (max-width: 890px) {
+    nav.tabs.has-menus { flex-wrap: wrap; row-gap: 2px; }
+    nav.tabs.has-menus > .tab:not(.active) { font-size: 0; gap: 0; padding: 7px 10px; }
+  }
 
   /* ── My Profile dashboard (2026-08-06 redesign) ── */
   .pf-summary { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; }
@@ -2863,6 +2867,7 @@ window.opIcon = function (name, size) {
     nav.tabs > .tab:not(.active) { font-size: 0; gap: 0; padding: 7px 7px; }
     nav.tabs > .tab.active { padding: 7px 10px; }
     nav.tabs #nav-more-btn { padding: 7px 9px; gap: 4px; }
+    nav.tabs .nav-menu-btn { padding: 7px 9px; gap: 4px; }
     nav.tabs .tab { flex-shrink: 0; }
     nav.tabs > .tab:not(.active) .tab-badge { font-size: 10px; margin-left: 2px; }
     /* Toolbar: two rows — view switch + Today / dates + actions. */
@@ -22921,15 +22926,14 @@ var NAV_ADMIN_ONLY_TABS = ['billing', 'ndis', 'dormant'];
 // management route and falls through to the personal surface.
 var ROLE_NAV = {
   owner: {
-    primary: ['profile', 'calendar', 'casenotes', 'resources'],
-    menu: { label: 'More', groups: [
-      ['Practice Management', ['waitlist', 'contacts', 'activity', 'billing', 'ndis', 'dormant']],
-      ['People', ['onboarding', 'employees', 'timesheets']],
-      ['Recruitment', ['interviews']],
-      ['Growth', ['referrals']],
-      ['Travel', ['travel', 'logbook']],
-      ['Business', ['finance', 'invoicing', 'accounting', 'settings', 'support']],
-    ] },
+    primary: ['profile', 'calendar', 'casenotes', 'invoicing', 'resources'],
+    // One menu per kind of work, so More holds only what is left (owner, 1 Jan 2027).
+    menus: [
+      ['Clients', ['waitlist', 'contacts', 'ndis', 'dormant', 'referrals']],
+      ['Team', ['employees', 'onboarding', 'interviews', 'timesheets']],
+      ['Money', ['finance', 'accounting', 'billing']],
+      ['More', ['logbook', 'travel', 'activity', 'support', 'settings']],
+    ],
   },
   admin: {
     // Resources: the R2 hub explicitly admits admin (authoring, governance
@@ -22938,16 +22942,14 @@ var ROLE_NAV = {
     // those unreachable. The legacy R1 API still 403s admin; the R2 UI
     // degrades gracefully there (topic/cost filter lists come back empty).
     primary: ['profile', 'calendar', 'resources'],
-    menu: { label: 'Menu', groups: [
-      ['People', ['onboarding', 'employees', 'timesheets']],
+    menus: [
+      ['Clients', ['waitlist', 'referrals']],
       // Interview Preparation is PERMISSION-gated, not role-gated: listing it
       // here only makes an admin ELIGIBLE. PERMISSION_TABS below removes it
       // again for any admin the Owner has not granted interviews.access.
-      ['Recruitment', ['interviews']],
-      ['Growth', ['referrals']],
-      ['Travel', ['travel', 'logbook']],
-      ['Operations', ['waitlist', 'purchases', 'support']],
-    ] },
+      ['Team', ['employees', 'onboarding', 'interviews', 'timesheets']],
+      ['More', ['logbook', 'travel', 'purchases', 'support']],
+    ],
   },
   // 'timesheets' is listed for every staff role but shown only when the
   // Contractor switch allows it (tabPermissionHeld → window.TIMESHEET_ACCESS).
@@ -22994,7 +22996,7 @@ function tabPermissionHeld(tab) {
 function navAllowedTabs(role) {
   var cfg = ROLE_NAV[role] || ROLE_NAV.therapist;
   var allowed = cfg.primary.slice();
-  (cfg.menu ? cfg.menu.groups : []).forEach(function (g) { allowed = allowed.concat(g[1]); });
+  (cfg.menus || []).forEach(function (g) { allowed = allowed.concat(g[1]); });
   return allowed.filter(tabPermissionHeld);
 }
 
@@ -23068,13 +23070,28 @@ document.addEventListener('click', function (e) {
   if (w && !w.contains(e.target)) toggleAccountMenu(false);
 });
 
-function toggleNavMoreMenu(force) {
-  var menu = document.getElementById('nav-more-menu');
-  var btn = document.getElementById('nav-more-btn');
-  if (!menu) return;
-  var open = typeof force === 'boolean' ? force : !menu.classList.contains('open');
-  menu.classList.toggle('open', open);
-  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+/* Open or close the nav menus. One is open at a time: toggleNavMoreMenu(false)
+   closes them all; without a menu it means More. */
+function toggleNavMoreMenu(force, wrap) {
+  wrap = wrap || document.getElementById('nav-more-wrap');
+  document.querySelectorAll('.nav-more-wrap').forEach(function (w) {
+    var menu = w.querySelector('.nav-more-menu'), btn = w.querySelector('.nav-menu-btn');
+    var open = force !== false && w === wrap && (force === true || !menu.classList.contains('open'));
+    menu.classList.toggle('open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open) return;
+    // Under its button, moved left only as far as the window's edge needs.
+    menu.style.left = '0px';
+    var over = menu.offsetWidth + w.getBoundingClientRect().left + 8 - document.documentElement.clientWidth;
+    if (over > 0) menu.style.left = -over + 'px';
+  });
+}
+
+/* The menu holding the open tab is marked, so the bar always says where you are. */
+function markActiveNavMenu() {
+  document.querySelectorAll('.nav-more-wrap').forEach(function (w) {
+    w.querySelector('.nav-menu-btn').classList.toggle('active', !!w.querySelector('.nav-more-menu .tab.active'));
+  });
 }
 
 function applyNavRoleVisibility(role) {
@@ -23099,53 +23116,54 @@ function applyNavRoleVisibility(role) {
   var supLauncher = document.getElementById('tab-support-pop');
   if (supLauncher) supLauncher.style.display = '';
 
-  // Build (or rebuild) the dropdown for roles that have one. The real tab
-  // BUTTONS move into the menu, so switchTab's active-state bookkeeping,
+  // Build (or rebuild) the dropdowns for roles that have them. The real tab
+  // BUTTONS move into the menus, so switchTab's active-state bookkeeping,
   // badges (#ndis-alert-badge, #dormant-badge) and read_only CSS guards all
   // keep working unchanged.
-  var wrap = document.getElementById('nav-more-wrap');
-  if (wrap) {
+  bar.querySelectorAll('.nav-more-wrap').forEach(function (old) {
     // Return previously moved tabs to the bar before rebuilding
-    wrap.querySelectorAll('.tab[data-tab]').forEach(function (el) { bar.insertBefore(el, wrap); });
-    wrap.remove();
+    old.querySelectorAll('.tab[data-tab]').forEach(function (el) { bar.insertBefore(el, old); });
+    old.remove();
+  });
+  bar.classList.toggle('has-menus', !!cfg.menus);
+  if (cfg.menus) {
+    bar.querySelectorAll('.tab').forEach(function (el) { if (!el.title) el.title = el.textContent.trim().replace(/\s*\d+$/, ''); });
+    // Buttons on the bar follow the order listed for the role; Support stays last.
+    if (supLauncher) cfg.primary.forEach(function (tabName) {
+      var el = bar.querySelector('.tab[data-tab="' + tabName + '"]');
+      if (el) bar.insertBefore(el, supLauncher);
+    });
   }
-  if (cfg.menu) {
-    wrap = document.createElement('div');
-    wrap.id = 'nav-more-wrap';
+  (cfg.menus || []).forEach(function (m) {
+    var wrap = document.createElement('div');
     wrap.className = 'nav-more-wrap';
     var btn = document.createElement('button');
     btn.type = 'button';
-    btn.id = 'nav-more-btn';
-    btn.className = 'tab';
+    btn.className = 'tab nav-menu-btn';
     btn.setAttribute('aria-haspopup', 'true');
     btn.setAttribute('aria-expanded', 'false');
-    btn.innerHTML = cfg.menu.label + ' <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px;"><polyline points="6 9 12 15 18 9"/></svg>';
-    btn.onclick = function (e) { e.stopPropagation(); toggleNavMoreMenu(); };
+    btn.innerHTML = m[0] + ' <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px;"><polyline points="6 9 12 15 18 9"/></svg>';
+    btn.onclick = function () { toggleNavMoreMenu(undefined, wrap); };
     var menu = document.createElement('div');
-    menu.id = 'nav-more-menu';
     menu.className = 'nav-more-menu';
     menu.setAttribute('role', 'menu');
-    cfg.menu.groups.forEach(function (g) {
-      var title = document.createElement('div');
-      title.className = 'nav-more-group';
-      title.textContent = g[0];
-      menu.appendChild(title);
-      var moved = 0;
-      g[1].forEach(function (tabName) {
-        // allowed already has the permission filter applied; without this
-        // test the group loop would re-reveal a button the default-deny pass
-        // above deliberately hid.
-        if (!allowed.includes(tabName)) return;
-        var el = bar.querySelector('.tab[data-tab="' + tabName + '"]');
-        if (el) { el.style.display = ''; menu.appendChild(el); moved += 1; }
-      });
-      // A group whose every tab was filtered out leaves only its heading.
-      if (!moved) menu.removeChild(title);
+    menu.setAttribute('aria-label', m[0]);
+    if (m[0] === 'More') { wrap.id = 'nav-more-wrap'; btn.id = 'nav-more-btn'; menu.id = 'nav-more-menu'; }
+    m[1].forEach(function (tabName) {
+      // allowed already has the permission filter applied; without this
+      // test the loop would re-reveal a button the default-deny pass
+      // above deliberately hid.
+      if (!allowed.includes(tabName)) return;
+      var el = bar.querySelector('.tab[data-tab="' + tabName + '"]');
+      if (el) { el.style.display = ''; menu.appendChild(el); }
     });
+    // A menu whose every tab was filtered out is not shown at all.
+    if (!menu.children.length) return;
     wrap.appendChild(btn);
     wrap.appendChild(menu);
     bar.appendChild(wrap);
-  }
+  });
+  markActiveNavMenu();
 
   // Header settings gear mirrors the Settings tab rule (owner only).
   var gear = document.getElementById('hdr-settings-btn');
@@ -23176,19 +23194,18 @@ function applyNavRoleVisibility(role) {
       // otherwise land on an empty section.
       if (name === 'onboarding' && window.Onboarding && typeof window.Onboarding.open === 'function') window.Onboarding.open();
       toggleNavMoreMenu(false);
-      var moreBtn = document.getElementById('nav-more-btn');
-      if (moreBtn) {
-        var inMenu = !!document.querySelector('#nav-more-menu .tab.active');
-        moreBtn.classList.toggle('active', inMenu);
-      }
+      markActiveNavMenu();
       return out;
     };
     document.addEventListener('click', function (e) {
-      var w = document.getElementById('nav-more-wrap');
-      if (w && !w.contains(e.target)) toggleNavMoreMenu(false);
+      if (!e.target.closest || !e.target.closest('.nav-more-wrap')) toggleNavMoreMenu(false);
     });
+    window.addEventListener('resize', function () { toggleNavMoreMenu(false); });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') { toggleNavMoreMenu(false); toggleAccountMenu(false); }
+      if (e.key === 'Escape') {
+        var openMenu = document.querySelector('.nav-more-menu.open');
+        if (openMenu && openMenu.contains(document.activeElement)) openMenu.parentNode.querySelector('.nav-menu-btn').focus();
+        toggleNavMoreMenu(false); toggleAccountMenu(false); }
     });
   }
 

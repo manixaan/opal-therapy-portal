@@ -97,17 +97,26 @@ const DEFAULT_BUSINESS_EMAIL = 'ann.mathew@opaltherapy.com.au';
 /** Opal Therapy Pty Limited's ABN (owner-confirmed 28 Nov 2026); Billing settings can replace it. */
 const DEFAULT_ABN = '49 699 791 958';
 
+/** What an invoice prints for each business detail Billing settings leaves blank. */
+function businessFallbacks(org) {
+  return {
+    name: DEFAULT_BUSINESS_NAME, abn: DEFAULT_ABN, email: DEFAULT_BUSINESS_EMAIL,
+    phone: org.businessPhone || null, address: org.businessAddress || null, paymentDetails: DEFAULT_PAYMENT_DETAILS,
+  };
+}
+
 /** The business identity printed on an invoice. */
 async function businessProfile(q, orgId) {
   const [st, org] = await Promise.all([ensureSettings(q, orgId), loadOrgProfile(q, orgId)]);
+  const blank = businessFallbacks(org);
   return {
-    name: st.businessName || DEFAULT_BUSINESS_NAME,
-    abn: st.abn || DEFAULT_ABN,
-    email: st.businessEmail || DEFAULT_BUSINESS_EMAIL,
-    phone: st.businessPhone || org.businessPhone || null,
-    address: st.businessAddress || org.businessAddress || null,
+    name: st.businessName || blank.name,
+    abn: st.abn || blank.abn,
+    email: st.businessEmail || blank.email,
+    phone: st.businessPhone || blank.phone,
+    address: st.businessAddress || blank.address,
     website: org.website || null,
-    paymentDetails: st.paymentDetails || DEFAULT_PAYMENT_DETAILS,
+    paymentDetails: st.paymentDetails || blank.paymentDetails,
     footer: st.invoiceFooter || null,
     paymentTermsDays: st.paymentTermsDays,
     timezone: st.timezone,
@@ -162,7 +171,7 @@ function validateSettingsPatch(patch) {
         break;
       case 'xeroTaxTypeGstFree':
       case 'xeroTaxTypeGst':
-        if (!/^[A-Z0-9_]{2,30}$/.test(String(v || ''))) errors.push(`${k} must be a Xero tax type code (e.g. EXEMPTOUTPUT, OUTPUT)`);
+        if (!/^[A-Z0-9_]{2,30}$/.test(String(v || ''))) errors.push(`${FIELD_LABELS[k]} must be a Xero tax type code (e.g. EXEMPTOUTPUT, OUTPUT)`);
         else out[k] = String(v);
         break;
       case 'timezone':
@@ -177,13 +186,13 @@ function validateSettingsPatch(patch) {
 
 /** Field names as the Billing settings form words them (for a refusal the owner can read). */
 const FIELD_LABELS = {
-  invoicePrefix: 'Invoice prefix', nextInvoiceNumber: 'Next invoice number', invoiceNumberPadding: 'Number padding',
-  businessName: 'Business name', abn: 'ABN', businessEmail: 'Business email', businessPhone: 'Business phone',
-  businessAddress: 'Business address', paymentDetails: 'Payment details', invoiceFooter: 'Invoice footer',
-  sessionDescription: 'Session description', defaultTaxTreatment: 'Default tax treatment',
-  defaultTripAllocationMethod: 'Default trip allocation', completionRule: 'Completion rule', timezone: 'Timezone',
-  autoDraftsEnabled: 'Keep drafts up to date automatically', sploseInvoiceCheck: 'Check Splose invoicing',
-  xeroSalesAccountCode: 'Xero sales account code', xeroTaxTypeGstFree: 'Xero tax type — GST-free', xeroTaxTypeGst: 'Xero tax type — GST 10%',
+  invoicePrefix: 'Invoice prefix', nextInvoiceNumber: 'Next invoice number', invoiceNumberPadding: 'Minimum digits',
+  businessName: 'Business name', abn: 'ABN', businessEmail: 'Email', businessPhone: 'Phone',
+  businessAddress: 'Address', paymentDetails: 'Payment details', invoiceFooter: 'Invoice footer',
+  sessionDescription: 'Session description', defaultTaxTreatment: 'GST on new invoices',
+  defaultTripAllocationMethod: 'Default trip allocation', completionRule: 'Bill sessions once they have happened', timezone: 'Time zone',
+  autoDraftsEnabled: 'Keep drafts up to date', sploseInvoiceCheck: 'Check Splose invoicing',
+  xeroSalesAccountCode: 'Xero sales account code', xeroTaxTypeGstFree: 'Xero tax code, GST-free', xeroTaxTypeGst: 'Xero tax code, with GST',
 };
 
 /**
@@ -255,6 +264,6 @@ async function allocateInvoiceNumber(q, orgId) {
 }
 
 module.exports = {
-  SETTINGS_FIELDS, DEFAULT_PAYMENT_DETAILS, DEFAULT_ABN, ensureSettings, loadOrgProfile, businessProfile, validateSettingsPatch,
+  SETTINGS_FIELDS, DEFAULT_PAYMENT_DETAILS, DEFAULT_ABN, ensureSettings, loadOrgProfile, businessFallbacks, businessProfile, validateSettingsPatch,
   updateSettings, assertNotStale, formatInvoiceNumber, allocateInvoiceNumber,
 };

@@ -39,8 +39,8 @@ interview as learning material. The permission is modelled accordingly.
 | Shell wiring | `frontend/current/mockup_v3.html` (`#view-interviews` / `#iv-root`) |
 | Routing | `frontend/current/navigation.js` (`interviews` tab) |
 
-Navigation: **More → Recruitment → Interview Preparation** for the Owner, and
-**Menu → Recruitment → Interview Preparation** for an authorised admin.
+Navigation: **Team → Interview Preparation** for the Owner and for an
+authorised admin.
 Addresses are `#interviews` (library) and `#interviews/record/:id` (one
 interview).
 

@@ -1240,7 +1240,7 @@ router.get('/api/invoicing/settings', safe(async (req, res) => {
   const settings = await Settings.ensureSettings(pool, orgId(req));
   await RC.ensureDefaultRateCard(pool, orgId(req));
   const [org, cards, ds] = await Promise.all([Settings.loadOrgProfile(pool, orgId(req)), RC.loadRateCards(pool, orgId(req)), MMM.activeDataset(pool)]);
-  res.json({ settings, organisation: org, rateCards: cards, mmmDataset: ds,
+  res.json({ settings, organisation: org, defaults: Settings.businessFallbacks(org), rateCards: cards, mmmDataset: ds,
     nextInvoiceNumberPreview: Settings.formatInvoiceNumber(settings.invoicePrefix,
       Math.max(settings.nextInvoiceNumber, (settings.sploseInvoiceNumberHigh || 0) + 1), settings.invoiceNumberPadding),
     emailConfigured: require('./email').isEmailConfigured(), mapsConfigured: !!process.env.GOOGLE_MAPS_API_KEY });

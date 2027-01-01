@@ -648,7 +648,7 @@ describe('changed assets are cache-busted', () => {
       // group 'splose', taught from redacted demo-workspace captures.
       // 4: the Users & Roles tour points at the merged people list
       // (#people-root) — the three blocks it used to spotlight are gone.
-      ['induction-modules.js', 4],
+      ['induction-modules.js', 5],
       // people 1: Settings → Users & Roles redesigned — one row per person
       // (accounts + open invites from /api/admin/people), a side panel per
       // person, and the Splose practitioner chosen from a dropdown of names.
@@ -835,7 +835,7 @@ describe('changed assets are cache-busted', () => {
       // 91 (js): merge of bulk actions/fast Finalise (90) with split-screen travel → Open invoice (9 Dec 2026).
       // 95 (js): Bulk send's Send ticked has its own action name (31 Dec 2026).
       // 96 (js): the list's last column shows errors only (31 Dec 2026).
-      ['invoicing.js', 99], ['invoicing.css', 40], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
+      ['invoicing.js', 100], ['invoicing.css', 41], ['travel-adjust.js', 1], ['travel-adjust.css', 1],
       // 1: Timesheets — contractor weekly hours + owner review (migration 102).
       ['timesheets.js', 6], ['timesheets.css', 1],
       ['induction-assistant.js', 3], ['induction-assistant.css', 4],

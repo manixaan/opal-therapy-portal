@@ -1,7 +1,7 @@
 # Waitlist
 
 An owner/admin operational list of people waiting for first contact, kept as an
-editable grid inside the portal (**Menu → Waitlist**, `#waitlist`). It is **not
+editable grid inside the portal (**Clients → Waitlist**, `#waitlist`). It is **not
 a clinical record** and must never hold therapy data.
 
 Status (2026-12-23): **live in production** since `fc382bb` (migrations 126 and

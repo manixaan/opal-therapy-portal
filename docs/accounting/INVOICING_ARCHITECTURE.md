@@ -307,10 +307,12 @@ It is written in the same transaction as the change. Actions include:
 ## Settings
 
 The Billing settings screen (Invoicing › Billing settings) saves only the fields that were changed, and refuses
-(`409 SETTINGS_CHANGED`) a field that has moved since the form was opened, so it never puts back an old next number. It covers:
+(`409 SETTINGS_CHANGED`) a field that has moved since the form was opened, so it never puts back an old next number.
+Daily settings are up front and rarely changed ones are under Advanced. Payment terms (always 7 days) and the default
+trip split (each trip picks its own) are stored but not shown. It covers:
 - invoice prefix, next number and padding
-- default payment terms (per-client override on the profile)
-- business name, email, phone and address; blank values fall back to Settings › Organisation
+- default payment terms (stored, not shown)
+- business name, email, phone and address; blank values print the defaults in `businessFallbacks` (billing-settings.js)
 - ABN, payment details and footer
 - default tax treatment (GST-free by default)
 - default trip allocation method
