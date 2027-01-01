@@ -423,6 +423,26 @@ describe('uploads are stored at once and read in the background', () => {
     spy.mockRestore();
   });
 
+  test('a member number typed in from the page is saved when the key was stored with a line break after it', async () => {
+    const { agent } = await ownerAgent();
+    const { id, base } = await start(agent);
+    await send(agent, base, [{ fileName: 'Superannuation Form.txt', ...text('Superannuation form') }]);
+    await readingQueue.idle();
+    const doc = (await docsOf(id))[0];
+    const add = () => agent.post(`${base}/returns/${doc.id}/reading/fields`).send({ key: 'super_member_number', value: '10000001' });
+    const key = process.env.ONBOARDING_ENCRYPTION_KEY;
+    try {
+      process.env.ONBOARDING_ENCRYPTION_KEY = `${key.slice(1)}`;
+      expect((await add()).status).toBe(503);
+      process.env.ONBOARDING_ENCRYPTION_KEY = `${key}\n`;
+      const res = await add();
+      expect(res.status).toBe(200);
+      expect(res.body.reading.fields.find((f) => f.key === 'super_member_number')).toMatchObject({ onRecord: '10000001', settledBy: 'practice' });
+    } finally { process.env.ONBOARDING_ENCRYPTION_KEY = key; }
+    const row = (await db.pool.query("SELECT value_text, value_encrypted FROM onboarding_extracted_fields WHERE assignment_id = $1 AND field_key = 'super_member_number'", [id])).rows[0];
+    expect(row.value_text).toBeNull(); expect(row.value_encrypted).not.toContain('10000001');
+  });
+
   test('"Not provided" comes off the profile too, from either list, and later documents do not put it back', async () => {
     const { agent } = await ownerAgent();
     const { id, base } = await start(agent);

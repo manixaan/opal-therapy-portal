@@ -62,10 +62,12 @@ function devLike() {
 
 function parseKey(hex, label) {
   if (!hex) return null;
-  if (String(hex).length !== 64) {
+  // A secret saved from a file or a pipe carries the line break after it; that is not part of the key.
+  const key = String(hex).trim();
+  if (!/^[0-9a-f]{64}$/i.test(key)) {
     throw new Error(`${label} must be exactly 64 hex characters (32 bytes)`);
   }
-  return Buffer.from(String(hex), 'hex');
+  return Buffer.from(key, 'hex');
 }
 
 /**

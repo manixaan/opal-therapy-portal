@@ -43,7 +43,7 @@ check)
 settings)
   echo "── Onboarding encryption key (created only if missing)"
   if ! az keyvault secret show --vault-name "$KV" --name onboarding-encryption-key --query name -o tsv >/dev/null 2>&1; then
-    openssl rand -hex 32 | az keyvault secret set --vault-name "$KV" --name onboarding-encryption-key --file /dev/stdin -o none
+    openssl rand -hex 32 | tr -d '\n' | az keyvault secret set --vault-name "$KV" --name onboarding-encryption-key --file /dev/stdin -o none
     echo "  ✓ created onboarding-encryption-key"
   else
     echo "  ✓ onboarding-encryption-key already present"

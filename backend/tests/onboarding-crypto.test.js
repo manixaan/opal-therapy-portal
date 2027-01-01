@@ -105,6 +105,29 @@ describe('fail closed', () => {
 
 // ═════════════════════════════════════════════════════════════════════════════
 
+describe('a key saved with a line break after it', () => {
+  const load = (env) => { let m; jest.isolateModules(() => { Object.assign(process.env, env); m = require('../onboarding-crypto'); }); return m; };
+  const saved = { ...process.env };
+  afterEach(() => { for (const k of ['NODE_ENV', 'ONBOARDING_ENCRYPTION_KEY', 'TOKEN_ENCRYPTION_KEY']) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; });
+  const KEY = 'ab'.repeat(32);
+
+  test('is the same key: values saved either way read back', () => {
+    const c = load({ NODE_ENV: 'production', ONBOARDING_ENCRYPTION_KEY: `${KEY}\n` });
+    expect(c.isEncryptionConfigured()).toBe(true);
+    const stored = c.encryptField('123456789');
+    expect(stored).not.toContain('123456789');
+    process.env.ONBOARDING_ENCRYPTION_KEY = KEY;
+    expect(c.decryptField(stored)).toBe('123456789');
+  });
+
+  test.each([['blank', ' \n'], ['one short', `${KEY.slice(1)}\n`], ['not hex', 'z'.repeat(64)], ['an unresolved vault reference', '@Microsoft.KeyVault(SecretUri=x)']])(
+    'a key that is %s is still refused, and never swapped for the OAuth key', (_n, bad) => {
+      const c = load({ NODE_ENV: 'production', ONBOARDING_ENCRYPTION_KEY: bad, TOKEN_ENCRYPTION_KEY: 'cd'.repeat(32) });
+      expect(c.isEncryptionConfigured()).toBe(false);
+      expect(() => c.encryptField('1')).toThrow();
+    });
+});
+
 describe('key separation and rotation', () => {
   test('the OAuth key is used only as a fallback', () => {
     const { mod, restore } = freshModule({ TOKEN_ENCRYPTION_KEY: KEY_A, NODE_ENV: 'test' });
