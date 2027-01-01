@@ -395,7 +395,7 @@ describe('the shell actually loads and gates the module', () => {
 
   test('the More-menu builder cannot re-reveal a tab the filter removed', () => {
     expect(SHELL).toContain("if (!allowed.includes(tabName)) return;");
-    expect(SHELL).toContain('if (!moved) menu.removeChild(title);');
+    expect(SHELL).toContain('if (!menu.children.length) return;');
   });
 
   test('opening the tab boots the module', () => {
@@ -409,7 +409,7 @@ describe('the shell actually loads and gates the module', () => {
     expect(primaries.length).toBeGreaterThanOrEqual(4);
     for (const p of primaries) expect(p).not.toContain('interviews');
     // It IS offered to the owner and to admin, via a menu group.
-    expect(nav.match(/\['Recruitment', \['interviews'\]\]/g)).toHaveLength(2);
+    expect(nav.match(/\['Team', \['employees', 'onboarding', 'interviews', 'timesheets'\]\]/g)).toHaveLength(2);
     // …and to nobody else.
     const therapist = nav.slice(nav.indexOf('therapist: {'));
     expect(therapist).not.toContain('interviews');

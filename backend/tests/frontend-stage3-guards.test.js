@@ -305,18 +305,17 @@ describe('role-based navigation (RBAC)', () => {
     // A pre-employee gets exactly one tab, and the entry must exist:
     // navAllowedTabs falls back to the THERAPIST config for an unknown role.
     expect(HTML).toContain("pre_employee: { primary: ['onboarding'] }");
-    expect(HTML).toContain("['Practice Management', ['waitlist', 'contacts', 'activity', 'billing', 'ndis', 'dormant']]");
-    // Resource Hub R2 promoted 'resources' into the owner's primary nav
-    expect(HTML).toContain("primary: ['profile', 'calendar', 'casenotes', 'resources']");
-    // Support Tickets (2026-08-09) joined the owner Business group; Invoicing
-    // (2026-09-29) sits beside Finance and is also permission-gated (manage_billing).
-    expect(HTML).toContain("['Business', ['finance', 'invoicing', 'accounting', 'settings', 'support']]");
+    // One menu per kind of work, Invoicing on the bar (owner, 1 Jan 2027);
+    // Invoicing is also permission-gated (manage_billing).
+    expect(HTML).toContain("primary: ['profile', 'calendar', 'casenotes', 'invoicing', 'resources']");
+    expect(HTML).toContain("['Clients', ['waitlist', 'contacts', 'ndis', 'dormant', 'referrals']]");
+    expect(HTML).toContain("['Money', ['finance', 'accounting', 'billing']]");
     expect(HTML).toContain("invoicing: 'manage_billing'");
-    // admin gets a Travel menu only — no business/practice groups
+    // admin gets no money or clinical-practice menus
     const roleNav = HTML.indexOf('var ROLE_NAV = {');
     expect(roleNav).toBeGreaterThan(-1);
     const adminCfg = HTML.slice(HTML.indexOf('admin: {', roleNav), HTML.indexOf("therapist: { primary", roleNav));
-    expect(adminCfg).toContain("label: 'Menu'");
+    expect(adminCfg).toContain("['Team', ['employees', 'onboarding', 'interviews', 'timesheets']]");
     expect(adminCfg).not.toContain('accounting');
     expect(adminCfg).not.toContain('billing');
     expect(adminCfg).not.toContain('invoicing');
@@ -331,7 +330,7 @@ describe('role-based navigation (RBAC)', () => {
   test('the dropdown moves REAL tab buttons (badges/active state keep working)', () => {
     expect(HTML).toContain("wrap.id = 'nav-more-wrap'");
     expect(HTML).toContain("menu.id = 'nav-more-menu'");
-    expect(HTML).toContain('function toggleNavMoreMenu(force)');
+    expect(HTML).toContain('function toggleNavMoreMenu(force, wrap)');
   });
 
   test('global search respects the role allowlist (no hidden-area leakage)', () => {
@@ -766,8 +765,7 @@ describe('contextual smart booking + interaction pass', () => {
     expect(HTML).toContain('function admLoadPurchases()');
     const roleNav = HTML.slice(HTML.indexOf('var ROLE_NAV = {'), HTML.indexOf('var ACCESS_DENIED_MESSAGE'));
     const adminCfg = roleNav.slice(roleNav.indexOf('admin: {'), roleNav.indexOf('therapist:'));
-    // Support Tickets (2026-08-09) joined the admin Operations group
-    expect(adminCfg).toContain("['Operations', ['waitlist', 'purchases', 'support']]");
+    expect(adminCfg).toContain("['More', ['logbook', 'travel', 'purchases', 'support']]");
     const ownerCfg = roleNav.slice(roleNav.indexOf('owner: {'), roleNav.indexOf('admin: {'));
     expect(ownerCfg).not.toContain('purchases');
   });
@@ -1683,7 +1681,7 @@ describe('case notes review surface', () => {
 
   test('ROLE_NAV gives Case Notes to treating clinicians only (therapist + owner)', () => {
     const nav = HTML.slice(HTML.indexOf('var ROLE_NAV = {'), HTML.indexOf('var ACCESS_DENIED_MESSAGE'));
-    expect(nav).toContain("owner: {\n    primary: ['profile', 'calendar', 'casenotes', 'resources'],");
+    expect(nav).toContain("owner: {\n    primary: ['profile', 'calendar', 'casenotes', 'invoicing', 'resources'],");
     expect(nav).toContain("therapist: { primary: ['profile', 'calendar', 'casenotes', 'logbook', 'resources', 'onboarding', 'timesheets'] },");
     // non-clinical admin and read_only must NOT get it. (Admin's primary
     // list gained 'resources' for the R2 hub + induction — a deliberate

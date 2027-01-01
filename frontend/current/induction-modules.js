@@ -161,8 +161,8 @@
           menu: false,
           roles: ['owner', 'admin'],
           pad: 2, rounded: '8px',
-          title: 'The More menu',
-          body: 'Less-frequent areas live under this menu — travel, business and administrative tools. Everything in it works exactly like a normal tab.',
+          title: 'The menus',
+          body: 'Related areas are grouped in menus, such as Clients and Team. What is used least is under More. Everything in a menu works exactly like a normal tab.',
         },
         {
           type: 'quiz',

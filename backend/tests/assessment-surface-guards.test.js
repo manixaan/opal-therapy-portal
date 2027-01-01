@@ -648,7 +648,7 @@ describe('changed assets are cache-busted', () => {
       // group 'splose', taught from redacted demo-workspace captures.
       // 4: the Users & Roles tour points at the merged people list
       // (#people-root) — the three blocks it used to spotlight are gone.
-      ['induction-modules.js', 4],
+      ['induction-modules.js', 5],
       // people 1: Settings → Users & Roles redesigned — one row per person
       // (accounts + open invites from /api/admin/people), a side panel per
       // person, and the Splose practitioner chosen from a dropdown of names.

@@ -18,7 +18,7 @@ describe('shell', () => {
     expect(SHELL).toContain("referrals: 'referrals.view' }");
     expect(SHELL).toContain('<div id="rf-root" class="rf-root"></div>');
     expect(SHELL).toContain("if (name === 'referrals' && window.Referrals");
-    expect(SHELL.match(/\['Growth', \['referrals'\]\]/g)).toHaveLength(2);
+    expect(SHELL.match(/\['Clients', \[[^\]]*'referrals'\]\]/g)).toHaveLength(2);
   });
 });
 
