@@ -326,7 +326,7 @@ describe('the changed assets are cache-busted', () => {
     // 10: the management surface is handed to onboarding-journey.js.
     expect(SHELL).toContain('src="/onboarding.js?v=18"');
     expect(SHELL).toContain('src="/onboarding-journey.js?v=89"');
-    expect(SHELL).toContain('href="/onboarding-journey.css?v=50"');
+    expect(SHELL).toContain('href="/onboarding-journey.css?v=51"');
   });
 
   test('no markup is built and thrown away — a statement never begins with "+ \'"', () => {

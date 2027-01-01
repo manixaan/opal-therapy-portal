@@ -146,6 +146,8 @@ label.is-working > .oj-spin { margin-right: 6px; }
 .oj-stages { display: grid; gap: var(--space-4); }
 .oj-panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 18px 20px; box-shadow: var(--shadow-sm); margin-bottom: var(--space-4); }
 .oj-panel h2 { font-size: 16px; font-weight: 700; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+/* The shell's bare `header` rule is position:sticky for the top bar; a header in here scrolls with its page. */
+.oj-root header { position: static; z-index: auto; }
 .oj-stage header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .oj-stage-n { width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; background: var(--border); color: var(--ink-soft); }
 .oj-stage.is-active .oj-stage-n { background: #e0a52a; color: #fff; }
@@ -752,7 +754,7 @@ body:has(.dp-side) .oj-up { right: auto; left: 20px; }
 .oj-tile.is-check, .oj-sec.is-check { --tone: var(--info); --tone-soft: var(--info-soft); --tone-ink: var(--info-ink); }
 .oj-tile.is-wait, .oj-sec.is-wait { --tone: var(--warn); --tone-soft: var(--warn-soft); --tone-ink: var(--warn-ink); }
 .oj-tile.is-ok, .oj-sec.is-ok { --tone: var(--ok); --tone-soft: var(--ok-soft); --tone-ink: var(--ok-ink); }
-.oj-sec { margin: 0 0 16px; border: 1px solid var(--border); border-left: 5px solid var(--tone); border-radius: 10px; background: var(--panel); overflow: hidden; scroll-margin-top: 185px; }
+.oj-sec { margin: 0 0 16px; border: 1px solid var(--border); border-left: 5px solid var(--tone); border-radius: 10px; background: var(--panel); overflow: hidden; scroll-margin-top: 16px; }
 .oj-sec > h3 { margin: 0; }
 .oj-sec-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px 8px 14px; border: 0; background: var(--tone-soft); color: var(--tone-ink); font: inherit; font-size: 14.5px; font-weight: 800; text-align: left; cursor: pointer; }
 .oj-sec-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
