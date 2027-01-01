@@ -743,26 +743,29 @@ body:has(.dp-side) .oj-up { right: auto; left: 20px; }
 @keyframes oj-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .oj-attach-item.is-leaving { transition: none; } .oj-spin, .oj-up li > i { animation-duration: 2.4s !important; } }
 
-/* ── Returned documents: one document, one section, one colour ── */
-.oj-sec.is-fix { --tone: var(--danger); --tone-soft: var(--danger-soft); --tone-ink: var(--danger-ink); }
-.oj-sec.is-check { --tone: var(--info); --tone-soft: var(--info-soft); --tone-ink: var(--info-ink); }
-.oj-sec.is-wait { --tone: var(--warn); --tone-soft: var(--warn-soft); --tone-ink: var(--warn-ink); }
-.oj-sec.is-ok { --tone: var(--ok); --tone-soft: var(--ok-soft); --tone-ink: var(--ok-ink); }
-.oj-sec { margin: 0 0 16px; border: 1px solid var(--border); border-left: 5px solid var(--tone); border-radius: 10px; background: var(--panel); overflow: hidden; scroll-margin-top: 16px; }
+/* ── Returned documents: one plain list, grouped, in the manner of a file list. One accent; red only for what is wrong. ── */
+.oj-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 24px; margin: 18px 0 10px; }
+.oj-bar .oj-meter { flex: 0 1 300px; }
+.oj-bar .oj-meter-bar { height: 4px; }
+.oj-bar .oj-meter-more { margin: 0; }
+.oj-bar-acts { display: flex; align-items: center; gap: 8px; margin-left: auto; padding: 4px; border-radius: 8px; }
+.oj-bar-hint { margin-right: 6px; }
+.oj-list { --row: 32px minmax(0, 1.25fr) minmax(0, 1fr) 150px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.oj-cols { display: grid; grid-template-columns: var(--row); gap: 12px; padding: 10px 14px; color: var(--ink-soft); font-size: 12.5px; font-weight: 600; }
+.oj-cols span:first-child { grid-column: 1 / 3; }
+.oj-sec { border-top: 1px solid var(--border); scroll-margin-top: 16px; }
 .oj-sec > h3 { margin: 0; }
-.oj-sec-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px 8px 14px; border: 0; background: var(--tone-soft); color: var(--tone-ink); font: inherit; font-size: 14.5px; font-weight: 800; text-align: left; cursor: pointer; }
+.oj-sec-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 14px; border: 0; background: var(--bg, #faf6f0); color: var(--ink); font: inherit; font-size: 13px; font-weight: 700; text-align: left; cursor: pointer; }
+.oj-sec-btn:hover { background: color-mix(in srgb, var(--ink) 7%, var(--panel)); }
 .oj-sec-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.oj-sec-act { margin-left: auto; flex: none; min-width: 92px; padding: 4px 12px; border: 1px solid var(--tone); border-radius: 999px; background: var(--panel); color: var(--tone-ink); font-size: 12.5px; font-weight: 700; text-align: center; }
-.oj-sec-btn:hover .oj-sec-act { background: var(--tone); color: var(--panel); }
-/* Minimised: dashed, says so, and its button is filled in — it never looks like an empty section. */
-.oj-sec.is-shut { border-style: dashed; border-left-style: solid; }
-.oj-sec-hint { display: none; font-size: 12.5px; font-weight: 500; }
-.oj-sec.is-shut .oj-sec-hint { display: inline; }
-.oj-sec.is-shut .oj-sec-act { background: var(--tone); color: var(--panel); }
-.oj-sec.is-own { --tone: var(--accent); --tone-soft: var(--bg, #faf6f0); --tone-ink: var(--ink); }
-.oj-sec.is-aside, .oj-sec.is-read { --tone: var(--ink-soft); --tone-soft: var(--bg, #faf6f0); --tone-ink: var(--ink-soft); }
-.oj-sec.is-aside li, .oj-sec.is-read li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 14px; border-top: 1px solid var(--border); font-size: 13px; }
-.oj-sec-all { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 14px 0 10px; }
+.oj-sec:last-child.is-shut .oj-sec-btn { border-radius: 0 0 9px 9px; }
+.oj-sec-n { color: var(--ink-soft); font-weight: 500; }
+.oj-sec-act { margin-left: auto; color: var(--ink-soft); font-size: 12.5px; font-weight: 500; }
+.oj-sec-btn:hover .oj-sec-act { color: var(--ink); text-decoration: underline; }
+.oj-sec.is-aside li, .oj-sec.is-read li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px 8px 58px; border-top: 1px solid var(--border); font-size: 13px; }
+.oj-stage > .oj-sec { margin-top: 18px; border: 1px solid var(--border); border-radius: 10px; }
+.oj-stage > .oj-sec .oj-sec-btn { border-radius: 9px; }
+.oj-sec-all { display: contents; }
 .oj-sec-pad { padding: 12px 14px 14px; }
 .oj-sec-pad > p { margin: 0; font-size: 13px; }
 .oj-own { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
@@ -775,47 +778,52 @@ body:has(.dp-side) .oj-up { right: auto; left: 20px; }
 .oj-own-has { display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
 .oj-own-file { color: var(--ok-ink); font-weight: 600; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .oj-own { grid-template-columns: 1fr; } }
-.oj-sec-n { min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--tone); color: var(--panel); font-size: 12px; text-align: center; }
 .oj-sec-in > ul { list-style: none; margin: 0; padding: 0; }
-.oj-doc { display: flex; gap: 12px; align-items: flex-start; padding: 10px 14px; border-top: 1px solid var(--border); font-size: 13.5px; }
-.oj-doc:first-child { border-top: 0; }
-.oj-doc-main { flex: 1; min-width: 0; }
-.oj-doc-main p { margin: 4px 0 0; font-size: 12.5px; }
-.oj-doc-acts { flex: none; }
-.oj-doc-sub { padding: 8px 14px 4px; border-top: 1px solid var(--border); color: var(--ink-soft); font-size: 12.5px; font-weight: 600; }
-.oj-doc-sub + .oj-doc { border-top: 0; }
-.oj-sec.is-wait .oj-doc { align-items: center; padding-top: 6px; padding-bottom: 6px; }
-.oj-sec.is-wait .oj-doc strong { font-weight: 600; }
-.oj-doc .oj-return-files { margin-top: 2px; }
-.oj-doc-file { color: var(--ink-soft); font-size: 12.5px; overflow-wrap: anywhere; }
+.oj-doc { display: grid; grid-template-columns: var(--row); gap: 12px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--border); font-size: 13.5px; }
+.oj-doc:hover { background: color-mix(in srgb, var(--ink) 2.5%, var(--panel)); }
+.oj-doc-ico { width: 24px; height: 24px; color: var(--ink-soft); }
+.oj-doc-main, .oj-doc-status { min-width: 0; }
+.oj-doc-main strong { font-weight: 600; overflow-wrap: anywhere; }
+.oj-doc-main p, .oj-doc-status p { margin: 3px 0 0; font-size: 12.5px; }
+.oj-doc-status { font-size: 13px; }
+.oj-doc-acts { display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; margin: 0; }
+.oj-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; overflow-wrap: anywhere; }
+.oj-open:hover { color: var(--accent); text-decoration: underline; }
+.oj-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.oj-doc-sub { padding: 8px 14px 8px 58px; border-top: 1px solid var(--border); color: var(--ink-soft); font-size: 12.5px; }
+.oj-doc .oj-return-files { margin-top: 1px; }
+.oj-doc-file { color: var(--ink-soft); font-size: 12.5px; }
 .oj-doc-place { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .oj-doc-place select { font: inherit; font-size: 12.5px; max-width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--ink); }
-.oj-doc-why, .oj-doc-whys { color: var(--tone-ink); font-weight: 600; }
-.oj-doc-whys { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12.5px; }
-.oj-doc-whys li.is-fix { color: var(--danger-ink); }
-.oj-doc-whys li.is-check { color: var(--info-ink); }
-.oj-doc-whys li ul { margin: 2px 0 0; padding-left: 18px; color: var(--ink); font-weight: 400; }
-.oj-sec.is-ok .oj-doc { background: var(--bg, #faf6f0); color: var(--ink-soft); }
-.oj-sec.is-ok .oj-doc strong { font-weight: 600; }
+.oj-doc-whys { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.oj-doc-whys > li.is-fix, .oj-doc-status .oj-doc-why { color: var(--danger-ink); }
+.oj-doc-whys li ul { margin: 2px 0 0; padding-left: 18px; color: var(--ink); }
 .oj-doc.is-leaving { overflow: hidden; max-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; border-width: 0; opacity: 0; pointer-events: none; transition: max-height .28s ease, padding .28s ease, opacity .2s ease; }
 .oj-file.is-off { opacity: .6; pointer-events: none; }
 a.is-fetching { opacity: .7; cursor: progress; }
 a.is-fetching::before { content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; box-sizing: border-box; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: oj-spin .8s linear infinite; }
-@media (max-width: 640px) { .oj-doc, .oj-sec.is-wait .oj-doc { flex-direction: column; align-items: stretch; gap: 8px; } }
+@media (max-width: 720px) {
+  .oj-cols, .oj-bar-hint { display: none; }
+  .oj-list { --row: 24px minmax(0, 1fr) auto; }
+  .oj-doc-ico { width: 20px; height: 20px; }
+  .oj-doc-status { grid-column: 2 / 4; grid-row: 2; }
+  .oj-doc-acts { grid-column: 3; grid-row: 1; }
+  .oj-list > .oj-sec:first-of-type { border-top: 0; }
+}
 @media (prefers-reduced-motion: reduce) { .oj-doc.is-leaving { transition: none; } }
 
 /* Their documents are already in hand: there is no offer to close. */
 .oj-form:has(input[name="oj-f-entryMode"][value="manual"]:checked) .oj-field:has([id$="offerClosingDate"]) { display: none; }
 
-/* One next step per document; the rest sits behind More. */
+/* One next step per document; the rest sits in the menu behind "…". */
 .oj-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.oj-rowmore { display: block; position: relative; line-height: 0; }
-.oj-rowmore > * { line-height: normal; }
-.oj-rowmore > summary { display: inline-flex; vertical-align: top; list-style: none; cursor: pointer; }
+.oj-rowmore { position: relative; }
+.oj-rowmore > summary { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; list-style: none; cursor: pointer; font-size: 16px; line-height: 1; }
 .oj-rowmore > summary::-webkit-details-marker { display: none; }
-.oj-rowmore > summary::after { content: ' ▾'; }
-.oj-rowmore[open] > summary::after { content: ' ▴'; }
-.oj-rowmore-in { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.oj-rowmore[open] > summary { background: color-mix(in srgb, var(--ink) 8%, var(--panel)); color: var(--ink); }
+.oj-rowmore-in { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; display: flex; flex-direction: column; min-width: 190px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
+.oj-rowmore-in .oj-btn { padding: 8px 12px; border: 0; border-radius: 6px; background: none; color: var(--ink); font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; }
+.oj-rowmore-in .oj-btn:hover { background: color-mix(in srgb, var(--ink) 6%, var(--panel)); }
 .oj-doc-whys summary, .oj-blockers summary, .oj-rd-file > summary, .oj-rd-many > summary { cursor: pointer; }
 .oj-blockers p { margin: 8px 0 0; }
 .oj-rd-file { margin-top: 14px; }
@@ -824,5 +832,29 @@ a.is-fetching::before { content: ''; display: inline-block; width: 11px; height:
 .oj-pay-note { display: block; font-size: 12.5px; }
 .oj-meter-more { margin: 6px 0 12px; font-size: 12.5px; }
 .oj-field[hidden] { display: none; }
-.oj-doc-acts, .oj-return-files li { align-items: flex-start; }
+.oj-return-files .oj-file-x { margin-left: 2px; flex: none; }
 .oj-blockers { margin: 10px 0 16px; }
+
+/* ── The record page: plain panels, one accent. Colour is kept for what is wrong. ── */
+.oj-held { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin: 0 0 10px; border-color: var(--border); background: var(--panel); color: var(--ink-soft); }
+.oj-root .oj-blockers { margin: 0 0 10px; border-color: var(--border); background: var(--panel); color: var(--ink-soft); }
+.oj-root .oj-blockers > summary strong { color: var(--danger-ink); }
+.oj-root .oj-next-banner, html:where([data-theme="dark"]) .oj-root .oj-next-banner { background: var(--panel); border-color: var(--border); }
+.oj-next-k { text-transform: none; letter-spacing: 0; font-size: 12.5px; font-weight: 500; }
+.oj-root .oj-attention { border-top: 1px solid var(--border); }
+.oj-root .oj-stepper { display: flex; flex-wrap: wrap; gap: 4px 28px; }
+.oj-root .oj-stepper-step > button, .oj-root .oj-stepper-step > span { width: auto; padding: 4px 0 8px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; box-shadow: none; }
+.oj-root .oj-stepper-step.is-viewing > button { border-bottom-color: var(--accent); }
+.oj-root .oj-stepper-step.is-done .oj-stepper-n, .oj-root .oj-stepper-step.is-current .oj-stepper-n,
+.oj-root .oj-stage.is-active .oj-stage-n, .oj-root .oj-stage.is-complete .oj-stage-n { background: var(--accent); color: #fff; }
+.oj-root .oj-stepper-step > span:not(.oj-stepper-n) .oj-stepper-n { background: var(--border); color: var(--ink-soft); }
+.oj-root .oj-attn { gap: 0; border: 1px solid var(--border); border-radius: 10px; }
+.oj-root .oj-attn-item { grid-template-columns: 24px 1fr; align-items: center; padding: 10px 14px; border: 0; border-radius: 0; background: none; }
+.oj-root .oj-attn-item + .oj-attn-item { border-top: 1px solid var(--border); }
+.oj-root .oj-attn-item > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; min-width: 0; }
+.oj-root .oj-attn-item > div > p, .oj-root .oj-attn-item > div > ul { flex-basis: 100%; order: 2; }
+.oj-root .oj-attn-item > div > .oj-actions { margin: 0 0 0 auto; }
+.oj-root .oj-attn-ico { width: 22px; height: 22px; background: var(--bg, #faf6f0); color: var(--ink-soft); font-size: 12px; }
+.oj-root .oj-attn-item.is-high .oj-attn-ico { background: none; border: 1px solid currentColor; color: var(--danger-ink); }
+.oj-root .oj-attn .oj-btn-primary { background: var(--panel); border-color: var(--border); color: var(--ink); }
+.oj-root .oj-attn .oj-btn-primary:hover { background: var(--bg, #faf6f0); filter: none; }

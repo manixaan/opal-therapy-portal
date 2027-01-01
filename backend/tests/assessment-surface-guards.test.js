@@ -690,6 +690,8 @@ describe('changed assets are cache-busted', () => {
       // dialog.css 2: the confirm/alert layer moved above the Splose sync
       // panel (9000) so its questions are answerable.
       ['dialog.js', 1], ['dialog.css', 2],
+      // 1: file-drop is new — a file dragged in can be dropped on any upload spot.
+      ['file-drop.js', 1],
       // 1: time-picker is new — Outlook-style 15-minute time list on the
       // booking sheet, event panel, drawer and quick-add time fields.
       ['time-picker.js', 1], ['time-picker.css', 1],
@@ -719,7 +721,7 @@ describe('changed assets are cache-busted', () => {
       // 5: the one screen — six summary lines, Payroll Setup review and
       // approval, Phase 3 readiness/blockers, the induction pack and Email 3.
       // 6: the record screen decluttered — documents and emails only.
-      ['onboarding-journey.js', 90], ['onboarding-journey.css', 52],
+      ['onboarding-journey.js', 92], ['onboarding-journey.css', 54],
       // Employees: a first pin is still a pin.
       ['employees.js', 2], ['employees.css', 2],
       // 1: profile.js is new — the My Profile domain lifted out of the shell.

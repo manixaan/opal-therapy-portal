@@ -108,16 +108,16 @@ describe('a press shows before the server answers', () => {
     expect(p.toasts).toEqual(['Not yet']);
   });
 
-  test('Not this one, then another press straight after: both show, both are sent, in order', async () => {
+  test('the X beside a file, then another press straight after: both show, both are sent, in order', async () => {
     const p = await open();
-    p.press('WWCC', 'Not this one'); await wait();
+    p.press('WWCC', '×'); await wait();
     expect(p.where('WWCC')).toBe('wait');
     expect(p.where('b.pdf')).toBe('fix');
-    p.press('Contract', 'Reject'); await wait();
-    expect(p.row('Contract').textContent).toContain('Wrong one');
+    p.press('Contract', 'Verify'); await wait();
+    expect(p.where('Contract')).toBe('ok');
     expect(p.held.map((h) => h.url.split('/').pop())).toEqual(['unassign']);
     p.held[0].done(); await wait(10);
-    expect(p.held.map((h) => h.url.split('/').pop())).toEqual(['unassign', 'reject']);
+    expect(p.held.map((h) => h.url.split('/').pop())).toEqual(['unassign', 'verify']);
     expect(p.where('WWCC')).toBe('wait');
     // The last answer in: the page is put right from the server.
     p.srv.record.pack.items[1].progress = 'verified'; p.srv.record.attention = [];
@@ -135,12 +135,12 @@ describe('a press shows before the server answers', () => {
 });
 
 describe('verifying', () => {
-  test('a document with something to settle leads with "Check it"; the rest is behind More', async () => {
+  test('a document with something to settle leads with "Check it"; the rest is in its menu', async () => {
     const p = await open((r) => { r.attention = r.attention.filter((a) => a.kind !== 'low_confidence'); });
     const lead = (t) => p.row(t).querySelector('.oj-doc-acts > button').textContent;
     expect(lead('Contract')).toBe('Check it');
     expect(lead('WWCC')).toBe('Verify');
-    expect([...p.row('Contract').querySelectorAll('.oj-doc-acts .oj-rowmore button')].map((b) => b.textContent)).toEqual(['Verify', 'Reject', 'Re-read', 'Not this one']);
+    expect([...p.row('Contract').querySelectorAll('.oj-doc-acts .oj-rowmore button')].map((b) => b.textContent)).toEqual(['Verify', 'Re-read']);
   });
   test('verifying over something outstanding names it first; going back leaves it where it was', async () => {
     const p = await open(); const asked = []; let answer = false;
@@ -212,7 +212,7 @@ describe('sections minimise, say so, and stay that way', () => {
     const p = await open();
     const shut = (k) => p.d.getElementById(`oj-sec-in-${k}`).hidden;
     p.d.querySelector('#oj-sec-fix .oj-sec-btn').click();
-    expect([shut('fix'), shut('check'), act(p, 'fix'), act(p, 'check')]).toEqual([true, false, '+ Show', '– Minimise']);
+    expect([shut('fix'), shut('check'), act(p, 'fix'), act(p, 'check')]).toEqual([true, false, 'Show', 'Hide']);
     expect(p.d.querySelector('#oj-sec-fix .oj-sec-n').textContent).toBe('2'); // what is inside is still counted
     p.press('WWCC', 'Verify'); // the lists are redrawn
     expect(shut('fix')).toBe(true);

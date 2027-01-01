@@ -1135,7 +1135,7 @@
       }
       case 'verify_item':
         if (act.returnedDocumentId) acts += btn('Preview', 'OnboardingJourney.previewReturn(\'' + jsq(act.returnedDocumentId) + '\')', 'oj-btn-small');
-        if (c.verify) acts += btn(a.kind === 'register_check' ? 'Checked on the register' : 'Verify', (a.kind === 'register_check' ? 'OnboardingJourney.registerChecked(\'' : 'OnboardingJourney.verifyItem(\'') + jsq(act.packItemId) + '\')', 'oj-btn-primary oj-btn-small') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + jsq(act.packItemId) + '\')', 'oj-btn-small oj-btn-quiet');
+        if (c.verify) acts += btn(a.kind === 'register_check' ? 'Checked on the register' : 'Verify', (a.kind === 'register_check' ? 'OnboardingJourney.registerChecked(\'' : 'OnboardingJourney.verifyItem(\'') + jsq(act.packItemId) + '\')', 'oj-btn-primary oj-btn-small');
         break;
       case 'approve_payroll':
         acts = btn('Review Payroll', 'OnboardingJourney.scrollTo(\'oj-payroll\')', 'oj-btn-primary oj-btn-small');
@@ -1456,7 +1456,7 @@
 
   function isOwner() { return !!(global.APP_USER && global.APP_USER.role === 'owner'); }
   function approveButton(d) {
-    return isOwner() && d.record.userId ? btn('Open in Users & Roles', 'OnboardingJourney.openInPeople()', 'oj-btn-primary') : '';
+    return isOwner() && d.record.userId ? btn('Open in Users & Roles', 'OnboardingJourney.openInPeople()') : '';
   }
   function openInPeople() {
     var id = S.record && S.record.record && S.record.record.userId;
@@ -1471,9 +1471,9 @@
   function manualPanel(d) {
     var m = d.manual; var R = d.releaseCheck; var body = '';
     var outstanding = m.missing.length + m.toCheck.length + m.unplaced;
-    body += '<div class="ob-note ' + (outstanding ? 'is-info' : 'is-ok') + '" role="status"><strong>The account is created and the invitation is on hold.</strong> '
-      + (isOwner() ? 'Nothing is sent until you approve it in Users & Roles.' : 'Nothing is sent until the practice owner approves it in Users & Roles.')
-      + (approveButton(d) ? '<div class="oj-actions">' + approveButton(d) + '</div>' : '') + '</div>';
+    body += '<div class="ob-note oj-held" role="status"><span><strong>The account is created and the invitation is on hold.</strong> '
+      + (isOwner() ? 'Nothing is sent until you approve it in Users & Roles.' : 'Nothing is sent until the practice owner approves it in Users & Roles.') + '</span>'
+      + approveButton(d) + '</div>';
     if (R && !R.ready) {
       var problems = (R.problems || []).map(function (p) { return p.message; });
       body += '<details class="ob-note is-danger oj-blockers"><summary><strong>The invitation cannot be approved yet</strong>' + (problems.length ? ': ' + problems.length + (problems.length === 1 ? ' thing' : ' things') + ' to settle first' : '') + '</summary>'
@@ -1678,30 +1678,29 @@
       + '<div class="oj-actions">' + (P.zip ? '<a class="oj-btn" href="' + esc(P.zip.downloadUrl) + '">Download the ZIP that went out</a>' : '')
       + (c.assign && r.status === 'starter_pack_sent' ? btn('Not sent after all', 'OnboardingJourney.packUnmarkSent()', 'oj-btn-quiet') : '') + '</div>';
 
-    out += returnsSummary(groups);
+    var tools = '';
     if (c.review) {
-      out += '<div class="oj-returns oj-droprow" id="oj-returns-documentation" data-drop="returns"><strong>' + (d.manual ? 'Add the documents they have returned' : 'Upload what came back') + '</strong>'
-        + (d.manual ? '<p class="oj-quiet">Add everything at once: the portal reads each file and puts it against the right document below.</p>' : '')
-        + '<div class="oj-actions">'
-        + '<label class="oj-btn oj-btn-primary oj-file">Upload files or a ZIP<input type="file" multiple accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt,.zip" hidden onchange="OnboardingJourney.uploadReturns(this)"></label>'
-        + '<label class="oj-btn oj-file">Upload a folder<input type="file" multiple webkitdirectory directory hidden onchange="OnboardingJourney.uploadReturns(this)"></label>'
-        + rereadAllButton(d.record.id, active) + '</div>';
-      if (beingRead.length) out += '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Reading ' + beingRead.length + (beingRead.length === 1 ? ' document' : ' documents') + '. You can carry on: each one moves to its place below when it is done.</p>';
-      out += '</div>';
+      tools = '<div class="oj-bar-acts oj-droprow" id="oj-returns-documentation" data-drop="returns">'
+        + '<span class="oj-quiet oj-bar-hint">' + (d.manual ? 'Drop files here, or' : 'Drop what came back here, or') + '</span>'
+        + '<label class="oj-btn oj-btn-primary oj-file">+ Add files<input type="file" multiple accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt,.zip" hidden aria-label="Add files or a ZIP" onchange="OnboardingJourney.uploadReturns(this)"></label>'
+        + more('the whole list', '<label class="oj-btn oj-file">Add a folder<input type="file" multiple webkitdirectory directory hidden onchange="OnboardingJourney.uploadReturns(this)"></label>'
+          + rereadAllButton(d.record.id, active)
+          + '<span class="oj-sec-all"><button type="button" class="oj-btn" onclick="OnboardingJourney.foldAll(true)">Hide all sections</button><button type="button" class="oj-btn" onclick="OnboardingJourney.foldAll(false)">Show all sections</button></span>') + '</div>';
     }
-    out += '<div class="oj-sec-all"><button type="button" class="oj-btn oj-btn-small" onclick="OnboardingJourney.foldAll(true)">Minimise all sections</button><button type="button" class="oj-btn oj-btn-small" onclick="OnboardingJourney.foldAll(false)">Show all sections</button></div>';
+    out += '<div class="oj-bar">' + returnsSummary(groups) + tools + '</div>';
+    if (c.review && beingRead.length) out += '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Reading ' + beingRead.length + (beingRead.length === 1 ? ' document' : ' documents') + '. You can carry on: each one moves to its place below when it is done.</p>';
+    out += '<div class="oj-list"><div class="oj-cols" aria-hidden="true"><span>Document</span><span>Status</span></div>';
     var fix = '';
     if (unplaced.length && c.review) {
       // Every document in the pack is a slot, read-only ones included: a statement that came back sits under its own heading.
       var opts = included.filter(function (i) { return !i.itemKind || i.itemKind === 'document'; })
         .map(function (i) { return '<option value="' + esc(i.id) + '">' + esc(i.title) + (i.employeeReturns ? '' : ' (Read only)') + '</option>'; }).join('');
       fix += unplaced.map(function (x) {
-        return '<li class="oj-doc" id="oj-loose-' + esc(x.id) + '"><div class="oj-doc-main"><strong>' + esc(x.title || x.fileName) + '</strong>'
-          + '<p class="oj-doc-why">Which document is this?</p>'
+        return '<li class="oj-doc" id="oj-loose-' + esc(x.id) + '">' + DOC_ICON + '<div class="oj-doc-main"><strong>' + fileName(x) + '</strong></div>'
+          + '<div class="oj-doc-status"><p class="oj-doc-why">Which document is this?</p>'
           + '<div class="oj-doc-place"><select id="oj-place-' + esc(x.id) + '" aria-label="Which document is this?"><option value="">Choose a document</option>' + opts + '</select> '
-          + btn('Place it', 'OnboardingJourney.placeReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-primary') + '</div></div>'
+          + btn('Place it', 'OnboardingJourney.placeReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') + '</div></div>'
           + '<div class="oj-actions oj-actions-tight oj-doc-acts">'
-          + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
           + more(x.title || x.fileName, rereadButton(x, c) + btn('Not one of ours', 'OnboardingJourney.archiveReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet')) + '</div></li>';
       }).join('');
     }
@@ -1722,7 +1721,7 @@
     if (groups.readOnly.length) {
       out += returnsSection('read', 'Sent to read, nothing to return', groups.readOnly.length, groups.readOnly.map(function (g) { return '<li><span>' + esc(g.item.title) + '</span></li>'; }).join(''), true);
     }
-    return out;
+    return out + '</div>';
   }
 
   /** Every document is in exactly one place: needs fixing, to check, still to come, complete (or set aside). */
@@ -1789,7 +1788,7 @@
   function sectionShell(key, title, n, inner, folded) {
     var shut = isShut(key, folded);
     return '<section class="oj-sec is-' + key + (shut ? ' is-shut' : '') + '" id="oj-sec-' + key + '" aria-label="' + esc(title) + '"><h3><button type="button" class="oj-sec-btn" aria-expanded="' + !shut + '" aria-controls="oj-sec-in-' + key + '" onclick="OnboardingJourney.foldSection(\'' + key + '\')">'
-      + '<span class="oj-sec-t">' + esc(title) + '</span><span class="oj-sec-n">' + n + '</span><span class="oj-sec-hint">Minimised</span><span class="oj-sec-act">' + (shut ? '+ Show' : '– Minimise') + '</span></button></h3>'
+      + '<span class="oj-sec-t">' + esc(title) + '</span><span class="oj-sec-n">' + n + '</span><span class="oj-sec-act">' + (shut ? 'Show' : 'Hide') + '</span></button></h3>'
       + '<div class="oj-sec-in" id="oj-sec-in-' + key + '"' + (shut ? ' hidden' : '') + '>' + inner + '</div></section>';
   }
   function setFold(el, shut) {
@@ -1797,7 +1796,7 @@
     el.classList.toggle('is-shut', shut);
     el.querySelector('.oj-sec-in').hidden = shut;
     el.querySelector('.oj-sec-btn').setAttribute('aria-expanded', String(!shut));
-    el.querySelector('.oj-sec-act').textContent = shut ? '+ Show' : '– Minimise';
+    el.querySelector('.oj-sec-act').textContent = shut ? 'Show' : 'Hide';
   }
   function foldSection(key) { var el = doc.getElementById('oj-sec-' + key); if (el) setFold(el, !el.classList.contains('is-shut')); }
   function foldAll(shut) { Array.prototype.forEach.call(doc.querySelectorAll('#oj-view .oj-sec'), function (el) { setFold(el, shut); }); }
@@ -1830,8 +1829,15 @@
     });
   }
 
-  /** Everything that is not the next step: one press away. The name keeps each one apart for a screen reader, and through a redraw. */
-  function more(name, inner) { return inner ? '<details class="oj-rowmore"><summary class="oj-btn oj-btn-small oj-btn-quiet">More<span class="oj-sr"> for ' + esc(name) + '</span></summary><div class="oj-rowmore-in">' + inner + '</div></details>' : ''; }
+  /** Everything that is not the next step: in a menu behind "…". The name keeps each one apart for a screen reader, and through a redraw. */
+  function more(name, inner) { return inner ? '<details class="oj-rowmore"><summary class="oj-btn oj-btn-small oj-btn-quiet" title="More actions"><span aria-hidden="true">…</span><span class="oj-sr">More for ' + esc(name) + '</span></summary><div class="oj-rowmore-in">' + inner + '</div></details>' : ''; }
+  var DOC_ICON = '<svg class="oj-doc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg>';
+  /** A file's name opens it. */
+  function fileName(x) {
+    var n = esc(x.title || x.fileName);
+    return x.previewKind ? '<button type="button" class="oj-open" title="Open" onclick="OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')">' + n + '</button>'
+      : '<a class="oj-open" title="Download" href="' + esc(x.downloadUrl) + '">' + n + '</a>';
+  }
   /** The Owner looked it up on the issuing register: offered where there is one, never asked for. */
   function needsRegister(d, itemId) { return (d.attention || []).some(function (a) { return a.kind === 'register_check' && a.action && a.action.packItemId === itemId; }); }
 
@@ -1844,36 +1850,41 @@
     var first = docs.filter(function (x) { return x.previewKind && (x.signatureStatus === 'missing' || (x.check && x.check.status !== 'ok') || (d.attention || []).some(function (a) { return a.action && a.action.returnedDocumentId === x.id; })); })[0] || docs.filter(function (x) { return x.previewKind; })[0];
     var unsettled = g.why.some(function (w) { return w.level === 'fix' || w.list || w.text !== 'Look at it, then verify'; });
     var checking = deciding && unsettled && first;
-    // One file: everything about it is in the row's own More.
-    var fileActs = function (x) { return rereadButton(x, c) + btn('Not this one', 'OnboardingJourney.unplaceReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet'); };
+    // One file: everything about it is in the row's own menu.
+    var fileActs = function (x) { return rereadButton(x, c); };
+    var takeOut = function (x) { return c.review ? '<button type="button" class="oj-file-x" title="Not this one: take it out" aria-label="Not this one: take ' + esc(x.title || x.fileName) + ' out of ' + esc(i.title) + '" onclick="OnboardingJourney.unplaceReturn(\'' + jsq(x.id) + '\')">×</button>' : ''; };
     var sending = UP.items.filter(function (u) { return u.packItemId === i.id && u.recordId === S.recordId && uploadBusy(u) && !docs.length; })[0];
     var main = '<strong>' + esc(i.title) + '</strong>' + (i.code === 'PACK_NEW_EMPLOYEE_DETAILS' ? ' <span class="oj-quiet">includes bank details</span>' : '');
     if (g.portal && !docs.length) main += '<p class="oj-quiet">They supplied this in the portal.</p>';
     if (sending) main += '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Uploading ' + esc(sending.name) + '</p>';
     if (docs.length) {
       main += '<ul class="oj-return-files">' + docs.map(function (x) {
-        return '<li><span class="oj-doc-file">' + esc(x.title || x.fileName) + '</span>' + (isBeingRead(x) ? ' <span class="oj-quiet"><i class="oj-spin" aria-hidden="true"></i> reading</span>' : '') + ' '
-          + (x.previewKind ? (docs.length > 1 || !checking ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
+        return '<li><span class="oj-doc-file">' + fileName(x) + '</span>' + takeOut(x) + (isBeingRead(x) ? ' <span class="oj-quiet"><i class="oj-spin" aria-hidden="true"></i> reading</span>' : '') + ' '
           + (c.review && !(deciding && docs.length === 1) ? more(x.title || x.fileName, fileActs(x)) : '') + '</li>';
       }).join('') + '</ul>';
     }
-    if (!reading && g.why.length) {
-      main += '<ul class="oj-doc-whys">' + g.why.map(function (w) {
+    // Status: what is wrong or still to do, in plain words.
+    var status;
+    if (reading) status = '<span class="oj-quiet">Reading</span>';
+    else if (g.why.length) {
+      status = '<ul class="oj-doc-whys">' + g.why.map(function (w) {
         return '<li class="is-' + w.level + '">' + (w.list ? '<details><summary>' + esc(w.text) + '<span class="oj-sr"> on ' + esc(i.title) + '</span></summary><ul>' + w.list.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul></details>' : esc(w.text)) + '</li>';
       }).join('') + '</ul>';
-    }
+    } else if (i.progress === 'verified' || (g.portal && g.portal.settled)) status = '<span class="oj-quiet">Complete</span>';
+    else if (g.portal) status = '<span class="oj-quiet">To check</span>';
+    else status = docs.length ? '<span class="oj-quiet">Received</span>' : '<span class="oj-quiet">Not received</span>';
     if (i.verificationNote && i.progress === 'verified' && i.verificationMode !== 'auto') main += '<p class="oj-quiet">' + esc(i.verificationNote) + '</p>';
     var acts = [];
     if (i.employeeReturns && c.review && !docs.length && i.progress !== 'verified') {
       acts.push('<label class="oj-btn oj-btn-small oj-file' + (sending ? ' is-off' : '') + '">Upload<input type="file" multiple accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt" hidden' + (sending ? ' disabled' : '') + ' aria-label="Upload ' + esc(i.title) + '" onchange="OnboardingJourney.uploadReturns(this, \'' + id + '\')"></label>');
-      if (i.canSetAside !== false && !sending) acts.push(btn('Not applicable', 'OnboardingJourney.itemNotApplicable(\'' + id + '\')', 'oj-btn-small oj-btn-quiet'));
+      if (i.canSetAside !== false && !sending) acts.push(more(i.title, btn('Not applicable', 'OnboardingJourney.itemNotApplicable(\'' + id + '\')', 'oj-btn-small oj-btn-quiet')));
     }
     if (deciding) {
-      var verify = btn('Verify', 'OnboardingJourney.verifyItem(\'' + id + '\')', 'oj-btn-small' + (checking ? '' : ' oj-btn-primary'));
-      if (checking) acts.push(btn('Check it', 'OnboardingJourney.previewReturn(\'' + jsq(first.id) + '\')', 'oj-btn-small oj-btn-primary')); else acts.push(verify);
-      acts.push(more(i.title, (checking ? verify : '') + (needsRegister(d, i.id) ? btn('Checked on the register', 'OnboardingJourney.registerChecked(\'' + id + '\')', 'oj-btn-small') : '') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + id + '\')', 'oj-btn-small oj-btn-quiet') + (c.review && docs.length === 1 ? fileActs(docs[0]) : '')));
+      var verify = btn('Verify', 'OnboardingJourney.verifyItem(\'' + id + '\')', 'oj-btn-small');
+      if (checking) acts.push(btn('Check it', 'OnboardingJourney.previewReturn(\'' + jsq(first.id) + '\')', 'oj-btn-small')); else acts.push(verify);
+      acts.push(more(i.title, (checking ? verify : '') + (needsRegister(d, i.id) ? btn('Checked on the register', 'OnboardingJourney.registerChecked(\'' + id + '\')', 'oj-btn-small') : '') + (c.review && docs.length === 1 ? fileActs(docs[0]) : '')));
     }
-    return '<li class="oj-doc" id="oj-slot-' + esc(i.id) + '"><div class="oj-doc-main">' + main + '</div>'
+    return '<li class="oj-doc" id="oj-slot-' + esc(i.id) + '">' + DOC_ICON + '<div class="oj-doc-main">' + main + '</div><div class="oj-doc-status">' + status + '</div>'
       + (acts.length ? '<div class="oj-actions oj-actions-tight oj-doc-acts">' + acts.join('') + '</div>' : '') + '</li>';
   }
 
@@ -2755,6 +2766,13 @@
   var DROP_ARMED = false;
   function armDropzones() {
     if (DROP_ARMED) return; DROP_ARMED = true;
+    // A "…" menu closes on a press elsewhere, on a choice, or on Escape. Re-read stays open to show its wheel.
+    var shutMenus = function (keep) { Array.prototype.forEach.call(doc.querySelectorAll('.oj-rowmore[open]'), function (m) { if (m !== keep) m.open = false; }); };
+    doc.addEventListener('click', function (ev) {
+      var t = ev.target; var m = t.closest && t.closest('.oj-rowmore');
+      shutMenus(m && (t.closest('summary') || t.closest('[data-oj-reread]') || !t.closest('button, label, input')) ? m : null);
+    }, true);
+    doc.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') shutMenus(null); });
     // While the file chooser is open the page under it is left alone.
     doc.addEventListener('click', function (ev) { if (ev.target && ev.target.type === 'file') UP.picking = true; }, true);
     doc.addEventListener('cancel', function (ev) { if (ev.target && ev.target.type === 'file') UP.picking = false; }, true);
@@ -2767,9 +2785,6 @@
     };
     doc.addEventListener('dragover', over);
     doc.addEventListener('dragenter', over);
-    // A file let go anywhere else on the page must not open in the browser and lose the record.
-    doc.addEventListener('dragover', function (ev) { if (ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0) ev.preventDefault(); });
-    doc.addEventListener('drop', function (ev) { if (ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0 && !(ev.target.closest && ev.target.closest('[data-drop]'))) { ev.preventDefault(); toast('Drop the file on a document\'s row or a section heading.', true); } });
     doc.addEventListener('dragleave', function (ev) {
       var row = ev.target.closest && ev.target.closest('[data-drop]');
       if (row && !row.contains(ev.relatedTarget)) row.classList.remove('is-dragover');
@@ -3978,11 +3993,6 @@
     if (!ACT[id]) await refreshSoon(id);
   }
   function itemApplicable(itemId) { delete S.leaving[itemId]; return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/applicable', {}, 'Back to awaiting return.', 'POST', movedTo(itemId, 'awaiting_return', { verificationNote: null })); }
-  async function rejectItem(itemId) {
-    var reason = await portalPrompt('Reject this document. Reason:');
-    if (reason === null) return;
-    return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/reject', { reason: reason || undefined }, 'Rejected.', 'POST', movedTo(itemId, 'attention', { attentionReason: reason || 'Rejected by the practice' }));
-  }
   async function approvePayroll() {
     if (!await portalConfirm('Approve these bank details for payroll?')) return;
     return returnsAct('/payroll/approve', {}, 'Approved for payroll.');
@@ -4096,7 +4106,7 @@
     emailMark: emailMark, emailKey: emailKey, emailHistory: emailHistory, packSaveEmail: packSaveEmail, packResetEmail: packResetEmail, packCreateDraft: packCreateDraft, packMarkSent: packMarkSent, packUnmarkSent: packUnmarkSent,
     uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, readingNotProvided: readingNotProvided, readingProvided: readingProvided, minimiseUploads: minimiseUploads, foldSection: foldSection, foldAll: foldAll, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
     resolveConflict: resolveConflict, acceptField: acceptField, correctField: correctField, rejectField: rejectField,
-    verifyItem: verifyItem, registerChecked: registerChecked, readingSuggest: readingSuggest, readingFold: readingFold, payrollShow: payrollShow, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
+    verifyItem: verifyItem, registerChecked: registerChecked, readingSuggest: readingSuggest, readingFold: readingFold, payrollShow: payrollShow, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
     loadPayrollReference: loadPayrollReference, savePayrollConfig: savePayrollConfig, addPayrollLeave: addPayrollLeave, removePayrollLeave: removePayrollLeave,
     requestPayrollChanges: requestPayrollChanges, syncPayroll: syncPayroll, recheckPayroll: recheckPayroll, resolvePayrollDuplicate: resolvePayrollDuplicate, completePayrollAction: completePayrollAction,
     release: release, syncMode: syncMode, openInPeople: openInPeople,
