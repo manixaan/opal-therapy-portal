@@ -36,6 +36,9 @@ const orgOf = (req) => req.user?.organisation_id || null;
 const { isUuid, str } = odb;
 
 const safe = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) => {
+  if (err && err.code === 'ENCRYPTION_UNAVAILABLE') {
+    return res.status(503).json({ error: 'The stored payroll details cannot be read because field encryption is not set up correctly. Nothing was exported.', code: 'ENCRYPTION_UNAVAILABLE' });
+  }
   log.error('assignment route error', { error: err, path: req.path });
   if (!res.headersSent) res.status(500).json({ error: 'Internal error' });
 });

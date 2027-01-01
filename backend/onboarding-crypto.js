@@ -37,9 +37,10 @@
  *
  * WHAT IS AND IS NOT ENCRYPTED
  * ────────────────────────────
- * Encrypted:  TFN, BSB, bank account number, SMSF bank details, passport /
+ * Encrypted:  TFN, BSB, bank account number, SMSF bank details, super
+ *             member number (since migration 141), passport /
  *             citizenship / visa document numbers.
- * Not:        names, addresses, dates of birth, fund names, member numbers.
+ * Not:        names, addresses, dates of birth, fund names.
  *             Those are ordinary personal information protected by access
  *             control; encrypting them would defeat search and sorting for no
  *             meaningful gain, since anyone able to read the row can read the
@@ -65,7 +66,9 @@ function parseKey(hex, label) {
   // A secret saved from a file or a pipe carries the line break after it; that is not part of the key.
   const key = String(hex).trim();
   if (!/^[0-9a-f]{64}$/i.test(key)) {
-    throw new Error(`${label} must be exactly 64 hex characters (32 bytes)`);
+    const err = new Error(`${label} must be exactly 64 hex characters (32 bytes)`);
+    err.code = 'ENCRYPTION_UNAVAILABLE'; // an unusable key is no key: the caller says so, and stores nothing
+    throw err;
   }
   return Buffer.from(key, 'hex');
 }

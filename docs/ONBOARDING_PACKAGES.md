@@ -246,7 +246,7 @@ the shared key. Verified end to end on 20 Aug 2026: write-under-fallback →
 provision → old value still decrypts, new value uses the new key, and with
 neither key set `encryptField()` throws `ENCRYPTION_UNAVAILABLE`.
 
-Encrypted: TFN, BSB, account numbers, SMSF bank details, identity document
+Encrypted: TFN, BSB, account numbers, super member numbers, SMSF bank details, identity document
 numbers. Not encrypted: names, addresses, fund names — ordinary personal
 information protected by access control, where encrypting would defeat search
 for no gain.

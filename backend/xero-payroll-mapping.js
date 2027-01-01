@@ -87,7 +87,6 @@ const isoDate = (v) => {
 const normName = (v) => String(v || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
 const normEmail = (v) => String(v || '').trim().toLowerCase();
 const last4 = (v) => { const d = String(v || ''); return d.length >= 4 ? d.slice(-4) : d; };
-const maskMember = (v) => (v ? '••••' + last4(v) : null);
 const uuidLike = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''));
 const money = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 
@@ -265,7 +264,7 @@ function buildSnapshot({ assignment = {}, personal = {}, employment = {}, payrol
     super: {
       choice: payroll.super_choice_type || null,
       fundName: str(payroll.super_fund_name, 200), fundAbn: digits(payroll.super_fund_abn) || null, usi: str(payroll.super_fund_usi, 40),
-      memberNumberMasked: maskMember(payroll.super_member_number), accountName: str(payroll.super_account_name, 200),
+      memberNumberMasked: payroll.super_member_number_masked || null, accountName: str(payroll.super_account_name, 200),
       smsfEsa: str(payroll.smsf_esa, 80), smsfBankAccountName: str(payroll.smsf_bank_account_name, 200),
       smsfBsbMasked: payroll.smsf_bank_bsb_masked || null, smsfAccountLast4: payroll.smsf_bank_account_last4 || null,
       defaultSuperFundId: config.defaultSuperFundId || null,
@@ -516,5 +515,5 @@ module.exports = {
   deriveState, defaultConfig, validateConfig, buildSnapshot, validateSnapshot,
   buildCreatePayload, buildConfigurationPayload, buildPayTemplatePayload, buildSuperFundPayload,
   matchSuperFund, findDuplicates, verifyReadBack, payRunReadiness, manualActionsFor, idempotencyKey,
-  isoDate, maskMember, normName,
+  isoDate, normName,
 };

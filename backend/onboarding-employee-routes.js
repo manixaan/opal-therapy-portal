@@ -846,6 +846,7 @@ function validateForm(formKey, b) {
         if (!b.superFundAbn || !engine.isValidAbn(b.superFundAbn)) return 'A valid fund ABN is required';
         if (!b.superFundUsi) return 'The Unique Superannuation Identifier (USI) is required';
         if (!b.superMemberNumber) return 'Your member account number is required';
+        if (/•/.test(b.superMemberNumber)) return 'Please type your member account number in full';
         if (!b.superAccountName) return 'The name as it appears on your super account is required';
       }
       if (choice === 'smsf') {

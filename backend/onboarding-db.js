@@ -1063,23 +1063,38 @@ async function savePayrollTax(userId, orgId, data, actorId, q = pool) {
   return rows[0];
 }
 
+/**
+ * '••••1234'. A number of four characters or fewer shows none of itself: its
+ * "last four" would be the whole number, kept in the clear.
+ */
+function maskMemberNumber(value) {
+  const s = String(value || '').trim();
+  if (!s) return null;
+  return s.length > 4 ? `••••${s.slice(-4)}` : '••••';
+}
+
 async function savePayrollSuper(userId, orgId, data, actorId, q = pool) {
   const smsfBsb = data.smsfBankBsb ? engine.digitsOnly(data.smsfBankBsb) : null;
   const smsfAcct = data.smsfBankAccount ? engine.digitsOnly(data.smsfBankAccount) : null;
+  const member = str(data.superMemberNumber, 60);
   const { rows } = await q.query(
     `INSERT INTO payroll_profiles
        (user_id, organisation_id, assignment_id, super_status, super_choice_type,
-        super_fund_name, super_fund_abn, super_fund_usi, super_member_number,
+        super_fund_name, super_fund_abn, super_fund_usi, super_member_number_encrypted,
         super_account_name, smsf_esa, smsf_bank_account_name,
         smsf_bank_bsb_encrypted, smsf_bank_bsb_masked,
         smsf_bank_account_encrypted, smsf_bank_account_last4,
-        super_evidence_document_id, super_updated_at, updated_by, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW(),$18,NOW())
+        super_evidence_document_id, super_updated_at, updated_by, updated_at, super_member_number_masked)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW(),$18,NOW(),$19)
      ON CONFLICT (user_id) DO UPDATE SET
        assignment_id = COALESCE(EXCLUDED.assignment_id, payroll_profiles.assignment_id),
        super_status = EXCLUDED.super_status, super_choice_type = ${keep(data, 'super_choice_type')},
        super_fund_name = ${keep(data, 'super_fund_name')}, super_fund_abn = ${keep(data, 'super_fund_abn')},
-       super_fund_usi = ${keep(data, 'super_fund_usi')}, super_member_number = ${keep(data, 'super_member_number')},
+       super_fund_usi = ${keep(data, 'super_fund_usi')},
+       super_member_number_encrypted = ${keep(data, 'super_member_number_encrypted')},
+       super_member_number_masked = ${keep(data, 'super_member_number_masked')},
+       -- Retired plain column: only ever emptied, and by a merge only when a new number replaces it.
+       super_member_number = ${data.merge ? 'CASE WHEN EXCLUDED.super_member_number_encrypted IS NULL THEN payroll_profiles.super_member_number END' : 'NULL'},
        super_account_name = ${keep(data, 'super_account_name')}, smsf_esa = ${keep(data, 'smsf_esa')},
        smsf_bank_account_name = ${keep(data, 'smsf_bank_account_name')},
        smsf_bank_bsb_encrypted = ${keep(data, 'smsf_bank_bsb_encrypted')},
@@ -1090,17 +1105,17 @@ async function savePayrollSuper(userId, orgId, data, actorId, q = pool) {
                                              payroll_profiles.super_evidence_document_id),
        super_updated_at = NOW(), updated_by = EXCLUDED.updated_by, updated_at = NOW()
      RETURNING user_id, super_status, super_choice_type, super_fund_name, super_fund_abn,
-               super_fund_usi, super_member_number, super_account_name, smsf_esa,
+               super_fund_usi, super_member_number_masked, super_account_name, smsf_esa,
                smsf_bank_account_name, smsf_bank_bsb_masked, smsf_bank_account_last4`,
     [
       userId, orgId, data.assignmentId || null,
       data.superStatus || 'employee_nominated', data.superChoiceType || null,
       str(data.superFundName, 200), str(data.superFundAbn, 20), str(data.superFundUsi, 40),
-      str(data.superMemberNumber, 60), str(data.superAccountName, 200),
+      encryptField(member), str(data.superAccountName, 200),
       str(data.smsfEsa, 80), str(data.smsfBankAccountName, 200),
       smsfBsb ? encryptField(smsfBsb) : null, smsfBsb ? engine.maskBsb(smsfBsb) : null,
       smsfAcct ? encryptField(smsfAcct) : null, smsfAcct ? engine.lastN(smsfAcct, 4) : null,
-      data.superEvidenceDocumentId || null, actorId || null,
+      data.superEvidenceDocumentId || null, actorId || null, maskMemberNumber(member),
     ]
   );
   return rows[0];
@@ -1109,8 +1124,9 @@ async function savePayrollSuper(userId, orgId, data, actorId, q = pool) {
 /**
  * Read the payroll profile in its ONLY renderable form.
  *
- * The encrypted columns are not selected at all. There is deliberately no
- * "reveal" helper: nothing in the portal has a legitimate reason to display a
+ * The encrypted columns are not selected at all. A super member number still
+ * in the retired plain column (not backfilled yet) is masked here and goes no
+ * further. There is deliberately no "reveal" helper: nothing in the portal has a legitimate reason to display a
  * full TFN or account number, and the ATO/OAIC rules on both point the same way.
  * Payroll export (a separate, audited path) is the only consumer of plaintext,
  * and it calls decryptPayrollForExport below.
@@ -1124,14 +1140,17 @@ async function getPayrollProfileMasked(userId, q = pool) {
             claims_tax_free_threshold, has_study_loan, tax_updated_at,
             tax_summary_document_id,
             super_status, super_choice_type, super_fund_name, super_fund_abn,
-            super_fund_usi, super_member_number, super_account_name, smsf_esa,
+            super_fund_usi, super_member_number, super_member_number_masked, super_account_name, smsf_esa,
             smsf_bank_account_name, smsf_bank_bsb_masked, smsf_bank_account_last4,
             super_evidence_document_id, stapled_requested_at, stapled_confirmed_at,
             super_updated_at, payroll_setup_status, payroll_system, payroll_employee_ref,
             payroll_setup_at, created_at, updated_at
        FROM payroll_profiles WHERE user_id = $1`, [userId]
   );
-  return rows[0] || null;
+  if (!rows[0]) return null;
+  const { super_member_number: plain, ...profile } = rows[0];
+  if (plain) profile.super_member_number_masked = maskMemberNumber(plain);
+  return profile;
 }
 
 /**
@@ -1163,14 +1182,14 @@ function payrollView(p) {
     hasStudyLoan: p.has_study_loan,
     taxSummaryDocumentId: p.tax_summary_document_id,
     taxUpdatedAt: p.tax_updated_at,
-    // Super — fund identifiers are ordinary business data; the SMSF bank
-    // account is the only sensitive part and is masked.
+    // Super — fund identifiers are ordinary business data; the member number
+    // and the SMSF bank account are masked.
     superStatus: p.super_status,
     superChoiceType: p.super_choice_type,
     superFundName: p.super_fund_name,
     superFundAbn: p.super_fund_abn,
     superFundUsi: p.super_fund_usi,
-    superMemberNumber: p.super_member_number,
+    superMemberNumberMasked: p.super_member_number_masked,
     superAccountName: p.super_account_name,
     smsfEsa: p.smsf_esa,
     smsfBankAccountName: p.smsf_bank_account_name,
@@ -1192,18 +1211,29 @@ function payrollView(p) {
 /**
  * Decrypt payroll values for a payroll handoff. AUDITED AT EVERY CALL SITE.
  * Never call this to render a screen.
+ *
+ * Throws ENCRYPTION_UNAVAILABLE when a member number is on file but cannot be
+ * read: paying super without it would otherwise look like a complete handoff.
  */
 async function decryptPayrollForExport(userId, q = pool) {
   const { rows } = await q.query(
     `SELECT account_holder_name, bsb_encrypted, account_number_encrypted,
             tfn_encrypted, residency_status, claims_tax_free_threshold, has_study_loan,
             super_choice_type, super_fund_name, super_fund_abn, super_fund_usi,
-            super_member_number, super_account_name, smsf_esa, smsf_bank_account_name,
+            super_member_number, super_member_number_encrypted,
+            super_account_name, smsf_esa, smsf_bank_account_name,
             smsf_bank_bsb_encrypted, smsf_bank_account_encrypted
        FROM payroll_profiles WHERE user_id = $1`, [userId]
   );
   const p = rows[0];
   if (!p) return null;
+  // Plain means not backfilled yet, or written since by the previous version: either way the current value.
+  const superMemberNumber = p.super_member_number || decryptField(p.super_member_number_encrypted);
+  if (!superMemberNumber && p.super_member_number_encrypted) {
+    const err = new Error('The super member number on file cannot be decrypted');
+    err.code = 'ENCRYPTION_UNAVAILABLE';
+    throw err;
+  }
   return {
     accountHolderName: p.account_holder_name,
     bsb: decryptField(p.bsb_encrypted),
@@ -1216,7 +1246,7 @@ async function decryptPayrollForExport(userId, q = pool) {
     superFundName: p.super_fund_name,
     superFundAbn: p.super_fund_abn,
     superFundUsi: p.super_fund_usi,
-    superMemberNumber: p.super_member_number,
+    superMemberNumber,
     superAccountName: p.super_account_name,
     smsfEsa: p.smsf_esa,
     smsfBankAccountName: p.smsf_bank_account_name,
@@ -1626,6 +1656,7 @@ module.exports = {
   savePayrollBank,
   savePayrollTax,
   savePayrollSuper,
+  maskMemberNumber,
   getPayrollProfileMasked,
   payrollView,
   decryptPayrollForExport,

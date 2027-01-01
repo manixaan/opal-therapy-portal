@@ -1284,7 +1284,7 @@
           ['Fund', p.superFundName],
           ['Fund ABN', p.superFundAbn],
           ['USI', p.superFundUsi],
-          ['Member number', p.superMemberNumber],
+          ['Member number', p.superMemberNumberMasked],
           ['SMSF ESA', p.smsfEsa],
           ['Payroll setup', titleCase(p.payrollSetupStatus)],
         ]),
@@ -3047,7 +3047,9 @@
         + '</div>'
         + '<div class="ob-form-row is-thirds">'
         + field('USI', 'superFundUsi', 'text', d.superFundUsi, { hint: 'Retail/industry funds only' })
-        + field('Member number', 'superMemberNumber', 'text', d.superMemberNumber, { hint: 'Retail/industry funds only' })
+        + field('Member number', 'superMemberNumber', 'text', '', {
+          hint: 'Retail/industry funds only.' + (d.superMemberNumberMasked ? ' On file: ' + d.superMemberNumberMasked + '. Type it in full to save this form again.' : ''),
+        })
         + field('Name on the account', 'superAccountName', 'text', d.superAccountName)
         + '</div>'
         + '<div class="ob-form-row is-thirds">'

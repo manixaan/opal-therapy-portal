@@ -77,7 +77,7 @@ Owner ─ POST …/payroll-setup/sync ─▶ route: permission + role + flag + s
 | config `taxScaleType` | `TaxScaleType` |
 | `claims_tax_free_threshold`, `has_study_loan` | `TaxFreeThresholdClaimed`, `HasLoanOrStudentDebt` (STP2 consolidated) |
 | config `eligibleToReceiveLeaveLoading`, `upwardVariationTaxWithholdingAmount` | `EligibleToReceiveLeaveLoading`, `UpwardVariationTaxWithholdingAmount` |
-| `super_fund_usi` → matched `SuperFundID`; `super_member_number` | `SuperMemberships[0]{SuperFundID, EmployeeNumber}` |
+| `super_fund_usi` → matched `SuperFundID`; decrypted super member number | `SuperMemberships[0]{SuperFundID, EmployeeNumber}` |
 | resolved `SuperMembershipID` | `PayTemplate.SuperLines[0]{SuperMembershipID, ContributionType: SGC, CalculationType: STATUTORY}` |
 | config `leaveLines[]` (from `GET /PayItems` LeaveTypes) | `PayTemplate.LeaveLines[]{LeaveTypeID, CalculationType, AnnualNumberOfUnits, FullTimeNumberOfUnitsPerPeriod}` |
 | SMSF: `super_fund_abn`, `smsf_esa`, `smsf_bank_account_name`, decrypted SMSF BSB / account | `POST /Superfunds {Type: SMSF, ABN, ElectronicServiceAddress, AccountName, BSB, AccountNumber}` |
@@ -93,7 +93,7 @@ Not sent: award classification, super percentage (Xero applies the statutory rat
 
 ## 6. Security and privacy
 
-- **Secrets**: TFN, BSB, account number and SMSF bank details live encrypted in `payroll_profiles` (`onboarding-crypto.js`, AES-256-GCM, `ONBOARDING_ENCRYPTION_KEY`). They are decrypted once per sync by `decryptPayrollForExport`, after an audit row is written, held in memory to build two request bodies, and never stored, logged, returned or audited. The snapshot, the verification result, the operation log and every API response carry masked forms only (`•••-•23`, `••••5678`, `*** *** 123`, `••••1234`).
+- **Secrets**: TFN, BSB, account number, super member number and SMSF bank details live encrypted in `payroll_profiles` (`onboarding-crypto.js`, AES-256-GCM, `ONBOARDING_ENCRYPTION_KEY`). They are decrypted once per sync by `decryptPayrollForExport`, after an audit row is written, held in memory to build two request bodies, and never stored, logged, returned or audited. The snapshot, the verification result, the operation log and every API response carry masked forms only (`•••-•23`, `••••5678`, `*** *** 123`, `••••1234`).
 - **Access**: every route requires `onboarding.payroll`. Sync, retry and duplicate resolution additionally require the owner or admin role. The applicant reaches only `/api/onboarding/me/*` (pre-employee path allowlist).
 - **Tokens**: the client secret comes from `XERO_PAYROLL_CLIENT_SECRET` (Key Vault reference in Azure). The access token is cached in process memory only. Responses show at most the last six characters of the tenant id.
 - **Logging**: the logger's key/value redaction is a backstop; the modules never pass a request or response body to it. Errors surface Xero's own validation messages (safe text) and a code.

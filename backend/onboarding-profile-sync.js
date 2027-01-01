@@ -219,7 +219,7 @@ async function clearFromProfile(assignment, key) {
     account_holder_name: 'account_holder_name = NULL',
     bsb: "bsb_encrypted = NULL, bsb_masked = NULL, bank_status = 'not_started', bank_verified_by = NULL, bank_verified_at = NULL",
     account_number: "account_number_encrypted = NULL, account_number_last4 = NULL, bank_status = 'not_started', bank_verified_by = NULL, bank_verified_at = NULL",
-    super_fund_name: 'super_fund_name = NULL', super_fund_abn: 'super_fund_abn = NULL', super_usi: 'super_fund_usi = NULL', super_member_number: 'super_member_number = NULL', super_choice_type: 'super_choice_type = NULL',
+    super_fund_name: 'super_fund_name = NULL', super_fund_abn: 'super_fund_abn = NULL', super_usi: 'super_fund_usi = NULL', super_member_number: 'super_member_number = NULL, super_member_number_encrypted = NULL, super_member_number_masked = NULL', super_choice_type: 'super_choice_type = NULL',
   };
   if (PASSPORT[key]) await run(`UPDATE employee_identity_records SET ${PASSPORT[key]}, updated_at = NOW() WHERE user_id = $1 AND record_kind = 'identity' AND evidence_type IN ('australian_passport', 'foreign_passport')`);
   else if (VISA[key]) await run(`UPDATE employee_identity_records SET ${VISA[key]}, updated_at = NOW() WHERE user_id = $1 AND record_kind = 'right_to_work' AND evidence_type = 'visa'`);

@@ -26,7 +26,7 @@ const assignment = { pay_basis: 'annual', pay_rate: 92000, hours_per_week: 38, a
 const payroll = {
   account_holder_name: 'Jane Smith', bsb_masked: '•••-•23', account_number_last4: '5678', bank_status: 'provided',
   tax_setup_status: 'employee_completed', residency_status: 'australian_resident', tfn_provided: true, tfn_last3: '123', claims_tax_free_threshold: true, has_study_loan: false,
-  super_status: 'employee_nominated', super_choice_type: 'apra_fund', super_fund_name: 'AustralianSuper', super_fund_abn: '65714394898', super_fund_usi: 'STA0100AU', super_member_number: '99881234',
+  super_status: 'employee_nominated', super_choice_type: 'apra_fund', super_fund_name: 'AustralianSuper', super_fund_abn: '65714394898', super_fund_usi: 'STA0100AU', super_member_number_masked: '••••1234',
 };
 const secrets = { tfn: '123456123', bsb: '062123', accountNumber: '12345678', superMemberNumber: '99881234' };
 

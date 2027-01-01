@@ -113,7 +113,7 @@ async function seedRecord() {
   return { assignment: a, employee };
 }
 
-const SECRETS = ['123456782', '12345678', '062123', '062-123', 'stub-token', 'tenant-stub-abcdef'];
+const SECRETS = ['99881234', '123456782', '12345678', '062123', '062-123', 'stub-token', 'tenant-stub-abcdef'];
 function expectNoSecrets(body) {
   const text = JSON.stringify(body);
   for (const s of SECRETS) expect(text).not.toContain(s);
@@ -132,7 +132,34 @@ beforeEach(async () => {
   process.env.ENABLE_XERO_WRITE = 'true'; process.env.ENABLE_XERO_PAYROLL_SYNC = 'true';
 });
 
+/** Approve with a configuration, so the record is ready to sync. */
+async function approved() {
+  const { agent } = await agentFor({ role: 'owner' }); const { assignment, employee } = await seedRecord();
+  const base = `/api/onboarding/journey/records/${assignment.id}/payroll-setup`;
+  expect((await agent.put(`${base}/config`).send(CONFIG)).status).toBe(200);
+  return { agent, employee, base };
+}
+
 const CONFIG = { employmentBasis: 'FULLTIME', payBasis: 'annual', annualSalary: 92000, unitsPerWeek: 38, earningsRateId: 'er-1', payrollCalendarId: 'cal-1', taxScaleType: 'REGULAR', jobTitle: 'Occupational Therapist', leaveLines: [{ leaveTypeId: 'lt-1', annualNumberOfUnits: 152, fullTimeNumberOfUnitsPerPeriod: 76 }] };
+
+describe('the super member number', () => {
+  test('Xero gets the full number from the encrypted column', async () => {
+    const { agent, base } = await approved();
+    expect((await agent.post(`${base}/approve`).send({})).status).toBe(200);
+    const sync = await agent.post(`${base}/sync`).send({});
+    expect(sync.status).toBe(200); expectNoSecrets(sync.body);
+    expect(xero.employees[0].SuperMemberships[0].EmployeeNumber).toBe('99881234');
+  });
+
+  test('a number that cannot be decrypted stops the sync before Xero is called', async () => {
+    const { agent, base, employee } = await approved();
+    expect((await agent.post(`${base}/approve`).send({})).status).toBe(200);
+    await db.pool.query("UPDATE payroll_profiles SET super_member_number_encrypted = 'obenc:00:00:00' WHERE user_id = $1", [employee.id]);
+    const sync = await agent.post(`${base}/sync`).send({});
+    expect(sync.status).toBe(503); expect(sync.body.code).toBe('ENCRYPTION_UNAVAILABLE');
+    expect(xero.calls).toEqual([]);
+  });
+});
 
 describe('the whole stage', () => {
   test('migration 062 is applied', async () => {

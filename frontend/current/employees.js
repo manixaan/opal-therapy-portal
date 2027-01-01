@@ -168,7 +168,7 @@
         row('Account name', pay.accountHolderName) + row('Bank', pay.bsbMasked ? 'BSB ' + pay.bsbMasked + ' · account ••••' + (pay.accountNumberLast4 || '') : '')
         + row('Bank details', titleCase(pay.bankStatus || '')) + row('Tax setup', titleCase(pay.taxSetupStatus || '')) + row('Residency', titleCase(pay.residencyStatus || ''))
         + row('Tax-free threshold', pay.claimsTaxFreeThreshold == null ? '' : pay.claimsTaxFreeThreshold ? 'Claimed' : 'Not claimed') + row('Study loan', pay.hasStudyLoan == null ? '' : pay.hasStudyLoan ? 'Yes' : 'No')
-        + row('Super', titleCase(pay.superStatus || '')) + row('Super fund', pay.superFundName) + row('Member number', pay.superMemberNumber)
+        + row('Super', titleCase(pay.superStatus || '')) + row('Super fund', pay.superFundName) + row('Member number', pay.superMemberNumberMasked)
         + row('Payroll system', pay.payrollSystem ? titleCase(pay.payrollSystem) + (pay.payrollEmployeeRef ? ' · ' + pay.payrollEmployeeRef : '') : '') + row('Payroll setup', titleCase(pay.payrollSetupStatus || ''))
       ) : ''), '<span class="emp-quiet emp-h3-note">masked</span>');
     }
