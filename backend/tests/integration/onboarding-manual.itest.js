@@ -423,6 +423,48 @@ describe('uploads are stored at once and read in the background', () => {
     spy.mockRestore();
   });
 
+  test('"Not provided" comes off the profile too, from either list, and later documents do not put it back', async () => {
+    const { agent } = await ownerAgent();
+    const { id, base } = await start(agent);
+    const userId = (await starter()).id;
+    await send(agent, base, [{ fileName: 'wwcc.txt', ...text('Working with Children Check') }]);
+    await readingQueue.idle();
+    const doc = (await docsOf(id))[0];
+    const spy = jest.spyOn(documentReader, 'readDocument');
+    const check = { status: 'attention', method: 'text', fields: [], issues: [{ code: 'missing', message: 'WWCC number could not be read from the document' }] };
+    const reads = async (pairs) => {
+      spy.mockResolvedValueOnce({ text: { source: 'text_layer' }, reading: { kind: 'wwcc', signed: 'unknown', candidates: pairs.map(([key, value]) => ({ key, value, confidence: 'high', page: null })), check } });
+      expect((await agent.post(`${base}/returns/${doc.id}/reread`).send({})).status).toBe(202); await readingQueue.idle();
+    };
+    const middle = async () => ((await db.pool.query('SELECT middle_name FROM employee_personal_details WHERE user_id = $1', [userId])).rows[0] || {}).middle_name;
+    const expiry = async () => (await db.pool.query("SELECT expiry_date FROM credentials WHERE user_id = $1 AND credential_type = 'wwcc'", [userId])).rows[0].expiry_date;
+    const mark = (key, notProvided = true) => agent.post(`${base}/returns/${doc.id}/reading/not-provided`).send({ key, notProvided });
+
+    await reads([['middle_name', 'Quinn'], ['wwcc_expiry', '2029-07-01']]);
+    expect(await middle()).toBe('Quinn'); expect(await expiry()).not.toBeNull();
+    expect((await mark('middle_name')).status).toBe(200);
+    expect(await middle()).toBeNull();
+    const field = (await db.pool.query("SELECT id FROM onboarding_extracted_fields WHERE assignment_id = $1 AND field_key = 'wwcc_expiry'", [id])).rows[0];
+    expect((await agent.post(`${base}/fields/${field.id}/resolve`).send({ decision: 'reject' })).status).toBe(200);
+    expect(await expiry()).toBeNull();
+
+    // The blank it was flagged for is settled, so it waits for a person to look at it — never ticked off on its own.
+    expect((await mark('wwcc_number')).body.reading.document.issues).toEqual([]);
+    const item = (await db.pool.query('SELECT verification_status, attention_reason FROM onboarding_pack_items WHERE returned_document_id = $1', [doc.id])).rows[0];
+    expect(item.verification_status).not.toBe('verified'); expect(item.attention_reason || '').not.toMatch(/Blank fields/);
+
+    await reads([['middle_name', 'Quincy'], ['wwcc_expiry', '2031-07-01']]);
+    expect(await middle()).toBeNull(); expect(await expiry()).toBeNull();
+    expect((await mark('middle_name', false)).status).toBe(200);
+    expect(await middle()).toBe('Quincy');
+    expect(await count("SELECT COUNT(*)::int AS n FROM audit_logs WHERE action IN ('onboarding.field_marked_not_provided', 'onboarding.field_not_provided_undone')")).toBe(3);
+
+    // Every detail the portal keeps can be taken back off a profile.
+    const assignment = await require('../../onboarding-db').getAssignment(org.id, id);
+    for (const key of Object.keys(require('../../onboarding-extraction').FIELDS)) await require('../../onboarding-profile-sync').clearFromProfile(assignment, key);
+    spy.mockRestore();
+  });
+
   test('not applicable needs no reason, but stays the Owner\'s and never sets aside a clinician\'s register check', async () => {
     const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com' });
     const id = (await start(agent)).body.record.id;

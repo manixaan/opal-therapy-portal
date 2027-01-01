@@ -47,6 +47,7 @@ async function open(change = () => {}) {
   w.fetch = (url, init = {}) => {
     if (init.method === 'POST') return new Promise((done) => { held.push({ url, done: (status = 200, body = { ok: true }) => done(answer(status, body)) }); });
     if (/returns\/status$/.test(url)) return Promise.resolve(answer(200, { ok: true, reading: 0, documents: [] }));
+    if (/\/reading$/.test(url)) return Promise.resolve(answer(200, { ok: true, reading: srv.reading }));
     if (/records\/rec$/.test(url)) return Promise.resolve(answer(200, srv.record));
     return Promise.resolve(answer(200, { ok: true }));
   };
@@ -128,5 +129,50 @@ describe('a press shows before the server answers', () => {
     p.press('d.pdf', 'Place it');
     expect(p.where('Police')).toBe('check');
     expect(p.where('d.pdf')).toBeUndefined();
+  });
+});
+
+describe('beside an open document', () => {
+  const reading = () => ({ document: { id: 'b', title: 'b', textSourceLabel: '', issues: ['WWCC expiry could not be read from the document'], notes: [], signature: 'unknown', packItem: { id: 'wwcc', title: 'WWCC', verification: 'attention' }, canVerify: true },
+    fields: [{ key: 'middle_name', label: 'Middle name', kind: 'text', fieldId: 'f', read: 'Q', status: 'proposed', outcome: 'conflict', canEdit: true, sources: [] }],
+    missing: [{ key: 'wwcc_expiry', label: 'WWCC expiry', kind: 'date', canEdit: true }], notProvided: [] });
+  test('every detail has "Not provided"; a press takes it away at once and it can be added back', async () => {
+    const p = await open();
+    p.srv.reading = reading();
+    const el = p.d.createElement('div'); p.d.body.appendChild(el);
+    p.w.DocPreview = { open: (o) => o.side.render(el) };
+    p.w.OnboardingJourney.previewReturn('b'); await wait(10);
+    expect(el.querySelectorAll('.oj-rd-np')).toHaveLength(2);
+    el.querySelectorAll('.oj-rd-np')[1].click();
+    expect(el.textContent).not.toContain('could not be read');
+    expect(el.querySelector('.oj-rd-off').textContent).toContain('Not provided (1)');
+    el.querySelector('.oj-rd-np').click();
+    expect(el.querySelectorAll('.oj-rd-row')).toHaveLength(0);
+    await wait(); expect(p.held).toHaveLength(1);
+    expect(p.held[0].url).toMatch(/not-provided$/);
+    const after = reading(); after.fields = []; after.missing = []; after.notProvided = [{ key: 'wwcc_expiry', label: 'WWCC expiry', canEdit: true }];
+    p.held[0].done(200, { ok: true, reading: after }); await wait(10); p.held[1].done(200, { ok: true, reading: after }); await wait(10);
+    [...el.querySelectorAll('.oj-rd-off button')][0].click();
+    expect(el.querySelector('.oj-rd-off')).toBeNull();
+    expect(el.textContent).toContain('WWCC expiry');
+  });
+});
+
+describe('manual onboarding has no letter of offer', () => {
+  const steps = (p) => [...p.d.querySelectorAll('.oj-stepper-step')].map((x) => x.textContent.trim());
+  test('two steps, counted from the documents', async () => {
+    const p = await open();
+    expect(steps(p)).toEqual(['1Onboarding Documentation', '2Internal Induction']);
+    expect(p.d.querySelector('.oj-stage-n').textContent).toBe('1');
+    expect(p.d.getElementById('host').textContent).not.toMatch(/Letter of Offer/i);
+  });
+  test('once the documents are complete the induction opens', async () => {
+    const p = await open((r) => { r.manual.held = false; r.journey.stages[1].state = 'complete'; r.journey.stages[2].state = 'active'; });
+    expect(steps(p)).toEqual(['✓Onboarding Documentation', '2Internal Induction']);
+    expect(p.d.querySelector('.oj-stepper-step.is-viewing').textContent).toContain('Internal Induction');
+  });
+  test('the portal route keeps its letter', async () => {
+    const p = await open((r) => { r.manual = null; });
+    expect(steps(p)).toHaveLength(3);
   });
 });

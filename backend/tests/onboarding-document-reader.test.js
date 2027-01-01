@@ -92,6 +92,24 @@ describe('a certificate with a text layer', () => {
   });
 });
 
+describe('a police certificate in the words its issuers use', () => {
+  const read = async (rows) => reader.readDocument({ buffer: await certificatePdf('National Police Check Certificate', rows), mime: PDF, kindHint: 'police_check' });
+  test('"Name/s  Primary:" is a label, not part of the name', async () => {
+    for (const rows of [[['Name/s', 'Primary HARPER QUINN TESTWELL']], [['Name(s)', 'Primary: HARPER QUINN TESTWELL']], [['Name/s Primary', 'HARPER QUINN TESTWELL']]]) {
+      const r = await read([...rows, ['Certificate number', '1234567-7654321']]);
+      expect([cand(r, 'legal_first_name'), cand(r, 'middle_name'), cand(r, 'surname')]).toEqual(['HARPER', 'QUINN', 'TESTWELL']);
+    }
+  });
+  test.each(['Date issued', 'Results issued on', 'Certificate date', 'Date of check', 'Date completed'])('its date beside "%s"', async (label) => {
+    expect(cand(await read([['Certificate number', '1234567-7654321'], [label, '15 August 2026']]), 'police_check_date')).toBe('2026-08-15');
+  });
+  test('a date of birth is never taken for it', async () => {
+    const r = await read([['Certificate number', '1234567-7654321'], ['Date of birth', '14/03/1997']]);
+    expect(cand(r, 'police_check_date')).toBeUndefined();
+    expect(messages(r).join(' ')).toMatch(/Police check date could not be read/);
+  });
+});
+
 describe('a scan or a photograph', () => {
   test('a page with no text layer goes to local OCR; what comes back is proposed for checking, never as certain', async () => {
     ocr.ocrDocument.mockResolvedValue({ status: 'ocr', pages: ['Certificate of Registration\nFull name: Harper Quinn Testwell\nAHPRA registration number: OCC0001234567\nRegistration expiry date: 30/11/2026'], chars: 120, confidence: 88, pageCount: 1, truncated: false });

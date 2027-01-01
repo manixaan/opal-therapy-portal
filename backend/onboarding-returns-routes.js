@@ -298,7 +298,9 @@ async function settleReturns(req, assignment, totals) {
     if (!doc || rdb.isUnread(doc)) continue;
     if (item.verification_status === 'verified' && item.verification_mode === 'owner') continue;
     const keys = [...new Set([...(ITEM_FIELDS[item.code] || []), ...(keysByDoc.get(doc.id) || [])])];
-    const readings = keys.map((k) => byKey.get(k)).filter(Boolean);
+    // What was marked "Not provided" is settled, but it is not something the portal read.
+    const settled = keys.map((k) => byKey.get(k)).filter(Boolean);
+    const readings = settled.filter((r) => r.status !== 'rejected');
     const unsettled = readings.some((r) => r.status === 'proposed');
     const signatureMissing = doc.signature_status === 'missing';
     const statutory = attention.STATUTORY.has(item.code);
@@ -312,6 +314,8 @@ async function settleReturns(req, assignment, totals) {
       if (item.verification_status !== 'attention') await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: str(`Blank fields: ${check.issues.map((i) => i.message).join('; ')}`, 250) });
       continue;
     }
+    // Its gaps have been settled since: it is looked at afresh.
+    if (item.verification_status === 'attention' && /^Blank fields/.test(item.attention_reason || '')) { await rdb.setItemVerification(item.id, { status: 'pending', mode: null, reason: null }); item.verification_status = 'pending'; }
     // Manual onboarding: identity and work rights are never vouched for from a file name alone.
     if (manual.isManual(fresh) && item.requires_verification && !readings.length && ['REQ_IDENTITY', 'REQ_RIGHT_TO_WORK'].includes(item.code)) {
       if (item.verification_status !== 'attention') await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: 'Received — look at the document and verify it' });
@@ -321,7 +325,7 @@ async function settleReturns(req, assignment, totals) {
       if (item.verification_status !== 'verified') { await rdb.setItemVerification(item.id, { status: 'verified', mode: 'auto', reason: null, note: 'Verified automatically: recognised, read reliably, nothing in conflict' }); out.autoVerified += 1; }
     } else if (!statutory && keys.length && !readings.length && item.verification_status === 'pending') {
       // Recognised, but none of its details could be read: a person has to look at it.
-      await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: 'Received, but its details could not be read — check the document and verify it' });
+      await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: settled.length ? 'Received — look at the document and verify it' : 'Received, but its details could not be read — check the document and verify it' });
     }
   }
 
@@ -615,10 +619,11 @@ async function readingFor(req, assignment, doc) {
   const byKey = new Map(resolved.map((r) => [r.field_key, r]));
   const item = items.find((i) => i.id === doc.pack_item_id) || null;
   const order = Object.keys(extraction.FIELDS);
+  const isOff = (k) => { const r = byKey.get(k); return !!r && r.status === 'rejected' && r.resolution === 'owner'; };
   const revealed = [];
   const fields = [];
   for (const c of mine.sort((a, b) => order.indexOf(a.field_key) - order.indexOf(b.field_key))) {
-    const def = extraction.FIELDS[c.field_key]; if (!def) continue;
+    const def = extraction.FIELDS[c.field_key]; if (!def || isOff(c.field_key)) continue;
     const sensitive = c.sensitivity === 'sensitive';
     const canSee = !sensitive || hasPermission(req.user, extraction.requiredPermissionFor(c.field_key));
     const row = byKey.get(c.field_key) || null;
@@ -635,14 +640,17 @@ async function readingFor(req, assignment, doc) {
       settledBy: row ? (row.resolution === 'owner' ? 'practice' : row.resolution === 'auto' ? 'portal' : null) : null,
       // A conflict names every side — the offer's terms are one of them — so the reviewer sees what disagrees, not only that something does.
       sources: row && row.outcome === 'conflict' ? (row.conflict_options || []).map((o) => ({ label: o.sourceKind === 'offer' ? 'Your offer terms' : (o.sourceLabel || 'Returned document'), value: o.display, thisDocument: o.sourceDocumentId === doc.id })) : [],
-      differs: !!(row && canSee && onRecord != null && read != null && String(onRecord) !== String(read)),
+      differs: !!(row && canSee && onRecord != null && read != null && reconcile.comparable(c.field_key, onRecord) !== reconcile.comparable(c.field_key, read)),
       fromThisDocument: !!(row && row.source_document_id === doc.id), canEdit: !!row && canSee,
     });
   }
   // What this kind of document is expected to carry and the reading did not find: the reviewer can type it in.
   const expected = item ? (ITEM_FIELDS[item.code] || []) : [];
-  const missing = expected.filter((k) => extraction.FIELDS[k] && !mine.some((c) => c.field_key === k) && !(byKey.get(k) && ['accepted', 'corrected', 'applied'].includes(byKey.get(k).status)))
+  const missing = expected.filter((k) => extraction.FIELDS[k] && !isOff(k) && !mine.some((c) => c.field_key === k) && !(byKey.get(k) && ['accepted', 'corrected', 'applied'].includes(byKey.get(k).status)))
     .map((k) => ({ key: k, label: extraction.FIELDS[k].label, kind: extraction.FIELDS[k].kind || 'text', sensitive: extraction.FIELDS[k].sensitive === true, canEdit: hasPermission(req.user, extraction.requiredPermissionFor(k)) }));
+  // Marked "Not provided" by the practice: out of the way, with a way back.
+  const notProvided = order.filter((k) => isOff(k) && (expected.includes(k) || mine.some((c) => c.field_key === k)))
+    .map((k) => ({ key: k, label: extraction.FIELDS[k].label, canEdit: hasPermission(req.user, extraction.requiredPermissionFor(k)) }));
   const check = doc.check_result || null;
   const source = check ? (check.textSource || check.method) : null;
   return {
@@ -650,7 +658,7 @@ async function readingFor(req, assignment, doc) {
       signature: doc.signature_status || 'unknown', textSource: source, textSourceLabel: TEXT_SOURCE_LABEL[source] || (doc.text_status === 'no_text_layer' ? 'Nothing legible could be read' : 'Not read'),
       canVerify: !!item && hasPermission(req.user, 'onboarding.verify'),
       ocrConfidence: check && check.ocrConfidence != null ? check.ocrConfidence : null, checkStatus: check ? check.status : null, issues: check ? (check.issues || []).map((i) => i.message) : [], notes: (check && check.notes) || [] },
-    fields, missing, revealed,
+    fields, missing, notProvided, revealed,
   };
 }
 
@@ -692,6 +700,31 @@ router.post('/api/onboarding/journey/records/:id/returns/:docId/reading/fields',
   res.json({ ok: true, reading });
 }));
 
+/** A detail does not apply to this person, or does again: { key, notProvided: true|false }. Off the list, off the profile, and no re-read brings it back. */
+router.post('/api/onboarding/journey/records/:id/returns/:docId/reading/not-provided', requirePermission('onboarding.review'), safe(async (req, res) => {
+  const assignment = await loadRecord(req);
+  if (!assignment) return notFound(res);
+  const find = async () => (await rdb.listReturns(assignment.id)).find((d) => d.id === req.params.docId);
+  const doc = isUuid(req.params.docId) ? await find() : null;
+  if (!doc) return notFound(res);
+  const key = String((req.body || {}).key || '');
+  if (!Object.hasOwn(extraction.FIELDS, key)) return res.status(400).json({ error: 'That is not a field the portal keeps.', code: 'unknown_field' });
+  const perm = extraction.requiredPermissionFor(key);
+  if (perm !== 'onboarding.review' && !require('./permissions').hasPermission(req.user, perm)) return res.status(403).json({ error: `Missing permission: ${perm}` });
+  const off = (req.body || {}).notProvided !== false;
+  if (off) await markNotProvided(assignment, key, req.user.id); else await rdb.clearNotProvided(assignment.id, key);
+  await auditOnboarding(req, off ? 'field_marked_not_provided' : 'field_not_provided_undone', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id, fieldKey: key } });
+  await processReturns(req, assignment, { read: 'none' }).catch((err) => { log.warn('reprocess after not provided failed', { error: err && err.message }); });
+  const { revealed, ...reading } = await readingFor(req, assignment, (await find()) || doc);
+  res.json({ ok: true, reading });
+}));
+
+async function markNotProvided(assignment, key, actorId) {
+  const { row, wasApplied } = await rdb.setNotProvided({ organisationId: assignment.organisation_id, assignmentId: assignment.id, key, actorId });
+  if (wasApplied) await sync.clearFromProfile(assignment, key);
+  return row;
+}
+
 /** The Owner settles a field: { decision: 'choose', candidateId } | { decision: 'accept' } | { decision: 'correct', value } | { decision: 'reject' } */
 router.post('/api/onboarding/journey/records/:id/fields/:fieldId/resolve', requirePermission('onboarding.review'), safe(async (req, res) => {
   const assignment = await loadRecord(req);
@@ -713,7 +746,7 @@ router.post('/api/onboarding/journey/records/:id/fields/:fieldId/resolve', requi
     value = typedValue(raw.field_key, b.value);
   } else if (decision !== 'reject') return res.status(400).json({ error: 'decision must be choose, accept, correct or reject' });
   let row;
-  try { row = await rdb.resolveByOwner(assignment.id, raw.id, { value, actorId: req.user.id, decision }); } catch (err) {
+  try { row = decision === 'reject' ? await markNotProvided(assignment, raw.field_key, req.user.id) : await rdb.resolveByOwner(assignment.id, raw.id, { value, actorId: req.user.id, decision }); } catch (err) {
     if (err.code === 'INVALID_VALUE') return res.status(400).json({ error: 'That value is not valid for this field.', code: 'invalid_value' });
     if (err.code === 'ENCRYPTION_UNAVAILABLE') return res.status(503).json({ error: 'Field encryption is not configured.', code: 'ENCRYPTION_UNAVAILABLE' });
     throw err;

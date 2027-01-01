@@ -165,6 +165,44 @@ async function resolveByOwner(assignmentId, fieldId, { value, actorId, decision 
   return rows[0];
 }
 
+/**
+ * "Not provided": the person has said this detail does not apply. The row stays
+ * as their decision — no later reading or re-read brings the detail back — and
+ * holds no value. Returns it with whether a value had already reached the profile.
+ */
+async function setNotProvided({ organisationId, assignmentId, key, actorId }, q = pool) {
+  const def = extraction.FIELDS[key];
+  if (!def) return null;
+  const { rows: had } = await q.query('SELECT applied_at FROM onboarding_extracted_fields WHERE assignment_id = $1 AND field_key = $2', [assignmentId, key]);
+  const { rows } = await q.query(
+    `INSERT INTO onboarding_extracted_fields
+       (organisation_id, assignment_id, field_group, field_key, label, sensitivity, status, value_source, outcome, outcome_reason, resolution, conflict_options, reviewed, reviewed_by, reviewed_at)
+     VALUES ($1,$2,$3,$4,$5,$6,'rejected','extraction','reliable','Not provided','owner','[]'::jsonb,TRUE,$7,NOW())
+     ON CONFLICT (assignment_id, field_key) DO UPDATE SET
+       status = 'rejected', outcome = 'reliable', outcome_reason = 'Not provided', resolution = 'owner', conflict_options = '[]'::jsonb,
+       value_text = NULL, value_encrypted = NULL, value_masked = NULL, applied_at = NULL, applied_to = NULL,
+       reviewed = TRUE, reviewed_by = EXCLUDED.reviewed_by, reviewed_at = NOW(), updated_at = NOW()
+     RETURNING *`,
+    [organisationId, assignmentId, def.group, key, def.label, def.sensitive === true ? 'sensitive' : 'standard', actorId]
+  );
+  return { row: rows[0], wasApplied: !!(had[0] && had[0].applied_at) };
+}
+
+/** Undo "Not provided": the decision goes, and the next settling puts back what the documents say. */
+async function clearNotProvided(assignmentId, key, q = pool) {
+  const { rowCount } = await q.query("DELETE FROM onboarding_extracted_fields WHERE assignment_id = $1 AND field_key = $2 AND status = 'rejected' AND resolution = 'owner'", [assignmentId, key]);
+  return rowCount > 0;
+}
+
+/** A document's check without what it says about details marked "Not provided". */
+function checkWithout(check, keys) {
+  if (!check || !Array.isArray(check.issues) || !keys || !keys.length) return check;
+  const gone = (i) => keys.some((k) => i.key === k || (extraction.FIELDS[k] && i.message === `${extraction.FIELDS[k].label} could not be read from the document`));
+  const issues = check.issues.filter((i) => !gone(i));
+  if (issues.length === check.issues.length) return check;
+  return { ...check, issues, status: check.status === 'attention' && !issues.length ? 'ok' : check.status };
+}
+
 async function markFieldsApplied(ids, target, q = pool) {
   if (!ids.length) return;
   await q.query(`UPDATE onboarding_extracted_fields SET status = 'applied', applied_at = NOW(), applied_to = $2, updated_at = NOW() WHERE id = ANY($1::uuid[])`, [ids, str(target, 60)]);
@@ -180,12 +218,13 @@ async function listReturns(assignmentId, { includeArchived = false } = {}, q = p
   const { rows } = await q.query(
     `SELECT id, organisation_id, assignment_id, title, file_name, file_mime, file_size_bytes, file_sha256, storage_backend, storage_key,
             page_count, text_status, text_chars, sensitivity, status, uploaded_by, uploaded_at, archived_at,
-            pack_item_id, match_status, match_confidence, document_kind, signature_status, pd_document_id, check_result
+            pack_item_id, match_status, match_confidence, document_kind, signature_status, pd_document_id, check_result,
+            (SELECT array_agg(f.field_key::text) FROM onboarding_extracted_fields f WHERE f.assignment_id = $1 AND f.status = 'rejected' AND f.resolution = 'owner') AS not_provided
        FROM onboarding_returned_documents
       WHERE assignment_id = $1 ${includeArchived ? '' : "AND status = 'active'"}
       ORDER BY uploaded_at ASC, id ASC`, [assignmentId]
   );
-  return rows;
+  return rows.map(({ not_provided: keys, ...d }) => ({ ...d, check_result: checkWithout(d.check_result, keys) }));
 }
 
 /** The portal's reading of a returned document — which fields were filled, which were blank. */
@@ -424,6 +463,7 @@ async function getPayrollApproval(userId, q = pool) {
 }
 
 module.exports = {
+  setNotProvided, clearNotProvided, checkWithout,
   isUnread, setDocumentReading, markAllUnread, markUnread, dropOldReadings, reopenMisread,
   setDocumentCheck, unassignDocument,
   upsertCandidate, listCandidates, revealCandidate,

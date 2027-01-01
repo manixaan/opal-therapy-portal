@@ -129,3 +129,9 @@ describe('a question about a value says which document it came from', () => {
     expect(out.map((a) => a.action.returnedDocumentId)).toEqual(['d2', 'd1']);
   });
 });
+
+test('the same name in capitals is the same name; a different one is not', () => {
+  const { comparable } = require('../onboarding-reconcile');
+  expect(comparable('surname', 'TESTWELL')).toBe(comparable('surname', 'Testwell'));
+  expect(comparable('surname', 'TESTWELL')).not.toBe(comparable('surname', 'Testwel'));
+});

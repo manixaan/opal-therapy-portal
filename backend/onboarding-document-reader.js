@@ -110,7 +110,7 @@ const CERTIFICATE_RULES = {
   cpr: [[re(`(?:cpr )?(?:${EXPIRY})`), 'cpr_expiry'], [ISSUED, 'cpr_issue_date', true]],
   ndis_screening: [[/(?:ndis )?worker screening (?:check )?(?:number|id|no)|screening (?:number|id)|clearance (?:number|id|no)|(?:application|check) (?:number|id|no)/, 'ndis_screening_number'], [re(EXPIRY), 'ndis_screening_expiry']],
   wwcc: [[/wwcc? (?:number|no)|working with children (?:check |card )?(?:number|no)|(?:card|notice|registration|application|clearance|check) (?:number|no)/, 'wwcc_number'], [re(`(?:card )?(?:${EXPIRY})`), 'wwcc_expiry']],
-  police_check: [[/(?:certificate |check |police )?(?:reference|ref) (?:number|no)|certificate (?:number|no|id)|check (?:number|no|id)|reference/, 'police_check_reference'], [ISSUED, 'police_check_date']],
+  police_check: [[/(?:certificate |check |police )?(?:reference|ref) (?:number|no)|certificate (?:number|no|id)|check (?:number|no|id)|reference/, 'police_check_reference'], [new RegExp(`${ISSUED.source}|(?:results? )?(?:issued|released|completed)(?: date| on)?|(?:date of )?(?:certificate|check|result|release)s? date|date of (?:certificate|check|results?|release)|date (?:completed|released|of completion)|(?:results? )?(?:as at|current as at)`), 'police_check_date']],
   visa: [[/visa (?:class |sub ?class)(?: subclass)?|sub ?class/, 'visa_subclass'], [re(`(?:visa )?(?:${EXPIRY})|must not arrive after|stay until`), 'visa_expiry']],
   insurance: [[re(`(?:policy )?(?:${EXPIRY})|(?:policy )?(?:end|to) date|period of insurance`), 'insurance_policy_expiry']],
   vehicle: [[/registration (?:number|no)|plate(?: number| no)?|rego/, 'vehicle_registration'], [/make/, 'vehicle_make', true], [/model/, 'vehicle_model', true], [re(`(?:registration |licen[cs]e )?(?:${EXPIRY})`), 'vehicle_registration_expiry', true]],
@@ -139,7 +139,8 @@ const SHAPE = {
   vehicle_registration: token(/(?<![A-Z0-9])(?=[A-Z0-9 ]*\d)[A-Z0-9]{2,4}[ -]?[A-Z0-9]{2,4}(?![A-Z0-9])/),
   drivers_licence_state: (t) => (STATES.find(([p]) => p.test(t)) || [])[1] || null,
   passport_country: (t) => (/^[A-Za-z][A-Za-z .'-]{2,40}$/.test(t.trim()) ? t.trim() : null),
-  full_name: (t) => { const n = norm(t.replace(/[^A-Za-z' \-]/g, ' ')); return !/\d/.test(t) && n.split(' ').length >= 2 && n.split(' ').length <= 6 ? n : null; },
+  // "Name/s  Primary: JANE CITIZEN" — what is left of the label is not part of the name.
+  full_name: (t) => { const n = norm(t.replace(/^\s*[/(]\s*s\b\)?/i, ' ').replace(/[^A-Za-z' \-]/g, ' ')).replace(/^(?:s )?(?:primary|legal|full)(?: names?)? (?=\S+ \S)/i, ''); return !/\d/.test(t) && n.split(' ').length >= 2 && n.split(' ').length <= 6 ? n : null; },
 };
 /** Numbers nothing else looks like: taken from anywhere on the page when no label names them. */
 const UNMISTAKABLE = { ahpra_registration_number: /(?<![A-Z0-9])[A-Z]{3}\d{10}(?![A-Z0-9])/, wwcc_number: /(?<![A-Z0-9])WWC\d{7}[A-Z]?(?![A-Z0-9])/ };
@@ -183,6 +184,10 @@ function labelled(pages, pattern, key) {
 
 /** A date given in a sentence: "Your clearance will expire on 15 August 2031". */
 function dateInSentence(text, key) {
+  if (key === 'police_check_date') {
+    const m = text.replace(/\n+/g, ' ').match(new RegExp(`(?:issued|released|completed|dated|as at|conducted)(?: on| as at)?[^.\\d]{0,20}(${DATE})`, 'i'));
+    return m ? dateIn(m[1])[0] || null : null;
+  }
   if (!/expiry/.test(key)) return null;
   const about = key === 'cpr_expiry' ? 'cpr[^.\\n]{0,40}' : key === 'first_aid_expiry' ? 'first aid[^.\\n]{0,40}' : '';
   const m = text.replace(/\n+/g, ' ').match(new RegExp(`${about}(?:expires?|expiry|valid (?:to|until|till)|remains? (?:current|valid) until)[^.\\d]{0,30}(${DATE})`, 'i'));
@@ -246,7 +251,7 @@ function readCertificate(kind, text, source, items = null) {
   // None of its own details found: this is not a reading with gaps, it is no reading — a person looks at it, as before.
   if (!rules.some(([, key]) => candidates.some((c) => c.key === key))) return null;
   const missing = own.filter((key) => !candidates.some((c) => c.key === key));
-  const issues = missing.map((key) => ({ code: 'missing', message: `${extraction.FIELDS[key] ? extraction.FIELDS[key].label : key} could not be read from the document` }));
+  const issues = missing.map((key) => ({ code: 'missing', key, message: `${extraction.FIELDS[key] ? extraction.FIELDS[key].label : key} could not be read from the document` }));
   return { kind, signed: 'unknown', candidates, check: { status: issues.length ? 'attention' : 'ok', method: source === 'ocr' ? 'ocr' : 'text', kind, fields, issues, checkedAt: stamp() } };
 }
 

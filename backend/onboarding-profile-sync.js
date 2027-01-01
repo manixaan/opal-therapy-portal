@@ -21,6 +21,7 @@
 
 const odb = require('./onboarding-db');
 const rdb = require('./onboarding-returns-db');
+const extraction = require('./onboarding-extraction');
 const log = require('./logger').createLogger('onboarding-profile-sync');
 
 /** field key → { type, name, number?, expiry?, issue?, extra? } */
@@ -191,6 +192,42 @@ async function syncProfile({ assignment, returnedDocuments = [] }) {
   return { written, appliedFieldIds: ids, skipped };
 }
 
+/**
+ * Takes one value back off the profile: the portal had put it there and the
+ * person has since said it was not provided. Employment terms go back to what
+ * the record itself was started with. Only called for a value that was applied.
+ */
+async function clearFromProfile(assignment, key) {
+  const userId = assignment.user_id; const def = extraction.FIELDS[key];
+  if (!userId || !def) return;
+  const run = (sql, more = []) => odb.pool.query(sql, [userId, ...more]);
+  const credential = CREDENTIAL_MAP[FIELD_TO_CREDENTIAL[key]];
+  if (credential) {
+    const latest = 'id = (SELECT id FROM credentials WHERE user_id = $1 AND credential_type = $2 ORDER BY created_at DESC LIMIT 1)';
+    const extra = Object.entries(credential.extra || {}).find(([, k]) => k === key);
+    if (extra) return void await run(`UPDATE credentials SET detail = COALESCE(detail, '{}'::jsonb) - $3::text, updated_at = NOW() WHERE ${latest}`, [credential.type, extra[0]]);
+    // A police check's expiry is worked out from its date, so it goes with it.
+    const set = key === credential.number ? 'registration_number = NULL' : key === credential.expiry ? 'expiry_date = NULL' : `issue_date = NULL${credential.expiry ? '' : ', expiry_date = NULL'}`;
+    return void await run(`UPDATE credentials SET ${set}, updated_at = NOW() WHERE ${latest}`, [credential.type]);
+  }
+  const PASSPORT = { passport_number: 'document_number_encrypted = NULL, document_number_last4 = NULL', passport_expiry: 'expiry_date = NULL', passport_country: 'country_of_issue = NULL' };
+  const VISA = { visa_subclass: 'visa_subclass = NULL', visa_expiry: 'work_rights_expiry = NULL, expiry_date = NULL' };
+  const VEHICLE = { vehicle_registration: 'registration', vehicle_make: 'make', vehicle_model: 'model', vehicle_registration_expiry: 'registration_expiry', vehicle_insurance_expiry: 'insurance_expiry' };
+  const PAYROLL = {
+    account_holder_name: 'account_holder_name = NULL',
+    bsb: "bsb_encrypted = NULL, bsb_masked = NULL, bank_status = 'not_started', bank_verified_by = NULL, bank_verified_at = NULL",
+    account_number: "account_number_encrypted = NULL, account_number_last4 = NULL, bank_status = 'not_started', bank_verified_by = NULL, bank_verified_at = NULL",
+    super_fund_name: 'super_fund_name = NULL', super_usi: 'super_fund_usi = NULL', super_member_number: 'super_member_number = NULL', super_choice_type: 'super_choice_type = NULL',
+  };
+  if (PASSPORT[key]) await run(`UPDATE employee_identity_records SET ${PASSPORT[key]}, updated_at = NOW() WHERE user_id = $1 AND record_kind = 'identity' AND evidence_type IN ('australian_passport', 'foreign_passport')`);
+  else if (VISA[key]) await run(`UPDATE employee_identity_records SET ${VISA[key]}, updated_at = NOW() WHERE user_id = $1 AND record_kind = 'right_to_work' AND evidence_type = 'visa'`);
+  else if (VEHICLE[key]) await run(`UPDATE employee_vehicles SET ${VEHICLE[key]} = NULL, updated_at = NOW() WHERE user_id = $1`);
+  else if (PAYROLL[key]) await run(`UPDATE payroll_profiles SET ${PAYROLL[key]}, updated_at = NOW() WHERE user_id = $1`);
+  else if (def.target === 'personal' && def.column) await run(`UPDATE employee_personal_details SET ${def.column} = NULL, updated_at = NOW() WHERE user_id = $1`);
+  else if (key === 'salary_annual' || key === 'hourly_rate') await run('UPDATE employment_profiles SET pay_basis = NULL, pay_rate = NULL, updated_at = NOW() WHERE user_id = $1');
+  else if (def.target === 'employment' && def.column) await run(`UPDATE employment_profiles SET ${def.column} = $2, updated_at = NOW() WHERE user_id = $1`, [assignment[key] ?? null]);
+}
+
 /** What the profile now holds, for the record screen — masked where sensitive. */
 async function profileSummary(userId) {
   if (!userId) return null;
@@ -259,4 +296,4 @@ async function tieredProfileFor(req, assignment) {
   return out;
 }
 
-module.exports = { CREDENTIAL_MAP, FIELD_TO_CREDENTIAL, syncProfile, profileSummary, tieredProfileFor };
+module.exports = { CREDENTIAL_MAP, FIELD_TO_CREDENTIAL, syncProfile, clearFromProfile, profileSummary, tieredProfileFor };

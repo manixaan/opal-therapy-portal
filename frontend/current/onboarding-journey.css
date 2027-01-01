@@ -550,6 +550,15 @@ tr.oj-droprow.is-dragover td { background: #eef5f1; }
 .oj-rd-row.is-you { border-left-color: #d99a1c; }
 .oj-rd-row label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-soft); margin-bottom: 4px; }
 .oj-rd-conf { font-weight: 500; color: #8a5a00; background: #fff4e0; border-radius: 6px; padding: 0 5px; margin-left: 4px; }
+.oj-rd-row { position: relative; }
+.oj-rd-row label { padding-right: 96px; }
+.oj-rd-np { position: absolute; top: 5px; right: 0; padding: 3px 6px; border: 0; border-radius: 6px; background: none; color: var(--ink-soft); font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.oj-rd-np:hover { color: var(--ink); background: var(--panel-soft, #f4f6f5); }
+.oj-rd-np:focus-visible { outline: var(--focus-ring, 2px solid #0f7c6c); }
+.oj-rd-off { margin-top: 18px; color: var(--ink-soft); font-size: 13px; }
+.oj-rd-off summary { cursor: pointer; font-weight: 600; }
+.oj-rd-off ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.oj-rd-off li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; }
 .oj-rd-edit { display: flex; gap: 6px; align-items: center; }
 .oj-rd-edit input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 13.5px; background: #fff; color: var(--ink); }
 .oj-rd-edit input:focus-visible { outline: var(--focus-ring, 2px solid #0f7c6c); outline-offset: 1px; }
@@ -687,6 +696,23 @@ html:where([data-theme="dark"]) .oj-stepper-step.is-attention .oj-stepper-n { co
 .oj-up { position: fixed; right: 20px; bottom: 20px; z-index: 1500; width: 340px; max-width: calc(100vw - 32px); background: var(--panel); color: var(--ink); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 30px rgba(15, 23, 20, .18); font-size: 13px; }
 .oj-up header { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 4px 8px 4px 14px; border-bottom: 1px solid var(--border); font-weight: 600; }
 .oj-up-x { font: inherit; font-weight: 500; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--accent); cursor: pointer; }
+.oj-up header { flex-wrap: wrap; gap: 0 4px; padding-bottom: 8px; }
+.oj-up-sum { flex: 1; }
+.oj-up-min { font: inherit; font-weight: 500; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--accent); cursor: pointer; }
+.oj-up-min:focus-visible, .oj-up-x:focus-visible { outline: var(--focus-ring, 2px solid #0f7c6c); }
+.oj-up-bar { height: 5px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.oj-up header .oj-up-bar { flex: 0 0 calc(100% - 6px); }
+.oj-up-bar > i { display: block; width: 0; height: 100%; border-radius: 3px; background: var(--accent); transition: width .3s ease; }
+.oj-up li .oj-up-bar { margin-top: 5px; height: 4px; }
+.oj-up li.is-done .oj-up-bar, .oj-up li.is-failed .oj-up-bar { display: none; }
+.oj-up li.is-reading .oj-up-bar > i { animation: oj-up-reading 1.4s ease-in-out infinite alternate; }
+@keyframes oj-up-reading { from { opacity: .45; } to { opacity: 1; } }
+.oj-up.is-min { width: 290px; }
+.oj-up.is-min ul, .oj-up.is-min .oj-up-x { display: none; }
+.oj-up.is-min header { border-bottom: 0; }
+.oj-up.is-failed .oj-up-sum { color: var(--danger, #b3261e); }
+/* With a document open its details are on the right: the box waits on the left instead of covering them. */
+body:has(.dp-side) .oj-up { right: auto; left: 20px; }
 .oj-up ul { list-style: none; margin: 0; padding: 4px 0; max-height: 260px; overflow-y: auto; }
 .oj-up li { display: flex; align-items: center; gap: 10px; padding: 7px 14px; }
 .oj-up li > div { flex: 1; min-width: 0; }
@@ -755,3 +781,6 @@ a.is-fetching { opacity: .7; cursor: progress; }
 a.is-fetching::before { content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; box-sizing: border-box; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: oj-spin .8s linear infinite; }
 @media (max-width: 640px) { .oj-tiles { grid-template-columns: repeat(2, 1fr); } .oj-doc, .oj-sec.is-wait .oj-doc { flex-direction: column; align-items: stretch; gap: 8px; } }
 @media (prefers-reduced-motion: reduce) { .oj-doc.is-leaving { transition: none; } }
+
+/* Their documents are already in hand: there is no offer to close. */
+.oj-form:has(input[name="oj-f-entryMode"][value="manual"]:checked) .oj-field:has([id$="offerClosingDate"]) { display: none; }

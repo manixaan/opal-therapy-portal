@@ -507,14 +507,14 @@ function applyRules(spec, raw, { keepValues = false, sectionFilled = null } = {}
     const filled = !!norm(r.value);
     const field = { label: e.label, filled };
     if (!filled) {
-      if (r.absent && spec.method === 'pdf_text') issues.push({ code: 'missing', message: `${e.label} could not be found on the form` });
-      else if (required) issues.push({ code: 'blank', message: `${e.label} is blank` });
+      if (r.absent && spec.method === 'pdf_text') issues.push({ ...(e.key ? { key: e.key } : {}), code: 'missing', message: `${e.label} could not be found on the form` });
+      else if (required) issues.push({ ...(e.key ? { key: e.key } : {}), code: 'blank', message: `${e.label} is blank` });
       fields.push(field); continue;
     }
     const v = validate(e.kind, r.value);
     if (v.problem) {
       field.valid = false;
-      issues.push({ code: 'invalid', message: `${e.label} ${v.problem}` });
+      issues.push({ ...(e.key ? { key: e.key } : {}), code: 'invalid', message: `${e.label} ${v.problem}` });
     } else {
       field.valid = true;
       values[e.name] = { value: v.value, page: r.page || e.page || null, key: e.key || null };

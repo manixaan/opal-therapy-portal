@@ -443,6 +443,48 @@ describe('the reading of one document, beside the document', () => {
     expect(add.body.reading.missing.map((m) => m.key)).not.toContain('wwcc_expiry');
   });
 
+  test('"Not provided" takes a detail off the list, a re-read does not bring it back, and it can be undone', async () => {
+    const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com', permissions: [...REVIEWER, 'onboarding.sensitive_identity'] });
+    const { base } = await settledAndSent(agent);
+    const rows = [['Name/s', 'Primary Harper Quinn Testwell'], ['WWCC number', 'WWC0000001']];
+    await agent.post(`${base}/returns`).send({ files: [{ fileName: 'WWCC card.pdf', ...pdf(await certificate('Working With Children Check', rows)) }] });
+    const find = async () => (await agent.get(base)).body.returnedDocuments.find((d) => d.fileName === 'WWCC card.pdf');
+    const doc = await find();
+    expect(doc.check.status).toBe('attention');
+    const mark = (key, notProvided, who = agent) => who.post(`${base}/returns/${doc.id}/reading/not-provided`).send({ key, notProvided });
+    // One the portal could not find, and one it did.
+    const first = await mark('wwcc_expiry', true);
+    expect(first.status).toBe(200);
+    expect(first.body.reading.missing.map((m) => m.key)).not.toContain('wwcc_expiry');
+    expect(first.body.reading.document.issues).toEqual([]);
+    const second = (await mark('middle_name', true)).body.reading;
+    expect(second.fields.map((f) => f.key)).not.toContain('middle_name');
+    expect(second.notProvided.map((f) => f.key).sort()).toEqual(['middle_name', 'wwcc_expiry']);
+    expect((await find()).check.status).toBe('ok');
+    const list = JSON.stringify((await agent.get(`${base}/attention`)).body.attention);
+    expect(list).not.toMatch(/middle_name|wwcc_expiry/);
+
+    // Read again from scratch: still off.
+    expect((await agent.post(`${base}/returns/${doc.id}/reread`).send({})).status).toBe(202);
+    for (let i = 0; i < 60 && (await agent.get(`${base}/returns/status`)).body.reading; i += 1) await new Promise((r) => { setTimeout(r, 250); });
+    const again = (await agent.get(`${base}/returns/${doc.id}/reading`)).body.reading;
+    expect(again.notProvided).toHaveLength(2);
+    expect([...again.fields, ...again.missing].map((f) => f.key)).not.toContain('middle_name');
+
+    // Undone: what the document says is back, whichever way it was marked.
+    const back = (await mark('middle_name', false)).body.reading;
+    expect(back.fields.find((f) => f.key === 'middle_name')).toMatchObject({ read: 'Quinn' });
+    expect(back.notProvided.map((f) => f.key)).toEqual(['wwcc_expiry']);
+
+    // Guards.
+    expect((await mark('not_a_field', true)).status).toBe(400);
+    expect((await mark('constructor', true)).status).toBe(400);
+    const { agent: reviewer } = await agentFor({ role: 'admin', email: 'reviewer@example.com', permissions: REVIEWER });
+    expect((await mark('drivers_licence_number', true, reviewer)).status).toBe(403);
+    const { agent: therapist } = await agentFor({ role: 'therapist', email: 'therapist@example.com' });
+    expect((await mark('wwcc_expiry', true, therapist)).status).toBe(403);
+  });
+
   test('the reading is for reviewers only, and a sensitive value is masked without its own permission', async () => {
     const { agent } = await agentFor({ role: 'owner', email: 'owner@example.com', permissions: [...REVIEWER, 'onboarding.sensitive_identity'] });
     const { base } = await settledAndSent(agent);

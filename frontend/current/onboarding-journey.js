@@ -277,7 +277,7 @@
    * column by column. `compact` (the board) drops the detail subline — the row's
    * "next" line already says it.
    */
-  function summaryLines(sm, compact) {
+  function summaryLines(sm, compact, manual) {
     var cls = function (st) { return st === 'complete' || st === 'approved' ? 'is-done' : st === 'blocked' || st === 'conflict' ? 'is-danger' : st === 'ready_for_review' || st === 'review' ? 'is-you' : st === 'pending' || st === 'gathering' || st === 'unknown' ? 'is-quiet' : 'is-employee'; };
     var cell = function (k, v, st, extra) {
       return '<div class="oj-sum-cell"><span class="oj-sum-k">' + esc(k) + '</span><span class="oj-chip ' + cls(st) + '">' + esc(v) + '</span>'
@@ -285,9 +285,9 @@
     };
     var docDetail = sm.documentation.detail && sm.documentation.detail !== sm.documentation.label ? sm.documentation.detail : '';
     return '<div class="oj-summary">'
-      + cell('Phase 1 · Offer', sm.offer.label, sm.offer.state)
-      + cell('Phase 2 · Documentation', sm.documentation.label, sm.documentation.state, docDetail)
-      + cell('Phase 3 · Induction', sm.induction.label, sm.induction.state)
+      + (manual ? '' : cell('Phase 1 · Offer', sm.offer.label, sm.offer.state))
+      + cell('Phase ' + (manual ? 1 : 2) + ' · Documentation', sm.documentation.label, sm.documentation.state, docDetail)
+      + cell('Phase ' + (manual ? 2 : 3) + ' · Induction', sm.induction.label, sm.induction.state)
       + cell('Internal setup', sm.setup.label, sm.setup.total && sm.setup.ready === sm.setup.total ? 'complete' : 'active')
       + cell('Payroll', sm.payroll.label, sm.payroll.state)
       + cell('Needs your attention', sm.attention ? sm.attention + ' item' + (sm.attention === 1 ? '' : 's') : 'Nothing', sm.attention ? 'review' : 'complete')
@@ -315,7 +315,7 @@
       + '<div class="oj-row-main">'
       + '  <h3>' + esc(r.applicantName) + (r.entryMode === 'manual' ? ' <span class="oj-chip is-quiet">Manual</span>' : '') + '</h3>'
       + '  <p class="oj-quiet">' + esc(r.jobTitle || 'Position not set') + ' · ' + esc(titleCase(r.employmentType)) + (r.startDate ? ' · commencement ' + esc(fmtDate(r.startDate)) + ' (' + esc(daysWord(r.daysToStart)) + ')' : '') + '</p>'
-      + (r.summary ? summaryLines(r.summary, true) : stageTrack(r))
+      + (r.summary ? summaryLines(r.summary, true, r.entryMode === 'manual') : stageTrack(r))
       + '</div>'
       + '<div class="oj-row-side">'
       + nextLine(r.next)
@@ -915,17 +915,20 @@
 
   function phaseStepper(d) {
     var cur = currentPhase(d);
-    var view = S.phaseView || cur;
+    var view = Math.max(S.phaseView || cur, d.manual ? 2 : 1);
     var names = ['Letter of Offer', 'Onboarding Documentation', 'Internal Induction'];
     var outstanding = docsOutstanding(d);
+    // Manual onboarding starts with the documents: there is no letter of offer step, and the steps count from there.
+    var skip = d.manual ? 1 : 0;
     return '<ol class="oj-stepper">' + names.map(function (n, i) {
+      if (i < skip) return '';
       var num = i + 1; var state = num < cur ? 'done' : num === cur ? 'current' : 'upcoming';
       // Stage 2 is not ticked while returns are outstanding, even though Stage 3 is open.
       if (num === 2 && state === 'done' && outstanding) state = 'attention';
       var clickable = num <= cur;
       return '<li class="oj-stepper-step is-' + state + (num === view ? ' is-viewing' : '') + '">'
         + (clickable ? '<button type="button" onclick="OnboardingJourney.viewPhase(' + num + ')">' : '<span>')
-        + '<span class="oj-stepper-n">' + (state === 'done' ? '✓' : state === 'attention' ? '!' : num) + '</span>' + esc(n)
+        + '<span class="oj-stepper-n">' + (state === 'done' ? '✓' : state === 'attention' ? '!' : num - skip) + '</span>' + esc(n)
         + (state === 'attention' ? '<span class="oj-stepper-note" title="' + outstanding + ' document(s) still to come back">' + outstanding + ' still to come back</span>' : '')
         + (clickable ? '</button>' : '</span>') + '</li>';
     }).join('') + '</ol>';
@@ -933,7 +936,7 @@
 
   function phaseBody(d) {
     var cur = currentPhase(d);
-    var view = Math.min(S.phaseView || cur, cur);
+    var view = Math.max(Math.min(S.phaseView || cur, cur), d.manual ? 2 : 1);
     if (view === 1) return offerPanel(d);
     if (d.route === 'portal') {
       // Manual onboarding: before approval stage 2 is the documents; after it they keep a tab of their own.
@@ -1114,12 +1117,12 @@
             + '<span class="oj-conflict-src">' + esc(o.sourceLabel) + '</span><span class="oj-conflict-val">' + esc(o.display || '') + '</span>'
             + (o.confidence ? '<span class="oj-quiet">' + esc(o.confidence) + ' confidence</span>' : '') + '</label>';
         }).join('') + '</div>';
-        if (c.review) acts = btn('Use the selected value', 'OnboardingJourney.resolveConflict(\'' + jsq(act.fieldId) + '\',' + n + ')', 'oj-btn-primary oj-btn-small') + btn('Type a different value', 'OnboardingJourney.correctField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-small') + btn('Ignore', 'OnboardingJourney.rejectField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-small oj-btn-quiet');
+        if (c.review) acts = btn('Use the selected value', 'OnboardingJourney.resolveConflict(\'' + jsq(act.fieldId) + '\',' + n + ')', 'oj-btn-primary oj-btn-small') + btn('Type a different value', 'OnboardingJourney.correctField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-small') + btn('Not provided', 'OnboardingJourney.rejectField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-small oj-btn-quiet');
         break;
       case 'confirm_field': {
         var src = (d.returnedDocuments || []).filter(function (x) { return x.matchStatus !== 'unrecognised' && x.previewKind; })[0];
         if (src) acts += btn('Preview', 'OnboardingJourney.previewReturn(\'' + jsq(src.id) + '\')', 'oj-btn-small');
-        if (c.review) acts += btn('Confirm', 'OnboardingJourney.acceptField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-primary oj-btn-small') + btn('Correct it', 'OnboardingJourney.correctField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-small') + btn('Ignore', 'OnboardingJourney.rejectField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-small oj-btn-quiet');
+        if (c.review) acts += btn('Confirm', 'OnboardingJourney.acceptField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-primary oj-btn-small') + btn('Correct it', 'OnboardingJourney.correctField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-small') + btn('Not provided', 'OnboardingJourney.rejectField(\'' + jsq(act.fieldId) + '\')', 'oj-btn-small oj-btn-quiet');
         break;
       }
       case 'assign_document': {
@@ -1326,7 +1329,7 @@
 
   function stagePanel(n, title, st, body) {
     return '<section class="oj-panel oj-stage is-' + esc(st.state) + '" id="oj-stage-' + n + '">'
-      + '<header><h2><span class="oj-stage-n">' + n + '</span>' + esc(title) + '</h2></header>'
+      + '<header><h2><span class="oj-stage-n">' + (S.record && S.record.manual ? n - 1 : n) + '</span>' + esc(title) + '</h2></header>'
       + body + '</section>';
   }
 
@@ -3402,13 +3405,16 @@
     if (x.state === 'reading') return 'Uploaded. Reading it…';
     return x.note || '';
   }
+  /** How far along a file is. Sending is measured and is the first half; how long reading takes is not known, so it holds at the middle until the file is in. */
+  function uploadPart(x) { return x.state === 'sending' ? Math.round(x.pct / 2) : x.state === 'reading' ? 50 : x.state === 'waiting' ? 0 : 100; }
+  function minimiseUploads() { UP.min = !UP.min; drawUploads(); }
   /** Rows are kept and only their words change, so the wheels keep turning. */
   function drawUploads() {
     if (!UP.items.length) { if (UP.box) { UP.box.remove(); UP.box = null; } return; }
     if (!UP.box) {
       UP.box = doc.createElement('section');
       UP.box.className = 'oj-up'; UP.box.setAttribute('aria-label', 'Uploads');
-      UP.box.innerHTML = '<header><span class="oj-up-sum" role="status"></span><button type="button" class="oj-up-x" onclick="OnboardingJourney.clearUploads()">Clear</button></header><ul></ul>';
+      UP.box.innerHTML = '<header><span class="oj-up-sum" role="status"></span><button type="button" class="oj-up-min" onclick="OnboardingJourney.minimiseUploads()"></button><button type="button" class="oj-up-x" onclick="OnboardingJourney.clearUploads()">Clear</button><div class="oj-up-bar" role="progressbar" aria-label="Uploading and reading" aria-valuemin="0" aria-valuemax="100"><i></i></div></header><ul></ul>';
       doc.body.appendChild(UP.box);
     }
     var ul = UP.box.querySelector('ul'); var keep = {};
@@ -3417,7 +3423,7 @@
       var li = ul.querySelector('[data-u="u' + x.n + '"]');
       if (!li) {
         li = doc.createElement('li'); li.setAttribute('data-u', 'u' + x.n);
-        li.innerHTML = '<i aria-hidden="true"></i><div><strong></strong><span></span></div>';
+        li.innerHTML = '<i aria-hidden="true"></i><div><strong></strong><span></span><div class="oj-up-bar" aria-hidden="true"><i></i></div></div>';
         li.querySelector('strong').textContent = x.name;
         ul.appendChild(li);
       }
@@ -3427,11 +3433,17 @@
         if (x.state === 'failed' && x.file) li.insertAdjacentHTML('beforeend', btn('Try again', 'OnboardingJourney.retryUpload(' + x.n + ')', 'oj-btn-small'));
       }
       var w = uploadWords(x); var sp = li.querySelector('span'); if (sp.textContent !== w) sp.textContent = w;
+      li.querySelector('.oj-up-bar > i').style.width = uploadPart(x) + '%';
     });
     Array.prototype.slice.call(ul.children).forEach(function (li) { if (!keep[li.getAttribute('data-u')]) li.remove(); });
     var busy = UP.items.filter(uploadBusy).length; var failed = UP.items.filter(function (x) { return x.state === 'failed'; }).length;
     var sum = busy ? (UP.items.length - busy) + ' of ' + UP.items.length + ' finished' : failed ? failed + ' did not upload' : UP.items.length + (UP.items.length === 1 ? ' file' : ' files') + ' finished';
     var el = UP.box.querySelector('.oj-up-sum'); if (el.textContent !== sum) el.textContent = sum;
+    var all = Math.round(UP.items.reduce(function (n, x) { return n + uploadPart(x); }, 0) / UP.items.length);
+    var bar = UP.box.querySelector('header .oj-up-bar'); bar.setAttribute('aria-valuenow', all); bar.firstChild.style.width = all + '%';
+    var min = UP.box.querySelector('.oj-up-min'); var say = UP.min ? 'Show uploads' : 'Minimise';
+    if (min.textContent !== say) { min.textContent = say; min.setAttribute('aria-expanded', UP.min ? 'false' : 'true'); }
+    UP.box.classList.toggle('is-min', !!UP.min); UP.box.classList.toggle('is-failed', !!failed && !busy);
     UP.box.querySelector('.oj-up-x').hidden = busy === UP.items.length;
     // All in and nothing went wrong: the box puts itself away, the page has the result.
     clearTimeout(UP.away);
@@ -3590,6 +3602,8 @@
     if (f.differs) return ['is-you', 'On record as “' + readingShow(f, f.onRecord) + '” — this document says “' + readingShow(f, f.read) + '”'];
     return ['is-done', f.settledBy === 'practice' ? 'On record — confirmed by the practice' : 'On record'];
   }
+  /** Every detail can be taken off the list: it was not given, or does not apply. */
+  function notProvidedButton(where, i) { return '<button type="button" class="oj-rd-np" onclick="OnboardingJourney.readingNotProvided(\'' + where + '\',' + i + ')">Not provided</button>'; }
   function drawReading() {
     var r = RD.reading; var el = RD.el; if (!r || !el) return;
     var d = r.document;
@@ -3611,7 +3625,7 @@
     h += r.fields.map(function (f, i) {
       var st = readingState(f); var value = readingShow(f, f.onRecord != null && f.fieldId && f.status !== 'proposed' ? f.onRecord : f.read);
       var settled = f.fieldId && f.status !== 'proposed' && f.status !== 'rejected' && (!f.differs || f.settledBy === 'practice');
-      return '<div class="oj-rd-row ' + st[0] + '"><label for="oj-rd-' + i + '">' + esc(f.label) + (f.confidence === 'medium' || f.confidence === 'low' ? ' <span class="oj-rd-conf">' + (f.confidence === 'low' ? 'unsure' : 'check') + '</span>' : '') + '</label>'
+      return '<div class="oj-rd-row ' + st[0] + '"><label for="oj-rd-' + i + '">' + esc(f.label) + (f.confidence === 'medium' || f.confidence === 'low' ? ' <span class="oj-rd-conf">' + (f.confidence === 'low' ? 'unsure' : 'check') + '</span>' : '') + '</label>' + (f.canEdit ? notProvidedButton('fields', i) : '')
         + '<div class="oj-rd-edit"><input id="oj-rd-' + i + '" type="text" value="' + esc(value == null ? '' : value) + '" data-orig="' + esc(value == null ? '' : value) + '"' + (f.canEdit ? ' oninput="OnboardingJourney.readingDirty(' + i + ')" onkeydown="if(event.key===\'Enter\'){OnboardingJourney.readingSave(' + i + ')}"' : ' disabled') + '>'
         + (f.canEdit ? '<button type="button" class="oj-btn oj-btn-small' + (settled ? '' : ' oj-btn-primary') + '" id="oj-rd-b' + i + '"' + (settled ? ' hidden' : '') + ' onclick="OnboardingJourney.readingSave(' + i + ')">' + (settled ? 'Save' : 'Confirm') + '</button>' : '') + '</div>'
         + '<p class="oj-rd-state">' + esc(st[1]) + '</p>'
@@ -3620,9 +3634,15 @@
     }).join('');
     if (r.missing.length) {
       h += '<h4 class="oj-rd-sub">Not found on this document</h4>' + r.missing.map(function (m, i) {
-        return '<div class="oj-rd-row is-quiet"><label for="oj-rd-m' + i + '">' + esc(m.label) + '</label><div class="oj-rd-edit"><input id="oj-rd-m' + i + '" type="text" placeholder="' + (m.kind === 'date' ? 'dd/mm/yyyy' : 'Type it from the page') + '"' + (m.canEdit ? ' onkeydown="if(event.key===\'Enter\'){OnboardingJourney.readingAdd(' + i + ')}"' : ' disabled') + '>'
+        return '<div class="oj-rd-row is-quiet"><label for="oj-rd-m' + i + '">' + esc(m.label) + '</label>' + (m.canEdit ? notProvidedButton('missing', i) : '') + '<div class="oj-rd-edit"><input id="oj-rd-m' + i + '" type="text" placeholder="' + (m.kind === 'date' ? 'dd/mm/yyyy' : 'Type it from the page') + '"' + (m.canEdit ? ' onkeydown="if(event.key===\'Enter\'){OnboardingJourney.readingAdd(' + i + ')}"' : ' disabled') + '>'
           + (m.canEdit ? '<button type="button" class="oj-btn oj-btn-small" onclick="OnboardingJourney.readingAdd(' + i + ')">Add</button>' : '') + '</div></div>';
       }).join('');
+    }
+    var off = r.notProvided || [];
+    if (off.length) {
+      h += '<details class="oj-rd-off"' + (RD.offOpen ? ' open' : '') + ' ontoggle="OnboardingJourney.readingOffToggle(this.open)"><summary>Not provided (' + off.length + ')</summary><ul>' + off.map(function (o, i) {
+        return '<li><span>' + esc(o.label) + '</span>' + (o.canEdit ? btn('Add back', 'OnboardingJourney.readingProvided(' + i + ')', 'oj-btn-small oj-btn-quiet') : '') + '</li>';
+      }).join('') + '</ul></details>';
     }
     el.innerHTML = h;
   }
@@ -3684,6 +3704,36 @@
       RD.reading.fields.push({ key: m.key, label: m.label, kind: m.kind, read: value, onRecord: value, fieldId: 'saving', status: 'corrected', settledBy: 'practice', canEdit: false, sources: [] });
     }, '/returns/' + encodeURIComponent(RD.docId) + '/reading/fields', { key: m.key, value: value }, 'Added.', typed);
   }
+  /** What a record looks like once a detail is marked: nobody is asked about it any more. */
+  function withoutField(docId, key, label) {
+    return function (d) {
+      d.attention = (d.attention || []).filter(function (a) { return !(a.action && a.action.key === key); });
+      (d.returnedDocuments || []).forEach(function (x) {
+        if (!x.check || !x.check.issues) return;
+        x.check.issues = x.check.issues.filter(function (q) { return !(q.key === key || q.message === label + ' could not be read from the document'); });
+        if (x.check.status === 'attention' && !x.check.issues.length) {
+          x.check.status = 'ok';
+          var it = packItemById(d, x.packItemId); if (it && /^Blank fields/.test(it.attentionReason || '')) { it.attentionReason = null; it.progress = 'received'; }
+        }
+      });
+    };
+  }
+  function readingNotProvided(where, i) {
+    var f = RD.reading && RD.reading[where] && RD.reading[where][i]; if (!f || !f.canEdit || RD.busy) return;
+    return readingAct(function () {
+      RD.was[where][i] = Object.assign({}, f, { sent: true });
+      RD.reading[where].splice(i, 1);
+      RD.reading.notProvided = (RD.reading.notProvided || []).concat({ key: f.key, label: f.label, canEdit: false });
+      RD.reading.document.issues = RD.reading.document.issues.filter(function (m) { return m !== f.label + ' could not be read from the document'; });
+    }, '/returns/' + encodeURIComponent(RD.docId) + '/reading/not-provided', { key: f.key, notProvided: true }, f.label + ': not provided.', null, withoutField(RD.docId, f.key, f.label));
+  }
+  function readingProvided(i) {
+    var o = RD.reading && RD.reading.notProvided && RD.reading.notProvided[i]; if (!o || !o.canEdit || RD.busy) return;
+    return readingAct(function () {
+      RD.reading.notProvided = RD.reading.notProvided.filter(function (x) { return x !== o; });
+      RD.reading.missing.push({ key: o.key, label: o.label, kind: 'text', canEdit: false });
+    }, '/returns/' + encodeURIComponent(RD.docId) + '/reading/not-provided', { key: o.key, notProvided: false }, o.label + ' is back.');
+  }
   function assignReturn(docId, n) {
     var sel = doc.getElementById('oj-asg-' + n);
     var itemId = sel ? sel.value : '';
@@ -3716,7 +3766,7 @@
     if (value === null || !value.trim()) return;
     return returnsAct('/fields/' + encodeURIComponent(fieldId) + '/resolve', { decision: 'correct', value: value.trim() }, 'Corrected and applied.');
   }
-  function rejectField(fieldId) { return returnsAct('/fields/' + encodeURIComponent(fieldId) + '/resolve', { decision: 'reject' }, 'Ignored.'); }
+  function rejectField(fieldId) { return returnsAct('/fields/' + encodeURIComponent(fieldId) + '/resolve', { decision: 'reject' }, 'Marked as not provided.'); }
   function verifyItem(itemId) { return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/verify', {}, 'Verified.', 'POST', movedTo(itemId, 'verified', { verificationMode: 'owner' })); }
   /** One press: the row folds away. It waits under "Not applicable", where it can be brought back. */
   async function itemNotApplicable(itemId) {
@@ -3810,7 +3860,7 @@
     packPrepare: packPrepare, packItem: packItem, packFlag: packFlag, packRename: packRename, packUploadFile: packUploadFile,
     packRevertFile: packRevertFile, packPreview: packPreview, packAddOpen: packAddOpen, packAddClose: packAddClose, packAddSubmit: packAddSubmit,
     emailMark: emailMark, emailKey: emailKey, emailHistory: emailHistory, packSaveEmail: packSaveEmail, packResetEmail: packResetEmail, packCreateDraft: packCreateDraft, packMarkSent: packMarkSent, packUnmarkSent: packUnmarkSent,
-    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, showSection: showSection, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
+    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, readingNotProvided: readingNotProvided, readingProvided: readingProvided, readingOffToggle: function (open) { RD.offOpen = open; }, minimiseUploads: minimiseUploads, showSection: showSection, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
     resolveConflict: resolveConflict, acceptField: acceptField, correctField: correctField, rejectField: rejectField,
     verifyItem: verifyItem, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
     loadPayrollReference: loadPayrollReference, savePayrollConfig: savePayrollConfig, addPayrollLeave: addPayrollLeave, removePayrollLeave: removePayrollLeave,
