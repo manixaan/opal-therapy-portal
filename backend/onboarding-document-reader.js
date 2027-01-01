@@ -72,6 +72,7 @@ async function textOf({ buffer, mime }) {
 // ═════════════════════════════════════════════════════════════════════════════
 
 const KIND_BY_TEXT = [
+  [/superannuation\s+standard\s+choice\s+form/i, 'super_choice'],
   [/new employee details/i, 'new_employee_details'],
   [/contract of employment|this employment contract is made|^\s*employment contract\s*$/im, 'contract'],
   [/working with children/i, 'wwcc'],
@@ -90,7 +91,18 @@ function kindOf(text, hint) {
   const hit = KIND_BY_TEXT.find(([re]) => re.test(head));
   // A pack form names itself; otherwise the file name's hint outranks a passing mention in the text.
   if (hit && (hit[1] === 'new_employee_details' || hit[1] === 'contract')) return hit[1];
+  // So does the super form; and a first aid card and a CPR card are told apart by what they say, not by what the file was called.
+  if (hit && hit[1] === 'super_choice') return hit[1];
+  const aid = aidKind(text);
+  if (aid && (!hint || hint === 'first_aid' || hint === 'cpr') && (hint || (hit && hit[1] === 'first_aid'))) return aid;
   return hint || (hit ? hit[1] : null);
+}
+/** 'cpr' for a certificate in resuscitation alone; 'first_aid' when first aid is on it, whether or not CPR is too. */
+function aidKind(text) {
+  const t = String(text).slice(0, 4000);
+  const cpr = /hltaid0?0?[19]\b(?!\d)|cardiopulmonary|\bcpr\b/i.test(t);
+  const firstAid = /hltaid0?(?:0?[23468]|1[0-5])\b|(?:provide|apply|workplace|emergency|senior|basic|advanced)[^\n]{0,40}first aid|first aid (?:certificate|course|training|response)|^\s*first aid\s*$/im.test(t);
+  return firstAid ? 'first_aid' : cpr ? 'cpr' : null;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -216,6 +228,23 @@ function labelledValue(lines, pattern) {
   return labelled(piecesOf([lines.join('\n')], null), pattern, 'text').raw || labelled(piecesOf([lines.join('\n')], null), pattern, 'text').value;
 }
 
+/** "Valid for 3 years", "renewed every 12 months": how long a certificate says it lasts, in its own words. */
+function validFor(text) {
+  const WORDS = { one: 1, two: 2, three: 3, twelve: 12, 'thirty-six': 36 };
+  const m = String(text).replace(/\s+/g, ' ').match(/(?:valid(?:ity)?|current|renew(?:ed|al)?|refresh(?:ed|er)?|updated|repeated|recommended)[^.;]{0,60}?\b(\d{1,2}|one|two|three|twelve|thirty-six|annual(?:ly)?|every year|each year)\s*-?\s*(months?|years?)?/i);
+  if (!m) return null;
+  const word = m[1].toLowerCase(); const annual = /^(annual|every|each)/.test(word);
+  const n = annual ? 1 : WORDS[word] || Number(word);
+  if (!n || (!annual && !m[2])) return null;
+  const months = annual || /^year/i.test(m[2]) ? n * 12 : n;
+  return months > 0 && months <= 60 ? { months, words: norm(m[0]) } : null;
+}
+function addMonths(iso, months) {
+  const [y, mo, d] = iso.split('-').map(Number);
+  const last = new Date(Date.UTC(y, mo - 1 + months + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, mo - 1 + months, Math.min(d, last))).toISOString().slice(0, 10);
+}
+
 function readCertificate(kind, text, source, items = null) {
   const rules = CERTIFICATE_RULES[kind];
   if (!rules) return null;
@@ -250,8 +279,20 @@ function readCertificate(kind, text, source, items = null) {
   const own = rules.filter(([, , optional]) => !optional).map(([, key]) => key);
   // None of its own details found: this is not a reading with gaps, it is no reading — a person looks at it, as before.
   if (!rules.some(([, key]) => candidates.some((c) => c.key === key))) return null;
-  const missing = own.filter((key) => !candidates.some((c) => c.key === key));
-  const issues = missing.map((key) => ({ code: 'missing', key, message: `${extraction.FIELDS[key] ? extraction.FIELDS[key].label : key} could not be read from the document` }));
+  // A first aid certificate that says nothing of CPR is not asked for a CPR date: that is another certificate.
+  const missing = own.filter((key) => !candidates.some((c) => c.key === key) && !(kind === 'first_aid' && key === 'cpr_expiry' && !/\bcpr\b|cardiopulmonary|hltaid0?0?[19]\b/i.test(text)));
+  const period = missing.some((key) => key === 'first_aid_expiry' || key === 'cpr_expiry') ? validFor(text) : null;
+  const dateOf = (k) => (candidates.find((c) => c.key === k) || {}).value;
+  // Certificates often print no expiry at all. That is said as it is, never as a date that could not be read.
+  const issues = missing.map((key) => {
+    const label = extraction.FIELDS[key] ? extraction.FIELDS[key].label : key;
+    if (key !== 'first_aid_expiry' && key !== 'cpr_expiry') return { code: 'missing', key, message: `${label} could not be read from the document` };
+    const printed = new RegExp(EXPIRY, 'i').test(text) && !period;
+    if (printed) return { code: 'missing', key, message: `${label} could not be read from the document` };
+    const from = dateOf(key === 'cpr_expiry' ? 'cpr_issue_date' : 'first_aid_issue_date') || dateOf('first_aid_issue_date');
+    const suggested = period && from ? addMonths(from, period.months) : null;
+    return { code: 'not_printed', key, message: `${label}: no date is printed${period ? `. It says “${period.words}”, so work the date out and type it in` : '. Type it in if you know it'}`, ...(suggested ? { suggested } : {}) };
+  });
   return { kind, signed: 'unknown', candidates, check: { status: issues.length ? 'attention' : 'ok', method: source === 'ocr' ? 'ocr' : 'text', kind, fields, issues, checkedAt: stamp() } };
 }
 
@@ -541,9 +582,10 @@ async function readDocument({ buffer, mime, kindHint = null }) {
   let reading = null;
   if (kind === 'new_employee_details') reading = readNed(type === DOCX_MIME ? await nedEntriesFromDocx(buffer) : nedEntriesFromText(body), text.source);
   else if (kind === 'contract') reading = readContract(type === DOCX_MIME ? (await nedEntriesFromDocx(buffer)).map((e) => e.para || `${e.label || e.question || ''} ${e.value || e.answer || ''}`).join('\n') : body, text.source, type === 'application/pdf' && text.source === 'text_layer' ? await layoutOf(buffer) : null);
+  else if (kind === 'super_choice') reading = text.items ? formReader.readPositioned(SPECS.SUPER_CHOICE, text.source === 'ocr' ? inPoints(text.items) : text.items, { scan: text.source === 'ocr' }) : null;
   else if (kind) reading = readCertificate(kind, body, text.source, text.items);
   // The file's name can mislead ("Registration.pdf" is an AHPRA certificate here, not a car's): what the page says it is gets a turn.
-  if (!reading && kind !== 'contract' && kind !== 'new_employee_details') {
+  if (!reading && !['contract', 'new_employee_details', 'super_choice'].includes(kind)) {
     const printed = kindOf(body, null);
     if (printed && printed !== kind && CERTIFICATE_RULES[printed]) reading = readCertificate(printed, body, text.source, text.items);
   }
@@ -554,4 +596,14 @@ async function readDocument({ buffer, mime, kindHint = null }) {
   return heading && CERTIFICATE_RULES[heading[1]] ? { text: meta, reading, headed: heading[1] } : { text: meta, reading };
 }
 
-module.exports = { readDocument, _internals: { kindOf, readCertificate, readNed, readContract, nedEntriesFromDocx, nedEntriesFromText, labelledValue } };
+/** Words read from a picture are placed in its pixels; the form's own distances are in points on an A4 page. */
+function inPoints(pages) {
+  return pages.map((words) => {
+    if (!words.length) return words;
+    const left = Math.min(...words.map((w) => w.x)); const right = Math.max(...words.map((w) => w.x + w.w));
+    const k = 595 / Math.max(1, left + right); // equal margins: the two add up to the page's width
+    return words.map((w) => ({ ...w, x: w.x * k, y: w.y * k, w: w.w * k, h: w.h * k }));
+  });
+}
+
+module.exports = { readDocument, _internals: { inPoints, kindOf, readCertificate, readNed, readContract, nedEntriesFromDocx, nedEntriesFromText, labelledValue } };

@@ -236,7 +236,7 @@ describe('returned documents: read, reconciled, applied', () => {
     // The unsigned contract is held: its check names the blanks, and the item is not verified.
     const contractDoc = rec.body.returnedDocuments.find((d) => d.fileName === 'contract.pdf');
     expect(contractDoc.signatureStatus).toBe('missing');
-    expect(contractDoc.check.issues.map((i) => i.message)).toEqual(['Employee signature is empty', 'Date signed is blank']);
+    expect(contractDoc.check.issues.map((i) => i.message)).toEqual(['Employee signature is empty', 'Date signed: not present']);
     expect(rec.body.pack.items.find((i) => i.code === 'PACK_CONTRACT').progress).not.toBe('verified');
     const item = rec.body.pack.items.find((i) => i.code === 'REQ_WWCC');
     expect(item.progress).toBe('received');

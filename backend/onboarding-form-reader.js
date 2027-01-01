@@ -289,7 +289,7 @@ const SUPER_CHOICE = {
     { name: 'Full name', page: 1, label: 'Full name (Section A)', kind: 'name', required: true, key: 'full_name' },
     { name: 'Employee number (if known)', page: 1, label: 'Employee number', kind: 'text' },
     { name: 'Super fund name', page: 2, label: 'Super fund name (Section B)', kind: 'text', section: 'B', key: 'super_fund_name' },
-    { name: 'Super fund Australian business number (ABN)', page: 2, label: 'Super fund ABN (Section B)', kind: 'abn', boxed: true, section: 'B' },
+    { name: 'Super fund Australian business number (ABN)', page: 2, label: 'Super fund ABN (Section B)', kind: 'abn', boxed: true, section: 'B', key: 'super_fund_abn' },
     { name: 'Unique superannuation identifier (USI)', page: 2, label: 'USI (Section B)', kind: 'usi', boxed: true, section: 'B', key: 'super_usi' },
     { name: 'Your member account number', page: 2, label: 'Member account number (Section B)', kind: 'code', boxed: true, section: 'B', key: 'super_member_number' },
     { name: 'Your name as it appears on your account', page: 2, label: 'Name on the account (Section B)', kind: 'name', section: 'B' },
@@ -298,7 +298,7 @@ const SUPER_CHOICE = {
     { name: 'Signature', page: 3, label: 'Signature (Section C)', kind: 'signature', section: 'C', box: { w: 260, h: 40 } },
     { name: 'Date', page: 3, label: 'Date signed (Section C)', kind: 'past_date', boxed: true, section: 'C', skipLine: /^day month year$/i },
     { name: 'SMSF name', page: 4, label: 'SMSF name (Section D)', kind: 'text', section: 'D', key: 'super_fund_name' },
-    { name: 'SMSF Australian business number (ABN)', page: 4, label: 'SMSF ABN (Section D)', kind: 'abn', boxed: true, section: 'D' },
+    { name: 'SMSF Australian business number (ABN)', page: 4, label: 'SMSF ABN (Section D)', kind: 'abn', boxed: true, section: 'D', key: 'super_fund_abn' },
     { name: 'SMSF electronic service address (ESA)', page: 4, label: 'SMSF ESA (Section D)', kind: 'text', section: 'D' },
     { name: 'Your full name as it appears on your account', page: 4, label: 'Name on the account (Section D)', kind: 'name', section: 'D' },
     { name: 'Bank account name', page: 4, label: 'SMSF bank account name (Section D)', kind: 'text', section: 'D' },
@@ -311,7 +311,7 @@ const SUPER_CHOICE = {
   stopLabels: ['Tax file number (TFN)', 'Employee number (if known)', 'Super fund details', 'Required documentation', 'Declaration', 'SMSF details', 'SMSF bank account details', 'Business name', 'Australian business number (ABN)'],
   /** One of B, C or D must be completed; within it, everything. */
   sections: { B: 'My existing super fund', C: "My employer's default super fund", D: 'My self-managed super fund' },
-  sectionChoice: { B: 'employee_choice', C: 'employer_default', D: 'employee_choice' },
+  sectionChoice: { B: 'employee_choice', C: 'employer_default', D: 'smsf' },
 };
 
 /** Statements that go out for reading only: recognised, never checked. */
@@ -396,34 +396,62 @@ function textInRect(items, rect, pad = 2) {
   return norm(items.filter((it) => it.x >= rect.x - pad && it.x <= rect.x + rect.w + pad && it.y >= rect.y - pad && it.y <= rect.y + rect.h + pad).map((it) => it.str).join(' '));
 }
 
+/** Is this the form's own print? A label with something after it is still a label. */
+function isPrint(text, allLabelKeys) {
+  const key = labelKey(text);
+  for (const l of allLabelKeys) if (key === l || (l.includes(' ') && key.startsWith(`${l} `))) return true;
+  return false;
+}
+/** Words in one answer, joined: one character per box closes up, and a date in three boxes gets its slashes back. */
+function joinAnswer(words, spec) {
+  if (!spec.boxed) return norm(words.map((w) => w.str).join(' '));
+  const parts = words.map((w) => w.str.trim());
+  if (spec.kind === 'past_date' && parts.length === 3 && /^\d{1,2}$/.test(parts[0]) && /^\d{1,2}$/.test(parts[1]) && /^\d{4}$/.test(parts[2])) return parts.join('/');
+  return parts.join('').replace(/\s+/g, '');
+}
+
 /**
  * The value printed beneath a label: the nearest line below it that starts
  * within the label's column, unless that line is itself a label. Boxed
- * values (one character per box) are joined without spaces.
+ * values (one character per box) are joined without spaces. What was typed
+ * on top of the page (`typed`) is known to be an answer, so it may also sit
+ * level with its label, and it is told apart from print it overlaps.
  */
 function valueBelowLabel(lines, spec, allLabelKeys) {
-  const page = lines[spec.page - 1] || [];
+  const page = lines[pageOf(lines, spec)] || [];
   const label = findLabel(page, spec.name);
   if (!label) return { absent: true, value: '' };
   // The label may share its baseline with another column: only its own column is read.
   const left = label.x - 12; const right = label.x + 320;
+  const inColumn = (l) => l.words.filter((w) => w.x >= left && w.x <= right);
+  const level = page.filter((l) => Math.abs(l.y - label.y) <= 8).flatMap(inColumn).filter((w) => w.typed);
+  if (level.length) return { value: joinAnswer(level, spec), y: label.y };
   const below = page.filter((l) => l.y < label.y - 2 && label.y - l.y <= 60).sort((a, b) => b.y - a.y);
   for (const l of below) {
     // Only the words in this column: a second column's text shares the baseline.
-    const words = l.words.filter((w) => w.x >= left && w.x <= right);
+    const all = inColumn(l); const typed = all.filter((w) => w.typed);
+    const words = typed.length ? typed : all;
     if (!words.length) continue;
+    if (typed.length) return { value: joinAnswer(typed, spec), y: l.y };
     const text = norm(words.map((w) => w.str).join(' '));
     if (spec.skipLine && spec.skipLine.test(text)) continue;
-    if (allLabelKeys.has(labelKey(text))) return { value: '' };
+    if (isPrint(text, allLabelKeys)) return { value: '' };
     if (spec.boxed) {
       // One character per box: short tokens only. A sentence here is the form's own print, not an answer.
       if (text.length > 40 || text.split(' ').some((t) => t.length > 12)) return { value: '' };
-      return { value: words.map((w) => w.str).join('').replace(/\s+/g, ''), y: l.y };
+      return { value: joinAnswer(words, spec), y: l.y };
     }
     if (text.length > 80) return { value: '' };
     return { value: text, y: l.y };
   }
   return { value: '' };
+}
+
+/** The page a label is on: the one headed with its section, wherever that page ended up; else where the form has it. */
+function pageOf(lines, spec) {
+  const heading = spec.section ? new RegExp(`\\bsection ${spec.section}\\b`, 'i') : null;
+  const i = lines.findIndex((page) => (!heading || page.some((l) => heading.test(l.text))) && findLabel(page, spec.name));
+  return i >= 0 ? i : spec.page - 1;
 }
 
 /** The printed label as a word run on a page: { x, y } of its first word, or null. */
@@ -442,14 +470,18 @@ function findLabel(page, name) {
   return null;
 }
 
-/** A signature drawn or typed in the box beneath the "Signature" label. */
-function signatureBelowLabel(lines, pages, spec) {
-  const label = findLabel(lines[spec.page - 1] || [], spec.name);
+/** A signature typed, drawn or pasted in the box beneath the "Signature" label. `unseen` when drawn marks could not be looked for. */
+function signatureBelowLabel(lines, pages, spec, marks) {
+  const n = pageOf(lines, spec);
+  const label = findLabel(lines[n] || [], spec.name);
   if (!label) return { absent: true, value: '' };
-  const items = pages[spec.page - 1] || [];
+  const items = pages[n] || [];
   const rect = { x: label.x - 4, y: label.y - spec.box.h, w: spec.box.w, h: spec.box.h - 2 };
   const text = norm(items.filter((it) => it.x >= rect.x && it.x <= rect.x + rect.w && it.y >= rect.y && it.y < label.y - 2 && !/^(date|day|month|year|[\d ]+)$/i.test(it.str.trim())).map((it) => it.str).join(' '));
-  return { value: text };
+  // Big enough to be a signature, small enough not to be a picture of the whole page, and centred in the box.
+  const drawn = ((marks && marks[n]) || []).some((m) => m.w >= 15 && m.h >= 5 && m.w <= 420 && m.h <= 200
+    && m.x + m.w / 2 >= rect.x && m.x + m.w / 2 <= rect.x + rect.w && m.y + m.h / 2 >= rect.y - 12 && m.y + m.h / 2 <= label.y + 6);
+  return { value: text || (drawn ? 'drawn on the page' : ''), unseen: !marks };
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -598,34 +630,58 @@ async function readReturnedDocument({ buffer, mime, keepValues = false }) {
   }
 
   // Text-positioned (the ATO form).
-  const totalText = pageTexts.join(' ').trim();
-  if (totalText.length < 40) {
+  if (pageTexts.join(' ').trim().length < 40) {
     return { kind, signed: 'unknown', candidates: [], check: { status: 'unreadable', method: 'none', kind, fields: [], issues: [{ code: 'unreadable', message: 'This PDF has no readable text (a scan or photo) — check it by eye' }], checkedAt: stamp() } };
   }
+  // People fill this form in on top of the page: typed notes, form fields, a finger signature. None of that is in its text.
+  const drawn = await require('./resource-file-quality').pdfPageMarks(buffer).catch(() => null);
+  const level = (r) => r.y + Math.max(0, (r.h || 0) / 2 - 4);
+  const typed = pages.map((_, n) => [
+    ...((drawn && drawn[n] && drawn[n].notes) || []).map((a) => ({ str: a.str, x: a.x, y: level(a), w: a.w, h: 10, typed: true })),
+    ...fields.filter((f) => f.page === n + 1 && f.rect && norm(f.value)).map((f) => ({ str: norm(f.value), x: f.rect.x, y: level(f.rect), w: f.rect.w, h: 10, typed: true })),
+  ]);
+  const signatureFields = fields.filter((f) => f.signed && f.page && f.rect);
+  const marks = drawn && drawn.map((p, n) => [...p.marks, ...signatureFields.filter((f) => f.page === n + 1).map((f) => f.rect)]);
+  return readPositioned(spec, pages.map((items, n) => [...items, ...typed[n]]), { marks, keepValues });
+}
+
+/**
+ * A form read by where its words sit. `marks` are the drawn marks on each
+ * page, or null when they could not be looked at; `scan` when the words came
+ * from a picture, where a gap means "not read", never "left blank".
+ */
+function readPositioned(spec, pages, { marks = null, keepValues = false, scan = false } = {}) {
   const lines = linesOf(pages);
   const allLabelKeys = new Set([...spec.fields.map((e) => labelKey(e.name)), ...(spec.stopLabels || []).map(labelKey)]);
-  const raw = new Map();
+  const raw = new Map(); let unseen = false;
   for (const e of spec.fields) {
-    const read = e.kind === 'signature' ? signatureBelowLabel(lines, pages, e) : valueBelowLabel(lines, e, allLabelKeys);
+    const read = e.kind === 'signature' ? signatureBelowLabel(lines, pages, e, marks) : valueBelowLabel(lines, e, allLabelKeys);
     raw.set(`${e.name}@${e.page}`, { value: read.value, absent: !!read.absent, page: e.page });
   }
   // Which section did the employee complete? The one with anything in it.
-  const filledIn = (section) => spec.fields.some((e) => e.section === section && e.kind !== 'signature' && norm((raw.get(`${e.name}@${e.page}`) || {}).value));
-  const signedIn = (section) => spec.fields.some((e) => e.section === section && e.kind === 'signature' && norm((raw.get(`${e.name}@${e.page}`) || {}).value));
-  const section = ['B', 'D'].find(filledIn) || (signedIn('C') ? 'C' : null);
+  const has = (e) => norm((raw.get(`${e.name}@${e.page}`) || {}).value);
+  const filledIn = (section) => spec.fields.some((e) => e.section === section && e.kind !== 'signature' && has(e));
+  const signedIn = (section) => spec.fields.some((e) => e.section === section && e.kind === 'signature' && has(e));
+  const section = ['B', 'D'].find(filledIn) || ['C', 'B', 'D'].find(signedIn) || null;
   const r = applyRules(spec, raw, { keepValues, sectionFilled: section || 'none' });
-  if (!section) r.issues.push({ code: 'blank', message: 'No section is completed — choose Section B (existing fund), C (employer default) or D (SMSF) and complete it' });
-  const candidates = candidatesFrom(r.values, r.extras, null);
-  if (section) candidates.push({ key: 'super_choice_type', value: spec.sectionChoice[section], confidence: 'high', page: null });
-  const status = r.issues.length ? 'attention' : 'ok';
+  let { issues } = r; let signed = section ? r.signed : 'missing';
+  if (!section) issues.push(scan ? { code: 'not_read', message: 'The fund\'s details could not be read from this scan. Look at the form and type them in' } : { code: 'blank', message: 'No section is completed — choose Section B (existing fund), C (employer default) or D (SMSF) and complete it' });
+  // Pen on paper is not print, and marks that could not be looked at are not absent: a person looks.
+  if (signed === 'missing' && (scan || !marks)) {
+    unseen = true; signed = 'unknown';
+    issues = issues.filter((i) => i.code !== 'unsigned').concat({ code: 'signature_by_eye', message: scan ? 'This is a scan: look for the signature yourself' : 'The signature could not be checked: look for it yourself' });
+  }
+  if (scan) issues = issues.map((i) => (i.code === 'blank' || i.code === 'missing' ? { ...i, code: 'not_read', message: i.message.replace(/ (?:is blank|could not be found on the form)$/, ' was not read from the scan') } : i));
+  const candidates = candidatesFrom(r.values, r.extras, null).map((c) => (scan ? { ...c, confidence: 'medium' } : c));
+  if (section) candidates.push({ key: 'super_choice_type', value: spec.sectionChoice[section], confidence: scan ? 'medium' : 'high', page: null });
   return {
-    kind, signed: section ? r.signed : 'missing', candidates,
-    check: { status, method: 'pdf_text', kind, section: section || null, fields: r.fields, issues: r.issues, checkedAt: stamp() },
+    kind: spec.kind, signed, candidates,
+    check: { status: issues.length ? 'attention' : 'ok', method: scan ? 'ocr' : 'pdf_text', kind: spec.kind, section, fields: r.fields, issues, checkedAt: stamp(), ...(unseen ? { signatureByEye: true } : {}) },
   };
 }
 
 module.exports = {
-  readReturnedDocument, detectKind, parseDate, validate, validAbn,
+  readReturnedDocument, readPositioned, detectKind, parseDate, validate, validAbn,
   SPECS: { CONTRACT, NEW_EMPLOYEE_DETAILS, SUPER_CHOICE }, READ_ONLY,
   _internals: { applyRules, candidatesFrom, linesOf, valueBelowLabel, textInRect, acroFields },
 };

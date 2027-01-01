@@ -157,7 +157,7 @@ async function pageMarks(pdfjs, data) {
     for (const a of await page.getAnnotations().catch(() => [])) {
       if (!a.rect) continue;
       const box = { x: a.rect[0], y: a.rect[1], w: a.rect[2] - a.rect[0], h: a.rect[3] - a.rect[1] };
-      if (a.subtype === 'Ink' || a.subtype === 'Stamp') marks.push(box);
+      if (a.subtype === 'Ink' || a.subtype === 'Stamp') marks.push({ ...box, added: true });
       else if (a.subtype === 'FreeText' && a.contentsObj && a.contentsObj.str) notes.push({ str: a.contentsObj.str, ...box });
     }
     pages.push({ marks, notes });

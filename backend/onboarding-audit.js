@@ -64,6 +64,8 @@ const ALLOWED_FIELDS = Object.freeze([
   'field', 'fieldGroup', 'confidence', 'fieldsProposed', 'fieldsApplied',
   'fieldsAccepted', 'fieldsRejected', 'documentCount', 'readableCount',
   'pageCount', 'textStatus', 'omissionCount', 'attempt', 'method', 'kind',
+  // How many things were still outstanding when a person verified anyway, and whether they looked it up on the register.
+  'overrode', 'registerChecked',
   'downloadLinkUsed', 'attachmentIncluded', 'attachmentBytes',
   'accountRole', 'portalRole', 'tempPasswordIssued', 'expiresInDays',
   'loginEmailChanged', 'excluded', 'displayTitleChanged', 'sortOrder',

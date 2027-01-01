@@ -114,6 +114,7 @@ const FIELDS = Object.freeze({
 
   // ── Superannuation ────────────────────────────────────────────────────────
   super_fund_name:     { group: 'super', label: 'Super fund',       target: 'payroll', column: 'super_fund_name',     kind: 'text' },
+  super_fund_abn:      { group: 'super', label: 'Super fund ABN',   target: 'payroll', column: 'super_fund_abn',      kind: 'text' },
   super_usi:           { group: 'super', label: 'USI',              target: 'payroll', column: 'super_fund_usi',      kind: 'text' },
   super_member_number: { group: 'super', label: 'Member number',    target: 'payroll', column: 'super_member_number', kind: 'text', sensitive: true },
   super_choice_type:   { group: 'super', label: 'Fund choice',      target: 'payroll', column: 'super_choice_type',   kind: 'text' },
@@ -478,8 +479,15 @@ function normaliseValue(key, raw) {
     };
     return map[value.toLowerCase().replace(/-/g, ' ')] || null;
   }
+  // The form's own wording around the box is never the fund's name.
+  if (key === 'super_fund_name' && /australian business number|unique superannuation identifier|as it appears on your|member account number|standard choice form|^(?:super fund|smsf) name\b|^super fund (?:details|australian)|you can find your/i.test(value)) return null;
+  if (key === 'super_fund_abn') {
+    const digits = value.replace(/\D/g, '');
+    return digits.length === 11 ? digits : null;
+  }
   if (key === 'super_choice_type') {
     const lower = value.toLowerCase();
+    if (/smsf|self.managed/.test(lower)) return 'smsf';
     if (/default|employer/.test(lower)) return 'employer_default';
     if (/choice|own|nominat|stapled/.test(lower)) return 'employee_choice';
     return null;

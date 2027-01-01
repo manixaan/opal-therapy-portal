@@ -27,7 +27,7 @@ const STATES = Object.freeze([
   'SYNC_FAILED_ACTION_REQUIRED', 'POSSIBLE_DUPLICATE', 'MANUAL_XERO_ACTION_REQUIRED',
 ]);
 const STATE_LABELS = Object.freeze({
-  NOT_STARTED: 'Not started', APPLICANT_DRAFT: 'Employee is entering details', APPLICANT_SUBMITTED: 'Details submitted',
+  NOT_STARTED: 'Not started', APPLICANT_DRAFT: 'Employee is entering details', APPLICANT_SUBMITTED: 'Details in, some still to sort out',
   ADMIN_REVIEW: 'Ready for your review', APPROVED_FOR_XERO: 'Approved for Xero', SYNC_IN_PROGRESS: 'Creating in Xero',
   SYNCED: 'Payroll configuration verified', CHANGES_REQUESTED: 'Changes requested from the employee',
   SYNC_FAILED_RETRYABLE: 'Xero sync failed — can be retried', SYNC_FAILED_ACTION_REQUIRED: 'Xero sync failed — action required',
@@ -117,7 +117,6 @@ function defaultConfig({ assignment = {}, employment = {}, personal = {}, payrol
   const type = employment.employment_type || assignment.employment_type || null;
   const residency = payroll.residency_status || null;
   return {
-    employeeNumber: null,
     jobTitle: employment.job_title || assignment.job_title || null,
     employmentBasis: EMPLOYMENT_BASIS_FROM_TYPE[type] || null,
     employmentType: 'EMPLOYEE',
@@ -125,12 +124,14 @@ function defaultConfig({ assignment = {}, employment = {}, personal = {}, payrol
     payBasis: employment.pay_basis || assignment.pay_basis || null,
     annualSalary: (employment.pay_basis || assignment.pay_basis) === 'annual' ? money(employment.pay_rate != null ? employment.pay_rate : assignment.pay_rate) : null,
     hourlyRate: (employment.pay_basis || assignment.pay_basis) === 'hourly' ? money(employment.pay_rate != null ? employment.pay_rate : assignment.pay_rate) : null,
-    unitsPerWeek: assignment.hours_per_week != null ? Number(assignment.hours_per_week) : (employment.hours_per_week != null ? Number(employment.hours_per_week) : null),
+    // What was read from the signed contract comes before what the record was started with, as it does for pay.
+    unitsPerWeek: employment.hours_per_week != null ? Number(employment.hours_per_week) : (assignment.hours_per_week != null ? Number(assignment.hours_per_week) : null),
     earningsRateId: null, earningsRateName: null,
     payrollCalendarId: null, payrollCalendarName: null, calendarType: null,
     employeeGroupName: null,
     leaveLines: [],
     taxScaleType: TAX_SCALE_FROM_RESIDENCY[residency] || null,
+    residencyStatus: null, claimsTaxFreeThreshold: null, hasStudyLoan: null,
     tfnExemptionType: null,
     eligibleToReceiveLeaveLoading: false,
     upwardVariationTaxWithholdingAmount: null,
@@ -167,6 +168,10 @@ function validateConfig(input = {}, refs = null) {
       annualNumberOfUnits: money(l && l.annualNumberOfUnits), fullTimeNumberOfUnitsPerPeriod: money(l && l.fullTimeNumberOfUnitsPerPeriod),
     })) : [],
     taxScaleType: str(input.taxScaleType, 40),
+    // Copied by the Owner from the tax summary when the employee did not answer in the portal. Their own answers always come first.
+    residencyStatus: str(input.residencyStatus, 30),
+    claimsTaxFreeThreshold: typeof input.claimsTaxFreeThreshold === 'boolean' ? input.claimsTaxFreeThreshold : null,
+    hasStudyLoan: typeof input.hasStudyLoan === 'boolean' ? input.hasStudyLoan : null,
     tfnExemptionType: str(input.tfnExemptionType, 20),
     eligibleToReceiveLeaveLoading: input.eligibleToReceiveLeaveLoading === true,
     upwardVariationTaxWithholdingAmount: money(input.upwardVariationTaxWithholdingAmount),
@@ -185,6 +190,7 @@ function validateConfig(input = {}, refs = null) {
   if (!c.earningsRateId) errors.push('Choose the Xero ordinary earnings rate');
   if (!c.payrollCalendarId) errors.push('Choose the Xero payroll calendar');
   if (!E.TaxScaleType.includes(c.taxScaleType)) errors.push('Choose the tax scale type');
+  if (c.residencyStatus && !RESIDENCY_FROM_PROFILE[c.residencyStatus]) errors.push('Choose the tax residency from the list');
   if (c.tfnExemptionType && !E.TFNExemptionType.includes(c.tfnExemptionType)) errors.push('TFN exemption type is not one Xero accepts');
   if (c.upwardVariationTaxWithholdingAmount != null && c.upwardVariationTaxWithholdingAmount < 0) errors.push('Additional withholding cannot be negative');
   if (c.payrollEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.payrollEmail)) errors.push('The payroll email does not look like an email address');
@@ -214,7 +220,8 @@ function validateConfig(input = {}, refs = null) {
  * and what is stored.
  */
 function buildSnapshot({ assignment = {}, personal = {}, employment = {}, payroll = {}, config = {} } = {}) {
-  const residency = payroll.residency_status || null;
+  const residency = payroll.residency_status || config.residencyStatus || null;
+  const answer = (own, typed) => (own === true || own === false ? own : typed === true);
   const startDate = isoDate(employment.start_date || assignment.start_date);
   return {
     version: 1,
@@ -249,8 +256,8 @@ function buildSnapshot({ assignment = {}, personal = {}, employment = {}, payrol
       taxScaleType: config.taxScaleType,
       tfnProvided: !!payroll.tfn_provided, tfnLast3: payroll.tfn_last3 || null,
       tfnExemptionType: payroll.tfn_provided ? null : (config.tfnExemptionType || null),
-      taxFreeThresholdClaimed: payroll.claims_tax_free_threshold === true,
-      hasLoanOrStudentDebt: payroll.has_study_loan === true,
+      taxFreeThresholdClaimed: answer(payroll.claims_tax_free_threshold, config.claimsTaxFreeThreshold),
+      hasLoanOrStudentDebt: answer(payroll.has_study_loan, config.hasStudyLoan),
       eligibleToReceiveLeaveLoading: config.eligibleToReceiveLeaveLoading === true,
       upwardVariationTaxWithholdingAmount: config.upwardVariationTaxWithholdingAmount || null,
       submissionMethod: payroll.tax_submission_method || null,

@@ -235,4 +235,16 @@ function summarise(check) {
   return check.issues.length ? `${head} · ${check.issues.map((i) => i.message).join(' · ')}` : `${head}, all filled in`;
 }
 
-module.exports = { checkDocument, summarise, LETTER_OF_OFFER_EXPECT, _internals: { assess, fieldsFromText, fieldsFromItems, pdfFormFields, docxFields } };
+/**
+ * A reading as it is shown to a person. Empty on the form ("not present") and
+ * there but not picked up ("not read") are different things and are said so;
+ * readings stored before this wording existed are put the same way.
+ */
+function inWords(message) {
+  return String(message || '')
+    .replace(/ is blank$/, ': not present')
+    .replace(/ (?:could not be read from the document|could not be found on the form|was not read from the scan)$/, ': not read');
+}
+function shown(check) { return check && check.issues ? { ...check, issues: check.issues.map((i) => ({ ...i, message: inWords(i.message) })) } : (check || null); }
+
+module.exports = { checkDocument, summarise, inWords, shown, LETTER_OF_OFFER_EXPECT, _internals: { assess, fieldsFromText, fieldsFromItems, pdfFormFields, docxFields } };

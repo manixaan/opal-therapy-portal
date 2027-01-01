@@ -66,13 +66,20 @@ function buildInductionTasks(assignment, { now = new Date() } = {}) {
     const d = new Date(start); d.setDate(d.getDate() + days); return d;
   };
   const beforeStart = (days) => afterStart(-days);
-  const soonest = (d) => (d && d.getTime() > now.getTime() ? d : afterStart(2) || null);
+  // A usual date already gone by becomes tomorrow while the start is still ahead, so a step never falls due
+  // after the one that follows it (the account after its own activation, say); once they have started, two days on.
+  const tomorrow = new Date(now.getTime() + 86400000);
+  const soonest = (d) => {
+    if (!d || !start) return null;
+    if (d.getTime() > now.getTime()) return d;
+    return start.getTime() > now.getTime() ? (tomorrow < start ? tomorrow : start) : afterStart(2);
+  };
 
   const tasks = [
     {
       code: 'portal_account', sortOrder: 5,
       title: 'Opal Portal account',
-      description: 'Done when the starter accepts the onboarding invitation and sets their own password. Portal access (the staff role) is granted only when the Owner presses Activate.',
+      description: 'The account itself is created when onboarding starts, and stays locked. This is done when the starter accepts the invitation and sets their own password. Portal access (the staff role) is granted only when the Owner presses Activate.',
       automation: 'portal_account',
       dueAt: soonest(beforeStart(14)),
     },
@@ -701,7 +708,8 @@ function projectJourney({ assignment, offer = null, requirements = [], tasks = [
   // On the portal route the meters count requirements, split by stage.
   const reqMeter = (rows) => ({ total: rows.filter(counts).length, done: rows.filter(counts).filter(satisfied).length });
   const p2 = held ? { done: manual.complete, total: manual.required } : portal ? reqMeter(requirements.filter((r) => !isInductionReq(r))) : ((pack && pack.tracking) || null);
-  const setupTasks = (tasks || []).filter((t) => t.code !== 'portal_access');
+  // Every task on the list, activating access included, so this count is the one the list itself shows.
+  const setupTasks = tasks || [];
   const setupReady = setupTasks.filter((t) => t.status === 'done' || t.status === 'skipped').length;
   const I = induction || {};
   const summary = {
@@ -711,10 +719,10 @@ function projectJourney({ assignment, offer = null, requirements = [], tasks = [
       label: s2.state === 'complete' ? 'Complete' : s2.state === 'pending' ? 'Not yet started'
         : portal && assignment.status === 'created' ? 'Ready to release'
         : portal && ['invite_sent', 'account_created'].includes(assignment.status) ? 'Invitation sent'
-        : p2 && p2.total ? `${p2.done} of ${p2.total} items complete` : (pack && pack.sentAt ? 'Awaiting employee' : 'Preparing the pack'),
+        : p2 && p2.total ? `${p2.done} of ${p2.total} ${held ? 'required documents' : 'items'} complete` : (pack && pack.sentAt ? 'Awaiting employee' : 'Preparing the pack'),
       detail: s2.state === 'active' ? (s2.next && s2.next.actor === 'employee' ? 'Awaiting employee' : s2.next ? s2.next.label : '') : '',
     },
-    setup: { ready: setupReady, total: setupTasks.length, label: setupTasks.length ? `${setupReady} of ${setupTasks.length} items ready` : 'Not yet started' },
+    setup: { ready: setupReady, total: setupTasks.length, label: setupTasks.length ? `${setupReady} of ${setupTasks.length} setup tasks done` : 'Not yet started' },
     payroll: { state: payroll ? payroll.status : 'unknown', label: payroll ? payroll.label : '—' },
     induction: portal ? (() => {
       const m = reqMeter(requirements.filter(isInductionReq));

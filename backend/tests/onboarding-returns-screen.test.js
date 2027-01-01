@@ -66,7 +66,7 @@ describe('each document is in one place, and each question is asked once', () =>
   test('sections, counts, and the list at the top', async () => {
     const p = await open();
     expect(['d.pdf', 'Contract', 'WWCC', 'Police', 'Super'].map(p.where)).toEqual(['fix', 'fix', 'check', 'wait', 'ok']);
-    expect([...p.d.querySelectorAll('.oj-tile b')].map((b) => b.textContent)).toEqual(['2', '1', '1', '1']);
+    expect([...['fix', 'check', 'wait', 'ok'].map((k) => p.d.querySelector(`#oj-sec-${k} .oj-sec-n`))].map((b) => b.textContent)).toEqual(['2', '1', '1', '1']);
     expect(p.d.getElementById('oj-sec-in-ok').hidden).toBe(true);
     expect(p.row('Contract').textContent).toContain('No signature');
     expect(p.row('WWCC').textContent).toContain('1 detail to confirm');
@@ -134,8 +134,35 @@ describe('a press shows before the server answers', () => {
   });
 });
 
+describe('verifying', () => {
+  test('a document with something to settle leads with "Check it"; the rest is behind More', async () => {
+    const p = await open((r) => { r.attention = r.attention.filter((a) => a.kind !== 'low_confidence'); });
+    const lead = (t) => p.row(t).querySelector('.oj-doc-acts > button').textContent;
+    expect(lead('Contract')).toBe('Check it');
+    expect(lead('WWCC')).toBe('Verify');
+    expect([...p.row('Contract').querySelectorAll('.oj-doc-acts .oj-rowmore button')].map((b) => b.textContent)).toEqual(['Verify', 'Reject', 'Re-read', 'Not this one']);
+  });
+  test('verifying over something outstanding names it first; going back leaves it where it was', async () => {
+    const p = await open(); const asked = []; let answer = false;
+    p.w.portalConfirm = async (m) => { asked.push(m); return answer; };
+    p.press('Contract', 'Verify'); await wait();
+    p.held[0].done(409, { error: 'x', code: 'confirm_needed', outstanding: ['No signature was found'] }); await wait(20);
+    expect(asked[0]).toContain('No signature was found');
+    expect([p.where('Contract'), p.held.length, p.toasts]).toEqual(['fix', 1, []]);
+    answer = true;
+    p.press('Contract', 'Verify'); await wait();
+    p.held[1].done(409, { error: 'x', code: 'confirm_needed', outstanding: ['No signature was found'] }); await wait(20);
+    expect(p.held[2].body).toEqual({ confirmed: true });
+  });
+  test('a register look-up is recorded with its reference', async () => {
+    const p = await open((r) => { r.attention.push({ kind: 'register_check', severity: 'normal', title: 'Check', action: { type: 'verify_item', packItemId: 'wwcc', returnedDocumentId: 'b' } }); });
+    p.press('WWCC', 'Checked on the register'); await wait(10);
+    expect(p.held[0].body).toEqual({ registerChecked: true, reference: 'Wrong one' });
+  });
+});
+
 describe('beside an open document', () => {
-  const reading = () => ({ document: { id: 'b', title: 'b', textSourceLabel: '', issues: ['WWCC expiry could not be read from the document'], notes: [], signature: 'unknown', packItem: { id: 'wwcc', title: 'WWCC', verification: 'attention' }, canVerify: true },
+  const reading = () => ({ document: { id: 'b', title: 'b', textSourceLabel: '', issues: ['WWCC expiry: not read'], notes: [], signature: 'unknown', packItem: { id: 'wwcc', title: 'WWCC', verification: 'attention' }, canVerify: true },
     fields: [{ key: 'middle_name', label: 'Middle name', kind: 'text', fieldId: 'f', read: 'Q', status: 'proposed', outcome: 'conflict', canEdit: true, sources: [] }],
     missing: [{ key: 'wwcc_expiry', label: 'WWCC expiry', kind: 'date', canEdit: true }], notProvided: [] });
   test('every detail has "Not provided"; a press takes it away at once and it can be added back', async () => {
@@ -146,7 +173,7 @@ describe('beside an open document', () => {
     p.w.OnboardingJourney.previewReturn('b'); await wait(10);
     expect(el.querySelectorAll('.oj-rd-np')).toHaveLength(2);
     el.querySelectorAll('.oj-rd-np')[1].click();
-    expect(el.textContent).not.toContain('could not be read');
+    expect(el.textContent).not.toContain('WWCC expiry: not read');
     expect(el.querySelector('.oj-rd-off').textContent).toContain('Not provided (1)');
     el.querySelector('.oj-rd-np').click();
     expect(el.querySelectorAll('.oj-rd-row')).toHaveLength(0);
@@ -189,7 +216,7 @@ describe('sections minimise, say so, and stay that way', () => {
     expect(p.d.querySelector('#oj-sec-fix .oj-sec-n').textContent).toBe('2'); // what is inside is still counted
     p.press('WWCC', 'Verify'); // the lists are redrawn
     expect(shut('fix')).toBe(true);
-    p.d.querySelector('.oj-tile.is-fix').click();
+    p.d.querySelector('#oj-sec-fix .oj-sec-btn').click();
     expect(shut('fix')).toBe(false);
     const [all, none] = p.d.querySelectorAll('.oj-sec-all button');
     all.click(); expect(['fix', 'wait', 'ok'].map(shut)).toEqual([true, true, true]);

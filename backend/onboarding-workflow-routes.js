@@ -1320,7 +1320,7 @@ async function applyExtractedFields(req, assignment) {
   if (payroll.super_fund_name || payroll.super_fund_usi || payroll.super_member_number) {
     await odb.savePayrollSuper(userId, org, {
       assignmentId: assignment.id,
-      superChoiceType: payroll.super_choice_type || 'employee_choice',
+      superChoiceType: { employer_default: 'employer_default', smsf: 'smsf' }[payroll.super_choice_type] || 'apra_fund',
       superFundName: payroll.super_fund_name,
       superFundUsi: payroll.super_fund_usi,
       superMemberNumber: payroll.super_member_number,

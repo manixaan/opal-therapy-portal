@@ -209,4 +209,11 @@ describe('next pay run readiness', () => {
     expect(m.manualActionsFor({ nextPayRunState: 'INCLUDED_IN_DRAFT', existing: a }).map((x) => x.code)).toEqual(['include_in_draft_pay_run', 'invite_to_xero_me']);
     for (const x of a) expect(x.text).toBeTruthy();
   });
+
+  test('tax answers the owner copied from the summary are used only where the employee gave none', () => {
+    const config = { residencyStatus: 'australian_resident', claimsTaxFreeThreshold: true, hasStudyLoan: true };
+    expect(m.buildSnapshot({ config }).tax).toMatchObject({ residencyStatus: 'AUSTRALIANRESIDENT', taxFreeThresholdClaimed: true, hasLoanOrStudentDebt: true });
+    expect(m.buildSnapshot({ config, payroll: { residency_status: 'foreign_resident', claims_tax_free_threshold: false } }).tax).toMatchObject({ residencyStatus: 'FOREIGNRESIDENT', taxFreeThresholdClaimed: false });
+    expect(m.defaultConfig({ assignment: { hours_per_week: 38 }, employment: { hours_per_week: 30.4 } }).unitsPerWeek).toBe(30.4);
+  });
 });

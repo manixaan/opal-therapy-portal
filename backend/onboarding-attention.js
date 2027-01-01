@@ -113,7 +113,7 @@ function buildAttention({ returnedDocuments = [], packItems = [], fields = [], c
   }
 
   // Payroll.
-  if (payroll && payroll.bankStatus === 'provided' && !payroll.bankVerifiedAt) {
+  if (payroll && payroll.bankStatus === 'provided' && !payroll.bankVerifiedAt && payroll.bsbMasked && payroll.accountLast4) {
     push('payroll_approval', { detail: `Bank details received (BSB ${payroll.bsbMasked || '—'}, account ending ${payroll.accountLast4 || '—'}). Approve them for payroll.`, action: { type: 'approve_payroll' } });
   }
 

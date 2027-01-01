@@ -134,7 +134,7 @@ describe('the one screen', () => {
     expect(s.offer.label).toBe('Complete');
     expect(s.documentation.label).toMatch(/0 of \d+ items complete/);
     expect(s.documentation.detail).toBe('Awaiting employee');
-    expect(s.setup.label).toMatch(/\d of \d items ready/);
+    expect(s.setup.label).toMatch(/\d of \d setup tasks done/);
     expect(s.payroll.label).toBe('Gathering information');
     expect(s.induction.label).toBe('Not yet sent');
     expect(typeof s.attention).toBe('number');
@@ -206,9 +206,11 @@ describe('Payroll Setup and Phase 3', () => {
     expect(pay[0].payroll_approved_at).toBeTruthy();
 
     // The forms were read by the rules with nothing to query: no document needs a look.
-    expect(rec.body.attention.some((a) => a.kind === 'incorrect_document')).toBe(false);
-    // The passport copy satisfies the identity requirement without a model reading it.
-    expect(rec.body.pack.items.find((i) => i.code === 'REQ_IDENTITY').progress).toBe('verified');
+    // Only the passport does: nothing was read on it, and identity is never vouched for from a file's name.
+    const identity = rec.body.pack.items.find((i) => i.code === 'REQ_IDENTITY');
+    expect(identity.progress).toBe('attention');
+    expect(rec.body.attention.filter((a) => a.kind === 'incorrect_document').every((a) => a.action.packItemId === identity.id)).toBe(true);
+    await agent.post(`${base}/pack/items/${identity.id}/verify`).send({ confirmed: true });
     // Unblock Phase 3: verify the police check against the register, mark Outlook done.
     const police = rec.body.pack.items.find((i) => i.code === 'PACK_POLICE_CHECK');
     await agent.post(`${base}/pack/items/${police.id}/verify`).send({ reference: 'ACIC 2026' });

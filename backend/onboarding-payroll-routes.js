@@ -76,7 +76,7 @@ async function cachedReference() {
 async function payrollRow(userId) {
   if (!userId) return null;
   const { rows } = await odb.pool.query(
-    `SELECT p.bank_status, p.bank_verified_at, p.tax_setup_status, p.super_status, p.payroll_setup_status,
+    `SELECT p.bank_status, p.bank_verified_at, p.tax_setup_status, p.residency_status, p.claims_tax_free_threshold, p.has_study_loan, p.super_status, p.payroll_setup_status,
             p.payroll_approved_at, p.privacy_notice_version, p.privacy_notice_accepted_at, u.name AS payroll_approved_by_name
        FROM payroll_profiles p LEFT JOIN users u ON u.id = p.payroll_approved_by WHERE p.user_id = $1`, [userId]
   );
@@ -110,16 +110,18 @@ function xeroView(row, { health, derivedState }) {
 
 /** The payroll set for a record, plus the Xero stage. Shared with the record screen. */
 async function payrollSetupFor(assignment, { includeXero = true } = {}) {
-  const [profile, fields, payroll, row, health] = await Promise.all([
-    sync.profileSummary(assignment.user_id), rdb.listResolved(assignment.id), payrollRow(assignment.user_id),
+  const [profile, fields, items, payroll, row, health] = await Promise.all([
+    
+    sync.profileSummary(assignment.user_id), rdb.listResolved(assignment.id), require('./onboarding-pack-db').listItems(assignment.id), payrollRow(assignment.user_id),
     includeXero ? xdb.getSync(assignment.id) : null, includeXero ? cachedHealth().catch(() => ({ configured: false, connected: false })) : null,
   ]);
   const setup = payrollRules.buildPayrollSetup({
     profile, payroll, assignment,
-    fields: fields.map((f) => ({ key: f.field_key, outcome: f.outcome, status: f.status })),
+    fields: fields.map((f) => ({ key: f.field_key, outcome: f.outcome, status: f.status, resolution: f.resolution })),
+    received: items.filter((i) => i.returned_at).map((i) => i.code),
     integration: health ? {
       available: !!health.configured, connected: !!health.connected, system: 'Xero Payroll',
-      note: !health.configured ? 'The Xero payroll connection is not configured (XERO_PAYROLL_CLIENT_ID / SECRET).' : !health.connected ? `Xero payroll connection: ${health.reason || 'not connected'}` : `Connected to ${health.tenantName || 'Xero'}.`,
+      note: !health.configured ? 'Xero payroll is not connected to the portal, so its pay calendars, earnings rates and leave types cannot be listed here. Once you approve the set, create the employee in Xero from these details.' : !health.connected ? `Xero payroll connection: ${health.reason || 'not connected'}` : `Connected to ${health.tenantName || 'Xero'}.`,
       syncEnabled: !!health.syncEnabled,
     } : undefined,
   });
@@ -127,6 +129,8 @@ async function payrollSetupFor(assignment, { includeXero = true } = {}) {
   const derived = mapping.deriveState({ sync: row, payroll, setup });
   const xero = xeroView(row, { health, derivedState: derived });
   xero.privacyNotice = payroll ? { version: payroll.privacy_notice_version || null, acceptedAt: payroll.privacy_notice_accepted_at || null, required: mapping.PRIVACY_NOTICE_VERSION } : null;
+  // Which tax questions the employee answered themselves: only the others are asked of the Owner.
+  xero.declared = { residency: !!(payroll && payroll.residency_status), threshold: !!payroll && payroll.claims_tax_free_threshold != null, loan: !!payroll && payroll.has_study_loan != null };
   xero.can = {
     configure: !['SYNC_IN_PROGRESS', 'SYNCED'].includes(derived),
     approve: setup.ready && ['ADMIN_REVIEW', 'APPLICANT_SUBMITTED', 'CHANGES_REQUESTED', 'SYNC_FAILED_ACTION_REQUIRED'].includes(derived) && !!(row && row.config && row.config.payrollCalendarId),

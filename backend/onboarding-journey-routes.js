@@ -120,7 +120,7 @@ function documentRow(d) {
     id: d.id, kind: d.kind, fileName: d.file_name, mime: d.file_mime, size: d.file_size_bytes,
     sha256: d.file_sha256, uploadedAt: d.uploaded_at, uploadedByName: d.uploaded_by_name || null,
     previewKind: d.file_mime === 'application/pdf' ? 'pdf' : (d.file_mime === offerDocx.DOCX_MIME ? 'docx' : null),
-    check: d.check_result || null, checkSummary: documentCheck.summarise(d.check_result),
+    check: documentCheck.shown(d.check_result), checkSummary: documentCheck.summarise(documentCheck.shown(d.check_result)),
   };
 }
 
@@ -394,7 +394,7 @@ async function recordDetail(req, assignment) {
     id: d.id, title: d.title, fileName: d.file_name, mime: d.file_mime, size: d.file_size_bytes, status: d.status, uploadedAt: d.uploaded_at,
     textStatus: d.text_status, packItemId: d.pack_item_id || null, matchStatus: d.match_status || 'pending', documentKind: d.document_kind || null,
     signatureStatus: d.signature_status || 'unknown', reading: require('./onboarding-returns-db').isUnread(d),
-    check: d.check_result || null, checkSummary: documentCheck.summarise(d.check_result),
+    check: documentCheck.shown(d.check_result), checkSummary: documentCheck.summarise(documentCheck.shown(d.check_result)),
     previewKind: d.file_mime === 'application/pdf' ? 'pdf' : String(d.file_mime || '').includes('wordprocessingml') ? 'docx' : /^image\/(png|jpe?g)$/.test(String(d.file_mime || '')) ? 'image' : null,
     previewUrl: `/api/onboarding/assignments/${assignment.id}/returned-documents/${d.id}/preview`,
     downloadUrl: `/api/onboarding/assignments/${assignment.id}/returned-documents/${d.id}/download`,

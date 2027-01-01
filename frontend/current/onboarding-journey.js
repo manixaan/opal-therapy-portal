@@ -1135,7 +1135,7 @@
       }
       case 'verify_item':
         if (act.returnedDocumentId) acts += btn('Preview', 'OnboardingJourney.previewReturn(\'' + jsq(act.returnedDocumentId) + '\')', 'oj-btn-small');
-        if (c.verify) acts += btn(a.kind === 'register_check' ? 'Checked the register — verify' : 'Verify', 'OnboardingJourney.verifyItem(\'' + jsq(act.packItemId) + '\')', 'oj-btn-primary oj-btn-small') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + jsq(act.packItemId) + '\')', 'oj-btn-small oj-btn-quiet');
+        if (c.verify) acts += btn(a.kind === 'register_check' ? 'Checked on the register' : 'Verify', (a.kind === 'register_check' ? 'OnboardingJourney.registerChecked(\'' : 'OnboardingJourney.verifyItem(\'') + jsq(act.packItemId) + '\')', 'oj-btn-primary oj-btn-small') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + jsq(act.packItemId) + '\')', 'oj-btn-small oj-btn-quiet');
         break;
       case 'approve_payroll':
         acts = btn('Review Payroll', 'OnboardingJourney.scrollTo(\'oj-payroll\')', 'oj-btn-primary oj-btn-small');
@@ -1475,8 +1475,9 @@
       + (isOwner() ? 'Nothing is sent until you approve it in Users & Roles.' : 'Nothing is sent until the practice owner approves it in Users & Roles.')
       + (approveButton(d) ? '<div class="oj-actions">' + approveButton(d) + '</div>' : '') + '</div>';
     if (R && !R.ready) {
-      body += '<div class="ob-note is-danger" role="alert"><strong>The invitation cannot be approved yet.</strong> ' + esc(R.message || R.error || '')
-        + (R.problems && R.problems.length ? '<ul>' + R.problems.map(function (p) { return '<li>' + esc(p.message) + '</li>'; }).join('') + '</ul>' : '') + '</div>';
+      var problems = (R.problems || []).map(function (p) { return p.message; });
+      body += '<details class="ob-note is-danger oj-blockers"><summary><strong>The invitation cannot be approved yet</strong>' + (problems.length ? ': ' + problems.length + (problems.length === 1 ? ' thing' : ' things') + ' to settle first' : '') + '</summary>'
+        + '<p>' + esc(R.message || R.error || '') + '</p>' + (problems.length ? '<ul>' + problems.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ul>' : '') + '</details>';
     }
     body += returnsPanel(d);
     var own = d.recordDocuments || []; var has = own.filter(function (x) { return x.document; }).length;
@@ -1677,7 +1678,7 @@
       + '<div class="oj-actions">' + (P.zip ? '<a class="oj-btn" href="' + esc(P.zip.downloadUrl) + '">Download the ZIP that went out</a>' : '')
       + (c.assign && r.status === 'starter_pack_sent' ? btn('Not sent after all', 'OnboardingJourney.packUnmarkSent()', 'oj-btn-quiet') : '') + '</div>';
 
-    out += returnsSummary(groups, unplaced.length);
+    out += returnsSummary(groups);
     if (c.review) {
       out += '<div class="oj-returns oj-droprow" id="oj-returns-documentation" data-drop="returns"><strong>' + (d.manual ? 'Add the documents they have returned' : 'Upload what came back') + '</strong>'
         + (d.manual ? '<p class="oj-quiet">Add everything at once: the portal reads each file and puts it against the right document below.</p>' : '')
@@ -1701,7 +1702,7 @@
           + btn('Place it', 'OnboardingJourney.placeReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-primary') + '</div></div>'
           + '<div class="oj-actions oj-actions-tight oj-doc-acts">'
           + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
-          + rereadButton(x, c) + btn('Not one of ours', 'OnboardingJourney.archiveReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet') + '</div></li>';
+          + more(x.title || x.fileName, rereadButton(x, c) + btn('Not one of ours', 'OnboardingJourney.archiveReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet')) + '</div></li>';
       }).join('');
     }
     var rowsOf = function (key) { return groups[key].map(function (g) { return returnRow(d, g, c); }).join(''); };
@@ -1759,7 +1760,7 @@
         var ck = x.check || {};
         if (ck.status === 'attention') {
           var blanks = (ck.issues || []).map(function (q) { return q.message; }).filter(function (m) { return m && !(noSign && /signature/i.test(m)); });
-          if (blanks.length) out.push({ level: 'fix', text: blanks.length === 1 ? blanks[0] : blanks.length + ' details are blank', list: blanks.length > 1 ? blanks : null });
+          if (blanks.length) out.push({ level: 'fix', text: blanks.length === 1 ? blanks[0] : blanks.length + ' details not present or not read', list: blanks.length > 1 ? blanks : null });
         } else if (ck.status === 'unreadable') out.push({ level: 'check', text: 'The portal could not read it: check it by eye' });
       });
       var reason = i.progress === 'attention' ? String(i.attentionReason || 'Needs a look') : '';
@@ -1774,15 +1775,12 @@
     return out;
   }
 
-  /** Where everything stands, in four numbers. Each one goes to its section. */
-  function returnsSummary(g, loose) {
+  /** How many of the documents they must return are finished. The sections below carry their own counts, optional ones included. */
+  function returnsSummary(g) {
     var due = g.fix.concat(g.check, g.wait, g.ok).filter(function (x) { return x.item.required && x.item.employeeReturns; });
     var done = g.ok.filter(function (x) { return x.item.required && x.item.employeeReturns; }).length;
-    var tile = function (key, n, words) {
-      return '<button type="button" class="oj-tile is-' + key + (n ? '' : ' is-none') + '"' + (n ? '' : ' disabled') + ' onclick="OnboardingJourney.showSection(\'' + key + '\')"><b>' + n + '</b><span>' + words + '</span></button>';
-    };
-    return meter('Required documents complete', done, due.length)
-      + '<div class="oj-tiles">' + tile('fix', g.fix.length + loose, 'Needs fixing') + tile('check', g.check.length, 'To check') + tile('wait', g.wait.length, 'Still waiting for') + tile('ok', g.ok.length, 'Complete') + '</div>';
+    var extra = g.ok.length - done;
+    return meter('Required documents complete', done, due.length) + (extra ? '<p class="oj-quiet oj-meter-more">' + extra + (extra === 1 ? ' optional document is' : ' optional documents are') + ' complete too.</p>' : '');
   }
   function returnsSection(key, title, n, rows, folded) { return n ? sectionShell(key, title, n, '<ul>' + rows + '</ul>', folded) : ''; }
   /** What the person minimised or opened on this record: kept while they work, and through every redraw. */
@@ -1803,11 +1801,6 @@
   }
   function foldSection(key) { var el = doc.getElementById('oj-sec-' + key); if (el) setFold(el, !el.classList.contains('is-shut')); }
   function foldAll(shut) { Array.prototype.forEach.call(doc.querySelectorAll('#oj-view .oj-sec'), function (el) { setFold(el, shut); }); }
-  function showSection(key) {
-    var el = doc.getElementById('oj-sec-' + key); if (!el) return;
-    setFold(el, false);
-    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  }
 
   /**
    * Re-read answers the press itself: the button turns into a turning wheel at
@@ -1837,25 +1830,36 @@
     });
   }
 
+  /** Everything that is not the next step: one press away. The name keeps each one apart for a screen reader, and through a redraw. */
+  function more(name, inner) { return inner ? '<details class="oj-rowmore"><summary class="oj-btn oj-btn-small oj-btn-quiet">More<span class="oj-sr"> for ' + esc(name) + '</span></summary><div class="oj-rowmore-in">' + inner + '</div></details>' : ''; }
+  /** The Owner looked it up on the issuing register: offered where there is one, never asked for. */
+  function needsRegister(d, itemId) { return (d.attention || []).some(function (a) { return a.kind === 'register_check' && a.action && a.action.packItemId === itemId; }); }
+
   /** One document: its name, its file, what is wrong in plain words, and what can be done. */
   function returnRow(d, g, c) {
     var i = g.item; var docs = g.docs; var id = jsq(i.id);
     var reading = docs.some(isBeingRead);
+    // With something to settle, the next step is to open it; with nothing, it is to verify.
+    var deciding = i.employeeReturns && docs.length && !reading && i.progress !== 'verified' && c.verify;
+    var first = docs.filter(function (x) { return x.previewKind && (x.signatureStatus === 'missing' || (x.check && x.check.status !== 'ok') || (d.attention || []).some(function (a) { return a.action && a.action.returnedDocumentId === x.id; })); })[0] || docs.filter(function (x) { return x.previewKind; })[0];
+    var unsettled = g.why.some(function (w) { return w.level === 'fix' || w.list || w.text !== 'Look at it, then verify'; });
+    var checking = deciding && unsettled && first;
+    // One file: everything about it is in the row's own More.
+    var fileActs = function (x) { return rereadButton(x, c) + btn('Not this one', 'OnboardingJourney.unplaceReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet'); };
     var sending = UP.items.filter(function (u) { return u.packItemId === i.id && u.recordId === S.recordId && uploadBusy(u) && !docs.length; })[0];
     var main = '<strong>' + esc(i.title) + '</strong>' + (i.code === 'PACK_NEW_EMPLOYEE_DETAILS' ? ' <span class="oj-quiet">includes bank details</span>' : '');
     if (g.portal && !docs.length) main += '<p class="oj-quiet">They supplied this in the portal.</p>';
     if (sending) main += '<p class="oj-reading" role="status"><i class="oj-spin" aria-hidden="true"></i>Uploading ' + esc(sending.name) + '</p>';
     if (docs.length) {
       main += '<ul class="oj-return-files">' + docs.map(function (x) {
-        return '<li><span class="oj-doc-file">' + esc(x.title || x.fileName) + '</span>' + (isBeingRead(x) && !c.review ? ' <span class="oj-quiet"><i class="oj-spin" aria-hidden="true"></i> reading</span>' : '') + ' '
-          + (x.previewKind ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
-          + rereadButton(x, c)
-          + (c.review ? btn('Not this one', 'OnboardingJourney.unplaceReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small oj-btn-quiet') : '') + '</li>';
+        return '<li><span class="oj-doc-file">' + esc(x.title || x.fileName) + '</span>' + (isBeingRead(x) ? ' <span class="oj-quiet"><i class="oj-spin" aria-hidden="true"></i> reading</span>' : '') + ' '
+          + (x.previewKind ? (docs.length > 1 || !checking ? btn('View', 'OnboardingJourney.previewReturn(\'' + jsq(x.id) + '\')', 'oj-btn-small') : '') : '<a class="oj-btn oj-btn-small" href="' + esc(x.downloadUrl) + '">Download</a>')
+          + (c.review && !(deciding && docs.length === 1) ? more(x.title || x.fileName, fileActs(x)) : '') + '</li>';
       }).join('') + '</ul>';
     }
     if (!reading && g.why.length) {
       main += '<ul class="oj-doc-whys">' + g.why.map(function (w) {
-        return '<li class="is-' + w.level + '">' + esc(w.text) + (w.list ? '<ul>' + w.list.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' : '') + '</li>';
+        return '<li class="is-' + w.level + '">' + (w.list ? '<details><summary>' + esc(w.text) + '<span class="oj-sr"> on ' + esc(i.title) + '</span></summary><ul>' + w.list.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul></details>' : esc(w.text)) + '</li>';
       }).join('') + '</ul>';
     }
     if (i.verificationNote && i.progress === 'verified' && i.verificationMode !== 'auto') main += '<p class="oj-quiet">' + esc(i.verificationNote) + '</p>';
@@ -1864,7 +1868,11 @@
       acts.push('<label class="oj-btn oj-btn-small oj-file' + (sending ? ' is-off' : '') + '">Upload<input type="file" multiple accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt" hidden' + (sending ? ' disabled' : '') + ' aria-label="Upload ' + esc(i.title) + '" onchange="OnboardingJourney.uploadReturns(this, \'' + id + '\')"></label>');
       if (i.canSetAside !== false && !sending) acts.push(btn('Not applicable', 'OnboardingJourney.itemNotApplicable(\'' + id + '\')', 'oj-btn-small oj-btn-quiet'));
     }
-    if (i.employeeReturns && docs.length && !reading && i.progress !== 'verified' && c.verify) acts.push(btn('Verify', 'OnboardingJourney.verifyItem(\'' + id + '\')', 'oj-btn-small oj-btn-primary') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + id + '\')', 'oj-btn-small oj-btn-quiet'));
+    if (deciding) {
+      var verify = btn('Verify', 'OnboardingJourney.verifyItem(\'' + id + '\')', 'oj-btn-small' + (checking ? '' : ' oj-btn-primary'));
+      if (checking) acts.push(btn('Check it', 'OnboardingJourney.previewReturn(\'' + jsq(first.id) + '\')', 'oj-btn-small oj-btn-primary')); else acts.push(verify);
+      acts.push(more(i.title, (checking ? verify : '') + (needsRegister(d, i.id) ? btn('Checked on the register', 'OnboardingJourney.registerChecked(\'' + id + '\')', 'oj-btn-small') : '') + btn('Reject', 'OnboardingJourney.rejectItem(\'' + id + '\')', 'oj-btn-small oj-btn-quiet') + (c.review && docs.length === 1 ? fileActs(docs[0]) : '')));
+    }
     return '<li class="oj-doc" id="oj-slot-' + esc(i.id) + '"><div class="oj-doc-main">' + main + '</div>'
       + (acts.length ? '<div class="oj-actions oj-actions-tight oj-doc-acts">' + acts.join('') + '</div>' : '') + '</li>';
   }
@@ -2153,33 +2161,44 @@
     };
     var basisLabels = { FULLTIME: 'Full-time', PARTTIME: 'Part-time', CASUAL: 'Casual' };
     var scaleLabels = { REGULAR: 'Regular', SENIORORPENSIONER: 'Senior or pensioner', FOREIGN: 'Foreign resident', WORKINGHOLIDAYMAKER: 'Working holiday maker', ACTORSARTISTSENTERTAINERS: 'Actors, artists, entertainers', HORTICULTURISTORSHEARER: 'Horticulturist or shearer' };
-    var xeroLists = R ? '' : '<div class="ob-note is-info">Xero lists (payroll calendars, earnings rates, leave types, super funds) have not been loaded. ' + (X.health && X.health.connected ? btn('Load from Xero', 'OnboardingJourney.loadPayrollReference()', 'oj-btn-small') : '<strong>The Xero payroll connection is not available.</strong>') + '</div>';
+    var online = !!(X.health && X.health.connected);
+    // Nothing here can be finished without Xero's own lists, so an empty form is not shown.
+    if (!R && !online && !X.config) return '';
+    var xeroLists = R ? '' : '<div class="ob-note is-info">' + (online ? 'Load the pay calendars, earnings rates and leave types from Xero to fill this in. ' + btn('Load from Xero', 'OnboardingJourney.loadPayrollReference()', 'oj-btn-small') : 'Xero is not connected, so its lists cannot be changed here. What you saved is kept.') + '</div>';
+    var own = X.declared || {}; var P = d.payroll; var casual = c.employmentBasis === 'CASUAL';
+    var usesDefault = !!c.defaultSuperFundId || (P.rows || []).some(function (r) { return r.key === 'super' && r.value === 'Employer default fund'; });
+    var yesNo = function (v) { return '<option value="">— choose —</option><option value="yes"' + (v === true ? ' selected' : '') + '>Yes</option><option value="no"' + (v === false ? ' selected' : '') + '>No</option>'; };
+    var when = function (basis, html) { return html.replace('<div class="oj-field"', '<div class="oj-field" data-oj-basis="' + basis + '"' + (c.payBasis && c.payBasis !== basis ? ' hidden' : '')); };
     var leaveRows = (c.leaveLines || []).map(function (l, i) {
       return '<tr><td>' + esc(l.leaveTypeName || l.leaveTypeId) + '</td><td>' + esc(l.calculationType) + '</td><td>' + esc(l.annualNumberOfUnits == null ? '' : l.annualNumberOfUnits) + '</td><td>' + esc(l.fullTimeNumberOfUnitsPerPeriod == null ? '' : l.fullTimeNumberOfUnitsPerPeriod) + '</td><td>' + (locked ? '' : '<button type="button" class="oj-link" onclick="OnboardingJourney.removePayrollLeave(' + i + ')">Remove</button>') + '</td></tr>';
     }).join('');
     return '<div class="oj-step" id="oj-payroll-config"><div class="oj-step-head"><span class="oj-step-n">1</span><strong>Employment and pay configuration</strong>' + (X.config ? '<span class="oj-chip is-done">Saved</span>' : '<span class="oj-chip is-you">Needs your input</span>') + '</div>'
       + xeroLists
       + '<div class="oj-form-grid">'
-      + f('Employee number (optional)', 'employeeNumber', c.employeeNumber, { maxlength: 60 })
       + f('Job title', 'jobTitle', c.jobTitle, { maxlength: 150 })
       + sel('Employment basis', 'employmentBasis', enumOpts(['FULLTIME', 'PARTTIME', 'CASUAL'], c.employmentBasis, basisLabels))
       + sel('Income type', 'incomeType', enumOpts(['SALARYANDWAGES', 'WORKINGHOLIDAYMAKER'], c.incomeType, { SALARYANDWAGES: 'Salary and wages', WORKINGHOLIDAYMAKER: 'Working holiday maker' }))
-      + sel('Pay basis', 'payBasis', enumOpts(['annual', 'hourly'], c.payBasis, { annual: 'Annual salary', hourly: 'Hourly rate' }))
-      + f('Annual salary', 'annualSalary', c.annualSalary, { type: 'number', step: '0.01', hint: 'Salaried only' })
-      + f('Hourly rate', 'hourlyRate', c.hourlyRate, { type: 'number', step: '0.01', hint: 'Hourly only' })
-      + f('Ordinary hours per week', 'unitsPerWeek', c.unitsPerWeek, { type: 'number', step: '0.01', hint: 'Leave blank for casual as rostered' })
+      + sel('Pay basis', 'payBasis', enumOpts(['annual', 'hourly'], c.payBasis, { annual: 'Annual salary', hourly: 'Hourly rate' })).replace('<select ', '<select onchange="OnboardingJourney.payrollShow(this.value)" ')
+      + when('annual', f('Annual salary', 'annualSalary', c.annualSalary, { type: 'number', step: '0.01' }))
+      + when('hourly', f('Hourly rate', 'hourlyRate', c.hourlyRate, { type: 'number', step: '0.01' }))
+      + f('Ordinary hours per week', 'unitsPerWeek', c.unitsPerWeek, { type: 'number', step: '0.01', hint: casual ? 'Leave empty: casual hours are as rostered' : '' })
       + sel('Xero payroll calendar', 'payrollCalendarId', R ? optionList(R.calendars, c.payrollCalendarId, function (x) { return x.name + ' (' + x.calendarType + ')'; }) : '<option value="' + esc(c.payrollCalendarId || '') + '">' + esc(c.payrollCalendarName || (c.payrollCalendarId ? c.payrollCalendarId : 'load the Xero lists')) + '</option>', 'Opal normally pays fortnightly; the id is read from Xero, never typed.')
       + sel('Xero ordinary earnings rate', 'earningsRateId', R ? optionList(R.earningsRates, c.earningsRateId, function (x) { return x.name + (x.rateType ? ' · ' + x.rateType : ''); }) : '<option value="' + esc(c.earningsRateId || '') + '">' + esc(c.earningsRateName || (c.earningsRateId ? c.earningsRateId : 'load the Xero lists')) + '</option>')
-      + sel('Tax scale type', 'taxScaleType', enumOpts(['REGULAR', 'SENIORORPENSIONER', 'FOREIGN', 'WORKINGHOLIDAYMAKER', 'ACTORSARTISTSENTERTAINERS', 'HORTICULTURISTORSHEARER'], c.taxScaleType, scaleLabels), 'Suggested from the residency the employee declared; confirm it.')
-      + sel('TFN exemption (only if no TFN was given)', 'tfnExemptionType', '<option value="">— not applicable —</option>' + enumOpts(['NOTQUOTED', 'PENDING', 'PENSIONER', 'UNDER18'], c.tfnExemptionType))
+      + sel('Tax scale type', 'taxScaleType', (c.taxScaleType ? '' : '<option value="">— choose —</option>') + enumOpts(['REGULAR', 'SENIORORPENSIONER', 'FOREIGN', 'WORKINGHOLIDAYMAKER', 'ACTORSARTISTSENTERTAINERS', 'HORTICULTURISTORSHEARER'], c.taxScaleType, scaleLabels), own.residency ? 'Suggested from the residency they declared; confirm it.' : 'From their tax summary.')
+      + (own.residency ? '' : sel('Tax residency', 'residencyStatus', '<option value="">— choose —</option>' + enumOpts(['australian_resident', 'foreign_resident', 'working_holiday_maker'], c.residencyStatus, { australian_resident: 'Australian resident', foreign_resident: 'Foreign resident', working_holiday_maker: 'Working holiday maker' }), 'They did not answer this in the portal: copy it from their tax summary.'))
+      + (own.threshold ? '' : sel('Claims the tax-free threshold', 'claimsTaxFreeThreshold', yesNo(c.claimsTaxFreeThreshold), 'From their tax summary.'))
+      + (own.loan ? '' : sel('Has a study loan', 'hasStudyLoan', yesNo(c.hasStudyLoan), 'From their tax summary.'))
+      + (usesDefault ? sel('Employer default super fund', 'defaultSuperFundId', R ? optionList(R.superFunds, c.defaultSuperFundId, function (x) { return x.name + ' (' + x.type + (x.usi ? ' · ' + x.usi : '') + ')'; }) : '<option value="' + esc(c.defaultSuperFundId || '') + '">' + esc(c.defaultSuperFundId || 'load the Xero lists') + '</option>', 'They chose the practice\'s default fund.') : '')
+      + '</div>'
+      + '<details class="oj-details"' + (c.tfnExemptionType || c.upwardVariationTaxWithholdingAmount || c.eligibleToReceiveLeaveLoading || c.employeeGroupName || c.payrollEmail ? ' open' : '') + '><summary>Optional details</summary><div class="oj-form-grid">'
+      + sel('TFN exemption', 'tfnExemptionType', '<option value="">— not applicable —</option>' + enumOpts(['NOTQUOTED', 'PENDING', 'PENSIONER', 'UNDER18'], c.tfnExemptionType, { NOTQUOTED: 'Not quoted', PENDING: 'Applied for, pending', PENSIONER: 'Pensioner', UNDER18: 'Under 18' }), 'Only if they gave no tax file number.')
       + f('Bank statement text', 'statementText', c.statementText || 'Opal Therapy wages', { maxlength: 18 })
       + f('Payroll email (optional)', 'payrollEmail', c.payrollEmail, { type: 'email', hint: 'Defaults to the personal email on the profile' })
       + f('Employee group (optional)', 'employeeGroupName', c.employeeGroupName, { maxlength: 100 })
       + f('Additional withholding per pay (optional)', 'upwardVariationTaxWithholdingAmount', c.upwardVariationTaxWithholdingAmount, { type: 'number', step: '0.01', hint: 'Only with the employee\'s written instruction' })
-      + sel('Employer default super fund', 'defaultSuperFundId', R ? optionList(R.superFunds, c.defaultSuperFundId, function (x) { return x.name + ' (' + x.type + (x.usi ? ' · ' + x.usi : '') + ')'; }) : '<option value="' + esc(c.defaultSuperFundId || '') + '">' + esc(c.defaultSuperFundId || 'load the Xero lists') + '</option>', 'Used only when the employee chose the practice default fund.')
       + '<div class="oj-field"><label><input type="checkbox" id="oj-px-eligibleToReceiveLeaveLoading"' + (c.eligibleToReceiveLeaveLoading ? ' checked' : '') + (locked ? ' disabled' : '') + '> Eligible for leave loading</label></div>'
-      + '</div>'
-      + '<h4>Leave lines</h4><div class="oj-table-wrap"><table class="oj-pack"><thead><tr><th>Leave type</th><th>Calculation</th><th>Annual units</th><th>Full-time units per period</th><th></th></tr></thead><tbody>' + (leaveRows || '<tr><td colspan="5" class="oj-quiet">No leave lines. Casual employees normally have none.</td></tr>') + '</tbody></table></div>'
+      + '</div></details>'
+      + '<h4>Leave lines</h4><div class="oj-table-wrap"><table class="oj-pack"><thead><tr><th>Leave type</th><th>Calculation</th><th>Annual units</th><th>Full-time units per period</th><th></th></tr></thead><tbody>' + (leaveRows || '<tr><td colspan="5" class="oj-quiet">' + (casual ? 'None needed: casual employees have no paid leave.' : 'None added yet. ' + (basisLabels[c.employmentBasis] || 'Permanent') + ' employees normally build up annual and personal leave.') + '</td></tr>') + '</tbody></table></div>'
       + (locked || !R ? '' : '<div class="oj-form-grid oj-leave-add"><div class="oj-field"><label for="oj-px-leaveType">Add a leave type</label><select id="oj-px-leaveType">' + optionList(R.leaveTypes, null, function (x) { return x.name + (x.normalEntitlement ? ' · ' + x.normalEntitlement + ' ' + (x.typeOfUnits || 'units') + '/yr' : ''); }) + '</select></div><div class="oj-field"><label for="oj-px-leaveAnnual">Annual units</label><input id="oj-px-leaveAnnual" type="number" step="0.01"></div><div class="oj-field"><label for="oj-px-leavePeriod">Full-time units per period</label><input id="oj-px-leavePeriod" type="number" step="0.01"></div><div class="oj-field"><label>&nbsp;</label>' + btn('Add leave line', 'OnboardingJourney.addPayrollLeave()', 'oj-btn-small') + '</div></div>')
       + ((c.warnings || []).length ? '<div class="ob-note is-warn">' + esc(c.warnings.join(' ')) + '</div>' : '')
       + (locked ? '<p class="oj-quiet">Locked: the employee exists in Xero. Changes now happen in Xero and on the profile.</p>' : '<div class="oj-actions">' + btn('Save configuration', 'OnboardingJourney.savePayrollConfig()', 'oj-btn-primary') + '</div>')
@@ -2208,7 +2227,7 @@
   function payrollXeroSection(d) {
     var X = d.payroll.xero; var H = X.health || {}; var can = X.can || {};
     var body = '<div class="oj-step" id="oj-payroll-xero"><div class="oj-step-head"><span class="oj-step-n">2</span><strong>Xero Payroll</strong><span class="oj-chip ' + xeroStateClass(X.state) + '">' + esc(X.label) + '</span></div>';
-    body += '<p class="oj-quiet">Connection: ' + (!H.configured ? 'not configured — set XERO_PAYROLL_CLIENT_ID and XERO_PAYROLL_CLIENT_SECRET.' : H.connected ? 'connected to ' + esc(H.tenantName || 'Xero') + ' (tenant …' + esc(H.tenantIdSuffix || '') + ')' : 'not connected — ' + esc(H.reason || '')) + (H.configured && !H.syncEnabled ? ' · <strong>employee creation is switched off</strong> (ENABLE_XERO_PAYROLL_SYNC).' : '') + ' · ' + esc(X.apiVersion || '') + '</p>';
+    body += '<p class="oj-quiet">Connection: ' + (!H.configured ? 'Xero payroll is not connected to the portal. Once you approve the set, create the employee in Xero from the details above.' : H.connected ? 'connected to ' + esc(H.tenantName || 'Xero') + ' (tenant …' + esc(H.tenantIdSuffix || '') + ')' : 'not connected — ' + esc(H.reason || '')) + (H.configured && !H.syncEnabled ? ' · <strong>employee creation is switched off</strong> (ENABLE_XERO_PAYROLL_SYNC).' : '') + ' · ' + esc(X.apiVersion || '') + '</p>';
     if (X.reason) body += '<div class="ob-note ' + (X.state === 'SYNCED' ? 'is-info' : 'is-warn') + '">' + esc(X.reason) + '</div>';
     if (X.lastError) body += '<div class="ob-note is-warn"><strong>' + esc(X.lastError.code) + '</strong> at step ' + esc(X.lastStep || '?') + ': ' + esc(X.lastError.message) + (X.validationMessages && X.validationMessages.length ? '<ul>' + X.validationMessages.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ul>' : '') + (X.retryAfter ? '<div class="oj-quiet">Retry after ' + esc(fmtDateTime(X.retryAfter)) + '</div>' : '') + '</div>';
     if (X.duplicateCandidates && X.state === 'POSSIBLE_DUPLICATE') {
@@ -2242,40 +2261,43 @@
     if (!P) return '';
     var X = P.xero;
     var state = X && X.state === 'SYNCED' ? 'complete' : (P.approved || P.ready) ? 'active' : 'parallel';
-    var cls = function (x) { return x === 'ready' ? 'is-done' : x === 'conflict' ? 'is-danger' : x === 'review' ? 'is-you' : 'is-quiet'; };
-    var lbl = { ready: 'Ready', missing: 'Missing', conflict: 'Conflict', review: 'Needs confirmation' };
+    var cls = function (x) { return x === 'ready' ? 'is-done' : x === 'conflict' ? 'is-danger' : x === 'review' || x === 'unread' || x === 'partial' ? 'is-you' : 'is-quiet'; };
+    var lbl = { ready: 'Ready', missing: 'Not received', unread: 'Received, not read', partial: 'Incomplete', conflict: 'Documents disagree', review: 'Needs your review' };
     var body = '<div class="oj-table-wrap"><table class="oj-pack oj-payroll"><tbody>' + P.rows.map(function (r) {
-      return '<tr><th scope="row">' + esc(r.label) + '</th><td>' + (r.value ? esc(r.value) : '<span class="oj-quiet">—</span>') + '</td><td><span class="oj-chip ' + cls(r.status) + '">' + esc(lbl[r.status] || r.status) + '</span></td></tr>';
+      return '<tr><th scope="row">' + esc(r.label) + '</th><td>' + (r.value ? esc(r.value) : '') + (r.note ? '<span class="oj-quiet oj-pay-note">' + esc(r.note) + '</span>' : r.value ? '' : '<span class="oj-quiet">—</span>') + '</td><td><span class="oj-chip ' + cls(r.status) + '">' + esc(lbl[r.status] || r.status) + '</span></td></tr>';
     }).join('') + '</tbody></table></div>';
     if (P.approved) body += '<p class="oj-quiet">Approved ' + esc(fmtDateTime(P.approvedAt)) + (P.approvedByName ? ' by ' + esc(P.approvedByName) : '') + '.</p>';
-    else if (!P.ready) body += '<div class="ob-note is-warn"><strong>Payroll cannot proceed yet.</strong> ' + esc(P.blockers.join(' · ')) + '. Resolve these in Requires Your Attention or wait for the documents.</div>';
+    else if (!P.ready) body += '<div class="ob-note is-warn"><strong>Not ready to approve yet.</strong> ' + P.blockers.length + (P.blockers.length === 1 ? ' line above still needs' : ' lines above still need') + ' something. Approving the set approves the bank details with it.</div>';
     if (X) body += payrollConfigForm(d) + payrollXeroSection(d);
     else body += '<p class="oj-quiet">' + esc(P.integration.note) + '</p>';
     var chip = X && X.state !== 'NOT_STARTED' ? '<span class="oj-chip ' + xeroStateClass(X.state) + '">' + esc(X.label) + '</span>' : '<span class="oj-chip ' + (P.approved ? 'is-done' : P.ready ? 'is-you' : 'is-quiet') + '">' + esc(P.label) + '</span>';
     return '<section class="oj-panel oj-stage is-' + esc(state) + '" id="oj-payroll"><header><h2><span class="oj-stage-n">$</span>Payroll &amp; Xero Setup</h2>' + chip + '</header>'
-      + '<p class="oj-stage-summary">' + P.readyCount + ' of ' + P.total + ' lines ready.</p>' + body + '</section>';
+      + '<p class="oj-stage-summary">' + P.readyCount + ' of ' + P.total + ' pay details ready.</p>' + body + '</section>';
   }
 
   // ── Payroll & Xero actions ───────────────────────────────────────────────
   function payrollConfigFromForm() {
     var v = function (id) { var el = doc.getElementById('oj-px-' + id); return el ? el.value : null; };
     var num = function (id) { var x = v(id); return x === '' || x == null ? null : Number(x); };
+    var yes = function (id) { var x = v(id); return x === 'yes' ? true : x === 'no' ? false : null; };
     var cb = doc.getElementById('oj-px-eligibleToReceiveLeaveLoading');
     var current = (S.record && S.record.payroll && S.record.payroll.xero && (S.record.payroll.xero.config || S.record.payroll.xero.defaultConfig)) || {};
     var R = S.payrollRef;
     var pick = function (list, id) { return (list || []).filter(function (x) { return x.id === id; })[0]; };
     var cal = R && pick(R.calendars, v('payrollCalendarId')); var er = R && pick(R.earningsRates, v('earningsRateId'));
     return {
-      employeeNumber: v('employeeNumber'), jobTitle: v('jobTitle'), employmentBasis: v('employmentBasis'), employmentType: 'EMPLOYEE', incomeType: v('incomeType'),
+      jobTitle: v('jobTitle'), employmentBasis: v('employmentBasis'), employmentType: 'EMPLOYEE', incomeType: v('incomeType'),
       payBasis: v('payBasis'), annualSalary: num('annualSalary'), hourlyRate: num('hourlyRate'), unitsPerWeek: num('unitsPerWeek'),
       payrollCalendarId: v('payrollCalendarId'), payrollCalendarName: cal ? cal.name : current.payrollCalendarName, calendarType: cal ? cal.calendarType : current.calendarType,
       earningsRateId: v('earningsRateId'), earningsRateName: er ? er.name : current.earningsRateName,
       taxScaleType: v('taxScaleType'), tfnExemptionType: v('tfnExemptionType') || null, statementText: v('statementText'), payrollEmail: v('payrollEmail') || null,
       employeeGroupName: v('employeeGroupName') || null, upwardVariationTaxWithholdingAmount: num('upwardVariationTaxWithholdingAmount'),
-      defaultSuperFundId: v('defaultSuperFundId') || null, eligibleToReceiveLeaveLoading: !!(cb && cb.checked),
+      defaultSuperFundId: v('defaultSuperFundId') || null, residencyStatus: v('residencyStatus') || null, claimsTaxFreeThreshold: yes('claimsTaxFreeThreshold'), hasStudyLoan: yes('hasStudyLoan'), eligibleToReceiveLeaveLoading: !!(cb && cb.checked),
       leaveLines: S.payrollLeave || current.leaveLines || [],
     };
   }
+  /** Only the amount that goes with the pay basis is on the form. */
+  function payrollShow(basis) { Array.prototype.forEach.call(doc.querySelectorAll('#oj-payroll-config [data-oj-basis]'), function (x) { x.hidden = !!basis && x.getAttribute('data-oj-basis') !== basis; }); }
   async function loadPayrollReference() {
     var res = await api('/api/onboarding/journey/records/' + encodeURIComponent(S.recordId) + '/payroll-setup/xero/reference');
     if (!res.ok) { toast(res.error, true); return; }
@@ -2305,7 +2327,7 @@
     var body = payrollConfigFromForm();
     S.payrollLeave = null;
     var res = await returnsAct('/payroll-setup/config', body, 'Configuration saved.', 'PUT');
-    if (res && !res.ok && res.errors) toast(res.errors.join(' · '), true);
+    var errors = res && !res.ok && res.details && res.details.errors; if (errors && errors.length > 1) toast(errors.join(' · '), true);
   }
   async function requestPayrollChanges() {
     var reason = window.prompt('What should the employee change? They will see this message.');
@@ -3419,7 +3441,7 @@
     var res = await inTurn(id, function () { return api('/api/onboarding/journey/records/' + encodeURIComponent(id) + rest, { method: method || 'POST', body: body || {} }); });
     delete IN_HAND[key];
     if (!res.ok) {
-      toast(res.error, true);
+      if (res.code !== 'confirm_needed') toast(res.error, true);
       if (before && !ACT[id] && id === S.recordId) { S.record = JSON.parse(before); drawLists(); }
       if (restore) restore();
     } else if (okMessage) toast(typeof okMessage === 'function' ? okMessage(res) : okMessage);
@@ -3712,7 +3734,7 @@
   var RD = { el: null, docId: null, reading: null, busy: false };
   function readingUrl(rest) { return '/api/onboarding/journey/records/' + encodeURIComponent(S.recordId) + '/returns/' + encodeURIComponent(RD.docId) + '/reading' + (rest || ''); }
   async function readingPanel(el, docId) {
-    RD.el = el; RD.docId = docId; RD.reading = null;
+    RD.el = el; RD.docId = docId; RD.reading = null; RD.issuesOpen = undefined; RD.fileOpen = undefined;
     el.innerHTML = '<p class="oj-quiet">Reading…</p>';
     var res = await api(readingUrl());
     if (RD.docId !== docId || !el.isConnected) return;
@@ -3732,39 +3754,55 @@
   }
   /** Every detail can be taken off the list: it was not given, or does not apply. */
   function notProvidedButton(where, i) { return '<button type="button" class="oj-rd-np" onclick="OnboardingJourney.readingNotProvided(\'' + where + '\',' + i + ')">Not provided</button>'; }
+  /** Two or three are simply listed; a longer list is counted, and opens. */
+  function issuesHtml(issues) {
+    if (!issues.length) return '';
+    var list = '<ul class="oj-rd-issues">' + issues.map(function (m) { return '<li class="oj-rd-issue">' + esc(m) + '</li>'; }).join('') + '</ul>';
+    return issues.length <= 3 ? list : '<details class="oj-rd-many"' + (RD.issuesOpen ? ' open' : '') + ' ontoggle="OnboardingJourney.readingFold(\'issuesOpen\', this.open)"><summary class="oj-rd-issue">' + issues.length + ' details not present or not read: check them on the page</summary>' + list + '</details>';
+  }
+  function readingFold(what, open) { RD[what] = open; }
   function drawReading() {
     var r = RD.reading; var el = RD.el; if (!r || !el) return;
     var d = r.document;
     var h = '<h3 class="oj-rd-title">What the portal read</h3>'
       + '<p class="oj-rd-source">' + esc(d.textSourceLabel) + (d.ocrConfidence != null ? ' · ' + esc(d.ocrConfidence) + '% legibility' : '') + (d.signature === 'present' ? ' · signed' : d.signature === 'missing' ? ' · <strong>signature missing</strong>' : '') + '</p>'
-      + '<div class="oj-actions oj-rd-again">' + btn('Re-read this document', 'OnboardingJourney.readingAgain()', 'oj-btn-small') + '</div>'
+      + '<div class="oj-actions oj-rd-again">' + btn('Re-read this document', 'OnboardingJourney.readingAgain()', 'oj-btn-small oj-btn-quiet') + '</div>'
       + (d.textSource === 'ocr' ? '<p class="oj-rd-note">Read from an image: check every value against the page — 0/O, 1/I and 5/S are the usual slips.</p>' : '')
-      + (d.issues.length ? '<ul class="oj-rd-issues">' + d.issues.map(function (m) { return '<li class="oj-rd-issue">' + esc(m) + '</li>'; }).join('') + '</ul>' : '')
+      + issuesHtml(d.issues)
       + (d.notes || []).map(function (m) { return '<p class="oj-rd-note">' + esc(m) + '</p>'; }).join('');
     if (d.packItem) {
       var verified = d.packItem.verification === 'verified';
       var open = r.fields.filter(function (f) { return f.status === 'proposed'; }).length;
       h += '<div class="oj-rd-verify' + (verified ? ' is-done' : '') + '"><span>' + esc(d.packItem.title) + '</span>'
         + (verified ? '<strong>✓ Verified</strong>'
-          : d.canVerify ? '<button type="button" class="oj-btn oj-btn-primary oj-btn-small" onclick="OnboardingJourney.readingVerify()">Verify this document</button>' : '')
+          : d.canVerify ? '<button type="button" class="oj-btn oj-btn-small' + (open || d.issues.length || d.signature === 'missing' ? '' : ' oj-btn-primary') + '" onclick="OnboardingJourney.readingVerify()">Verify this document</button>' : '')
+        + (!verified && d.canVerify && S.record && needsRegister(S.record, d.packItem.id) ? btn('Checked on the register', 'OnboardingJourney.registerChecked(\'' + jsq(d.packItem.id) + '\', true)', 'oj-btn-small oj-btn-quiet') : '')
         + (!verified && open ? '<p class="oj-rd-state">' + open + (open === 1 ? ' value is' : ' values are') + ' still waiting for you below.</p>' : '') + '</div>';
     }
     if (!r.fields.length && !r.missing.length) h += '<p class="oj-quiet">Nothing on this document feeds the employee profile. Check it by eye and verify it.</p>';
-    h += r.fields.map(function (f, i) {
+    // What needs a person comes first; what is already on the record follows, and folds away while anything is waiting.
+    var asks = []; var onFile = [];
+    r.fields.forEach(function (f, i) {
       var st = readingState(f); var value = readingShow(f, f.onRecord != null && f.fieldId && f.status !== 'proposed' ? f.onRecord : f.read);
       var settled = f.fieldId && f.status !== 'proposed' && f.status !== 'rejected' && (!f.differs || f.settledBy === 'practice');
-      return '<div class="oj-rd-row ' + st[0] + '"><label for="oj-rd-' + i + '">' + esc(f.label) + (f.confidence === 'medium' || f.confidence === 'low' ? ' <span class="oj-rd-conf">' + (f.confidence === 'low' ? 'unsure' : 'check') + '</span>' : '') + '</label>' + (f.canEdit ? notProvidedButton('fields', i) : '')
+      (settled ? onFile : asks).push('<div class="oj-rd-row ' + st[0] + '"><label for="oj-rd-' + i + '">' + esc(f.label) + (f.confidence === 'medium' || f.confidence === 'low' ? ' <span class="oj-rd-conf">' + (f.confidence === 'low' ? 'unsure' : 'check') + '</span>' : '') + '</label>' + (f.canEdit ? notProvidedButton('fields', i) : '')
         + '<div class="oj-rd-edit"><input id="oj-rd-' + i + '" type="text" value="' + esc(value == null ? '' : value) + '" data-orig="' + esc(value == null ? '' : value) + '"' + (f.canEdit ? ' oninput="OnboardingJourney.readingDirty(' + i + ')" onkeydown="if(event.key===\'Enter\'){OnboardingJourney.readingSave(' + i + ')}"' : ' disabled') + '>'
         + (f.canEdit ? '<button type="button" class="oj-btn oj-btn-small' + (settled ? '' : ' oj-btn-primary') + '" id="oj-rd-b' + i + '"' + (settled ? ' hidden' : '') + ' onclick="OnboardingJourney.readingSave(' + i + ')">' + (settled ? 'Save' : 'Confirm') + '</button>' : '') + '</div>'
         + '<p class="oj-rd-state">' + esc(st[1]) + '</p>'
         + (f.status === 'proposed' && f.sources && f.sources.length ? '<ul class="oj-rd-sources">' + f.sources.map(function (o) { return '<li><span>' + esc(o.label) + (o.thisDocument ? ' (this document)' : '') + '</span><strong>' + esc(o.value) + '</strong></li>'; }).join('') + '</ul>' : '')
-        + '</div>';
-    }).join('');
+        + '</div>');
+    });
+    h += asks.join('');
     if (r.missing.length) {
-      h += '<h4 class="oj-rd-sub">Not found on this document</h4>' + r.missing.map(function (m, i) {
+      h += '<h4 class="oj-rd-sub">Not read from this document</h4>' + r.missing.map(function (m, i) {
         return '<div class="oj-rd-row is-quiet"><label for="oj-rd-m' + i + '">' + esc(m.label) + '</label>' + (m.canEdit ? notProvidedButton('missing', i) : '') + '<div class="oj-rd-edit"><input id="oj-rd-m' + i + '" type="text" placeholder="' + (m.kind === 'date' ? 'dd/mm/yyyy' : 'Type it from the page') + '"' + (m.canEdit ? ' onkeydown="if(event.key===\'Enter\'){OnboardingJourney.readingAdd(' + i + ')}"' : ' disabled') + '>'
-          + (m.canEdit ? '<button type="button" class="oj-btn oj-btn-small" onclick="OnboardingJourney.readingAdd(' + i + ')">Add</button>' : '') + '</div></div>';
+          + (m.canEdit ? '<button type="button" class="oj-btn oj-btn-small" onclick="OnboardingJourney.readingAdd(' + i + ')">Add</button>' : '') + '</div>'
+          + (m.suggested && m.canEdit ? '<p class="oj-rd-state">Worked out from the certificate: ' + esc(readingShow(m, m.suggested)) + ' <button type="button" class="oj-link" onclick="OnboardingJourney.readingSuggest(' + i + ')">Use this date</button></p>' : '') + '</div>';
       }).join('');
+    }
+    if (onFile.length) {
+      var shut = RD.fileOpen === undefined ? asks.length + r.missing.length > 0 : !RD.fileOpen;
+      h += '<details class="oj-rd-file"' + (shut ? '' : ' open') + '><summary onclick="OnboardingJourney.readingFold(\'fileOpen\', !this.parentNode.open)">Already on the record (' + onFile.length + ')</summary>' + onFile.join('') + '</details>';
     }
     var off = r.notProvided || [];
     if (off.length) {
@@ -3800,13 +3838,15 @@
     if (patch && S.record) { patch(S.record); drawLists(); }
     var res = await inTurn(id, function () { return api('/api/onboarding/journey/records/' + encodeURIComponent(id) + rest, { method: 'POST', body: body }); });
     delete IN_HAND[key];
-    if (!res.ok) toast(res.code === 'invalid_value' ? 'That value is not valid for this field.' : res.error, true); else toast(message);
+    if (!res.ok && res.code === 'confirm_needed') { /* asked by the caller */ }
+    else if (!res.ok) toast(res.code === 'invalid_value' ? 'That value is not valid for this field.' : res.error, true); else toast(message);
     var here = function () { return RD.docId === docId && RD.el && RD.el.isConnected && !ACT[id]; };
     if (res.ok ? here() : RD.docId === docId) {
       var again = res.reading ? res : await api('/api/onboarding/journey/records/' + encodeURIComponent(id) + '/returns/' + encodeURIComponent(docId) + '/reading');
       if (again.ok && here()) { RD.was = RD.reading; RD.reading = again.reading; redrawReading(res.ok ? null : typed); }
     }
     if (!ACT[id]) refreshSoon(id);
+    return res;
   }
   function readingSave(i) {
     var f = RD.reading && RD.reading.fields[i]; var input = doc.getElementById('oj-rd-' + i);
@@ -3817,9 +3857,31 @@
       '/fields/' + encodeURIComponent(f.fieldId) + '/resolve', { decision: 'correct', value: value }, value === input.getAttribute('data-orig') ? 'Confirmed.' : 'Corrected.', typed);
   }
   /** Verified with the page in front of you: the same guarded route as the list's Verify. */
-  function readingVerify() {
-    var item = RD.reading && RD.reading.document.packItem; if (!item || RD.busy) return;
-    return readingAct(function () { item.verification = 'verified'; }, '/pack/items/' + encodeURIComponent(item.id) + '/verify', {}, 'Verified.', null, movedTo(item.id, 'verified', { verificationMode: 'owner' }));
+  function readingVerify(more) {
+    if (!(RD.reading && RD.reading.document.packItem) || RD.busy) return;
+    return verifying(function (extra) {
+      var item = RD.reading && RD.reading.document.packItem; if (!item) return Promise.resolve(null);
+      return readingAct(function () { item.verification = 'verified'; }, '/pack/items/' + encodeURIComponent(item.id) + '/verify', Object.assign({}, more, extra), 'Verified.', null, movedTo(item.id, 'verified', { verificationMode: 'owner' }));
+    });
+  }
+  /** One press verifies. Only when something is still outstanding does the server send it back, and then it is named before anyone verifies over it. */
+  async function verifying(send) {
+    var res = await send({});
+    if (!res || res.ok || res.code !== 'confirm_needed') return res;
+    var list = (res.details && res.details.outstanding) || [];
+    var said = list.slice(0, 6).join('; ') + (list.length > 6 ? '; and ' + (list.length - 6) + ' more' : '');
+    if (!await portalConfirm('Still outstanding: ' + said + '. Verify only if you have checked this document yourself and are satisfied with it.', { title: 'Verify anyway?', ok: 'I have checked it: verify', cancel: 'Go back' })) return res;
+    return send({ confirmed: true });
+  }
+  async function registerChecked(itemId, beside) {
+    var ref = await portalPrompt('You looked this up on the issuing register. Add the reference if there is one, or leave it empty.', { title: 'Checked on the register', label: 'Reference (optional)', ok: 'Verify' });
+    if (ref === null) return;
+    var more = { registerChecked: true, reference: String(ref).trim() || undefined };
+    return beside ? readingVerify(more) : verifyItem(itemId, more);
+  }
+  function readingSuggest(i) {
+    var m = RD.reading && RD.reading.missing[i]; var input = doc.getElementById('oj-rd-m' + i); if (!m || !input) return;
+    input.value = readingShow(m, m.suggested); input.focus();
   }
   function readingAdd(i) {
     var m = RD.reading && RD.reading.missing[i]; var input = doc.getElementById('oj-rd-m' + i);
@@ -3838,7 +3900,7 @@
       d.attention = (d.attention || []).filter(function (a) { return !(a.action && a.action.key === key); });
       (d.returnedDocuments || []).forEach(function (x) {
         if (!x.check || !x.check.issues) return;
-        x.check.issues = x.check.issues.filter(function (q) { return !(q.key === key || q.message === label + ' could not be read from the document'); });
+        x.check.issues = x.check.issues.filter(function (q) { return !(q.key === key || q.message === label + ': not read'); });
         if (x.check.status === 'attention' && !x.check.issues.length) {
           x.check.status = 'ok';
           var it = packItemById(d, x.packItemId); if (it && /^Blank fields/.test(it.attentionReason || '')) { it.attentionReason = null; it.progress = 'received'; }
@@ -3852,7 +3914,7 @@
       RD.was[where][i] = Object.assign({}, f, { sent: true });
       RD.reading[where].splice(i, 1);
       RD.reading.notProvided = (RD.reading.notProvided || []).concat({ key: f.key, label: f.label, canEdit: false });
-      RD.reading.document.issues = RD.reading.document.issues.filter(function (m) { return m !== f.label + ' could not be read from the document'; });
+      RD.reading.document.issues = RD.reading.document.issues.filter(function (m) { return m !== f.label + ': not read' && m.indexOf(f.label + ': no date is printed') !== 0; });
     }, '/returns/' + encodeURIComponent(RD.docId) + '/reading/not-provided', { key: f.key, notProvided: true }, f.label + ': not provided.', null, withoutField(RD.docId, f.key, f.label));
   }
   function readingProvided(i) {
@@ -3895,7 +3957,9 @@
     return returnsAct('/fields/' + encodeURIComponent(fieldId) + '/resolve', { decision: 'correct', value: value.trim() }, 'Corrected and applied.');
   }
   function rejectField(fieldId) { return returnsAct('/fields/' + encodeURIComponent(fieldId) + '/resolve', { decision: 'reject' }, 'Marked as not provided.'); }
-  function verifyItem(itemId) { return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/verify', {}, 'Verified.', 'POST', movedTo(itemId, 'verified', { verificationMode: 'owner' })); }
+  function verifyItem(itemId, more) {
+    return verifying(function (extra) { return returnsAct('/pack/items/' + encodeURIComponent(itemId) + '/verify', Object.assign({}, more, extra), 'Verified.', 'POST', movedTo(itemId, 'verified', { verificationMode: 'owner' })); });
+  }
   /** One press: the row folds away. It waits under "Not applicable", where it can be brought back. */
   async function itemNotApplicable(itemId) {
     if (S.leaving[itemId]) return;
@@ -4030,9 +4094,9 @@
     packPrepare: packPrepare, packItem: packItem, packFlag: packFlag, packRename: packRename, packUploadFile: packUploadFile,
     packRevertFile: packRevertFile, packPreview: packPreview, packAddOpen: packAddOpen, packAddClose: packAddClose, packAddSubmit: packAddSubmit,
     emailMark: emailMark, emailKey: emailKey, emailHistory: emailHistory, packSaveEmail: packSaveEmail, packResetEmail: packResetEmail, packCreateDraft: packCreateDraft, packMarkSent: packMarkSent, packUnmarkSent: packUnmarkSent,
-    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, readingNotProvided: readingNotProvided, readingProvided: readingProvided, minimiseUploads: minimiseUploads, showSection: showSection, foldSection: foldSection, foldAll: foldAll, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
+    uploadReturns: uploadReturns, retryUpload: retryUpload, clearUploads: clearUploads, processReturns: processReturns, rereadReturn: rereadReturn, readingAgain: readingAgain, previewReturn: previewReturn, readingDirty: readingDirty, readingSave: readingSave, readingAdd: readingAdd, readingVerify: readingVerify, readingNotProvided: readingNotProvided, readingProvided: readingProvided, minimiseUploads: minimiseUploads, foldSection: foldSection, foldAll: foldAll, assignReturn: assignReturn, placeReturn: placeReturn, unplaceReturn: unplaceReturn, archiveReturn: archiveReturn,
     resolveConflict: resolveConflict, acceptField: acceptField, correctField: correctField, rejectField: rejectField,
-    verifyItem: verifyItem, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
+    verifyItem: verifyItem, registerChecked: registerChecked, readingSuggest: readingSuggest, readingFold: readingFold, payrollShow: payrollShow, rejectItem: rejectItem, itemNotApplicable: itemNotApplicable, itemApplicable: itemApplicable, approvePayroll: approvePayroll, approvePayrollSetup: approvePayrollSetup, packRestoreDefaults: packRestoreDefaults,
     loadPayrollReference: loadPayrollReference, savePayrollConfig: savePayrollConfig, addPayrollLeave: addPayrollLeave, removePayrollLeave: removePayrollLeave,
     requestPayrollChanges: requestPayrollChanges, syncPayroll: syncPayroll, recheckPayroll: recheckPayroll, resolvePayrollDuplicate: resolvePayrollDuplicate, completePayrollAction: completePayrollAction,
     release: release, syncMode: syncMode, openInPeople: openInPeople,

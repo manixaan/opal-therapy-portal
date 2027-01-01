@@ -127,10 +127,12 @@ async function syncProfile({ assignment, returnedDocuments = [] }) {
     await odb.savePayrollBank(userId, org, { assignmentId: assignment.id, accountHolderName: values.account_holder_name, bsb: values.bsb, accountNumber: values.account_number }, null);
     written.push('bank'); appliedIds.push(...take('bsb', 'account_number', 'account_holder_name'));
   }
-  if (has('super_fund_name') || has('super_usi') || has('super_member_number')) {
-    const choice = values.super_choice_type === 'employer_default' ? 'employer_default' : 'apra_fund';
-    await odb.savePayrollSuper(userId, org, { assignmentId: assignment.id, superChoiceType: choice, superFundName: values.super_fund_name, superFundUsi: values.super_usi, superMemberNumber: values.super_member_number }, null);
-    written.push('super'); appliedIds.push(...take('super_fund_name', 'super_usi', 'super_member_number', 'super_choice_type'));
+  // Choosing the employer's default fund names no fund: the choice alone is the answer.
+  if (has('super_fund_name') || has('super_fund_abn') || has('super_usi') || has('super_member_number') || ['employer_default', 'smsf'].includes(values.super_choice_type)) {
+    const onFile = has('super_choice_type') ? null : ((await odb.getPayrollProfileMasked(userId)) || {}).super_choice_type;
+    const choice = onFile || { employer_default: 'employer_default', smsf: 'smsf' }[values.super_choice_type] || 'apra_fund';
+    await odb.savePayrollSuper(userId, org, { merge: true, assignmentId: assignment.id, superChoiceType: choice, superFundName: values.super_fund_name, superFundAbn: values.super_fund_abn, superFundUsi: values.super_usi, superMemberNumber: values.super_member_number }, null);
+    written.push('super'); appliedIds.push(...take('super_fund_name', 'super_fund_abn', 'super_usi', 'super_member_number', 'super_choice_type'));
   }
 
   // ── Credentials, with the original attached ──
@@ -217,7 +219,7 @@ async function clearFromProfile(assignment, key) {
     account_holder_name: 'account_holder_name = NULL',
     bsb: "bsb_encrypted = NULL, bsb_masked = NULL, bank_status = 'not_started', bank_verified_by = NULL, bank_verified_at = NULL",
     account_number: "account_number_encrypted = NULL, account_number_last4 = NULL, bank_status = 'not_started', bank_verified_by = NULL, bank_verified_at = NULL",
-    super_fund_name: 'super_fund_name = NULL', super_usi: 'super_fund_usi = NULL', super_member_number: 'super_member_number = NULL', super_choice_type: 'super_choice_type = NULL',
+    super_fund_name: 'super_fund_name = NULL', super_fund_abn: 'super_fund_abn = NULL', super_usi: 'super_fund_usi = NULL', super_member_number: 'super_member_number = NULL', super_choice_type: 'super_choice_type = NULL',
   };
   if (PASSPORT[key]) await run(`UPDATE employee_identity_records SET ${PASSPORT[key]}, updated_at = NOW() WHERE user_id = $1 AND record_kind = 'identity' AND evidence_type IN ('australian_passport', 'foreign_passport')`);
   else if (VISA[key]) await run(`UPDATE employee_identity_records SET ${VISA[key]}, updated_at = NOW() WHERE user_id = $1 AND record_kind = 'right_to_work' AND evidence_type = 'visa'`);
@@ -240,6 +242,7 @@ async function profileSummary(userId) {
     personal: personal ? {
       name: [p.legal_first_name, p.middle_name, p.surname].filter(Boolean).join(' ') || null, preferredName: p.preferred_name || null,
       dateOfBirth: p.date_of_birth || null, mobile: p.mobile || null, email: p.personal_email || null,
+      addressParts: { line1: p.address_line1 || null, suburb: p.suburb || null, state: p.state || null, postcode: p.postcode || null },
       address: [p.address_line1, p.address_line2, p.suburb, p.state, p.postcode].filter(Boolean).join(', ') || null,
     } : null,
     emergency: personal && p.emergency_name ? { name: p.emergency_name, relationship: p.emergency_relationship || null, phone: p.emergency_phone || null, email: p.emergency_email || null } : null,
@@ -247,7 +250,7 @@ async function profileSummary(userId) {
       position: e.job_title || null, employmentType: e.employment_type || null, startDate: e.start_date || null, endDate: e.end_date || null,
       hoursPerWeek: e.hours_per_week != null ? Number(e.hours_per_week) : null, payBasis: e.pay_basis || null, payRate: e.pay_rate != null ? Number(e.pay_rate) : null,
     } : null,
-    payroll: payroll ? { bankStatus: payroll.bankStatus || payroll.bank_status, bsbMasked: payroll.bsbMasked || payroll.bsb_masked, accountLast4: payroll.accountNumberLast4 || payroll.account_number_last4, superFund: payroll.superFundName || payroll.super_fund_name || null, bankVerifiedAt: payroll.bankVerifiedAt || payroll.bank_verified_at || null } : null,
+    payroll: payroll ? { bankStatus: payroll.bankStatus || payroll.bank_status, bsbMasked: payroll.bsbMasked || payroll.bsb_masked, accountLast4: payroll.accountNumberLast4 || payroll.account_number_last4, superFund: payroll.superFundName || payroll.super_fund_name || null, superChoice: payroll.super_choice_type || null, accountName: payroll.account_holder_name || null, bankVerifiedAt: payroll.bankVerifiedAt || payroll.bank_verified_at || null } : null,
     credentials: (credentials || []).map((c) => ({ id: c.id, type: c.credential_type, name: c.credential_name, number: c.registration_number || null, issueDate: c.issue_date || null, expiryDate: c.expiry_date || null, status: c.status, documentId: c.document_id || null })),
     identity: (identity || []).map((r) => ({ id: r.id, kind: r.record_kind, evidenceType: r.evidence_type, numberLast4: r.document_number_last4 || null, expiryDate: r.expiry_date || null, workRightsExpiry: r.work_rights_expiry || null, documentId: r.document_id || null })),
     vehicle: vehicle ? { registration: vehicle.registration, make: vehicle.make, model: vehicle.model, registrationExpiry: vehicle.registration_expiry, insuranceExpiry: vehicle.insurance_expiry, documentId: vehicle.document_id } : null,

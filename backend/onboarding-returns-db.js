@@ -203,6 +203,26 @@ function checkWithout(check, keys) {
   return { ...check, issues, status: check.status === 'attention' && !issues.length ? 'ok' : check.status };
 }
 
+const GAP = new Set(['blank', 'missing', 'not_read', 'not_printed']);
+/** Which details each document supplied, and which a person has given a value to. */
+async function settledKeys(assignmentId, q = pool) {
+  const { rows } = await q.query(
+    `SELECT source_document_id AS doc, field_key AS key FROM onboarding_field_candidates WHERE assignment_id = $1 AND source_document_id IS NOT NULL
+     UNION ALL SELECT NULL, field_key FROM onboarding_extracted_fields WHERE assignment_id = $1 AND resolution = 'owner' AND status IN ('corrected', 'applied')`, [assignmentId]);
+  return { byPerson: new Set(rows.filter((r) => !r.doc).map((r) => r.key)), byDoc: rows.filter((r) => r.doc) };
+}
+/**
+ * The gaps of one document that are no longer gaps: a person typed the detail
+ * in, or another file on the same item has it (the back of a licence, say).
+ */
+function gapsFilled(d, all, known) {
+  const issues = (d.check_result && d.check_result.issues) || [];
+  const together = new Set(all.filter((x) => x.status === 'active' && (x.id === d.id || (d.pack_item_id && x.pack_item_id === d.pack_item_id))).map((x) => x.id));
+  const supplied = new Set(known.byDoc.filter((r) => together.has(r.doc)).map((r) => r.key));
+  const answers = (key, set) => (key === 'full_name' ? set.has('legal_first_name') && set.has('surname') : set.has(key));
+  return issues.filter((i) => i.key && (answers(i.key, known.byPerson) || (GAP.has(i.code) && answers(i.key, supplied)))).map((i) => i.key);
+}
+
 async function markFieldsApplied(ids, target, q = pool) {
   if (!ids.length) return;
   await q.query(`UPDATE onboarding_extracted_fields SET status = 'applied', applied_at = NOW(), applied_to = $2, updated_at = NOW() WHERE id = ANY($1::uuid[])`, [ids, str(target, 60)]);
@@ -224,7 +244,8 @@ async function listReturns(assignmentId, { includeArchived = false } = {}, q = p
       WHERE assignment_id = $1 ${includeArchived ? '' : "AND status = 'active'"}
       ORDER BY uploaded_at ASC, id ASC`, [assignmentId]
   );
-  return rows.map(({ not_provided: keys, ...d }) => ({ ...d, check_result: checkWithout(d.check_result, keys) }));
+  const known = rows.length ? await settledKeys(assignmentId, q) : null;
+  return rows.map(({ not_provided: keys, ...d }) => ({ ...d, check_result: checkWithout(d.check_result, [...(keys || []), ...gapsFilled(d, rows, known)]) }));
 }
 
 /** The portal's reading of a returned document — which fields were filled, which were blank. */
@@ -265,11 +286,11 @@ async function markUnread(docId, q = pool) {
 async function dropOldReadings(assignmentId, docId, keptKeys, q = pool) {
   await q.query(
     `DELETE FROM onboarding_field_candidates c WHERE c.assignment_id = $1 AND c.source_document_id = $2 AND c.source_kind = 'document' AND NOT (c.field_key = ANY($3::text[]))
-        AND NOT EXISTS (SELECT 1 FROM onboarding_extracted_fields f WHERE f.assignment_id = $1 AND f.field_key = c.field_key AND (f.resolution = 'owner' OR f.status = 'applied'))`,
+        AND NOT EXISTS (SELECT 1 FROM onboarding_extracted_fields f WHERE f.assignment_id = $1 AND f.field_key = c.field_key AND (f.resolution = 'owner' OR f.applied_at IS NOT NULL))`,
     [assignmentId, docId, keptKeys]
   );
   await q.query(
-    `DELETE FROM onboarding_extracted_fields f WHERE f.assignment_id = $1 AND f.status IN ('proposed', 'accepted') AND f.resolution IS DISTINCT FROM 'owner' AND f.value_source = 'extraction'
+    `DELETE FROM onboarding_extracted_fields f WHERE f.assignment_id = $1 AND f.status IN ('proposed', 'accepted') AND f.resolution IS DISTINCT FROM 'owner' AND f.value_source = 'extraction' AND f.applied_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM onboarding_field_candidates c WHERE c.assignment_id = $1 AND c.field_key = f.field_key)`,
     [assignmentId]
   );
@@ -278,8 +299,11 @@ async function dropOldReadings(assignmentId, docId, keptKeys, q = pool) {
 /**
  * A value the portal put on the record by itself from this document, which the
  * new reading contradicts, is opened again so the better reading can replace
- * it. Not when a person settled the value or verified the document.
+ * it. One the new reading no longer finds at all is asked about: its old
+ * reading is kept as a doubtful one, and the record keeps the value until a
+ * person says. Not when a person settled the value or verified the document.
  */
+const NO_LONGER_READ = 'The portal put this on the record earlier, but the document no longer seems to say it';
 async function reopenMisread(assignmentId, docId, candidates, q = pool) {
   const { rows } = await q.query(
     `SELECT f.* FROM onboarding_extracted_fields f
@@ -288,7 +312,14 @@ async function reopenMisread(assignmentId, docId, candidates, q = pool) {
         AND NOT (COALESCE(p.verification_status, '') = 'verified' AND COALESCE(p.verification_mode, '') <> 'auto')`, [assignmentId, docId]
   );
   const now = new Map(candidates.map((c) => [c.key, String(c.value)]));
-  for (const r of rows) if (now.has(r.field_key) && now.get(r.field_key) !== String(revealResolved(r))) await q.query("UPDATE onboarding_extracted_fields SET status = 'proposed', updated_at = NOW() WHERE id = $1", [r.id]);
+  for (const r of rows) {
+    if (now.has(r.field_key)) {
+      if (now.get(r.field_key) !== String(revealResolved(r))) await q.query("UPDATE onboarding_extracted_fields SET status = 'proposed', updated_at = NOW() WHERE id = $1", [r.id]);
+      continue;
+    }
+    const { rowCount } = await q.query("UPDATE onboarding_field_candidates SET confidence = 'low' WHERE assignment_id = $1 AND source_document_id = $2 AND field_key = $3", [assignmentId, docId, r.field_key]);
+    if (rowCount) await q.query("UPDATE onboarding_extracted_fields SET status = 'proposed', outcome = 'review', outcome_reason = $2, updated_at = NOW() WHERE id = $1", [r.id, NO_LONGER_READ]);
+  }
 }
 
 async function setDocumentMatch(docId, { packItemId, matchStatus, matchConfidence, documentKind, signatureStatus }, q = pool) {
@@ -320,6 +351,11 @@ async function unassignDocument(docId, q = pool) {
       WHERE returned_document_id = $1`, [docId]
   );
   return rows[0] || null;
+}
+
+/** A new file for something that was turned down: it is looked at afresh. */
+async function reopenRejected(itemId, q = pool) {
+  await q.query("UPDATE onboarding_pack_items SET verification_status = 'pending', verification_mode = NULL, attention_reason = NULL, updated_at = NOW() WHERE id = $1 AND verification_status = 'rejected'", [itemId]);
 }
 
 async function markItemReturned(itemId, docId, q = pool) {
@@ -463,7 +499,7 @@ async function getPayrollApproval(userId, q = pool) {
 }
 
 module.exports = {
-  setNotProvided, clearNotProvided, checkWithout,
+  setNotProvided, clearNotProvided, checkWithout, reopenRejected,
   isUnread, setDocumentReading, markAllUnread, markUnread, dropOldReadings, reopenMisread,
   setDocumentCheck, unassignDocument,
   upsertCandidate, listCandidates, revealCandidate,

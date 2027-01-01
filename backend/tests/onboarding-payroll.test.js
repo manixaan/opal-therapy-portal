@@ -34,7 +34,7 @@ describe('Payroll Setup', () => {
     });
     expect(s.ready).toBe(false);
     expect(s.status).toBe('conflict');
-    expect(s.blockers).toEqual(expect.arrayContaining(['Hours: conflicting information', 'Date of birth: needs your confirmation', 'Bank Details: missing', 'Super: missing', 'Tax Details: missing']));
+    expect(s.blockers).toEqual(expect.arrayContaining(['Hours: conflicting information', 'Date of birth: needs your confirmation', 'Bank Details: not received', 'Super: not received', 'Tax Details: not received']));
   });
 
   test('casual hours are not missing; an hourly rate reads as one; approval is recorded', () => {
@@ -89,5 +89,24 @@ describe('Phase 3 readiness', () => {
     expect(e.body.startsWith('Hi Jane,')).toBe(true);
     expect(e.body).toContain('within seven days, by 10/09/2026.');
     expect(e.body).toContain('Account Setup and Security');
+  });
+
+  test('received but not read, and partly there, are told apart from not received', () => {
+    const base = { personal: { name: 'Alex Sample', dateOfBirth: '1990-01-01', address: '1 Sample St', addressParts: { line1: '1 Sample St', suburb: null, state: 'WA', postcode: null } }, payroll: { accountName: 'Alex Sample' } };
+    const row = (s, key) => s.rows.find((r) => r.key === key);
+    const s = payroll.buildPayrollSetup({ profile: base, received: ['PACK_NEW_EMPLOYEE_DETAILS', 'PACK_SUPER_CHOICE'] });
+    expect(row(s, 'super')).toMatchObject({ status: 'unread' });
+    expect(row(s, 'bank')).toMatchObject({ status: 'partial', note: 'Still needed: BSB and account number' });
+    expect(row(s, 'address')).toMatchObject({ status: 'partial', note: 'Still needed: suburb and postcode' });
+    expect(row(s, 'tax')).toMatchObject({ status: 'missing', value: null });
+    expect(row(payroll.buildPayrollSetup({ profile: base }), 'super')).toMatchObject({ status: 'missing' });
+    expect(row(payroll.buildPayrollSetup({ profile: { payroll: { superChoice: 'employer_default' } } }), 'super')).toMatchObject({ status: 'ready', value: 'Employer default fund' });
+  });
+  test('a name read with its label, or twice, is asked about until a person settles it', () => {
+    const status = (name, fields) => payroll.buildPayrollSetup({ profile: { personal: { name } }, fields }).rows[0].status;
+    expect(status('Alex Primary Alex Sample')).toBe('review');
+    expect(status('Alex Alex Sample')).toBe('review');
+    expect(status('Alex Jo Sample')).toBe('ready');
+    expect(status('Alex Alex Sample', [{ key: 'middle_name', status: 'applied', resolution: 'owner' }])).toBe('ready');
   });
 });

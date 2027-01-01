@@ -198,4 +198,25 @@ async function buildStatementPdf(title) {
   return Buffer.from(await doc.save());
 }
 
-module.exports = { buildContractPdf, buildEmployeeDetailsPdf, buildSuperChoicePdf, buildStatementPdf, CONTRACT_COMPLETE, NED_COMPLETE, SUPER_COMPLETE, CONTRACT_FIELDS, NED_TEXT, NED_BOXES };
+/**
+ * The practice's REAL super form, filled the way people fill it on a Mac or a
+ * phone: words typed on top as notes, a signature drawn with a finger. None of
+ * it is in the page's own text. `boxes` puts it in form fields instead.
+ */
+async function buildFilledOnTopSuperPdf(answers = {}, { ink = true, as = 'notes' } = {}) {
+  const { PDFName, PDFString } = require('pdf-lib');
+  const fs = require('fs'); const path = require('path');
+  const doc = await PDFDocument.load(fs.readFileSync(path.join(__dirname, '../../onboarding-templates/stage2/superannuation-standard-choice-form.pdf')));
+  const pages = doc.getPages();
+  const PLACES = { 'Full name': [0, 308, 424], 'Super fund name': [1, 32, 658], ABN: [1, 32, 620], USI: [1, 32, 582], Member: [1, 32, 510], 'Name on account': [1, 32, 437], 'Date signed': [1, 430, 180] };
+  const form = as === 'fields' ? doc.getForm() : null;
+  for (const [k, v] of Object.entries(answers)) {
+    const [n, x, y] = PLACES[k];
+    if (form) { const f = form.createTextField(`any ${k}`); f.setText(v); f.addToPage(pages[n], { x, y, width: 220, height: 16 }); continue; }
+    pages[n].node.addAnnot(doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'FreeText', Rect: [x, y, x + 220, y + 16], Contents: PDFString.of(v), DA: PDFString.of('/Helv 10 Tf 0 g') })));
+  }
+  if (ink) pages[1].node.addAnnot(doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Ink', Rect: [60, 190, 190, 225], InkList: [[62, 195, 90, 222, 120, 195, 150, 220, 188, 200]], C: [0, 0, 0], [PDFName.of('BS').asString().slice(1)]: { W: 1 } })));
+  return Buffer.from(await doc.save());
+}
+
+module.exports = { buildFilledOnTopSuperPdf, buildContractPdf, buildEmployeeDetailsPdf, buildSuperChoicePdf, buildStatementPdf, CONTRACT_COMPLETE, NED_COMPLETE, SUPER_COMPLETE, CONTRACT_FIELDS, NED_TEXT, NED_BOXES };

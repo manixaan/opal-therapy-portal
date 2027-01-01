@@ -744,16 +744,10 @@ body:has(.dp-side) .oj-up { right: auto; left: 20px; }
 @media (prefers-reduced-motion: reduce) { .oj-attach-item.is-leaving { transition: none; } .oj-spin, .oj-up li > i { animation-duration: 2.4s !important; } }
 
 /* ── Returned documents: one document, one section, one colour ── */
-.oj-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0 14px; }
-.oj-tile { --tone: var(--border); display: flex; align-items: baseline; gap: 8px; padding: 10px 14px; border: 1px solid var(--border); border-top: 4px solid var(--tone); border-radius: 10px; background: var(--panel); color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
-.oj-tile b { font-size: 22px; line-height: 1; font-weight: 800; }
-.oj-tile:hover:not(:disabled) { background: var(--bg, #faf6f0); }
-.oj-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.oj-tile.is-none { border-top-color: var(--border); color: var(--ink-soft); cursor: default; }
-.oj-tile.is-fix, .oj-sec.is-fix { --tone: var(--danger); --tone-soft: var(--danger-soft); --tone-ink: var(--danger-ink); }
-.oj-tile.is-check, .oj-sec.is-check { --tone: var(--info); --tone-soft: var(--info-soft); --tone-ink: var(--info-ink); }
-.oj-tile.is-wait, .oj-sec.is-wait { --tone: var(--warn); --tone-soft: var(--warn-soft); --tone-ink: var(--warn-ink); }
-.oj-tile.is-ok, .oj-sec.is-ok { --tone: var(--ok); --tone-soft: var(--ok-soft); --tone-ink: var(--ok-ink); }
+.oj-sec.is-fix { --tone: var(--danger); --tone-soft: var(--danger-soft); --tone-ink: var(--danger-ink); }
+.oj-sec.is-check { --tone: var(--info); --tone-soft: var(--info-soft); --tone-ink: var(--info-ink); }
+.oj-sec.is-wait { --tone: var(--warn); --tone-soft: var(--warn-soft); --tone-ink: var(--warn-ink); }
+.oj-sec.is-ok { --tone: var(--ok); --tone-soft: var(--ok-soft); --tone-ink: var(--ok-ink); }
 .oj-sec { margin: 0 0 16px; border: 1px solid var(--border); border-left: 5px solid var(--tone); border-radius: 10px; background: var(--panel); overflow: hidden; scroll-margin-top: 16px; }
 .oj-sec > h3 { margin: 0; }
 .oj-sec-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px 8px 14px; border: 0; background: var(--tone-soft); color: var(--tone-ink); font: inherit; font-size: 14.5px; font-weight: 800; text-align: left; cursor: pointer; }
@@ -807,8 +801,28 @@ body:has(.dp-side) .oj-up { right: auto; left: 20px; }
 .oj-file.is-off { opacity: .6; pointer-events: none; }
 a.is-fetching { opacity: .7; cursor: progress; }
 a.is-fetching::before { content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; box-sizing: border-box; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: oj-spin .8s linear infinite; }
-@media (max-width: 640px) { .oj-tiles { grid-template-columns: repeat(2, 1fr); } .oj-doc, .oj-sec.is-wait .oj-doc { flex-direction: column; align-items: stretch; gap: 8px; } }
+@media (max-width: 640px) { .oj-doc, .oj-sec.is-wait .oj-doc { flex-direction: column; align-items: stretch; gap: 8px; } }
 @media (prefers-reduced-motion: reduce) { .oj-doc.is-leaving { transition: none; } }
 
 /* Their documents are already in hand: there is no offer to close. */
 .oj-form:has(input[name="oj-f-entryMode"][value="manual"]:checked) .oj-field:has([id$="offerClosingDate"]) { display: none; }
+
+/* One next step per document; the rest sits behind More. */
+.oj-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.oj-rowmore { display: block; position: relative; line-height: 0; }
+.oj-rowmore > * { line-height: normal; }
+.oj-rowmore > summary { display: inline-flex; vertical-align: top; list-style: none; cursor: pointer; }
+.oj-rowmore > summary::-webkit-details-marker { display: none; }
+.oj-rowmore > summary::after { content: ' ▾'; }
+.oj-rowmore[open] > summary::after { content: ' ▴'; }
+.oj-rowmore-in { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.oj-doc-whys summary, .oj-blockers summary, .oj-rd-file > summary, .oj-rd-many > summary { cursor: pointer; }
+.oj-blockers p { margin: 8px 0 0; }
+.oj-rd-file { margin-top: 14px; }
+.oj-rd-file > summary { font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+.oj-rd-many { margin: 0 0 12px; }
+.oj-pay-note { display: block; font-size: 12.5px; }
+.oj-meter-more { margin: 6px 0 12px; font-size: 12.5px; }
+.oj-field[hidden] { display: none; }
+.oj-doc-acts, .oj-return-files li { align-items: flex-start; }
+.oj-blockers { margin: 10px 0 16px; }

@@ -33,6 +33,7 @@ const wdb = require('./onboarding-workflow-db');
 const pdb = require('./onboarding-pack-db');
 const rdb = require('./onboarding-returns-db');
 const extraction = require('./onboarding-extraction');
+const { inWords } = require('./onboarding-document-check');
 const documentReader = require('./onboarding-document-reader');
 const documentCheck = require('./onboarding-document-check');
 const reconcile = require('./onboarding-reconcile');
@@ -169,11 +170,16 @@ async function readOne(assignment, d) {
 }
 
 /** A document that cannot be read is said to be so, and left for a person: it is never read forever. */
-async function giveUpReading(docId, message) {
-  await rdb.setDocumentCheck(docId, { status: 'unreadable', method: 'none', fields: [], issues: [{ code: 'unreadable', message }], checkedAt: new Date().toISOString() });
+async function giveUpReading(docId, message, code = 'unreadable') {
+  await rdb.setDocumentCheck(docId, { status: 'unreadable', method: 'none', fields: [], issues: [{ code, message }], checkedAt: new Date().toISOString() });
   await rdb.setDocumentReading(docId, { kind: null, signed: null });
   await wdb.setReturnedDocumentText(docId, { textStatus: 'failed' });
 }
+
+/** Why a reading failed, said truthfully: a fault of the portal's own is never put down to the document. */
+const giveUpOn = (docId, err) => (err && err.code === 'ENCRYPTION_UNAVAILABLE'
+  ? giveUpReading(docId, 'The portal could not store these details securely. This is a settings fault, not a problem with the file: re-read it once the setting is fixed', 'storage_unavailable')
+  : giveUpReading(docId, 'This file could not be read automatically — check it by eye'));
 
 /**
  * THE PROCESS. Reads the documents that have not been read, then settles the
@@ -187,7 +193,11 @@ async function processReturns(req, assignment, { read = 'unread' } = {}) {
   if (read !== 'none') {
     if (read === 'all') await rdb.markAllUnread(assignment.id);
     for (const d of (await rdb.listReturns(assignment.id)).filter(rdb.isUnread)) {
-      const one = await readOne(assignment, d);
+      const one = await readOne(assignment, d).catch(async (err) => {
+        if (err.code !== 'ENCRYPTION_UNAVAILABLE') throw err;
+        log.warn('details could not be stored', { error: err.message, documentId: d.id });
+        await giveUpOn(d.id, err); return { read: 0, unreadable: 1, candidates: 0 };
+      });
       totals.read += one.read; totals.unreadable += one.unreadable; totals.candidates += one.candidates;
     }
   }
@@ -209,7 +219,7 @@ async function readNext(assignmentId, ctx) {
     await rdb.setDocumentCheck(d.id, { status: 'unchecked', method: 'none', reading: true, attempts: attempts + 1, fields: [], issues: [] });
     try { one = await readOne(assignment, d); } catch (err) {
       log.warn('background reading gave up on a document', { error: err && err.message, documentId: d.id });
-      await giveUpReading(d.id, 'This file could not be read automatically — check it by eye');
+      await giveUpOn(d.id, err);
     }
   }
   const processed = await withRecordLock(assignmentId, () => settleReturns(ctx, assignment, one));
@@ -254,6 +264,8 @@ async function settleReturns(req, assignment, totals) {
       await rdb.markItemReturned(d.pack_item_id, d.id);
       out.matched += 1;
     } else if (m.item) {
+      // Turned down by a person: it stays so until something new is handed in for it.
+      if (d.match_status !== 'matched') await rdb.reopenRejected(m.item.id);
       await rdb.setDocumentMatch(d.id, { packItemId: m.item.id, matchStatus: 'matched', matchConfidence: m.confidence, documentKind: m.kind, signatureStatus: null });
       await rdb.markItemReturned(m.item.id, d.id);
       out.matched += 1;
@@ -288,36 +300,40 @@ async function settleReturns(req, assignment, totals) {
   // 6. Verify items the automation can vouch for.
   const resolved = await rdb.listResolved(assignment.id);
   const byKey = new Map(resolved.map((r) => [r.field_key, r]));
-  const docsByItem = new Map(docsNow.filter((d) => d.pack_item_id).map((d) => [d.pack_item_id, d]));
+  // Read afresh: what was just settled may have filled a gap.
+  const docsByItem = new Map();
+  for (const d of await rdb.listReturns(assignment.id)) if (d.pack_item_id) docsByItem.set(d.pack_item_id, [...(docsByItem.get(d.pack_item_id) || []), d]);
   // Every field a document contributed to: an item is not settled while any of them is.
   const keysByDoc = new Map();
   for (const c of candidates) { if (!keysByDoc.has(c.source_document_id)) keysByDoc.set(c.source_document_id, new Set()); keysByDoc.get(c.source_document_id).add(c.field_key); }
   for (const item of await pdb.listItems(assignment.id)) {
     if (item.status !== 'included' || !item.employee_returns) continue;
-    const doc = docsByItem.get(item.id);
-    if (!doc || rdb.isUnread(doc)) continue;
-    if (item.verification_status === 'verified' && item.verification_mode === 'owner') continue;
-    const keys = [...new Set([...(ITEM_FIELDS[item.code] || []), ...(keysByDoc.get(doc.id) || [])])];
+    // Every file on the item counts, not only the last one in.
+    const own = docsByItem.get(item.id) || [];
+    if (!own.length || own.some(rdb.isUnread)) continue;
+    // A person's decision stands, either way, until a person changes it or a new file arrives.
+    if (['verified', 'rejected'].includes(item.verification_status) && item.verification_mode === 'owner') continue;
+    const keys = [...new Set([...(ITEM_FIELDS[item.code] || []), ...own.flatMap((d) => [...(keysByDoc.get(d.id) || [])])])];
     // What was marked "Not provided" is settled, but it is not something the portal read.
     const settled = keys.map((k) => byKey.get(k)).filter(Boolean);
     const readings = settled.filter((r) => r.status !== 'rejected');
     const unsettled = readings.some((r) => r.status === 'proposed');
-    const signatureMissing = doc.signature_status === 'missing';
+    const signatureMissing = unsignedOf(own).length > 0;
     const statutory = attention.STATUTORY.has(item.code);
     // A missing signature is reported against the document (Requires Your
     // Attention → missing signature); the item simply stays unverified.
     if (signatureMissing) { if (item.verification_status !== 'pending') await rdb.setItemVerification(item.id, { status: 'pending', mode: null, reason: null }); continue; }
     if (unsettled) { await rdb.setItemVerification(item.id, { status: 'pending', mode: null, reason: null }); continue; }
     // The portal's own reading found blank fields: the item is never verified silently.
-    const check = doc.check_result;
-    if (check && check.status === 'attention' && item.verification_mode !== 'owner') {
-      if (item.verification_status !== 'attention') await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: str(`Blank fields: ${check.issues.map((i) => i.message).join('; ')}`, 250) });
+    const gaps = gapsOf(own);
+    if (gaps.length && item.verification_mode !== 'owner') {
+      if (item.verification_status !== 'attention') await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: str(`Blank fields: ${gaps.join('; ')}`, 250) });
       continue;
     }
     // Its gaps have been settled since: it is looked at afresh.
     if (item.verification_status === 'attention' && /^Blank fields/.test(item.attention_reason || '')) { await rdb.setItemVerification(item.id, { status: 'pending', mode: null, reason: null }); item.verification_status = 'pending'; }
-    // Manual onboarding: identity and work rights are never vouched for from a file name alone.
-    if (manual.isManual(fresh) && item.requires_verification && !readings.length && ['REQ_IDENTITY', 'REQ_RIGHT_TO_WORK'].includes(item.code)) {
+    // Identity and work rights are never vouched for from a file name alone, whichever way the person was onboarded.
+    if (item.requires_verification && !readings.length && ['REQ_IDENTITY', 'REQ_RIGHT_TO_WORK'].includes(item.code)) {
       if (item.verification_status !== 'attention') await rdb.setItemVerification(item.id, { status: 'attention', mode: 'auto', reason: 'Received — look at the document and verify it' });
       continue;
     }
@@ -333,7 +349,7 @@ async function settleReturns(req, assignment, totals) {
   if (fresh.user_id && docsNow.some((d) => d.document_kind === 'tax_summary')) {
     const taxDoc = docsNow.find((d) => d.document_kind === 'tax_summary');
     const documentId = await rdb.attachOriginal(taxDoc, { userId: fresh.user_id, organisationId: fresh.organisation_id, title: 'Employee Tax Details Summary', documentType: 'tax_summary' });
-    await odb.savePayrollTax(fresh.user_id, fresh.organisation_id, { assignmentId: fresh.id, taxSetupStatus: 'employee_completed', taxSubmissionMethod: 'ato_online_services', taxSummaryDocumentId: documentId }, req.user ? req.user.id : null).catch((err) => log.warn('tax summary not recorded', { error: err }));
+    await odb.savePayrollTax(fresh.user_id, fresh.organisation_id, { merge: true, assignmentId: fresh.id, taxSetupStatus: 'employee_completed', taxSubmissionMethod: 'ato_online_services', taxSummaryDocumentId: documentId }, req.user ? req.user.id : null).catch((err) => log.warn('tax summary not recorded', { error: err }));
   }
 
   // 7. The record moves.
@@ -452,6 +468,30 @@ function readReturn(f) {
 const RETURN_MIMES = { 'application/pdf': ['pdf'], 'image/png': ['png'], 'image/jpeg': ['jpg', 'jpeg'], 'application/msword': ['doc'],
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['docx'], 'text/plain': ['txt'] };
 
+/** The unsigned documents on an item that no signed copy of the same document has replaced. */
+function unsignedOf(docs) {
+  return docs.filter((d) => d.signature_status === 'missing' && !docs.some((o) => o !== d && o.signature_status === 'present' && o.document_kind === d.document_kind));
+}
+/** What is still missing across an item's files. A complete later copy of the same document replaces an earlier one. */
+function gapsOf(docs) {
+  const replaced = (d, n) => docs.slice(n + 1).some((o) => o.document_kind === d.document_kind && o.check_result && o.check_result.status === 'ok' && (o.check_result.fields || []).length);
+  return [...new Set(docs.flatMap((d, n) => (d.check_result && d.check_result.status === 'attention' && !replaced(d, n) ? (d.check_result.issues || []).map((i) => i.message) : [])))];
+}
+/** Everything a person should know before they verify an item themselves. Empty when there is nothing. */
+async function outstandingOn(assignmentId, item) {
+  const docs = (await rdb.listReturns(assignmentId)).filter((d) => d.pack_item_id === item.id);
+  if (!docs.length) return item.employee_returns ? ['No document is on file for this'] : [];
+  if (docs.some(rdb.isUnread)) return ['A document is still being read'];
+  const ids = new Set(docs.map((d) => d.id));
+  const open = (await rdb.listResolved(assignmentId)).filter((f) => f.status === 'proposed' && (ids.has(f.source_document_id) || (f.conflict_options || []).some((o) => ids.has(o.sourceDocumentId))));
+  return [...new Set([
+    ...(unsignedOf(docs).length ? ['No signature was found'] : []),
+    ...docs.filter((d) => d.check_result && d.check_result.status === 'unreadable').map(() => 'The portal could not read a document'),
+    ...gapsOf(docs).filter((m) => !/^Signature\b.* is empty$/.test(m)).map(inWords),
+    ...open.map((f) => `${f.label}: ${f.outcome === 'conflict' ? 'the sources disagree' : 'not confirmed yet'}`),
+  ])];
+}
+
 /** Upload one or more returned documents, then process everything. */
 router.post('/api/onboarding/journey/records/:id/returns', requirePermission('onboarding.review'), safe(async (req, res) => {
   const assignment = await loadRecord(req);
@@ -566,6 +606,7 @@ router.post('/api/onboarding/journey/records/:id/returns/:docId/assign', require
   const doc = await wdb.getReturnedDocument(assignment.id, req.params.docId);
   const item = await pdb.getItem(assignment.id, req.body?.packItemId);
   if (!doc || !item) return notFound(res);
+  if (doc.pack_item_id !== item.id) await rdb.reopenRejected(item.id);
   await rdb.assignDocumentToItem(doc.id, item.id);
   await rdb.markItemReturned(item.id, doc.id);
   await auditOnboarding(req, 'returned_document_assigned', { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, documentId: doc.id, itemId: item.id } });
@@ -646,8 +687,10 @@ async function readingFor(req, assignment, doc) {
   }
   // What this kind of document is expected to carry and the reading did not find: the reviewer can type it in.
   const expected = item ? (ITEM_FIELDS[item.code] || []) : [];
+  // A date worked out from "renewed every 12 months" is offered, never filled in.
+  const suggestedFor = (k) => ((((doc.check_result || {}).issues || []).find((i) => i.key === k && i.suggested)) || {}).suggested || null;
   const missing = expected.filter((k) => extraction.FIELDS[k] && !isOff(k) && !mine.some((c) => c.field_key === k) && !(byKey.get(k) && ['accepted', 'corrected', 'applied'].includes(byKey.get(k).status)))
-    .map((k) => ({ key: k, label: extraction.FIELDS[k].label, kind: extraction.FIELDS[k].kind || 'text', sensitive: extraction.FIELDS[k].sensitive === true, canEdit: hasPermission(req.user, extraction.requiredPermissionFor(k)) }));
+    .map((k) => ({ key: k, label: extraction.FIELDS[k].label, kind: extraction.FIELDS[k].kind || 'text', sensitive: extraction.FIELDS[k].sensitive === true, canEdit: hasPermission(req.user, extraction.requiredPermissionFor(k)), suggested: suggestedFor(k) }));
   // Marked "Not provided" by the practice: out of the way, with a way back.
   const notProvided = order.filter((k) => isOff(k) && (expected.includes(k) || mine.some((c) => c.field_key === k)))
     .map((k) => ({ key: k, label: extraction.FIELDS[k].label, canEdit: hasPermission(req.user, extraction.requiredPermissionFor(k)) }));
@@ -657,7 +700,7 @@ async function readingFor(req, assignment, doc) {
     document: { id: doc.id, title: doc.title || doc.file_name, fileName: doc.file_name, kind: doc.document_kind || null, packItem: item ? { id: item.id, title: item.title, verification: item.verification_status } : null,
       signature: doc.signature_status || 'unknown', textSource: source, textSourceLabel: TEXT_SOURCE_LABEL[source] || (doc.text_status === 'no_text_layer' ? 'Nothing legible could be read' : 'Not read'),
       canVerify: !!item && hasPermission(req.user, 'onboarding.verify'),
-      ocrConfidence: check && check.ocrConfidence != null ? check.ocrConfidence : null, checkStatus: check ? check.status : null, issues: check ? (check.issues || []).map((i) => i.message) : [], notes: (check && check.notes) || [] },
+      ocrConfidence: check && check.ocrConfidence != null ? check.ocrConfidence : null, checkStatus: check ? check.status : null, issues: check ? (check.issues || []).map((i) => inWords(i.message)) : [], notes: (check && check.notes) || [] },
     fields, missing, notProvided, revealed,
   };
 }
@@ -763,16 +806,20 @@ for (const [verb, status] of [['verify', 'verified'], ['reject', 'rejected']]) {
     if (!assignment) return notFound(res);
     const item = await pdb.getItem(assignment.id, req.params.itemId);
     if (!item) return notFound(res);
+    // Verifying over something missing, unsigned or in dispute is allowed, but never by accident: it is named first.
+    const outstanding = status === 'verified' ? await outstandingOn(assignment.id, item) : [];
+    if (outstanding.length && req.body?.confirmed !== true) return res.status(409).json({ error: 'There is still something outstanding on this document. Check it against the page, then verify it.', code: 'confirm_needed', outstanding });
+    const registerChecked = status === 'verified' && req.body?.registerChecked === true;
     await rdb.setItemVerification(item.id, { status, mode: 'owner', actorId: req.user.id, reason: status === 'rejected' ? str(req.body?.reason, 250) || 'Rejected by the practice' : null, note: str(req.body?.note, 1000) });
     // A statutory item verified against the register marks its credential verified too.
     if (status === 'verified' && assignment.user_id) {
       const type = { REQ_AHPRA: 'ahpra_registration', REQ_NDIS_SCREENING: 'ndis_worker_screening', REQ_WWCC: 'wwcc', PACK_POLICE_CHECK: 'police_check', REQ_DRIVERS_LICENCE: 'drivers_licence', PACK_FIRST_AID: 'first_aid', PACK_CPR: 'cpr' }[item.code];
       if (type) {
         const { rows } = await odb.pool.query('SELECT id FROM credentials WHERE user_id = $1 AND credential_type = $2 ORDER BY created_at DESC LIMIT 1', [assignment.user_id, type]);
-        if (rows[0]) await odb.verifyCredential(rows[0].id, assignment.user_id, { status: 'verified', lifecycleStatus: 'current', verificationMethod: 'document_sighted', verificationReference: str(req.body?.reference, 200) }, req.user.id);
+        if (rows[0]) await odb.verifyCredential(rows[0].id, assignment.user_id, { status: 'verified', lifecycleStatus: 'current', verificationMethod: registerChecked ? 'register_lookup' : 'document_sighted', verificationReference: str(req.body?.reference, 200) }, req.user.id);
       }
     }
-    await auditOnboarding(req, `pack_item_${status}`, { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: item.id, code: item.code } });
+    await auditOnboarding(req, `pack_item_${status}`, { targetType: 'onboarding_assignment', targetId: assignment.id, metadata: { assignmentId: assignment.id, itemId: item.id, code: item.code, ...(status === 'verified' ? { overrode: outstanding.length, registerChecked } : {}) } });
     // Verifying the last item moves the record on, exactly as a return does (audit B-7).
     await syncProgress(req, await odb.getAssignment(orgOf(req), assignment.id)).catch((err) => { log.warn('sync after verify failed', { error: err }); });
     res.json({ ok: true, attention: await attentionFor(await odb.getAssignment(orgOf(req), assignment.id)) });

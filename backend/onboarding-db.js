@@ -979,6 +979,12 @@ async function getPersonalDetails(userId, q = pool) {
  * that into a 503 saying encryption is not configured. Refusing is the right
  * failure: an unencrypted account number cannot be un-stored.
  */
+
+/**
+ * Bank details, whole or in part. They count as received only once there is
+ * both a BSB and an account number; a part that is not given leaves what is
+ * already on file. Anything new has to be approved again.
+ */
 async function savePayrollBank(userId, orgId, data, actorId, q = pool) {
   const bsb = engine.digitsOnly(data.bsb);
   const acct = engine.digitsOnly(data.accountNumber);
@@ -988,25 +994,35 @@ async function savePayrollBank(userId, orgId, data, actorId, q = pool) {
        (user_id, organisation_id, assignment_id, account_holder_name,
         bsb_encrypted, bsb_masked, account_number_encrypted, account_number_last4,
         bank_status, bank_updated_at, updated_by, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'provided',NOW(),$9,NOW())
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5::text IS NOT NULL AND $7::text IS NOT NULL THEN 'provided' ELSE 'not_started' END,NOW(),$9,NOW())
      ON CONFLICT (user_id) DO UPDATE SET
        assignment_id = COALESCE(EXCLUDED.assignment_id, payroll_profiles.assignment_id),
-       account_holder_name = EXCLUDED.account_holder_name,
-       bsb_encrypted = EXCLUDED.bsb_encrypted, bsb_masked = EXCLUDED.bsb_masked,
-       account_number_encrypted = EXCLUDED.account_number_encrypted,
-       account_number_last4 = EXCLUDED.account_number_last4,
-       bank_status = 'provided', bank_updated_at = NOW(),
+       account_holder_name = COALESCE(EXCLUDED.account_holder_name, payroll_profiles.account_holder_name),
+       bsb_encrypted = COALESCE(EXCLUDED.bsb_encrypted, payroll_profiles.bsb_encrypted),
+       bsb_masked = COALESCE(EXCLUDED.bsb_masked, payroll_profiles.bsb_masked),
+       account_number_encrypted = COALESCE(EXCLUDED.account_number_encrypted, payroll_profiles.account_number_encrypted),
+       account_number_last4 = COALESCE(EXCLUDED.account_number_last4, payroll_profiles.account_number_last4),
+       bank_status = CASE WHEN COALESCE(EXCLUDED.bsb_encrypted, payroll_profiles.bsb_encrypted) IS NOT NULL
+                           AND COALESCE(EXCLUDED.account_number_encrypted, payroll_profiles.account_number_encrypted) IS NOT NULL
+                          THEN 'provided' ELSE 'not_started' END,
+       bank_verified_by = NULL, bank_verified_at = NULL, bank_updated_at = NOW(),
        updated_by = EXCLUDED.updated_by, updated_at = NOW()
      RETURNING user_id, bank_status, bsb_masked, account_number_last4, account_holder_name`,
     [
       userId, orgId, data.assignmentId || null, str(data.accountHolderName, 200),
-      encryptField(bsb), engine.maskBsb(bsb),
-      encryptField(acct), engine.lastN(acct, 4),
+      bsb ? encryptField(bsb) : null, bsb ? engine.maskBsb(bsb) : null,
+      acct ? encryptField(acct) : null, acct ? engine.lastN(acct, 4) : null,
       actorId || null,
     ]
   );
   return rows[0];
 }
+
+/**
+ * `merge: true` is for what was read from a document: it only ever adds, and
+ * never blanks an answer already on file. The employee's own form replaces.
+ */
+const keep = (data, col) => (data.merge ? `COALESCE(EXCLUDED.${col}, payroll_profiles.${col})` : `EXCLUDED.${col}`);
 
 async function savePayrollTax(userId, orgId, data, actorId, q = pool) {
   const tfn = data.tfn ? engine.digitsOnly(data.tfn) : null;
@@ -1020,14 +1036,14 @@ async function savePayrollTax(userId, orgId, data, actorId, q = pool) {
      ON CONFLICT (user_id) DO UPDATE SET
        assignment_id = COALESCE(EXCLUDED.assignment_id, payroll_profiles.assignment_id),
        tax_setup_status = EXCLUDED.tax_setup_status,
-       tax_submission_method = EXCLUDED.tax_submission_method,
-       residency_status = EXCLUDED.residency_status,
+       tax_submission_method = ${keep(data, 'tax_submission_method')},
+       residency_status = ${keep(data, 'residency_status')},
        tfn_encrypted = COALESCE(EXCLUDED.tfn_encrypted, payroll_profiles.tfn_encrypted),
        tfn_last3 = COALESCE(EXCLUDED.tfn_last3, payroll_profiles.tfn_last3),
        tfn_provided = EXCLUDED.tfn_provided OR payroll_profiles.tfn_provided,
-       tfn_exemption_reason = EXCLUDED.tfn_exemption_reason,
-       claims_tax_free_threshold = EXCLUDED.claims_tax_free_threshold,
-       has_study_loan = EXCLUDED.has_study_loan,
+       tfn_exemption_reason = ${keep(data, 'tfn_exemption_reason')},
+       claims_tax_free_threshold = ${keep(data, 'claims_tax_free_threshold')},
+       has_study_loan = ${keep(data, 'has_study_loan')},
        tax_summary_document_id = COALESCE(EXCLUDED.tax_summary_document_id,
                                           payroll_profiles.tax_summary_document_id),
        tax_updated_at = NOW(), updated_by = EXCLUDED.updated_by, updated_at = NOW()
@@ -1061,15 +1077,15 @@ async function savePayrollSuper(userId, orgId, data, actorId, q = pool) {
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW(),$18,NOW())
      ON CONFLICT (user_id) DO UPDATE SET
        assignment_id = COALESCE(EXCLUDED.assignment_id, payroll_profiles.assignment_id),
-       super_status = EXCLUDED.super_status, super_choice_type = EXCLUDED.super_choice_type,
-       super_fund_name = EXCLUDED.super_fund_name, super_fund_abn = EXCLUDED.super_fund_abn,
-       super_fund_usi = EXCLUDED.super_fund_usi, super_member_number = EXCLUDED.super_member_number,
-       super_account_name = EXCLUDED.super_account_name, smsf_esa = EXCLUDED.smsf_esa,
-       smsf_bank_account_name = EXCLUDED.smsf_bank_account_name,
-       smsf_bank_bsb_encrypted = EXCLUDED.smsf_bank_bsb_encrypted,
-       smsf_bank_bsb_masked = EXCLUDED.smsf_bank_bsb_masked,
-       smsf_bank_account_encrypted = EXCLUDED.smsf_bank_account_encrypted,
-       smsf_bank_account_last4 = EXCLUDED.smsf_bank_account_last4,
+       super_status = EXCLUDED.super_status, super_choice_type = ${keep(data, 'super_choice_type')},
+       super_fund_name = ${keep(data, 'super_fund_name')}, super_fund_abn = ${keep(data, 'super_fund_abn')},
+       super_fund_usi = ${keep(data, 'super_fund_usi')}, super_member_number = ${keep(data, 'super_member_number')},
+       super_account_name = ${keep(data, 'super_account_name')}, smsf_esa = ${keep(data, 'smsf_esa')},
+       smsf_bank_account_name = ${keep(data, 'smsf_bank_account_name')},
+       smsf_bank_bsb_encrypted = ${keep(data, 'smsf_bank_bsb_encrypted')},
+       smsf_bank_bsb_masked = ${keep(data, 'smsf_bank_bsb_masked')},
+       smsf_bank_account_encrypted = ${keep(data, 'smsf_bank_account_encrypted')},
+       smsf_bank_account_last4 = ${keep(data, 'smsf_bank_account_last4')},
        super_evidence_document_id = COALESCE(EXCLUDED.super_evidence_document_id,
                                              payroll_profiles.super_evidence_document_id),
        super_updated_at = NOW(), updated_by = EXCLUDED.updated_by, updated_at = NOW()

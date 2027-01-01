@@ -65,6 +65,9 @@
     '.dp-btn{border:1px solid var(--border,#dce3e0);background:var(--panel,#fff);color:var(--ink,#1c2a27);border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;}',
     '.dp-btn:hover{border-color:var(--accent,#0f7c6c);color:var(--accent-deep,#0a5a4e);}',
     '.dp-btn:focus-visible{outline:var(--focus-ring,2px solid #0f7c6c);outline-offset:1px;}',
+    '.dp-zoom.is-busy::after{content:"";display:inline-block;width:9px;height:9px;margin-left:5px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:dp-turn .7s linear infinite;}',
+    '@keyframes dp-turn{to{transform:rotate(360deg);}}',
+    '@media (prefers-reduced-motion:reduce){.dp-zoom.is-busy::after{animation-duration:3s;}}',
     '.dp-zoom{min-width:52px;text-align:center;color:var(--ink-soft,#5c6f6a);font-size:12.5px;font-variant-numeric:tabular-nums;}',
     '.dp-stage{flex:1;overflow:auto;padding:20px;display:block;text-align:center;-webkit-overflow-scrolling:touch;}',
     // An optional panel beside the document (opts.side): the caller fills it.
@@ -173,7 +176,13 @@
     S.zoom = Math.min(3, Math.max(0.4, Math.round(z * 100) / 100));
     var zEl = doc.getElementById('dp-zoom');
     if (zEl) zEl.textContent = Math.round(S.zoom * 100) + '%';
-    if (S.kind === 'pdf') schedulePdfRender();
+    if (S.kind === 'pdf') {
+      // The page grows at once; it is drawn sharply again behind, with a wheel until it is.
+      var sheet = stageEl() && stageEl().querySelector('.dp-sheet');
+      if (sheet && sheet.dpZoom) sheet.style.zoom = String(S.zoom / sheet.dpZoom);
+      if (zEl && S.pdf) zEl.classList.add('is-busy');
+      schedulePdfRender();
+    }
     else if (S.kind === 'image') applyImageZoom();
     else applyDocxZoom();
   }
@@ -189,6 +198,7 @@
   function fail(msg) {
     var st = stageEl();
     if (st) st.innerHTML = statusHtml(msg || 'Preview unavailable.', true);
+    var zEl = doc.getElementById('dp-zoom'); if (zEl) zEl.classList.remove('is-busy');
   }
 
   // ── PDF path (pdf.js, canvas per page, re-render on zoom) ────────────────
@@ -229,12 +239,17 @@
     var stageWidth = Math.max(280, st.clientWidth - 40);
     var sheet = doc.createElement('div');
     sheet.className = 'dp-sheet';
+    sheet.dpZoom = S.zoom;
+    var before = st.querySelector('.dp-sheet'); // a zoom: what is on screen stays until the sharper copy is whole
+    var show = function () { var top = st.scrollTop; var left = st.scrollLeft; st.innerHTML = ''; st.appendChild(sheet); if (before) { st.scrollTop = top; st.scrollLeft = left; } };
 
     var pageNo = 1;
     var next = function () {
       if (token !== S.renderToken || !S.open) return;
       if (pageNo > S.pages) {
         if (token === S.renderToken && S.open) {
+          if (before) show();
+          var zEl = doc.getElementById('dp-zoom'); if (zEl) zEl.classList.remove('is-busy');
           var counter = doc.createElement('div');
           counter.className = 'dp-status';
           counter.setAttribute('role', 'status');
@@ -262,7 +277,7 @@
         sheet.appendChild(canvas);
         return page.render({ canvasContext: ctx, viewport: vp }).promise.then(function () {
           // The first page is shown as soon as it is ready; the rest follow beneath it.
-          if (pageNo === 1 && token === S.renderToken && S.open) { st.innerHTML = ''; st.appendChild(sheet); }
+          if (pageNo === 1 && !before && token === S.renderToken && S.open) show();
           pageNo += 1;
           next();
         });
